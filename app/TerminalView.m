@@ -940,7 +940,7 @@ static NSString *terminalLinkRefusal(NSURL *url) {
                                                                             [url.scheme.lowercaseString isEqualToString:@"http"] ? @"Not encrypted (http). " : @"",
                                                                             @"A program printed this link:", address]
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Open" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    UIAlertAction *open = [UIAlertAction actionWithTitle:@"Open" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
         // The open.web policy still applies (safe mode, Off, blocked hosts),
         // and the canonical URL is what opens.
@@ -948,15 +948,28 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 #else
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 #endif
-    }]];
+    }];
+    // A page can ask for this alert at any moment, under a finger already
+    // moving: Open takes no tap until 0.6 s after the alert has appeared.
+    open.enabled = NO;
+    [alert addAction:open];
     [alert addAction:[UIAlertAction actionWithTitle:@"Copy Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         UIPasteboard.generalPasteboard.URL = url;
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentAlert:alert];
+    __weak UIAlertAction *weakOpen = open;
+    [self presentAlert:alert completion:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            weakOpen.enabled = YES;
+        });
+    }];
 }
 
 - (void)presentAlert:(UIAlertController *)alert {
+    [self presentAlert:alert completion:nil];
+}
+
+- (void)presentAlert:(UIAlertController *)alert completion:(void (^)(void))completion {
     UIViewController *presenter = nil;
     for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
         if ([responder isKindOfClass:UIViewController.class]) {
@@ -966,7 +979,7 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     }
     while (presenter.presentedViewController != nil)
         presenter = presenter.presentedViewController;
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [presenter presentViewController:alert animated:YES completion:completion];
 }
 
 - (void)clearTerminalSelection {

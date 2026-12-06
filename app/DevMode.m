@@ -90,6 +90,11 @@ static NSString *const was_on_key = @"Termios Developer Mode Was On";
 // SHA-256 digests: a file that still has that content is an older version,
 // not an edit.
 static NSString *const installed_key = @"Termios Developer Mode Installed";
+// Launches in a row whose restore left a file as it was (a guest directory
+// where the file was, say). After DEV_RESTORE_ATTEMPTS of them the app stops
+// trying and says which files it left.
+static NSString *const restore_attempts_key = @"Termios Developer Mode Restore Attempts";
+#define DEV_RESTORE_ATTEMPTS 3
 
 #define DEV_FILE_LIMIT ((size_t) 4 << 20)
 #define DEV_PAGE_FILE_LIMIT ((size_t) 16 << 20)
@@ -180,11 +185,18 @@ static BOOL page_failed;
 static NSString *page_failure;
 static NSMapTable<WKWebView *, NSURL *> *expected_pages;
 static void reload_pages(void);
+static void note_bundled_versions(void);
 
 void dev_mode_set(BOOL on) {
+    // Turning it on records this version's bundled copies as installed, so
+    // a guest file that still equals one counts as an older version after
+    // the next update, not as an edit.
+    if (on && !dev_mode_setting())
+        note_bundled_versions();
     [defaults() setBool:on forKey:setting_key];
     if (on) {
         [defaults() setBool:YES forKey:was_on_key];
+        [defaults() removeObjectForKey:restore_attempts_key];
     } else {
         [defaults() setBool:NO forKey:frontend_key];
         reload_pages();
@@ -418,6 +430,14 @@ static NSData *bundled_copy(DevTrackedFile *file) {
             nil;
 }
 
+static void note_bundled_versions(void) {
+    for (DevTrackedFile *file in tracked_files()) {
+        NSData *data = bundled_copy(file);
+        if (data != nil)
+            note_installed(file.path.UTF8String, data);
+    }
+}
+
 // --- Launch ---
 
 static bool run_overlay(enum dev_edits_policy policy) {
@@ -438,6 +458,7 @@ static bool run_overlay(enum dev_edits_policy policy) {
     }
     bool newer = installed < version;
     unsigned kept = 0, restored = 0, failed = 0;
+    NSMutableArray<NSString *> *unrestored = [NSMutableArray array];
     if (dev_launch_needs_pass(policy, newer)) {
         for (DevTrackedFile *file in overlay_files(manifest)) {
             NSData *data = [NSData dataWithContentsOfURL:[bundle.bundleURL URLByAppendingPathComponent:file.bundlePath]];
@@ -460,6 +481,7 @@ static bool run_overlay(enum dev_edits_policy policy) {
                     int err = put_guest_file(file.path.UTF8String, data, file.mode);
                     if (err < 0) {
                         failed++;
+                        [unrestored addObject:file.path];
                         NSLog(@"[RootfsPatch] FAIL %@ (error %d)", file.path, err);
                         break;
                     }
@@ -488,10 +510,12 @@ static bool run_overlay(enum dev_edits_policy policy) {
         if (action == DEV_ACTION_KEEP) {
             kept++;
         } else if (action == DEV_ACTION_RESTORE) {
-            if (state == DEV_FILE_MISSING || put_guest_file(managed_paths[i], data, 0755) == 0)
+            if (state == DEV_FILE_MISSING || put_guest_file(managed_paths[i], data, 0755) == 0) {
                 restored++;
-            else
+            } else {
                 failed++;
+                [unrestored addObject:@(managed_paths[i])];
+            }
         }
     }
     NSLog(@"[RootfsPatch] developer mode: v%d (installed v%d), %u kept, %u restored, %u failed", version, installed,
@@ -499,14 +523,26 @@ static bool run_overlay(enum dev_edits_policy policy) {
     if (policy == DEV_EDITS_KEEP && kept > 0 && newer)
         set_notice([NSString stringWithFormat:@"Developer mode kept %u edited Termios file%s over the new bundled "
                 "copies; termios dev status lists them.", kept, kept == 1 ? "" : "s"]);
-    if (policy == DEV_EDITS_RESTORE && restored + failed > 0)
+    bool give_up = false;
+    if (policy == DEV_EDITS_RESTORE && failed > 0) {
+        NSInteger attempts = [defaults() integerForKey:restore_attempts_key] + 1;
+        give_up = attempts >= DEV_RESTORE_ATTEMPTS;
+        [defaults() setInteger:attempts forKey:restore_attempts_key];
+    }
+    if (give_up)
+        set_notice([NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s could not be restored "
+                "in %d launches and %s now left alone: %@. Remove what is there; the app writes its copy again with "
+                "a later update.", failed, failed == 1 ? "" : "s", DEV_RESTORE_ATTEMPTS, failed == 1 ? "is" : "are",
+                [unrestored componentsJoinedByString:@", "]]);
+    else if (policy == DEV_EDITS_RESTORE && restored + failed > 0)
         set_notice(failed == 0 ?
                 [NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s restored to the "
                     "bundled cop%s.", restored, restored == 1 ? " was" : "s were", restored == 1 ? "y" : "ies"] :
                 [NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s restored, %u could not "
                     "be; they are tried again at the next launch.", restored, restored == 1 ? " was" : "s were", failed]);
-    if (dev_launch_clears_was_on(policy, failed)) {
+    if (dev_launch_clears_was_on(policy, failed) || give_up) {
         [defaults() setBool:NO forKey:was_on_key];
+        [defaults() removeObjectForKey:restore_attempts_key];
         @synchronized (records_lock()) {
             [defaults() removeObjectForKey:installed_key];
         }
@@ -555,6 +591,9 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
     NSMutableDictionary<NSString *, NSData *> *files = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *pending = [NSMutableArray arrayWithObject:@""];
     size_t total = 0;
+    // Entries read and directories found count against limits too, so an
+    // empty or unservable tree cannot make the walk long.
+    size_t entries = 0, directories = 0;
     while (pending.count > 0) {
         NSString *relative = pending.lastObject;
         [pending removeLastObject];
@@ -575,8 +614,17 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
             memset(&entry, 0, sizeof(entry));
             if (fd->ops->readdir(fd, &entry) <= 0)
                 break;
-            if (entry.name[0] != '.')
-                [names addObject:@(entry.name)];
+            if (++entries > 4 * DEV_PAGE_FILE_COUNT) {
+                fd_close(fd);
+                *error = [NSString stringWithFormat:@"%s holds more than %d entries", DEV_FRONTEND_DIR,
+                        4 * DEV_PAGE_FILE_COUNT];
+                return nil;
+            }
+            // A name that is not UTF-8 (a guest tmpfs or FUSE mount allows
+            // any bytes) cannot be served: skip it.
+            NSString *found = entry.name[0] != '.' ? [NSString stringWithUTF8String:entry.name] : nil;
+            if (found.length > 0)
+                [names addObject:found];
         }
         fd_close(fd);
         for (NSString *name in names) {
@@ -589,6 +637,11 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
             if (generic_statat(AT_PWD, path.UTF8String, &stat, false) < 0)
                 continue;
             if ((stat.mode & S_IFMT) == S_IFDIR) {
+                if (++directories > DEV_PAGE_FILE_COUNT) {
+                    *error = [NSString stringWithFormat:@"%s holds more than %d folders", DEV_FRONTEND_DIR,
+                            DEV_PAGE_FILE_COUNT];
+                    return nil;
+                }
                 [pending addObject:child];
                 continue;
             }
@@ -647,6 +700,13 @@ static NSString *const content_policy = @"default-src 'none'; "
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    // Every terminal web view has the scheme; only a page from the guest,
+    // while it may load, gets an answer.
+    if (!dev_mode_is_active() || !dev_mode_frontend_setting()) {
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable
+                userInfo:@{NSLocalizedDescriptionKey: @"developer mode or the terminal page from the guest is off"}]];
+        return;
+    }
     if (snapshot_state == DEV_SNAPSHOT_NOT_YET) {
         [self.waiting addObject:task];
         [self readSnapshot];
@@ -741,10 +801,47 @@ static NSURL *guest_page_url(void) {
     return [NSURL URLWithString:[NSString stringWithFormat:@"%s://%s/%@", DEV_SCHEME, DEV_SCHEME_HOST, page_name()]];
 }
 
+// Whether any terminal web view has the page from the guest loaded.
+static bool any_guest_page(void) {
+    for (NSURL *url in expected_pages.objectEnumerator) {
+        if ([url.scheme isEqualToString:@DEV_SCHEME])
+            return true;
+    }
+    return false;
+}
+
 static void expect_page(WKWebView *webView, NSURL *url) {
     if (expected_pages == nil)
         expected_pages = [NSMapTable weakToStrongObjectsMapTable];
+    bool before = any_guest_page();
     [expected_pages setObject:url forKey:webView];
+    // The marker says whether a page from the guest is loaded.
+    if (any_guest_page() != before)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            post_changed();
+        });
+}
+
+// After a policy change (safe mode turns developer mode off, or back on),
+// reloads the terminal pages when what they show is no longer the page to
+// use, so no page from the guest stays loaded while the mode is off.
+static void pages_follow_policy(void) {
+    struct dev_mode_state state = current_state();
+    bool guest = dev_page_choice(dev_mode_active(&state), state.frontend_setting, snapshot_state, page_failed) ==
+            DEV_PAGE_GUEST;
+    bool stale = false;
+    for (NSURL *url in expected_pages.objectEnumerator)
+        stale = stale || [url.scheme isEqualToString:@DEV_SCHEME] != guest;
+    if (!stale)
+        return;
+    reload_pages();
+    // A web view the reload did not reach (a dropped spare page) is no
+    // longer used: forget it, so it does not cause a reload at every change.
+    for (WKWebView *webView in [expected_pages.keyEnumerator allObjects]) {
+        if ([[expected_pages objectForKey:webView].scheme isEqualToString:@DEV_SCHEME] != guest)
+            [expected_pages removeObjectForKey:webView];
+    }
+    post_changed();
 }
 
 BOOL dev_frontend_load(WKWebView *webView, NSURL *bundledURL) {
@@ -1175,7 +1272,8 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 
 - (void)update {
     BOOL on = dev_mode_is_active();
-    BOOL page = on && dev_mode_frontend_setting() && !page_failed;
+    // What is loaded, not what the setting asks for.
+    BOOL page = on && any_guest_page();
     self.badge.hidden = !on;
     [self.badge setTitle:page ? @" DEV \u00B7 PAGE FROM GUEST " : @" DEV " forState:UIControlStateNormal];
     self.badge.accessibilityLabel = page ? @"Developer mode is on; the terminal page is loaded from the guest" :
@@ -1194,7 +1292,7 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     if (controller == nil || controller.presentedViewController != nil)
         return;
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Developer Mode"
-            message:dev_mode_frontend_setting() ? @"The terminal page is loaded from the guest." :
+            message:any_guest_page() ? @"The terminal page is loaded from the guest." :
                 @"Edits to the app's guest files are kept." preferredStyle:UIAlertControllerStyleActionSheet];
     if (dev_mode_frontend_setting()) {
         [menu addAction:[UIAlertAction actionWithTitle:@"Use the Bundled Terminal Page" style:UIAlertActionStyleDefault
@@ -1215,6 +1313,13 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 @end
 
 void dev_mode_attach(UIViewController *controller, UIView *terminalView) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            pages_follow_policy();
+        }];
+    });
     DevModeMarker *marker = [DevModeMarker new];
     marker.controller = controller;
     UIButton *badge = [UIButton buttonWithType:UIButtonTypeSystem];

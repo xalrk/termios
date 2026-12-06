@@ -2,7 +2,8 @@
 // rules of app/NativeProgram.m modelled around it: the state changes, many
 // threads taking turns (never two runs at once, no lost wake-up), and the
 // pipeline "rg | rg", whose two commands are accepted together and must
-// never wait for each other for good. Runs on Linux and macOS.
+// never wait for each other for good, a slow exec setup, and a thread left
+// over from an earlier run. Runs on Linux and macOS.
 #include "app/NativeTurn.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -86,6 +87,12 @@ static void test_states(void) {
     native_turn_end(&turn, gen);
     CHECK(native_turn_abandoned_ms(&turn, 901) == -1 && native_turn_free_for(&turn, &b, 901));
     CHECK(START(&turn, &b, 1000) && native_turn_abandoned_ms(&turn, 1000) == -1);
+    native_turn_end(&turn, gen);
+    // Exec's path setup between accepting and starting can take seconds:
+    // the reservation is still in force after five.
+    CHECK(native_turn_reserve(&turn, &a, 2000));
+    CHECK(!native_turn_reserve(&turn, &b, 7000) && !START(&turn, &b, 7000));
+    CHECK(START(&turn, &a, 7000));
     native_turn_end(&turn, gen);
 }
 
@@ -397,6 +404,118 @@ static void test_declined(void) {
     CHECK(!turn.running && turn.reserved_by == NULL);
 }
 
+// A command whose exec takes a few seconds to set up its path arguments
+// keeps the turn it was accepted with: a command accepted meanwhile waits for
+// that run, and neither ends up without a way to run.
+static atomic_bool slow_started;
+
+static void *slow_setup(void *arg) {
+    (void) arg;
+    int task = 0;
+    CHECK(accept(&task));
+    usleep(2500000); // longer than a lease of the old length
+    CHECK(start(&task));
+    atomic_store(&slow_started, true);
+    usleep(100000);
+    end();
+    return NULL;
+}
+
+static void test_slow_setup(void) {
+    pthread_t slow;
+    atomic_store(&slow_started, false);
+    CHECK(pthread_create(&slow, NULL, slow_setup, NULL) == 0);
+    usleep(100000);
+    int next = 0;
+    CHECK(accept(&next) && atomic_load(&slow_started));
+    CHECK(start(&next));
+    end();
+    pthread_join(slow, NULL);
+    CHECK(!turn.running && turn.reserved_by == NULL);
+}
+
+// A thread the program created during one run and that is still going when
+// a later run starts ends its own run when it calls exit, never the later
+// one: every thread of the program carries its run, passed on by the thread
+// that created it (thread_run, native_pthread_create and run_for_caller in
+// app/NativeProgram.m). The image alone names only the latest run.
+struct model_run {
+    bool done;
+    int status;
+};
+
+static struct model_run *latest_run; // under run_lock
+static __thread struct model_run *thread_run;
+
+static struct model_run *run_for_caller(void) {
+    if (thread_run != NULL)
+        return thread_run;
+    pthread_mutex_lock(&run_lock);
+    struct model_run *run = latest_run;
+    pthread_mutex_unlock(&run_lock);
+    return run;
+}
+
+static void finish_run(struct model_run *run, int status) {
+    pthread_mutex_lock(&run_lock);
+    if (!run->done) {
+        run->done = true;
+        run->status = status;
+    }
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+}
+
+struct thread_start {
+    struct model_run *run;
+};
+
+static atomic_bool straggler_go;
+
+static void *straggler(void *arg) {
+    thread_run = ((struct thread_start *) arg)->run; // the trampoline
+    while (!atomic_load(&straggler_go))
+        usleep(1000);
+    finish_run(run_for_caller(), 7); // exit(7), long after its run ended
+    return NULL;
+}
+
+static struct thread_start straggler_start;
+static pthread_t straggler_thread;
+
+static void *entry(void *arg) {
+    thread_run = arg;
+    straggler_start.run = run_for_caller(); // native_pthread_create
+    CHECK(pthread_create(&straggler_thread, NULL, straggler, &straggler_start) == 0);
+    finish_run(run_for_caller(), 0); // main returns 0
+    return NULL;
+}
+
+static void test_straggler(void) {
+    static struct model_run first, second;
+    int task = 0;
+    CHECK(accept(&task) && start(&task));
+    pthread_mutex_lock(&run_lock);
+    latest_run = &first;
+    pthread_mutex_unlock(&run_lock);
+    pthread_t entry_thread;
+    CHECK(pthread_create(&entry_thread, NULL, entry, &first) == 0);
+    pthread_join(entry_thread, NULL);
+    end();
+    CHECK(first.done && first.status == 0);
+    CHECK(accept(&task) && start(&task));
+    pthread_mutex_lock(&run_lock);
+    latest_run = &second;
+    pthread_mutex_unlock(&run_lock);
+    atomic_store(&straggler_go, true);
+    pthread_join(straggler_thread, NULL);
+    CHECK(!second.done && first.status == 0);
+    CHECK(run_for_caller() == &second); // a caller without a run of its own
+    finish_run(&second, 0);
+    end();
+    CHECK(second.done && second.status == 0 && !turn.running);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
@@ -405,6 +524,8 @@ int main(void) {
     test_entry_never_returns();
     test_abandoned();
     test_declined();
+    test_slow_setup();
+    test_straggler();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;

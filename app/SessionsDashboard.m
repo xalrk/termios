@@ -110,10 +110,12 @@ static void add_foreground(NSMutableDictionary *row) {
         }
     }
     unlock(&pids_lock);
+    // A group whose leader has exited (the first command of a pipeline)
+    // still runs: the group without a name.
+    row[@"program_pid"] = @(group);
     if (!found)
         return;
     row[@"program"] = text_of(comm);
-    row[@"program_pid"] = @(group);
     if (pwd != NULL) {
         // Without holding pids_lock: getpath can take other locks.
         char *path = malloc(MAX_PATH);
@@ -129,6 +131,13 @@ static void add_foreground(NSMutableDictionary *row) {
 static BOOL program_running(NSDictionary *row) {
     NSNumber *program = row[@"program_pid"];
     return program != nil ? ![program isEqual:row[@"pid"]] : [row[@"state"] isEqual:@"running"];
+}
+
+// The same, read from the terminal now rather than at the last refresh,
+// just before an action that depends on it.
+static BOOL program_running_now(TerminalSession *session) {
+    int group = session.terminal.foregroundProcessGroup;
+    return group > 0 && group != session.pid;
 }
 
 #if SESSIONS_GUEST
@@ -259,6 +268,10 @@ typedef NS_ENUM(NSInteger, SessionsSection) {
 @property BOOL visible;
 @property BOOL guestRunning;
 @property NSTimeInterval nextGuestRefresh;
+// Session rows are gathered off the main thread: a slower, older gathering
+// must not replace a newer one.
+@property NSUInteger sessionsAsked;
+@property NSUInteger sessionsShown;
 // A row is swiped open or its menu is shown: reloading would close it.
 @property BOOL interacting;
 @property BOOL reloadPending;
@@ -339,12 +352,17 @@ typedef NS_ENUM(NSInteger, SessionsSection) {
             [delegate currentActiveSession] : nil;
     NSArray<NSMutableDictionary *> *rows = session_snapshots([self liveSessions], active);
     __weak SessionsDashboardViewController *weakSelf = self;
+    NSUInteger asked = ++self.sessionsAsked;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         for (NSMutableDictionary *row in rows)
             add_foreground(row);
         dispatch_async(dispatch_get_main_queue(), ^{
-            weakSelf.sessionRows = rows;
-            [weakSelf reload];
+            SessionsDashboardViewController *strongSelf = weakSelf;
+            if (strongSelf == nil || asked < strongSelf.sessionsShown)
+                return;
+            strongSelf.sessionsShown = asked;
+            strongSelf.sessionRows = rows;
+            [strongSelf reload];
         });
     });
 #if SESSIONS_GUEST
@@ -816,7 +834,7 @@ static NSString *join(NSArray<NSString *> *parts) {
             [delegate closeSessionWithoutAsking:session];
         [weakSelf refreshApp];
     };
-    if (!program_running(row)) {
+    if (!program_running(row) && !program_running_now(session)) {
         close();
         return;
     }
@@ -842,6 +860,13 @@ static NSString *join(NSArray<NSString *> *parts) {
     id<TerminalSessionsDelegate> delegate = self.delegate;
     if (!sessions_valid_keep_name(name) || session == nil || delegate == nil)
         return;
+    // A program may have started there since the menu was built: it would
+    // get the line instead of the shell.
+    if (program_running_now(session)) {
+        [self alert:@"Session Is Busy" message:[NSString stringWithFormat:@"A program is running in Session %lu; "
+                "attach in a new session instead.", (unsigned long) session.number]];
+        return;
+    }
     // Ctrl-U first clears anything typed at the prompt.
     NSString *line = [NSString stringWithFormat:@"\025termios keep %@\r", name];
     [session.terminal sendInput:[line dataUsingEncoding:NSUTF8StringEncoding]];
@@ -925,8 +950,15 @@ static NSString *join(NSArray<NSString *> *parts) {
     NSArray *options = [question[@"options"] isKindOfClass:NSArray.class] ? question[@"options"] : @[];
     NSString *title = sessions_clean_text(question[@"title"], SESSIONS_TITLE_CHARS);
     NSString *body = sessions_clean_text(question[@"body"], 600);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title.length > 0 ? title :
-            @"Question from a program" message:body.length > 0 ? body : nil preferredStyle:UIAlertControllerStyleAlert];
+    // The app's words frame the program's, so the question cannot pass for
+    // one the app asks.
+    NSMutableArray<NSString *> *asked = [NSMutableArray arrayWithObject:@"A Linux program asks:"];
+    if (title.length > 0)
+        [asked addObject:sessions_isolate(title)];
+    if (body.length > 0)
+        [asked addObject:sessions_isolate(body)];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Question from a Program"
+            message:[asked componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
     __weak SessionsDashboardViewController *weakSelf = self;
     void (^send)(NSString *, NSString *) = ^(NSString *kind, NSString *value) {
         if (!guest_notify_answer(identifier, nonce, kind, value))
@@ -945,8 +977,8 @@ static NSString *join(NSArray<NSString *> *parts) {
     if ([question[@"reply"] boolValue]) {
         [alert addAction:[UIAlertAction actionWithTitle:@"Reply…" style:UIAlertActionStyleDefault
                 handler:^(UIAlertAction *chosen) {
-            UIAlertController *reply = [UIAlertController alertControllerWithTitle:@"Reply" message:nil
-                    preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *reply = [UIAlertController alertControllerWithTitle:@"Reply to the Program"
+                    message:@"The text goes to the Linux program that asked." preferredStyle:UIAlertControllerStyleAlert];
             [reply addTextFieldWithConfigurationHandler:nil];
             __weak UIAlertController *weakReply = reply;
             [reply addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];

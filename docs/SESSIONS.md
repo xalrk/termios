@@ -17,7 +17,7 @@ navigation bar. The screen has these groups:
 |---|---|---|---|
 | Questions | Questions asked with `termios notify --ask` that have no answer yet, with their text while the notification is shown | Answer with the question's own buttons, or a reply when the question takes one | Answer |
 | Sessions | Each terminal session of the window: its number, title, the program in the foreground, time since the last output, directory; a check mark on the one shown | Switch to it | Close it; when a program other than the shell is in the foreground, after a confirmation that names it |
-| Kept Programs | Each program kept with `termios keep`: running or stopped, attached or not, last output, directory | Attach in a new session (`termios keep NAME` typed into a session the app opens) | Attach in a session that is at its prompt; stop it, after a confirmation |
+| Kept Programs | Each program kept with `termios keep`: running or stopped, attached or not, last output, directory | Attach in a new session (`termios keep NAME` typed into a session the app opens) | Attach in a session that is at its prompt (refused when a program has started there since); stop it, after a confirmation |
 | Jobs | Queued and running jobs of the job spool: ID, state, label or template, start time | Show the last 40 lines of its output | Cancel it, after a confirmation |
 | Busy | Busy jobs (`termios busy`), with their time and progress | | |
 
@@ -127,7 +127,14 @@ itself. Before the app or the command shows them, and in the JSON report:
   types;
 - on the screen, guest text inside the app's own sentences sits between
   directional isolates, so its direction cannot reorder the words around
-  it, and the buttons' words and colours are always the app's.
+  it, and the buttons' words and colours are always the app's;
+- a question opens under the app's title "Question from a Program", with
+  its text after "A Linux program asks:", and a reply is typed into a
+  field titled "Reply to the Program", so a program cannot pass its
+  question off as one from the app or the system;
+- undecodable bytes in what a tool prints, and JSON escapes of lone
+  surrogates (as Python writes for a file name that is not UTF-8), become
+  U+FFFD; the rest of the list is still read.
 
 The screen reads the report back from the guest with the same checks, as a
 guest program could replace any of the tools it runs.

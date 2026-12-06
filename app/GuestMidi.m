@@ -461,9 +461,11 @@ static OSStatus send_bytes(MIDIPortRef port, MIDIEndpointRef destination, const 
 
 // Sends through the app's port. When the server was lost, makes the client
 // and port again (once per command: *rebuilt), finds the destination again
-// by spec, since its reference may have changed, and sends the rest.
-static bool send_retrying(MIDIEndpointRef *destination, const char *spec, const uint8_t *bytes, size_t length,
-        bool *rebuilt, int stderr_fd, const char *name) {
+// by spec, since its reference may have changed, and sends the rest, only
+// to a destination of the name found first (chosen): an index may name
+// another instrument once the list has changed.
+static bool send_retrying(MIDIEndpointRef *destination, const char *spec, NSString *chosen, const uint8_t *bytes,
+        size_t length, bool *rebuilt, int stderr_fd, const char *name) {
     size_t sent = 0;
     OSStatus status = send_bytes(output_port, *destination, bytes, length, &sent);
     if (status == noErr)
@@ -476,6 +478,10 @@ static bool send_retrying(MIDIEndpointRef *destination, const char *spec, const 
     MIDIEndpointRef again = find_endpoint(spec, false, stderr_fd, name);
     if (again == 0)
         return false;
+    if (![endpoint_name(again) isEqualToString:chosen]) {
+        dprintf(stderr_fd, "%s: the MIDI destinations changed while sending; %s is now another one\n", name, spec);
+        return false;
+    }
     *destination = again;
     size_t rest = 0;
     return send_bytes(output_port, again, bytes + sent, length - sent, &rest) == noErr;
@@ -555,14 +561,15 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
         }
     }
     bool rebuilt = false;
-    bool sent = send_retrying(&destination, positional[0], bytes, (size_t) length, &rebuilt, stderr_fd, name);
+    NSString *chosen = endpoint_name(destination);
+    bool sent = send_retrying(&destination, positional[0], chosen, bytes, (size_t) length, &rebuilt, stderr_fd, name);
     if (sent && play_note) {
         // The note ends after the time given, or at once when the command is
         // cancelled, so no note is left sounding.
         dispatch_semaphore_t never = dispatch_semaphore_create(0);
         guest_wait(never, (double) ms / 1000);
         const uint8_t off[] = {(uint8_t) (0x80 | (channel - 1)), (uint8_t) note, 0};
-        sent = send_retrying(&destination, positional[0], off, sizeof(off), &rebuilt, stderr_fd, name);
+        sent = send_retrying(&destination, positional[0], chosen, off, sizeof(off), &rebuilt, stderr_fd, name);
     }
     free(bytes);
     if (!sent) {

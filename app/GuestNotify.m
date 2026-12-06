@@ -58,6 +58,22 @@ static NSCondition *answers(void) {
     return condition;
 }
 
+// Records an answer only while the question has none: the notification and
+// the sessions screen can answer the same question at the same moment, and
+// the program may already have read the first answer. The check and the
+// write are one step for both.
+static bool record_first_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    @synchronized (lock) {
+        return [store() answer:identifier nonce:nonce] == nil &&
+                [store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil];
+    }
+}
+
 // --- Delegate ---
 
 @interface GuestNotifyDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -106,7 +122,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     // of an older question with the same id is answered into nothing.
     NSString *nonce = info[UserInfoNonce];
     if ([nonce isKindOfClass:NSString.class])
-        [store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil];
+        record_first_answer(identifier, nonce, kind, value);
     journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@", identifier, kind]);
     // Launched or woken in the background for this answer: stay up briefly,
     // so a waiting program can act on it.
@@ -756,7 +772,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 
 // --- The sessions screen ---
 
-void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
+static void pending_questions(void (^completion)(NSArray<NSDictionary *> *questions)) {
     NSArray<NSDictionary *> *questions = [store() unansweredQuestions:20];
     if (questions.count == 0) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -788,9 +804,22 @@ void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)
     }];
 }
 
+void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
+    // The question files are read off the main thread, one read at a time,
+    // so the lists arrive in the order asked for.
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("termios.notify.pending",
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    });
+    dispatch_async(queue, ^{
+        pending_questions(completion);
+    });
+}
+
 bool guest_notify_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
-    if ([store() answer:identifier nonce:nonce] != nil ||
-            ![store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil])
+    if (!record_first_answer(identifier, nonce, kind, value))
         return false;
     journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@ (sessions screen)", identifier, kind]);
     remove_notification(identifier);
