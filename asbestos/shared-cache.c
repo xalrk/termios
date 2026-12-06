@@ -50,8 +50,10 @@
 // covered by the same handshake with asbestos_invalidate_page as a compile's
 // own fetches.
 
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -85,6 +87,7 @@ struct xc_entry {
 static pthread_once_t xc_once = PTHREAD_ONCE_INIT;
 static enum xcache_mode xc_mode_value;
 static bool xc_stats;
+static const char *xc_stats_path; // NULL: printk's descriptor or stderr
 static size_t xc_cap;
 static lock_t xc_lock;
 static struct xc_entry **xc_hash;
@@ -106,6 +109,8 @@ static void xc_init(void) {
     }
     const char *stats = getenv("ISH_ARM64_SHARED_CACHE_STATS");
     xc_stats = stats != NULL && stats[0] != '\0' && strcmp(stats, "0") != 0;
+    if (xc_stats && strcmp(stats, "1") != 0)
+        xc_stats_path = stats;
     // Also from exit(), in case init's exit hook did not print them.
     if (xc_stats)
         atexit(xcache_stats_dump);
@@ -383,10 +388,28 @@ void xcache_stats_dump(void) {
     lock(&xc_lock);
     size_t entries = xc_entries, bytes = xc_bytes;
     unlock(&xc_lock);
-    fprintf(stderr, "ARM64_SHARED_CACHE mode=%s entries=%zu bytes=%zu", modes[xc_mode_value], entries, bytes);
-    for (int i = 0; i < XS_COUNT; i++)
-        fprintf(stderr, " %s=%llu", names[i],
-                (unsigned long long) atomic_load_explicit(&xc_counters[i], memory_order_relaxed));
-    fputc('\n', stderr);
-    fflush(stderr);
+    char line[1024];
+    int len = snprintf(line, sizeof(line), "ARM64_SHARED_CACHE mode=%s entries=%zu bytes=%zu",
+                       modes[xc_mode_value], entries, bytes);
+    for (int i = 0; i < XS_COUNT && len > 0 && (size_t) len < sizeof(line); i++)
+        len += snprintf(line + len, sizeof(line) - len, " %s=%llu", names[i],
+                        (unsigned long long) atomic_load_explicit(&xc_counters[i], memory_order_relaxed));
+    if (len <= 0 || (size_t) len >= sizeof(line) - 1)
+        return;
+    line[len++] = '\n';
+    // When init exits, its descriptors (and with them the host's stderr)
+    // may already be closed; printk keeps a copy at 666 in the command-line
+    // build (main.c).
+    int fd = -1;
+    if (xc_stats_path != NULL)
+        fd = open(xc_stats_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    else if (fcntl(666, F_GETFD) != -1)
+        fd = dup(666);
+    if (fd < 0)
+        fd = dup(STDERR_FILENO);
+    if (fd < 0)
+        return;
+    ssize_t written = write(fd, line, (size_t) len);
+    (void) written;
+    close(fd);
 }

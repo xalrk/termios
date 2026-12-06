@@ -413,10 +413,15 @@ def cmd_census(args):
             r = timed(argv, dict(base, ISH_ARM64_SHARED_CACHE="0"), os.path.join(out, f"census-{wid}-off.log"))
             if r["ok"] and rep > 0:
                 walls.append(r["wall_s"])
-        env = dict(base, ISH_ARM64_SHARED_CACHE="census", ISH_ARM64_SHARED_CACHE_STATS="1")
+        stats_path = os.path.join(out, f"census-{wid}.stats")
+        if os.path.exists(stats_path):
+            os.unlink(stats_path)
+        env = dict(base, ISH_ARM64_SHARED_CACHE="census", ISH_ARM64_SHARED_CACHE_STATS=stats_path)
         r = timed(argv, env, os.path.join(out, f"census-{wid}.log"))
-        with open(os.path.join(out, f"census-{wid}.log"), errors="replace") as f:
-            stats = parse_cache_stats(f.read())
+        stats = None
+        if os.path.exists(stats_path):
+            with open(stats_path, errors="replace") as f:
+                stats = parse_cache_stats(f.read())
         rows[wid] = {"wall_off": walls, "wall_off_median": statistics.median(walls) if walls else None,
                      "census_wall": r["wall_s"], "census_ok": r["ok"], "stats": stats}
         print(f"{wid}: off {walls} census {r['wall_s']}s ok={r['ok']} {stats}", flush=True)

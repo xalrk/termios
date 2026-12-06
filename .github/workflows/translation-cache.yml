@@ -135,7 +135,7 @@ jobs:
         run: |
           { echo "## Translation census"; echo; cat "$OUT/host.txt" 2>/dev/null; echo;
             cat "$OUT/census.md" 2>/dev/null; echo; echo '```';
-            grep -h '^ARM64_SHARED_CACHE' "$OUT"/census-*.log 2>/dev/null | grep -v ' mode=off' | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            for f in "$OUT"/census-*.stats; do echo "$(basename "$f" .stats): $(cat "$f")"; done 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload
         if: always()
