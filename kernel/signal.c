@@ -1373,20 +1373,22 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
 // thread blocking it, it stays pending on the leader. It used to always go
 // to the leader, so a process whose main thread blocks a signal that another
 // thread waits for (the usual signal-handling-thread pattern) never ran the
-// handler. Called with pids_lock held.
+// handler. SIGKILL and SIGSTOP cannot be blocked: they go to the leader
+// while it runs, else to another live thread (a leader that called
+// pthread_exit takes no signals, and the process could not be killed).
+// Called with pids_lock held.
 static struct task *process_signal_target(struct task *task, int sig) {
     struct tgroup *group = task->group;
     struct task *leader = group->leader;
-    if (sig == SIGKILL_ || sig == SIGSTOP_)
-        return leader;
+    bool unblockable = sig == SIGKILL_ || sig == SIGSTOP_;
     lock(&group->lock);
     struct task *target = leader;
     if (leader->exiting || leader->zombie || leader->sighand == NULL ||
-            sigset_has(leader->blocked & ~leader->waiting, sig)) {
+            (!unblockable && sigset_has(leader->blocked & ~leader->waiting, sig))) {
         struct task *t;
         list_for_each_entry(&group->threads, t, group_links) {
             if (!t->exiting && !t->zombie && t->sighand != NULL &&
-                    !sigset_has(t->blocked & ~t->waiting, sig)) {
+                    (unblockable || !sigset_has(t->blocked & ~t->waiting, sig))) {
                 target = t;
                 break;
             }

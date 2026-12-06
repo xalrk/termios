@@ -342,6 +342,10 @@ CLEAN_STDERR=1 LANES='native guest' check regress_syscall_probes 'syscall-probes
 build regress_stop_exit
 TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 
+# SIGKILL and SIGSTOP reach a process whose main thread called pthread_exit.
+build regress_leader_exit_kill
+check regress_leader_exit_kill 'leader-exit-kill: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
