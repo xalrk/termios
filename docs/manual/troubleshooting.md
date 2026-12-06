@@ -41,9 +41,36 @@ is the full checklist for a new phone or build.
 | Exit status 4 | Nobody answered within the time limit (600 seconds by default; `-T` changes it). |
 | "the command provided by the app is unavailable", or status 127 | The app did not handle the command. `NO_OFFLOAD=1` in the environment turns the commands off; otherwise run `termios selftest` and report the `commands.*` and `policy.*` results. |
 | A different program runs | Only `/usr/local/bin/termios` (and the other names in `/usr/local/bin`) reach the app. Check `command -v termios`. |
-| `cat /dev/location` says "Permission denied" | Run `termios keepalive location-data on` and confirm in Termios. It is off at every launch. |
+| Exit status 5, "denied by policy" | The permission policy refused: the capability is `off`, safe mode is on, or someone tapped **Deny** or **Deny for Now** at the prompt. Settings > Permissions > Activity shows which; see [Permissions and safe mode](permissions.md). |
+| `cat /dev/location` says "Permission denied" | Set Settings > Permissions > **Location data** above Off, then run `termios keepalive location-data on` and confirm in Termios; that switch is off again at every launch. |
 | A Shortcut returns nothing | The shortcut has to end with an action that outputs text, such as **Stop and Output**. |
 | `termios web` steps time out | The page runs only while Termios is on screen. |
+
+### Permission prompts
+
+| Symptom | Cause and fix |
+|---|---|
+| The same prompt keeps coming back | **Allow All Programs for Now** lasts until Termios goes to the background, the phone locks, or 15 minutes pass without such a request. To stop the prompts for good, set the capability to **Always** in Settings > Permissions; to stop them for a while, tap **Deny for Now**. At the level `ask` every request asks. |
+| A command exits 5 at once without asking | **Deny for Now** was tapped earlier and still holds. Go to the background and back, or tap **Forget Session Permissions** in Settings > Permissions. |
+| A command started by a Shortcut or a job exits 3 | No prompt can be shown while Termios is in the background. Set that capability to **Always**, or run the command with Termios open. |
+
+### Native programs
+
+| Symptom | Cause and fix |
+|---|---|
+| `rg` is slower than usual, and `rg --version` no longer shows `-pcre2` | The guest's own `rg` ran instead of the native one, with the same output: the command used an option the native build lacks (such as `-L`, `-z`, `--pre` or `-P`), `RIPGREP_CONFIG_PATH` was set, a path left the guest's files, or another native `rg` was still busy, for example the other half of `rg a \| rg b` or one just stopped with Ctrl-C. Without `apk add ripgrep` those commands exit 127 instead. `NO_OFFLOAD=1` runs the guest's copy on purpose ([Native rg](../NATIVE_PROGRAMS.md#native-rg)). |
+| Exit status 125, "another native program is running" | Native programs run one at a time. The command waited for another and the guest had no program of its own by that name to run instead. Run it again, or install the guest's copy (`apk add ripgrep`). A native program that cannot be started twice in one launch also exits 125 on its second run. |
+| After Ctrl-C, the next native command still waits | The stopped program goes on until its next write or file call fails; a file it had already mapped into memory is searched to its end first. A program that never ends keeps the next one waiting until Termios restarts ([Interrupting a program](../NATIVE_PROGRAMS.md#interrupting-a-program)). |
+
+### Servers and the network
+
+| Symptom | Cause and fix |
+|---|---|
+| A server in Linux answers on the phone but not from another device | **Allow servers on the local network** is off, its default: a server listening on every address listens on 127.0.0.1 only. Turn it on in Settings > Permissions and restart the server. Termios must also be running, not suspended, and iOS asks once for local network access. |
+| A server that names one of the phone's addresses fails with "Permission denied" | The same setting. |
+| A server answers at `127.0.0.1` but not at `[::1]` | While the setting is off, a server on `::` listens on IPv4 loopback only. Use `127.0.0.1`. |
+| A server is still reachable after the setting was turned off | It was already listening; it keeps listening until it is restarted. `termios serve -a` stops by itself. |
+| `termios serve -a` or `termios sshd setup --listen wifi` stops with a line naming `net.listen` | Turn on **Allow servers on the local network** (`termios permissions open`). |
 
 ### Background work
 
@@ -66,6 +93,9 @@ is the full checklist for a new phone or build.
 | `mv` copies instead of renaming | Moving between a mount and the guest filesystem crosses volumes (`EXDEV`); this is expected. |
 | An editor's changes to a mounted file do not reach the original | The editor saves by replacing the file. Mount the containing folder instead of the file. |
 | Other apps show every file as changed in a Git repository | Set `git config core.fileMode false` and avoid symbolic links in shared repositories. |
+| After restoring the phone from a backup, the Linux system is new | The Linux systems are kept out of device backups unless Settings > Filesystems > **Include Linux Files in Device Backups** was on; export a system to keep a copy ([Device backups](linux.md#device-backups)). |
+| `mount -t ios` fails with "Operation not permitted" | Linux programs cannot mount host folders. Use Settings > Mounts or `termios files -d`. |
+| An `sshfs` mount says "Transport endpoint is not connected" | `sshfs` exited after the connection dropped. `umount` the folder and mount it again, with `-o reconnect` ([FUSE](../FUSE.md#when-the-app-is-suspended-or-the-network-drops)). |
 
 ### The app
 
@@ -85,6 +115,8 @@ is the full checklist for a new phone or build.
 
 - Not yet verified on a device. Termios builds and its Linux side is tested
   in CI, but nothing has been run on an iPhone or iPad yet.
+- Servers in Linux are reachable from other devices only while **Allow
+  servers on the local network** is on, and only while Termios runs.
 - No release has been published; the app is built from source or the
   workflow's artifacts.
 - Speed: everything runs on an interpreter, many times slower than

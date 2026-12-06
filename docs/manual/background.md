@@ -72,6 +72,60 @@ If a busy job is running and nothing can hold the app, iOS gives about 30
 seconds; just before they run out, a notification says how many jobs will
 pause.
 
+## Kept programs
+
+When iOS ends Termios, every Linux program ends with it. `termios keep`
+keeps a long-lived terminal program, such as a coding agent, an editor or a
+REPL, in a tmux session of its own between visits, and starts it again where
+it left off after the app was stopped ([Kept programs](../KEEP.md)). It
+needs `apk add tmux`.
+
+```sh
+termios keep agent --resume 'my-agent --continue' -- my-agent   # start, or come back
+termios keep agent                                                # come back later
+termios keep list                                                 # what is kept
+```
+
+**Ctrl-B then D** detaches: the program keeps running and the shell returns.
+After the app was stopped, the first shell of the next launch prints a line
+such as `kept: agent was stopped (/root/project). Resume with: termios keep
+agent`, and `termios keep agent` starts the `--resume` command (or the
+original one) in the recorded directory and attaches. What the program had
+saved to disk comes back this way; its memory, screen and child processes do
+not. `termios keep auto on` resumes the program by itself when exactly one
+was stopped; `--snapshot` takes a [snapshot](../SNAPSHOTS.md) of the
+directory before the first start, and `termios keep warm NAME on` starts the
+program whenever Linux starts, at the cost of its memory for as long as the
+app runs. SSH logins can attach to the same program
+([Log in from another computer](../INBOUND_ACCESS.md)).
+
+## Jobs and services
+
+`termios job` queues commands for `termios jobd`, a daemon that runs them
+whenever Linux runs, with time limits, retries, schedules and a log for each
+job; `termios service` keeps such a daemon, or any other long-running
+program, going ([Job spool](../JOB_SPOOL.md)). The tools are installed with
+the app; `termios job` and `termios jobd` need `apk add python3`.
+
+```sh
+termios service add jobd -- /usr/local/bin/termios-jobd
+termios service start jobd                      # now
+termios service enable jobd                     # also whenever Linux starts
+termios job add --notify always -- make test    # prints the job's ID
+termios job schedule add nightly --every 1d -- git -C /root/src pull --ff-only
+termios job list
+termios job logs ID
+```
+
+Nothing starts by itself. `termios service enable NAME` adds a line to
+`/etc/inittab`, so the service starts when Linux starts, also at the
+launches iOS makes in the background for an automation or a refresh, and a
+login shell starts it too; `termios service disable` for the last enabled
+service removes the line. Jobs run only while Termios runs: a suspension
+pauses them without counting against their time limits, and a job cut off by
+the app ending runs again when the daemon next starts (by default at most
+three times).
+
 ## Knowing what happened
 
 ```sh
@@ -152,7 +206,8 @@ background now and then, for about 30 seconds. iOS chooses the time, which
 can be hours later or never; Background App Refresh must be on for Termios.
 A Shortcuts personal automation can open Termios at a time or place; a
 program waiting in `termios keepalive wait-event` then sees a `foreground`
-event and can start work. No link can run a Linux command directly.
+event and can start work. No link can run a Linux command directly. Nothing
+starts Termios when the phone starts.
 
 An automation can also queue work without opening Termios, with the Queue
 Job action. The job names a template defined in Linux (`termios job template
@@ -161,5 +216,6 @@ for as long as it needs while Termios runs. The action needs "Allow Shortcuts
 to queue jobs" in Settings > Permissions, which is off until turned on. Nothing
 starts the daemon by itself: `termios service enable jobd` makes it start
 whenever Linux starts, including the launches iOS makes in the background for
-an automation; otherwise a queued job waits until the daemon is started.
-With Notify on the action, the end of the job posts a notification.
+an automation ([Jobs and services](#jobs-and-services)); otherwise a queued
+job waits until the daemon is started. With Notify on the action, the end of
+the job posts a notification.

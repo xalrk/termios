@@ -21,7 +21,7 @@ program, even one running as `root`, cannot read or change the decision.
 | Settings > Permissions: a level for each capability, allow-lists, safe mode, the activity list | In place. |
 | `termios permissions`: print the policy as JSON, open the settings, send a test request | In place. |
 | Storage of the policy in the iOS Keychain, outside the guest | In place. |
-| Linux programs can mount only folders inside the app's Documents folder with `mount -t real` | In place. |
+| Linux programs cannot mount host folders themselves: `mount -t real`, `mount -t ios` and `mount -t ios-unsafe` are refused; folders reach Linux only through the Files picker | In place. |
 | Linux programs can change only appearance settings and the key bar through `/proc/ish/defaults` | In place. |
 | Each `termios` command, `/dev/clipboard` and `/dev/location` asking the policy before they act, the consent prompt for real requests, exit status 5 on a denial | In place. A command without a rule in the policy is refused. |
 
@@ -70,6 +70,9 @@ defaults:
 | `web.persistent` | off | `termios web open --persistent` and `termios preview -p`, whose pages have the sign-ins Termios keeps between sessions. |
 | `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
 | `shortcuts.run`, `shortcuts.jobs` | off | The Shortcuts actions that run Linux commands, and Queue Job, which queues a job for `termios jobd` ([Shortcuts](../SHORTCUTS.md)). |
+| `midi` | ask | Listing, monitoring and playing MIDI instruments connected to the phone. |
+| `jit` | off | Running `tsc` and `esbuild` in the [JIT lane](../JIT_LANE.md), a hidden web view with a JIT. |
+| `ssh.sign`, `ssh.key` | off | Signing with SSH keys kept in the Secure Enclave, and managing those keys ([Host bus](../HOST_BUS.md#ssh-key-agent)). |
 
 The full table, with rate limits, is in the
 [reference](../GUEST_POLICY.md#capabilities). Raising a capability to
@@ -110,6 +113,20 @@ ignore taps for the first 600 milliseconds, Return and Escape mean Deny, and
 the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
 terminal, and never in an alert titled by a Linux program.
+
+A prompt appears only at the levels `ask` and `session`. Both offer **Deny
+for Now**; **Allow All Programs for Now** appears only at `session`, so at
+`ask` the only way to allow is **Allow Once**. Both "for Now" answers end together: when Termios goes to the
+background (the phone locking included), after 15 minutes without such a
+request, or with **Forget Session Permissions**. A prompt that keeps coming
+back is therefore expected after each return to Termios; a level of `always`
+in Settings > Permissions stops it for good, and `off` refuses without asking.
+A request refused this way, or by a level of `off`, ends with exit status 5
+(opening `/dev/clipboard` or `/dev/location` fails with "Permission denied").
+
+While Termios is in the background no prompt can be shown, so a request that
+would ask fails with exit status 3; this is what programs started by a
+Shortcut or a job meet.
 
 `termios permissions test CAPABILITY [TARGET]` shows the real prompt for a
 test request, which grants nothing. It works only while **Test Requests** is

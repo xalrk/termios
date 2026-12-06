@@ -2,7 +2,7 @@
 
 This manual takes a new user from installing Termios to working in it every
 day. It describes the app as the source code on this branch implements it.
-Nearly nothing in Termios has yet run on a physical iPhone or iPad: each
+Nothing in Termios has yet run on a physical iPhone or iPad: each
 chapter says once what is not yet verified on a device, and
 [First session on a device](../DEVICE_DAY.md) is the checklist for finding
 out.
@@ -39,13 +39,13 @@ which derives from [iSH](https://ish.app/).
 
 | Chapter | Contents |
 |---|---|
-| [Getting started](getting-started.md) | Installing, first launch, the terminal: keyboard, key bar, compose box, sessions, search, copy and paste, links, settings. |
-| [The Linux system](linux.md) | Alpine, installing packages with `apk`, what is slow, where files live, disk space, networking. |
-| [Files in and out](files.md) | Folders from the Files app, the Inbox, exporting, Quick Look, sharing, the clipboard. |
-| [Keeping work alive](background.md) | Keep-alive modes, busy jobs, what iOS does in the background, notifications and questions on the lock screen. |
-| [Phone features from the command line](phone-features.md) | The `termios` subcommands grouped by task, with an example each, and working with an agent program on the phone. |
+| [Getting started](getting-started.md) | Installing, first launch, setting up for development, the terminal: keyboard, key bar, compose box, sessions, search, copy and paste, links, settings. |
+| [The Linux system](linux.md) | Alpine, installing packages with `apk`, what is slow, where files live, device backups, disk space, networking. |
+| [Files in and out](files.md) | Folders from the Files app, the Inbox, exporting, Quick Look, sharing, device backups, the clipboard. |
+| [Keeping work alive](background.md) | Keep-alive modes, busy jobs, kept programs, jobs and services, what iOS does in the background, notifications and questions on the lock screen. |
+| [Phone features from the command line](phone-features.md) | The `termios` subcommands grouped by task, with an example each, including text recognition, audio playback and MIDI instruments, and working with an agent program on the phone. |
 | [Web apps and iOS apps](web-and-apps.md) | Serving and testing web pages, the web driver, building small iOS apps in the guest. |
-| [Permissions and safe mode](permissions.md) | What Linux programs may do, the consent prompt, the activity list, safe mode. |
+| [Permissions and safe mode](permissions.md) | What Linux programs may do, servers reachable from other devices, the consent prompt, the activity list, safe mode, developer mode. |
 | [Self-test and troubleshooting](troubleshooting.md) | The self-test, what to do when something fails, limits and known problems. |
 | [What changed since the fork](since-the-fork.md) | What Termios adds to ios-linuxkit, by area, with the status of each feature. |
 

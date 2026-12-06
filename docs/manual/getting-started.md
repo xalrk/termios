@@ -39,6 +39,33 @@ termios help             # the phone commands
 
 To add software, see [The Linux system](linux.md).
 
+## Setting up for development
+
+`termios setup`, installed with the app, applies profiles: sets of Alpine
+packages and settings for a kind of work ([Guest setup](../GUEST_SETUP.md)).
+Each login prints a one-line hint until the base profile is applied.
+
+```sh
+termios setup base                    # repositories, shell, editor, tmux and Git defaults
+termios setup list                    # every profile, and which are applied
+termios setup apply python node       # profiles for a language
+termios setup apply agent-cli         # what coding-agent tools expect
+termios setup doctor agent            # check DNS, HTTPS, the terminal, memory and more
+```
+
+The `agent-cli` profile installs what coding-agent command-line tools
+expect to find, without installing any of them: `bash`, the GNU tools, Git,
+ripgrep, `less`, the OpenSSH client, `curl`, tmux, the ncurses tools,
+`inotify-tools`, and `libgcc` and `libstdc++` for native binaries. Add the
+`node` profile for tools distributed through npm. `termios setup doctor
+agent` checks what those tools rely on: the home and temporary directories,
+the terminal and its colours, HTTPS to `api.github.com`, at least 1 GiB of
+free memory, file change notifications and `rg`. Every run prints its plan
+and asks once before changing anything; `--dry-run` only prints it.
+
+To keep such a tool running between visits, start it with `termios keep`
+([Kept programs](background.md#kept-programs)).
+
 ## The terminal
 
 The terminal is xterm.js in a web view. It supports 256 colours and true
@@ -301,9 +328,9 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
-| Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |
+| Permissions | What Linux programs may do, safe mode, and the developer mode switches; see [Permissions and safe mode](permissions.md). |
 | Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |
-| Send Feedback | Opens the issue tracker. |
+| Send Feedback | Opens the issue tracker. Below it, after the app ended on an error in its own code, a **Last Fault** row with the time and one line, to copy into a report ([troubleshooting](troubleshooting.md#the-app)). |
 
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default

@@ -140,10 +140,30 @@ changes. The first connection to a device on the local network makes iOS ask
 for local network access.
 
 A server started in the guest, such as `python3 -m http.server`, listens on
-the phone. Bound to `127.0.0.1` it is reachable from Termios and other apps on
-the same phone; bound to `0.0.0.0`, also from other devices on the same
-network. Servers stop answering while iOS suspends Termios (see
-[Keeping work alive](background.md)).
+the phone, where Termios and other apps on the same phone reach it at
+`127.0.0.1`. Other devices reach it only while **Allow servers on the local
+network** is on in Settings > Permissions, which is off by default: until
+then a server that listens on every address listens on `127.0.0.1` only, and
+one that names the phone's Wi-Fi or VPN address fails with "Permission
+denied" ([Servers reachable from other devices](permissions.md#servers-reachable-from-other-devices)).
+Servers stop answering while iOS suspends Termios (see
+[Keeping work alive](background.md)). `termios sshd` sets up an SSH server
+for logging in from another computer
+([Log in from another computer](../INBOUND_ACCESS.md)).
+
+Outgoing connections are not limited by that setting. `sshfs`, through the
+guest's own FUSE support, mounts a folder of another computer that accepts
+SSH logins ([FUSE](../FUSE.md)):
+
+```sh
+apk add sshfs
+mkdir -p /mnt/laptop
+sshfs -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 user@laptop.local:/home/user/project /mnt/laptop
+umount /mnt/laptop
+```
+
+The mount is seen by Linux programs only, not by the Files app, and is not
+restored after iOS ends the app.
 
 Tools such as `ip addr` that list network interfaces through route netlink
 get no answer in the app: that support is an opt-in of the Linux command-line
