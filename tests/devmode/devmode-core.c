@@ -41,9 +41,10 @@ static void test_switches(void) {
 }
 
 static void test_files(void) {
-    static const enum dev_file_state states[] = {DEV_FILE_SAME, DEV_FILE_DIFFERENT, DEV_FILE_MISSING, DEV_FILE_OTHER};
+    static const enum dev_file_state states[] = {DEV_FILE_SAME, DEV_FILE_DIFFERENT, DEV_FILE_MISSING, DEV_FILE_OTHER,
+            DEV_FILE_STALE};
     // Off, never on: exactly as without developer mode, whatever the file.
-    for (size_t i = 0; i < 4; i++) {
+    for (size_t i = 0; i < 5; i++) {
         CHECK(dev_file_decide(DEV_EDITS_TODAY, states[i], true, true) == DEV_ACTION_WRITE);
         CHECK(dev_file_decide(DEV_EDITS_TODAY, states[i], false, true) == DEV_ACTION_NONE);
         // Untracked files too, under every policy.
@@ -56,6 +57,19 @@ static void test_files(void) {
     CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_OTHER, true, true) == DEV_ACTION_KEEP);
     CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_SAME, true, true) == DEV_ACTION_WRITE);
     CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_SAME, false, true) == DEV_ACTION_NONE);
+    // What the app itself installed last time is updated, not kept: an
+    // update of the app with developer mode on still updates unedited files.
+    CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_STALE, true, true) == DEV_ACTION_WRITE);
+    CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_STALE, false, true) == DEV_ACTION_NONE);
+    CHECK(dev_file_decide(DEV_EDITS_RESTORE, DEV_FILE_STALE, true, true) == DEV_ACTION_WRITE);
+    CHECK(dev_file_decide(DEV_EDITS_RESTORE, DEV_FILE_STALE, false, true) == DEV_ACTION_NONE);
+    CHECK(dev_file_classify(DEV_FILE_DIFFERENT, true) == DEV_FILE_STALE);
+    CHECK(dev_file_classify(DEV_FILE_DIFFERENT, false) == DEV_FILE_DIFFERENT);
+    CHECK(dev_file_classify(DEV_FILE_SAME, true) == DEV_FILE_SAME);
+    CHECK(dev_file_classify(DEV_FILE_MISSING, true) == DEV_FILE_MISSING);
+    CHECK(dev_file_classify(DEV_FILE_OTHER, true) == DEV_FILE_OTHER);
+    CHECK(dev_file_edited(DEV_FILE_DIFFERENT) && dev_file_edited(DEV_FILE_MISSING) && dev_file_edited(DEV_FILE_OTHER));
+    CHECK(!dev_file_edited(DEV_FILE_SAME) && !dev_file_edited(DEV_FILE_STALE));
     // A new root, or a file new in this version, is installed.
     CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_MISSING, true, true) == DEV_ACTION_WRITE);
     CHECK(dev_file_decide(DEV_EDITS_KEEP, DEV_FILE_MISSING, false, true) == DEV_ACTION_NONE);
@@ -70,7 +84,7 @@ static void test_files(void) {
 
     // Launch passes: none without a newer manifest unless edits are restored.
     CHECK(!dev_launch_needs_pass(DEV_EDITS_TODAY, false));
-    CHECK(!dev_launch_needs_pass(DEV_EDITS_KEEP, false));
+    CHECK(dev_launch_needs_pass(DEV_EDITS_KEEP, false));
     CHECK(dev_launch_needs_pass(DEV_EDITS_RESTORE, false));
     CHECK(dev_launch_needs_pass(DEV_EDITS_TODAY, true));
     CHECK(dev_launch_clears_was_on(DEV_EDITS_RESTORE, 0));

@@ -59,10 +59,23 @@ static inline enum dev_edits_policy dev_edits_policy(const struct dev_mode_state
 // The guest copy of one file, compared with the bundled copy.
 enum dev_file_state {
     DEV_FILE_SAME,
-    DEV_FILE_DIFFERENT,
+    DEV_FILE_DIFFERENT, // edited
     DEV_FILE_MISSING,
     DEV_FILE_OTHER, // a link, a directory, too large or unreadable
+    DEV_FILE_STALE, // differs, but is exactly what the app last installed there: an older version, not an edit
 };
+
+// A file that differs from the bundled copy is an edit unless it is what
+// the app itself last wrote there (matches_record), as after an update of
+// the app: then it is updated like an unedited file.
+static inline enum dev_file_state dev_file_classify(enum dev_file_state state, bool matches_record) {
+    return state == DEV_FILE_DIFFERENT && matches_record ? DEV_FILE_STALE : state;
+}
+
+// Whether a file in this state counts as edited (listed, kept, restored).
+static inline bool dev_file_edited(enum dev_file_state state) {
+    return state == DEV_FILE_DIFFERENT || state == DEV_FILE_MISSING || state == DEV_FILE_OTHER;
+}
 
 enum dev_file_action {
     DEV_ACTION_NONE,    // nothing to write
@@ -77,9 +90,7 @@ enum dev_file_action {
 // is not read and may be anything.
 static inline enum dev_file_action dev_file_decide(enum dev_edits_policy policy, enum dev_file_state state,
         bool newer, bool tracked) {
-    if (!tracked || policy == DEV_EDITS_TODAY)
-        return newer ? DEV_ACTION_WRITE : DEV_ACTION_NONE;
-    if (state == DEV_FILE_SAME)
+    if (!tracked || policy == DEV_EDITS_TODAY || !dev_file_edited(state))
         return newer ? DEV_ACTION_WRITE : DEV_ACTION_NONE;
     if (policy == DEV_EDITS_RESTORE)
         return DEV_ACTION_RESTORE;
@@ -91,9 +102,10 @@ static inline enum dev_file_action dev_file_decide(enum dev_edits_policy policy,
 }
 
 // Whether the launch has to look at the guest files at all: today's
-// behaviour reads none unless the manifest is newer.
+// behaviour reads none unless the manifest is newer. While edits are kept
+// every launch looks, to note what the app installed.
 static inline bool dev_launch_needs_pass(enum dev_edits_policy policy, bool newer) {
-    return newer || policy == DEV_EDITS_RESTORE;
+    return newer || policy != DEV_EDITS_TODAY;
 }
 
 // Whether the record that developer mode was on may be cleared after a
