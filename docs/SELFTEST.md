@@ -177,8 +177,8 @@ macOS runner. Two hooks let it drive the app without a person:
   guest, with any files from `Library/SelfTest/files` in its `files`
   directory, and the terminal session runs it before the login shell.
   Nobody answers permission prompts in such a run, so until the script
-  finishes the broker holds the session grants that "Allow for This
-  Session" would give for `clipboard.read`, `sensor` and `download` from
+  finishes the broker holds the session grants that "Allow All Programs for
+  Now" would give for `clipboard.read`, `sensor` and `download` from
   `127.0.0.1` (levels, allow-lists and safe mode still apply, and every other
   capability asks as usual). Each grant is logged, appears in the activity
   list, and is listed in `started` and in the first line of the script's
@@ -210,18 +210,42 @@ writing of the job.
 
 With `--termios-self-test-exit-after SECONDS` the app exits that many
 seconds after writing `done`. The workflow uses this mode to run
-[`tests/sim/selftest.sh`](../tests/sim/selftest.sh), which checks the boot,
-files and processes, the guest commands, a native program
-(`NativeProbe.framework`, embedded for the run) and `termios selftest
---quick`; each check prints one `CHECK` line.
+[`tests/sim/selftest.sh`](../tests/sim/selftest.sh), for which it embeds
+`NativeProbe.framework` and ripgrep as `Rg.framework`. Each check prints one
+`CHECK` line, `PASS`, `FAIL`, `WARN`, `SKIP` or `INFO`, in these stages:
 
-The job fails when the build fails, when the shell does not start, when the
-app is not running 15 seconds after the shell started, or when it is not
-running 25 seconds after a relaunch that follows an out-of-range font size.
-A failed self-test check also fails the job. The self-test's pass and fail
-counts and the names of the failed checks go to the job summary. Setting
+| Stage | What it checks |
+|---|---|
+| `boot` | The guest boots and a shell runs, with a terminal. |
+| `fs` | Files, pipes and processes. |
+| `net` | The network from the guest, and memory past the end of a mapped file; network results only warn. |
+| `cmd` | The guest commands, among them the clipboard, the new dialog kinds, `termios media`, `termios midi` with the loopback pair, and `termios preview`. |
+| `suite` | `tests/guest-commands/run.sh`, the command checks kept with the commands. |
+| `probe` | The native program `NativeProbe.framework`. |
+| `rg` | Native `rg` against the guest's own `rg`: output, interruptions, three at once and pipelines. |
+| `doctor` | `termios selftest --quick`, the app's own self-test. |
+| `cancel` | A cancelled native program: the next run waits for it to end. |
+| `web` | The web driver, secrets, downloads and installs, against a page served in the guest. |
+| `notify` | Notifications, whose permission cannot be granted from the command line. |
+| `jit` | `termios jit-exec` is registered and off until the user turns it on. |
+| `dev` | Developer mode is off in a self-test launch and `termios dev` changes nothing. |
+| `listen` | Servers listen on this phone only while `net.listen` is off, the default. |
+| `jobs` | The job spool tools from the overlay, and jobs queued as Queue Job queues them. |
+| `last` | A check that ends the app if the argument limit does not hold. |
+
+The workflow runs on pushes to `integration` that change the app or the
+runtime, and from the Actions tab, where it can build another ref with its
+own test scripts. A run that has started is left to finish when a newer push
+arrives. The job fails when the build fails, when the shell does not start,
+when the app is not running 15 seconds after the shell started, or when it
+is not running 25 seconds after a relaunch that follows an out-of-range font
+size. It also fails when a `CHECK FAIL` line appears, when the script does
+not finish or exits with a status other than 0, or when a self-test step
+(building the probe, preparing the run, the run itself) does not complete;
+`WARN`, `SKIP` and `INFO` lines do not fail it. The pass and fail counts and
+the names of the failed checks go to the job summary. Setting
 `SELFTEST_BLOCKING` at the top of `.github/workflows/sim-tests.yml` to
-`'false'` turns failed checks into warnings.
+`'false'` turns these self-test failures into warnings.
 
 ## Testing the script
 
