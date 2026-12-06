@@ -1,6 +1,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/mman.h>
 #include "kernel/calls.h"
 #include "platform/native_fault.h"
 
@@ -90,6 +91,22 @@ static bool page_no_access(struct mem *mem, addr_t addr) {
     return entry != NULL && !(__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_RWX);
 }
 
+// A debugger's read of a page without access. An anonymous page's host page
+// may have no access either (mprotect PROT_NONE, kernel/memory.c): it is
+// opened for reading for the copy and closed again.
+static int force_read_no_access(struct mem *mem, addr_t addr, void *dst, const void *src, size_t n) {
+    if (guarded_memcpy(dst, src, n) == 0)
+        return 0;
+    if (!mem_host_page_private(mem, PAGE(addr)))
+        return 1;
+    void *host_page = (void *) ((uintptr_t) src & ~(uintptr_t) (real_page_size - 1));
+    if (mprotect(host_page, real_page_size, PROT_READ) < 0)
+        return 1;
+    int failed = guarded_memcpy(dst, src, n);
+    mprotect(host_page, real_page_size, PROT_NONE);
+    return failed;
+}
+
 // force: a read for another process's debugger (/proc/PID/mem), which on
 // Linux also reads pages without access (FOLL_FORCE). Their host backing
 // may have no access either, so that copy is guarded.
@@ -107,7 +124,7 @@ static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count
         const char *ptr = mem_ptr(mem, p, MEM_READ);
         if (ptr == NULL)
             return 1;
-        if (no_access ? guarded_memcpy(&cbuf[done], ptr, chunk) : user_memcpy(mem, p, &cbuf[done], ptr, chunk))
+        if (no_access ? force_read_no_access(mem, p, &cbuf[done], ptr, chunk) : user_memcpy(mem, p, &cbuf[done], ptr, chunk))
             return 1;
         done += chunk;
     }

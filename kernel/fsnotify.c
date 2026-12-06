@@ -492,7 +492,11 @@ static void note_host_refresh(struct fsn_after *a, struct fsn_inode *in, const c
 // one-shot watch that was the last one).
 static void deliver_locked(struct fsn_inode *in, uint32_t mask, uint32_t cookie,
         const char *name, bool from_guest, struct fsn_after *a) {
-    if (from_guest)
+    // Reads, opens and closes without writing change nothing the host
+    // snapshot records (names, ids, sizes, mtime, ctime, links): only other
+    // guest events are recorded, so that a read in a watched folder costs no
+    // allocation, lock or host stat.
+    if (from_guest && (mask & IN_ALL_EVENTS_ & ~(IN_ACCESS_ | IN_OPEN_ | IN_CLOSE_NOWRITE_)))
         note_host_refresh(a, in, name);
     uint32_t ev = mask & IN_ALL_EVENTS_;
     struct fsn_watch *w, *tmp;
@@ -796,6 +800,43 @@ void fsnotify_bind_unmounted(const char *point) {
                 continue;
             // IN_UNMOUNT goes to every watch whatever its mask; removing the
             // last watch frees the inode.
+            struct fsn_watch *w, *tmp;
+            list_for_each_entry_safe(&in->watches, w, tmp, inode_link) {
+                if (group_queue(w->group, w->wd, IN_UNMOUNT_, 0, NULL))
+                    after_wake(&a, w->group);
+                bool last = w->inode_link.next == &in->watches;
+                watch_remove_locked(w, true, &a);
+                if (last)
+                    break;
+            }
+        }
+    }
+    unlock(&registry_lock);
+    after_run(&a);
+}
+
+unsigned fsnotify_mount_watch_refs(struct mount *mount) {
+    lock(&registry_lock);
+    struct fsn_mount *m = mount_find_locked(mount);
+    unsigned refs = m != NULL ? m->inodes : 0;
+    unlock(&registry_lock);
+    return refs;
+}
+
+void fsnotify_mount_unmounting(struct mount *mount) {
+    struct fsn_after a;
+    after_init(&a);
+    lock(&registry_lock);
+    for (unsigned b = 0; b < FSN_HASH_SIZE; b++) {
+        struct list *bucket = &inode_hash[b];
+        if (list_null(bucket))
+            continue;
+        struct fsn_inode *in, *next;
+        list_for_each_entry_safe(bucket, in, next, hash_link) {
+            if (in->mount != mount)
+                continue;
+            // As in fsnotify_bind_unmounted: IN_UNMOUNT whatever the mask,
+            // then IN_IGNORED; removing the last watch frees the inode.
             struct fsn_watch *w, *tmp;
             list_for_each_entry_safe(&in->watches, w, tmp, inode_link) {
                 if (group_queue(w->group, w->wd, IN_UNMOUNT_, 0, NULL))
@@ -1583,10 +1624,20 @@ static void host_refresh(struct fsnotify_host_target *t, const char *name) {
                 t->entries = ne;
             char *copy = ne != NULL ? strdup(name) : NULL;
             if (copy != NULL) {
-                ne[t->nentries].name = copy;
-                snap_fill(&ne[t->nentries], &st);
+                // Into its sorted place: a sort per new name made creating n
+                // files in a watched folder cost O(n^2 log n).
+                size_t lo = 0, hi = t->nentries;
+                while (lo < hi) {
+                    size_t mid = lo + (hi - lo) / 2;
+                    if (strcmp(ne[mid].name, copy) < 0)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                }
+                memmove(&ne[lo + 1], &ne[lo], (t->nentries - lo) * sizeof(*ne));
+                ne[lo].name = copy;
+                snap_fill(&ne[lo], &st);
                 t->nentries++;
-                qsort(t->entries, t->nentries, sizeof(*ne), snap_cmp);
             }
         }
     }

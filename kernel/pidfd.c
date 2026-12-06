@@ -95,6 +95,38 @@ void pidfd_notify_exit(pid_t_ pid) {
                 pid, matched, total);
 }
 
+// pidfd_send_signal(2) without a siginfo: kill() of the process the pidfd
+// names. The pidfd holds the pid number, not the process, so the process
+// is taken as gone once its exit was seen (exited): a zombie still takes
+// the call, as on Linux, and a later process with the same number is never
+// signalled through it.
+int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags) {
+    STRACE("pidfd_send_signal(%d, %d, %#llx, %#x)", pidfd, sig, (unsigned long long) info_addr, flags);
+    // PIDFD_SIGNAL_THREAD_GROUP is what no flag means; the thread and
+    // process-group targets (Linux 6.9) are not supported.
+    if (flags & ~2u)
+        return _EINVAL;
+    // A caller-made siginfo is not supported.
+    if (info_addr != 0)
+        return _EOPNOTSUPP;
+    struct fd *fd FD_REF = f_get_retained(pidfd);
+    if (fd == NULL)
+        return _EBADF;
+    if (fd->ops != &pidfd_ops)
+        return _EBADF;
+    if (sig < 0 || sig >= NUM_SIGS)
+        return _EINVAL;
+    pid_t_ pid = fd->pidfd.pid;
+    if (atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)) {
+        lock(&pids_lock);
+        struct task *task = pid_get_task_zombie(pid);
+        bool zombie = task != NULL && task->zombie;
+        unlock(&pids_lock);
+        return zombie ? 0 : _ESRCH;
+    }
+    return sys_kill(pid, sig);
+}
+
 static struct fd_ops pidfd_ops = {
     .poll = pidfd_poll,
     .close = pidfd_close,

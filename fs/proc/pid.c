@@ -44,106 +44,6 @@ static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zomb
     return task;
 }
 
-// The state letter and name of /proc/PID/stat and status. Called with
-// group->lock held. A thread is sleeping while it waits or runs a system call.
-static const char *proc_task_state(struct task *task) {
-    if (task->zombie)
-        return "Z (zombie)";
-    if (task->group->stopped)
-        return "T (stopped)";
-    if (task->ptrace.stopped)
-        return "t (tracing stop)";
-    if (task->blocking || task->in_syscall)
-        return "S (sleeping)";
-    return "R (running)";
-}
-
-static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
-    bool zombie;
-    struct task *task = proc_get_task_or_zombie(entry, &zombie);
-    if (task == NULL)
-        return _ESRCH;
-    // pids_lock keeps task/sighand alive. Snapshot signals separately: signal
-    // delivery holds sighand while writing a frame, and stack growth asks for
-    // rlimit under group->lock. Holding group (or general) while acquiring
-    // sighand reverses that order and can freeze all PID operations.
-    uint32_t pending = 0, blocked = 0, ignored = 0, caught = 0;
-    if (!zombie) {
-        lock(&task->sighand->lock);
-        pending = task->pending & 0xffffffff;
-        blocked = task->blocked & 0xffffffff;
-        for (int i = 0; i < 32; i++) {
-            if (task->sighand->action[i].handler == SIG_IGN_)
-                ignored |= 1u << i;
-            else if (task->sighand->action[i].handler != SIG_DFL_)
-                caught |= 1u << i;
-        }
-        unlock(&task->sighand->lock);
-    }
-    lock(&task->general_lock);
-    lock(&task->group->lock);
-
-    proc_printf(buf, "%d ", task->pid);
-    proc_printf(buf, "(%.16s) ", task->comm);
-    // A process reading its own stat is running, not in a system call.
-    proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
-    proc_printf(buf, "%d ", task->parent ? task->parent->tgid : 0);
-    proc_printf(buf, "%d ", task->group->pgid);
-    proc_printf(buf, "%d ", task->group->sid);
-    struct tty *tty = task->group->tty;
-    proc_printf(buf, "%d ", tty ? dev_make(tty->driver->major, tty->num) : 0);
-    proc_printf(buf, "%d ", tty ? tty->fg_group : 0);
-    proc_printf(buf, "%u ", 0); // flags
-
-    // page faults (no data available)
-    proc_printf(buf, "%lu ", 0l); // minor faults
-    proc_printf(buf, "%lu ", 0l); // children minor faults
-    proc_printf(buf, "%lu ", 0l); // major faults
-    proc_printf(buf, "%lu ", 0l); // children major faults
-
-    // values that would be returned from getrusage
-    // finding these for a given process isn't too easy
-    proc_printf(buf, "%lu ", 0l); // user time
-    proc_printf(buf, "%lu ", 0l); // system time
-    proc_printf(buf, "%ld ", 0l); // children user time
-    proc_printf(buf, "%ld ", 0l); // children system time
-
-    proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
-    proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
-    proc_printf(buf, "%ld ", list_size(&task->group->threads));
-    proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
-    proc_printf(buf, "%lld ", 0ll); // jiffies on process start
-
-    proc_printf(buf, "%lu ", 0l); // vsize
-    proc_printf(buf, "%ld ", 0l); // rss
-    proc_printf(buf, "%lu ", 0l); // rss limit
-
-    // Fields that require debugger-only/kernel-internal address details.
-    proc_printf(buf, "%lu ", 0l); // startcode
-    proc_printf(buf, "%lu ", 0l); // endcode
-    proc_printf(buf, "%lu ", task->mm ? task->mm->stack_start : 0);
-    proc_printf(buf, "%lu ", 0l); // kstkesp
-    proc_printf(buf, "%lu ", 0l); // kstkeip
-
-    proc_printf(buf, "%lu ", (unsigned long) pending);
-    proc_printf(buf, "%lu ", (unsigned long) blocked);
-    proc_printf(buf, "%lu ", (unsigned long) ignored);
-    proc_printf(buf, "%lu ", (unsigned long) caught);
-
-    proc_printf(buf, "%lu ", 0l); // wchan (wtf)
-    proc_printf(buf, "%lu ", 0l); // nswap
-    proc_printf(buf, "%lu ", 0l); // cnswap
-    proc_printf(buf, "%d ", task->exit_signal);
-    proc_printf(buf, "%d", 0); // processor
-    // that's enough for now
-    proc_printf(buf, "\n");
-
-    unlock(&task->group->lock);
-    unlock(&task->general_lock);
-    proc_put_task(task);
-    return 0;
-}
-
 // Pages of the address space as Linux counts them for VmSize, VmData and
 // VmStk: mapped pages plus the whole of each lazy reservation, committed or
 // not (Linux counts MAP_NORESERVE mappings the same way). Written anonymous
@@ -203,6 +103,129 @@ static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
         mem_next_page(mem, &page);
     }
     read_wrunlock(&mem->lock);
+}
+
+// The address-space counts of a process, for stat and statm: the mm is
+// taken under pids_lock and walked after it is dropped, as in status.
+// Returns false for a process that is gone or has no address space.
+static bool proc_task_vm(struct proc_entry *entry, struct proc_vm_pages *vm) {
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
+    if (task == NULL)
+        return false;
+    lock(&task->general_lock);
+    struct mm *mm = task->mm != NULL && task->mem != NULL ? task->mm : NULL;
+    if (mm != NULL)
+        mm_retain(mm);
+    unlock(&task->general_lock);
+    proc_put_task(task);
+    if (mm == NULL)
+        return false;
+    proc_vm_count(&mm->mem, vm);
+    mm_release(mm);
+    return true;
+}
+
+// The state letter and name of /proc/PID/stat and status. Called with
+// group->lock held. A thread is sleeping while it waits or runs a system call.
+static const char *proc_task_state(struct task *task) {
+    if (task->zombie)
+        return "Z (zombie)";
+    if (task->group->stopped)
+        return "T (stopped)";
+    if (task->ptrace.stopped)
+        return "t (tracing stop)";
+    if (task->blocking || task->in_syscall)
+        return "S (sleeping)";
+    return "R (running)";
+}
+
+static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct proc_vm_pages vm = {0};
+    proc_task_vm(entry, &vm);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
+    if (task == NULL)
+        return _ESRCH;
+    // pids_lock keeps task/sighand alive. Snapshot signals separately: signal
+    // delivery holds sighand while writing a frame, and stack growth asks for
+    // rlimit under group->lock. Holding group (or general) while acquiring
+    // sighand reverses that order and can freeze all PID operations.
+    uint32_t pending = 0, blocked = 0, ignored = 0, caught = 0;
+    if (!zombie) {
+        lock(&task->sighand->lock);
+        pending = task->pending & 0xffffffff;
+        blocked = task->blocked & 0xffffffff;
+        for (int i = 0; i < 32; i++) {
+            if (task->sighand->action[i].handler == SIG_IGN_)
+                ignored |= 1u << i;
+            else if (task->sighand->action[i].handler != SIG_DFL_)
+                caught |= 1u << i;
+        }
+        unlock(&task->sighand->lock);
+    }
+    lock(&task->general_lock);
+    lock(&task->group->lock);
+
+    proc_printf(buf, "%d ", task->pid);
+    proc_printf(buf, "(%.16s) ", task->comm);
+    // A process reading its own stat is running, not in a system call.
+    proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
+    proc_printf(buf, "%d ", task->parent ? task->parent->tgid : 0);
+    proc_printf(buf, "%d ", task->group->pgid);
+    proc_printf(buf, "%d ", task->group->sid);
+    struct tty *tty = task->group->tty;
+    proc_printf(buf, "%d ", tty ? dev_make(tty->driver->major, tty->num) : 0);
+    proc_printf(buf, "%d ", tty ? tty->fg_group : 0);
+    proc_printf(buf, "%u ", 0); // flags
+
+    // page faults (no data available)
+    proc_printf(buf, "%lu ", 0l); // minor faults
+    proc_printf(buf, "%lu ", 0l); // children minor faults
+    proc_printf(buf, "%lu ", 0l); // major faults
+    proc_printf(buf, "%lu ", 0l); // children major faults
+
+    // values that would be returned from getrusage
+    // finding these for a given process isn't too easy
+    proc_printf(buf, "%lu ", 0l); // user time
+    proc_printf(buf, "%lu ", 0l); // system time
+    proc_printf(buf, "%ld ", 0l); // children user time
+    proc_printf(buf, "%ld ", 0l); // children system time
+
+    proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
+    proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
+    proc_printf(buf, "%ld ", list_size(&task->group->threads));
+    proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
+    proc_printf(buf, "%lld ", 0ll); // jiffies on process start
+
+    proc_printf(buf, "%llu ", (unsigned long long) vm.size << PAGE_BITS); // vsize
+    proc_printf(buf, "%ld ", 0l); // rss
+    proc_printf(buf, "%lu ", 0l); // rss limit
+
+    // Fields that require debugger-only/kernel-internal address details.
+    proc_printf(buf, "%lu ", 0l); // startcode
+    proc_printf(buf, "%lu ", 0l); // endcode
+    proc_printf(buf, "%lu ", task->mm ? task->mm->stack_start : 0);
+    proc_printf(buf, "%lu ", 0l); // kstkesp
+    proc_printf(buf, "%lu ", 0l); // kstkeip
+
+    proc_printf(buf, "%lu ", (unsigned long) pending);
+    proc_printf(buf, "%lu ", (unsigned long) blocked);
+    proc_printf(buf, "%lu ", (unsigned long) ignored);
+    proc_printf(buf, "%lu ", (unsigned long) caught);
+
+    proc_printf(buf, "%lu ", 0l); // wchan (wtf)
+    proc_printf(buf, "%lu ", 0l); // nswap
+    proc_printf(buf, "%lu ", 0l); // cnswap
+    proc_printf(buf, "%d ", task->exit_signal);
+    proc_printf(buf, "%d", 0); // processor
+    // that's enough for now
+    proc_printf(buf, "\n");
+
+    unlock(&task->group->lock);
+    unlock(&task->general_lock);
+    proc_put_task(task);
+    return 0;
 }
 
 static void proc_print_mask(struct proc_data *buf, const char *name, sigset_t_ set) {
@@ -286,6 +309,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     pid_t_ pgid = task->group->pgid, sid = task->group->sid;
     uid_t_ uid = task->uid, euid = task->euid, suid = task->suid, fsuid = task->fsuid;
     uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid, fsgid = task->fsgid;
+    bool no_new_privs = task->no_new_privs;
     unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
     uid_t_ groups[MAX_GROUPS];
     memcpy(groups, task->groups, ngroups * sizeof(groups[0]));
@@ -357,8 +381,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_print_mask(buf, "CapEff", euid == 0 ? PROC_CAP_FULL : 0);
     proc_print_mask(buf, "CapBnd", PROC_CAP_FULL);
     proc_print_mask(buf, "CapAmb", 0);
-    // PR_SET_NO_NEW_PRIVS and seccomp(2) are not supported, so both are off.
-    proc_printf(buf, "NoNewPrivs:\t0\n");
+    // seccomp(2) is not supported, so it is off.
+    proc_printf(buf, "NoNewPrivs:\t%d\n", no_new_privs ? 1 : 0);
     proc_printf(buf, "Seccomp:\t0\n");
     proc_printf(buf, "Seccomp_filters:\t0\n");
     unsigned cpus = PLATFORM_GUEST_CPU_COUNT;
@@ -394,21 +418,23 @@ static int proc_pid_mounts_show(struct proc_entry *entry, struct proc_data *buf)
     return proc_show_mounts(entry, buf);
 }
 
+// In pages. Resident and text sizes are not known (see proc_vm_count).
 static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
-
-    proc_printf(buf, "%lu ", 0); // total vm size
-    proc_printf(buf, "%lu ", 0); // vm resident size
-    proc_printf(buf, "%lu ", 0); // resident shared
-    proc_printf(buf, "%lu ", 0); // text
-    proc_printf(buf, "%lu ", 0); // lib (always 0 since linux 2.6)
-    proc_printf(buf, "%lu ", 0); // data + stack
-    proc_printf(buf, "%lu ", 0); // dirty (always 0 since linux 2.6)
-    proc_printf(buf, "\n");
-
     proc_put_task(task);
+    struct proc_vm_pages vm = {0};
+    proc_task_vm(entry, &vm);
+
+    proc_printf(buf, "%llu ", (unsigned long long) vm.size); // total vm size
+    proc_printf(buf, "%lu ", 0l); // vm resident size
+    proc_printf(buf, "%lu ", 0l); // resident shared
+    proc_printf(buf, "%lu ", 0l); // text
+    proc_printf(buf, "%lu ", 0l); // lib (always 0 since linux 2.6)
+    proc_printf(buf, "%llu ", (unsigned long long) (vm.data + vm.stack)); // data + stack
+    proc_printf(buf, "%lu", 0l); // dirty (always 0 since linux 2.6)
+    proc_printf(buf, "\n");
     return 0;
 }
 

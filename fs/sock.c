@@ -40,7 +40,14 @@ bool ish_netlink_stub_enabled(void) {
 static lock_t netlink_lock = LOCK_INITIALIZER;
 static struct list netlink_sockets = LIST_INITIALIZER(netlink_sockets);
 static uint32_t netlink_next_port = 0x80000000;
-static int sock_wait_readable(int hostfd);
+static int sock_wait_readable(struct fd *sock);
+static void sock_note_exposed(struct fd *sock, const void *sockaddr, size_t len, uint8_t how);
+static void sock_forget_exposed(struct fd *sock);
+
+// Cut off when net.listen was switched off (sock_revoke_exposed).
+static bool sock_revoked(struct fd *sock) {
+    return __atomic_load_n(&sock->socket.net_revoked, __ATOMIC_ACQUIRE);
+}
 
 static bool fd_is_netlink_stub(struct fd *fd) {
     return fd != NULL && fd->ops == &socket_fdops && fd->socket.domain == AF_NETLINK_;
@@ -108,7 +115,7 @@ static int netlink_receive(struct fd *fd, void *buf, size_t size, int flags) {
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
             return errno_map();
         if ((flags & MSG_DONTWAIT_) || (fd_getflags(fd) & O_NONBLOCK_)) return _EAGAIN;
-        int err = sock_wait_readable(fd->real_fd);
+        int err = sock_wait_readable(fd);
         if (err < 0) return err;
     }
 }
@@ -604,6 +611,7 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         }
         return errno_map();
     }
+    sock_note_exposed(sock, &sockaddr, sockaddr_len, 1);
     return 0;
 }
 
@@ -724,8 +732,14 @@ static bool net_listen_default(void) {
 #endif
 }
 
+static void sock_revoke_exposed(void);
+
+// Switching the permission off also cuts off the sockets that it let reach
+// the network while it was on (sock_revoke_exposed).
 void sock_set_net_listen_allowed(bool allowed) {
-    atomic_store(&net_listen_state, allowed ? 1 : 2);
+    int old = atomic_exchange(&net_listen_state, allowed ? 1 : 2);
+    if (!allowed && old != 2)
+        sock_revoke_exposed();
 }
 
 bool sock_net_listen_allowed(void) {
@@ -1066,6 +1080,10 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
         return errno_map();
     sockrestart_begin_listen(sock);
     sock->socket.listen_shut = 0;
+    struct sockaddr_storage name;
+    socklen_t name_len = sizeof(name);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &name_len) == 0)
+        sock_note_exposed(sock, &name, name_len, 1);
     return err;
 }
 
@@ -1121,6 +1139,13 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
             sock->socket.domain, sock->socket.type, sock->socket.protocol);
     if (IS_ERR(client_fd))
         return PTR_ERR(client_fd);
+    // A connection that came in on a network address.
+    if (sock->socket.listen_exposed) {
+        struct sockaddr_storage local;
+        socklen_t local_len = sizeof(local);
+        if (getsockname(client, (struct sockaddr *) &local, &local_len) == 0)
+            sock_note_exposed(client_fd, &local, local_len, 2);
+    }
     // Pin the original accepted object before publication. A guest fd lookup
     // afterwards could name an unrelated replacement (or nothing).
     struct fd_install_token token = {};
@@ -1407,6 +1432,8 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (sock_revoked(sock))
+        return _ENETDOWN;
     if (fd_is_netlink_stub(sock)) {
         if (flags & ~(MSG_DONTWAIT_ | 0x4000)) return _EOPNOTSUPP;
         int err = netlink_destination(sockaddr_addr, sockaddr_len);
@@ -1480,6 +1507,13 @@ static long monotonic_ms(void) {
     return (long)ts.tv_sec * 1000L + (long)ts.tv_nsec / 1000000L;
 }
 
+bool sock_wait_is_timed(fd_t fd_no, bool sending) {
+    struct fd *sock FD_REF = f_get_retained(fd_no);
+    if (sock == NULL || sock->ops != &socket_fdops || fd_is_netlink_stub(sock))
+        return false;
+    return sock_get_timeout_ms(sock->real_fd, sending ? SO_SNDTIMEO : SO_RCVTIMEO) > 0;
+}
+
 // Wait for a socket fd to become ready (readable or writable), with a
 // bounded per-poll timeout so guest signals can interrupt even if the host
 // thread is briefly suspended (iOS). Honors SO_RCVTIMEO / SO_SNDTIMEO as
@@ -1487,7 +1521,8 @@ static long monotonic_ms(void) {
 //
 // Returns 0 when ready, _EINTR on guest signal, _EAGAIN on timeout expiry,
 // or a negative errno on poll() error.
-static int sock_wait_for(int real_fd, short events, int timeout_opt) {
+static int sock_wait_for(struct fd *sock, short events, int timeout_opt) {
+    int real_fd = sock->real_fd;
     long timeout_ms = sock_get_timeout_ms(real_fd, timeout_opt);
     long start_ms = monotonic_ms();
     long deadline_ms = (timeout_ms > 0) ? (start_ms + timeout_ms) : 0;
@@ -1502,6 +1537,10 @@ static int sock_wait_for(int real_fd, short events, int timeout_opt) {
             if (pending)
                 return _EINTR;
         }
+        // Checked at every poll below: a socket cut off meanwhile has a
+        // fresh host socket behind it that would never become ready.
+        if (sock_revoked(sock))
+            return _ENETDOWN;
 
         // Keep this shorter than exit_group's safety-valve window so helper
         // threads blocked in recv/recvmsg can observe SIGKILL/exiting and
@@ -1546,8 +1585,8 @@ static int sock_wait_for(int real_fd, short events, int timeout_opt) {
     }
 }
 
-static int sock_wait_readable(int real_fd) {
-    return sock_wait_for(real_fd, POLLIN, SO_RCVTIMEO);
+static int sock_wait_readable(struct fd *sock) {
+    return sock_wait_for(sock, POLLIN, SO_RCVTIMEO);
 }
 
 int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
@@ -1555,6 +1594,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (sock_revoked(sock))
+        return _ENETDOWN;
     if (fd_is_netlink_stub(sock))
         return netlink_recvfrom(sock, buffer_addr, len, flags, sockaddr_addr, sockaddr_len_addr);
     int real_flags = sock_flags_to_real(flags);
@@ -1610,7 +1651,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
             }
             // EAGAIN: no data yet. Wait (bounded) for readability or a
             // guest signal, then retry.
-            int wr = sock_wait_readable(sock->real_fd);
+            int wr = sock_wait_readable(sock);
             if (wr < 0) {
                 free(buffer);
                 return wr;
@@ -1624,6 +1665,11 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
             free(buffer);
             return errno_map();
         }
+    }
+    // The shutdown that cut the socket off ended the wait (end of file).
+    if (res == 0 && len != 0 && sock_revoked(sock)) {
+        free(buffer);
+        return _ENETDOWN;
     }
 
     if (res > 0 && user_write(buffer_addr, buffer, (size_t) res)) {
@@ -1689,6 +1735,136 @@ static int sock_shutdown_listener(struct fd *sock, dword_t how) {
     poll_wakeup(sock, POLL_READ | POLL_WRITE | POLL_HUP);
     sockrestart_wake_listen_waiters();
     return 0;
+}
+
+// --- Sockets reachable from the network (net.listen) ---
+
+static lock_t exposed_lock = LOCK_INITIALIZER;
+static struct list exposed_sockets = LIST_INITIALIZER(exposed_sockets);
+
+// Records a TCP or UDP socket bound, listening (how 1) or accepted (how 2)
+// on an address that net.listen, while off, would not have kept: the
+// unspecified address (but a UDP bind to port 0, a client's) or a network
+// address. sockaddr is host format: the address a bind asked for, the
+// listener's name, or an accepted connection's local address.
+static void sock_note_exposed(struct fd *sock, const void *sockaddr, size_t len, uint8_t how) {
+    bool udp;
+    if (!sock_listen_covered(sock, &udp))
+        return;
+    struct net_policy_addr addr;
+    uint16_t port;
+    if (!sock_policy_dest(sockaddr, len, &addr, &port) || net_policy_listen(addr, port, udp) == NET_LISTEN_KEEP)
+        return;
+    lock(&exposed_lock);
+    if (sock->socket.listen_exposed < how)
+        sock->socket.listen_exposed = how;
+    if (list_null(&sock->socket.exposed_link))
+        list_add(&exposed_sockets, &sock->socket.exposed_link);
+    unlock(&exposed_lock);
+}
+
+static void sock_forget_exposed(struct fd *sock) {
+    lock(&exposed_lock);
+    list_remove_safe(&sock->socket.exposed_link);
+    unlock(&exposed_lock);
+}
+
+// Puts a fresh socket of the same family and type, bound to nothing, in the
+// place of the host socket (the descriptor keeps its number), so the old
+// one's address stops receiving.
+static int sock_replace_host_socket(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    int type = 0;
+    socklen_t type_len = sizeof(type);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0 ||
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0)
+        return errno_map();
+    int fresh = socket(name.ss_family, type, 0);
+    if (fresh < 0)
+        return errno_map();
+    int status_flags = fcntl(sock->real_fd, F_GETFL);
+    int fd_flags = fcntl(sock->real_fd, F_GETFD);
+    int err = dup2(fresh, sock->real_fd) < 0 ? errno_map() : 0;
+    close(fresh);
+    if (err < 0)
+        return err;
+    if (status_flags >= 0)
+        fcntl(sock->real_fd, F_SETFL, status_flags);
+    if (fd_flags >= 0)
+        fcntl(sock->real_fd, F_SETFD, fd_flags);
+    poll_real_reattach(sock);
+    return 0;
+}
+
+// One exposed socket, when net.listen is switched off. A listener stops
+// listening as after shutdown() (accept ends with EINVAL, and a later
+// listen() goes to loopback). An unconnected UDP socket loses its address
+// to a fresh host socket; an accepted connection is shut down. Both are
+// marked, so that their waits end and every later send or receive fails
+// with ENETDOWN. Outgoing connections and connected UDP sockets stay.
+static void sock_revoke(struct fd *sock) {
+    bool udp;
+    if (!sock_listen_covered(sock, &udp))
+        return;
+    if (!udp && sock_host_listening(sock->real_fd)) {
+        sock_shutdown_listener(sock, 2);
+        printk("NETPOLICY closed a listener (net.listen switched off)\n");
+        return;
+    }
+    struct sockaddr_storage peer;
+    socklen_t peer_len = sizeof(peer);
+    bool connected = getpeername(sock->real_fd, (struct sockaddr *) &peer, &peer_len) == 0;
+    if (udp ? connected : sock->socket.listen_exposed != 2)
+        return;
+    __atomic_store_n(&sock->socket.net_revoked, true, __ATOMIC_RELEASE);
+    // Wakes a host read blocked on the socket (on Darwin only for a
+    // connection: an unconnected UDP socket refuses shutdown there, and its
+    // waits end at their next check of net_revoked).
+    shutdown(sock->real_fd, SHUT_RDWR);
+    if (udp)
+        sock_replace_host_socket(sock);
+    poll_wakeup(sock, POLL_READ | POLL_WRITE | POLL_HUP | POLL_ERR);
+    printk("NETPOLICY cut off a %s (net.listen switched off)\n", udp ? "UDP socket" : "connection");
+}
+
+// A reference unless the last one is already being dropped (fd_close of
+// the socket is then waiting for exposed_lock to unlink it).
+static bool sock_try_retain(struct fd *fd) {
+    unsigned n = atomic_load(&fd->refcount);
+    while (n != 0) {
+        if (atomic_compare_exchange_weak(&fd->refcount, &n, n + 1))
+            return true;
+    }
+    return false;
+}
+
+static void sock_revoke_exposed(void) {
+    struct fd **socks = NULL;
+    size_t count = 0, capacity = 0;
+    lock(&exposed_lock);
+    struct fd *sock, *tmp;
+    list_for_each_entry_safe(&exposed_sockets, sock, tmp, socket.exposed_link) {
+        if (count == capacity) {
+            size_t grown = capacity ? capacity * 2 : 16;
+            struct fd **more = realloc(socks, grown * sizeof(*more));
+            if (more == NULL)
+                break;
+            socks = more;
+            capacity = grown;
+        }
+        if (!sock_try_retain(sock))
+            continue;
+        list_remove(&sock->socket.exposed_link);
+        socks[count++] = sock;
+    }
+    unlock(&exposed_lock);
+    // Host calls and the releases (maybe the last) outside the lock.
+    for (size_t i = 0; i < count; i++) {
+        sock_revoke(socks[i]);
+        fd_close(socks[i]);
+    }
+    free(socks);
 }
 
 int_t sys_shutdown(fd_t sock_fd, dword_t how) {
@@ -2104,6 +2280,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (sock_revoked(sock))
+        return _ENETDOWN;
 
     if (fd_is_netlink_stub(sock))
         return netlink_stub_sendmsg(sock, msghdr_addr, flags);
@@ -2381,6 +2559,8 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (sock_revoked(sock))
+        return _ENETDOWN;
 
     if (fd_is_netlink_stub(sock))
         return netlink_stub_recvmsg(sock, msghdr_addr, flags);
@@ -2506,7 +2686,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
                 err = errno_map();
                 break;
             }
-            int wr = sock_wait_readable(sock->real_fd);
+            int wr = sock_wait_readable(sock);
             if (wr < 0) {
                 err = wr;
                 break;
@@ -2516,6 +2696,11 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         res = recvmsg(sock->real_fd, &msg, real_flags);
         if (res < 0)
             err = errno_map();
+    }
+    // The shutdown that cut the socket off ended the wait (end of file).
+    if (res == 0 && sock_revoked(sock)) {
+        res = -1;
+        err = _ENETDOWN;
     }
     // don't return err quite yet, there are outstanding mallocs
 
@@ -2756,6 +2941,8 @@ static void sock_translate_err(struct fd *fd, int *err) {
 // precisely the bug we need to fix.
 static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
     if (fd_is_netlink_stub(fd)) return netlink_receive(fd, buf, size, 0);
+    if (sock_revoked(fd))
+        return _ENETDOWN;
     int err;
     int eintr_count = 0;
     for (;;) {
@@ -2778,12 +2965,17 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
         printk("NETDIAG sock_read-eintr(pid=%d comm=%s fd=%d) count=%d err=%d\n",
                current->pid, current->comm, fd->real_fd, eintr_count, err);
     }
+    // Woken by the shutdown that cut the socket off (end of file).
+    if (err == 0 && size != 0 && sock_revoked(fd))
+        return _ENETDOWN;
     sock_translate_err(fd, &err);
     return err;
 }
 
 static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
     if (fd_is_netlink_stub(fd)) return netlink_stub_reply(fd, buf, size);
+    if (sock_revoked(fd))
+        return _ENETDOWN;
     if (sock_policy_refuses_peer(fd))
         return _EPERM;
     int err;
@@ -2817,6 +3009,7 @@ static int sock_close(struct fd *fd) {
     }
 
     sockrestart_end_listen(fd);
+    sock_forget_exposed(fd);
     // FIXME next 3 lines should go in a function like release_unix_names
     inode_release_if_exist(fd->socket.unix_name_inode);
     if (fd->socket.unix_name_abstract != NULL)

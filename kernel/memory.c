@@ -263,6 +263,7 @@ void mem_destroy(struct mem *mem) {
     mem->pgdir = NULL;
     write_wrunlock(&mem->lock);
     wrlock_destroy(&mem->lock);
+    mem_close_unmapped_files();
 #ifdef GUEST_ARM64
     // All guest quanta/cleanup detach before their final mm_release.
     assert(list_empty(&mem->mmu.tlbs));
@@ -643,6 +644,38 @@ struct unmap_state {
     uintptr_t run_page, free_lo, free_hi;
 };
 
+// Mapped files whose last mapping an unmap under mem->lock removed. Their
+// close may be the file's last: it generates IN_CLOSE (path lookups, stats,
+// the fsnotify locks) and runs the file system's close, which must not happen
+// while every other thread of the process waits on the lock. They are closed
+// by mem_close_unmapped_files once the lock is released.
+static __thread struct fd **unmapped_files;
+static __thread unsigned unmapped_count, unmapped_capacity;
+
+static void defer_unmapped_close(struct fd *fd) {
+    if (unmapped_count == unmapped_capacity) {
+        unsigned grown = unmapped_capacity ? unmapped_capacity * 2 : 8;
+        struct fd **more = realloc(unmapped_files, grown * sizeof(*more));
+        if (more == NULL) {
+            fd_close(fd); // no room: close it now, as before
+            return;
+        }
+        unmapped_files = more;
+        unmapped_capacity = grown;
+    }
+    unmapped_files[unmapped_count++] = fd;
+}
+
+void mem_close_unmapped_files(void) {
+    if (unmapped_files == NULL)
+        return;
+    while (unmapped_count > 0)
+        fd_close(unmapped_files[--unmapped_count]);
+    free(unmapped_files);
+    unmapped_files = NULL;
+    unmapped_capacity = 0;
+}
+
 // Gives back count page references of a backing at once, and destroys it
 // when they were the last. A destroyed backing's host pages are not released
 // separately: the munmap gives them all back.
@@ -662,9 +695,8 @@ static void unmap_put_backing(struct unmap_state *st, struct data *data, unsigne
         if (munmap(data->data, data->size) == 0)
             ish_memory_policy_release(atomic_load(&data->policy_bytes));
     }
-    if (data->fd != NULL) {
-        fd_close(data->fd);
-    }
+    if (data->fd != NULL)
+        defer_unmapped_close(data->fd);
     free(data);
 }
 
@@ -837,6 +869,98 @@ static uintptr_t host_page_of(struct pt_entry *entry) {
     return ((uintptr_t) entry->data->data + entry->offset) & ~(uintptr_t) (real_page_size - 1);
 }
 
+// --- Host protection of pages without access ---
+//
+// mprotect(PROT_NONE) takes the host page's access away too, so that
+// translated code, which checks guest write permission but reads through any
+// mapped page, faults on the host; the fault becomes SIGSEGV (handle_interrupt,
+// SEGV_ACCERR). Only where nothing else can see the host page: every guest
+// page on it is a private anonymous page that only this address space maps
+// (not shared, no file, and not copy-on-write with a live fork) and has no
+// access. A host page larger than a guest page (16 KiB host pages) that also
+// holds an accessible guest page keeps its access, and translated code can
+// still read the guest PROT_NONE pages on it, as before; so can it while a
+// forked process still shares the page.
+
+static bool host_protectable(const struct pt_entry *entry) {
+    return entry != NULL && (entry->flags & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
+        entry->data->fd == NULL && entry->data->data != vdso_data;
+}
+
+// Whether only this address space maps the backing of the entry at page. A
+// copy-on-write page stays marked after the fork that shared it is gone;
+// then every reference to the backing is a page here, at its place in order
+// (a private anonymous backing is mapped at one place). Called with the
+// memory lock held: no fork of this address space adds references meanwhile.
+static bool backing_private(struct mem *mem, page_t page, const struct pt_entry *entry) {
+    if (!(entry->flags & P_COW))
+        return true;
+    struct data *data = entry->data;
+    page_t below = entry->offset >> PAGE_BITS;
+    if (below > page)
+        return false;
+    page_t base = page - below, count = data->size >> PAGE_BITS;
+    unsigned refs = atomic_load(&data->refcount), here = 0;
+    for (page_t p = base; p < base + count && p < MEM_PAGES; p++) {
+        struct pt_entry *e = mem_pt(mem, p);
+        if (e != NULL && e->data == data)
+            here++;
+    }
+    return here == refs;
+}
+
+bool mem_host_page_private(struct mem *mem, page_t page) {
+    struct pt_entry *entry = mem_pt(mem, page);
+    return host_protectable(entry) && backing_private(mem, page, entry);
+}
+
+// Whether every guest page on the host page under page is protectable and
+// without access; the backing is known to be private to this address space.
+// Offsets of the backing mapped at no guest page (unmapped since) are
+// unreachable; one inside a reservation may be mapped later.
+static bool host_page_no_access(struct mem *mem, page_t page) {
+    struct pt_entry *entry = mem_pt(mem, page);
+    if (!host_protectable(entry) || (entry->flags & P_RWX) || real_page_size < PAGE_SIZE)
+        return false;
+    struct data *data = entry->data;
+    size_t first = entry->offset & ~(size_t) (real_page_size - 1);
+    for (size_t offset = first; offset < first + real_page_size && offset < data->size; offset += PAGE_SIZE) {
+        if (offset == entry->offset)
+            continue;
+        page_t other = page + (offset > entry->offset ? (offset - entry->offset) >> PAGE_BITS :
+            -(page_t) ((entry->offset - offset) >> PAGE_BITS));
+        if (other >= MEM_PAGES)
+            return false;
+        struct pt_entry *e = mem_pt(mem, other);
+        if (e == NULL || e->data != data || e->offset != offset) {
+            if (mem_find_reservation(mem, other) != NULL)
+                return false;
+            continue;
+        }
+        if (!host_protectable(e) || (e->flags & P_RWX))
+            return false;
+    }
+    return true;
+}
+
+// After pages [start, end) of one run (one backing, consecutive offsets,
+// the same flags) lost all access: the host pages that may lose theirs.
+static void host_protect_none(struct mem *mem, page_t start, page_t end) {
+    struct pt_entry *first = mem_pt(mem, start), *last = mem_pt(mem, end - 1);
+    if (!host_protectable(first) || last == NULL || real_page_size < PAGE_SIZE ||
+            !backing_private(mem, start, first))
+        return;
+    uintptr_t lo = host_page_of(first), hi = host_page_of(last) + real_page_size;
+    // Host pages inside the run hold only its pages; the two at its ends may
+    // hold others.
+    if (!host_page_no_access(mem, start))
+        lo += real_page_size;
+    if (hi > lo && !host_page_no_access(mem, end - 1))
+        hi -= real_page_size;
+    if (hi > lo)
+        mprotect((void *) lo, hi - lo, PROT_NONE);
+}
+
 int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
     int err = 0;
     bool changed = false;
@@ -872,7 +996,11 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         // when first written); an anonymous page becoming accessible still
         // admits its host backing.
         bool upgrade = (old_flags & P_ANONYMOUS) && !(old_flags & P_RWX) && (new_flags & P_RWX);
-        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0;
+        // Also a page without access becoming executable only: its host
+        // page may have lost its access (host_protect_none), and the
+        // translator reads the code through it.
+        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0 ||
+            (!(old_flags & P_RWX) && (flags & P_RWX));
         int prot = PROT_READ;
         // A host page can back several guest pages (16 KiB host pages,
         // one host mapping per 64 KiB lazy window), and the guest flags
@@ -932,6 +1060,8 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
             if (step < (pages_t) 1 << 30)
                 step *= 2;
         }
+        if (!(flags & P_RWX) && (old_flags & P_RWX))
+            host_protect_none(mem, page, run_end);
         page = run_end;
     }
     err = set_reservation_flags(mem, start, pages, flags, &changed);
@@ -942,10 +1072,47 @@ out:
     return err;
 }
 
+// Runs of pages without access in [start, end) whose host pages may have
+// lost their access (host_protect_none): with open, those with a written
+// page get read-write access back, one host call per run; without, every
+// run is closed again where it can be.
+static void host_runs_no_access(struct mem *mem, page_t start, page_t end, bool open) {
+    for (page_t page = start; page < end; ) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL || !host_protectable(entry) || (entry->flags & P_RWX)) {
+            mem_next_page(mem, &page);
+            continue;
+        }
+        bool written = anon_page_is_charged(entry->flags);
+        page_t run_end = page + 1;
+        struct pt_entry *last = entry;
+        while (run_end < end) {
+            struct pt_entry *next = mem_pt(mem, run_end);
+            if (next == NULL || next->data != entry->data ||
+                    next->offset != entry->offset + ((size_t) (run_end - page) << PAGE_BITS) ||
+                    !host_protectable(next) || (next->flags & P_RWX))
+                break;
+            written |= anon_page_is_charged(next->flags);
+            last = next;
+            run_end++;
+        }
+        if (open && written && backing_private(mem, page, entry)) {
+            uintptr_t lo = host_page_of(entry), hi = host_page_of(last) + real_page_size;
+            mprotect((void *) lo, hi - lo, PROT_READ | PROT_WRITE);
+        } else if (!open) {
+            host_protect_none(mem, page, run_end);
+        }
+        page = run_end;
+    }
+}
+
 int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
     int err = 0;
     bool changed = false;
     page_t end = page_range_end(start, pages);
+    // Written pages without access are zeroed below through their host
+    // pages, which may have no access (host_protect_none): opened first.
+    host_runs_no_access(mem, start, end, true);
     for (page_t page = start; page < end; mem_next_page(mem, &page)) {
         struct pt_entry *entry = mem_pt(mem, page);
         if (entry == NULL)
@@ -970,8 +1137,8 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
             changed = true;
             continue;
         }
-        // A written page has read-write host backing whatever its guest
-        // protection (pt_set_flags never removes host access).
+        // A written page has read-write host backing here (pages without
+        // access were opened by host_runs_no_access above).
         asbestos_invalidate_page(mem->mmu.asbestos, page);
         memset((char *)entry->data->data + entry->offset, 0, PAGE_SIZE);
         if (flags & P_ANONYMOUS) {
@@ -982,6 +1149,8 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
         }
         changed = true;
     }
+    // Close them again (zeroed pages count as unwritten now: every run).
+    host_runs_no_access(mem, start, end, false);
     // Under the write lock no other thread is inside a quantum; publishing
     // before it is released drops every TLB entry that could still write a
     // page that is uncharged again.

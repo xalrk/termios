@@ -69,6 +69,15 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
+            // Reachable from the network although net.listen, if off, would
+            // not have allowed it (fs/sock.c): 1 bound or listening, 2 an
+            // accepted connection on a network address. Such sockets are
+            // linked on exposed_link (exposed_lock) and cut off when the
+            // permission is switched off; net_revoked is then set on those
+            // that stay unusable, and their calls fail with ENETDOWN.
+            uint8_t listen_exposed;
+            bool net_revoked;
+            struct list exposed_link;
 
             // These are only used as strong references, to keep the inode
             // alive while there is a listener.

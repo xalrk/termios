@@ -515,6 +515,10 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
                 poll_types = POLL_READ | POLL_WRITE;
             else if (fd->ops == &socket_fdops && fd->socket.listen_shut)
                 poll_types = poll_shut_listener_types(fd);
+            // Cut off when net.listen was switched off (fs/sock.c): its
+            // calls fail at once, as for a socket with an error pending.
+            else if (fd->ops == &socket_fdops && __atomic_load_n(&fd->socket.net_revoked, __ATOMIC_ACQUIRE))
+                poll_types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
             else if (fd->ops->poll)
                 poll_types = fd->ops->poll(fd);
             poll_types &= poll_fd->types | POLL_HUP | POLL_ERR;

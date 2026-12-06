@@ -89,6 +89,8 @@ if [ -n "${BUILD_DIR:-}" ]; then
     host host_fd_refs fd-refs-ok
     host host_mount_app_only mount-app-only-ok
     host host_fakefs_cache fakefs-cache-ok
+    # Sockets cut off and released while other threads wait on them.
+    host host_net_listen_revoke net-listen-revoke-ok
 fi
 
 # The fakefs metadata cache: transcripts with and without it, and the

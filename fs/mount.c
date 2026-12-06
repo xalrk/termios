@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "kernel/fsnotify.h"
 #include "fs/path.h"
 #include "fs/real.h"
 
@@ -314,6 +315,43 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
 
 #define UMOUNT_NOFOLLOW_ 8
 
+// do_umount found the mount busy. As on Linux, inotify watches do not keep
+// it busy: when they hold every reference, they get IN_UNMOUNT and
+// IN_IGNORED, which drops their references, and the unmount goes ahead.
+// Called and returns with mounts_lock held; drops it meanwhile (the
+// watches' references are released under it), holding a reference.
+static int umount_watched(const char *point) {
+    struct mount *mount;
+    bool found = false;
+    list_for_each_entry(&mounts, mount, mounts) {
+        if (strcmp(point, mount->point) == 0) {
+            found = true;
+            break;
+        }
+    }
+    if (!found || mount->point[0] == '\0' || mount->refcount == 0 || mount_has_submounts(mount) ||
+            fsnotify_mount_watch_refs(mount) != mount->refcount)
+        return _EBUSY;
+    mount->refcount++;
+    unlock(&mounts_lock);
+    fsnotify_mount_unmounting(mount);
+    lock(&mounts_lock);
+    mount->refcount--;
+    if (mount->detached) {
+        // A lazy unmount took it meanwhile; the last reference frees it.
+        if (mount->refcount == 0) {
+            unlock(&mounts_lock);
+            mount_free(mount);
+            lock(&mounts_lock);
+        }
+        return _EINVAL;
+    }
+    // Something else took a reference or mounted below it meanwhile.
+    if (mount_has_submounts(mount))
+        return _EBUSY;
+    return mount_remove(mount);
+}
+
 dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     char target_raw[MAX_PATH];
     int path_err = user_read_path(target_addr, target_raw, sizeof(target_raw));
@@ -339,6 +377,8 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
 
     lock(&mounts_lock);
     err = do_umount(target, flags);
+    if (err == _EBUSY && !(flags & MNT_DETACH_))
+        err = umount_watched(target);
     unlock(&mounts_lock);
     return err;
 }

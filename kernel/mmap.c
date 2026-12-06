@@ -332,6 +332,7 @@ int_t sys_munmap(addr_t addr, addr_t len) {
     prof_add(PROF_MUNMAP_HOLD_NS, prof_now_ns() - held_from);
 #endif
     write_wrunlock(&current->mem->lock);
+    mem_close_unmapped_files();
     if (err < 0)
         return _EINVAL;
     return 0;

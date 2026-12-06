@@ -212,6 +212,10 @@ LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify 
 build regress_efault_prot_none
 LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
 
+# A page made PROT_NONE by mprotect faults on a read.
+build regress_mprotect_none
+check regress_mprotect_none 'mprotect-none: 0 failure(s)'
+
 # flock on pipes, sockets, /proc files and device nodes, as on Linux.
 build regress_flock_kinds
 LANES='native guest guest-fakefs' check regress_flock_kinds 'flock-kinds: 0 failure(s)'
@@ -262,6 +266,10 @@ LANES='guest guest-fakefs' check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 # Device nodes on a nodev mount do not open (guest root only).
 build regress_mount_nodev
 LANES='guest guest-fakefs' check regress_mount_nodev 'mount-nodev: 0 failure(s)'
+
+# inotify watches do not keep a tmpfs from being unmounted (guest root only).
+build regress_umount_watched
+LANES='guest guest-fakefs' check regress_umount_watched 'umount-watched: 0 failure(s)'
 
 # A descriptor closed or a directory changed by one thread while another
 # uses it: the call in progress keeps the open file.
@@ -342,13 +350,42 @@ CLEAN_STDERR=1 LANES='native guest' check regress_syscall_probes 'syscall-probes
 build regress_stop_exit
 TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 
+# SIGKILL and SIGSTOP reach a process whose main thread called pthread_exit.
+build regress_leader_exit_kill
+check regress_leader_exit_kill 'leader-exit-kill: 0 failure(s)'
+
+# SIGCONT sent right after SIGSTOP leaves the process running.
+build regress_stop_cont_race
+check regress_stop_cont_race 'stop-cont-race: 0 failure(s)'
+
+# A socket wait with a timeout ends with EINTR after an SA_RESTART handler.
+build regress_sock_timeout_eintr
+check regress_sock_timeout_eintr 'sock-timeout-eintr: 0 failure(s)'
+
+# stat vsize and statm agree with status; NoNewPrivs follows prctl.
+build regress_proc_vm_fields
+check regress_proc_vm_fields 'proc-vm-fields: 0 failure(s)'
+
+# pidfd_send_signal signals the process the pidfd names.
+build regress_pidfd_signal
+check regress_pidfd_signal 'pidfd-signal: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 # chdir, fchdir and chroot release the old directory after fs->lock.
 host_check host_chdir_release chdir-release-ok fd_close
+# A copy of the file-system information retains pwd and root under fs->lock.
+host_check host_fs_copy_lock fs-copy-lock-ok fd_retain
+# munmap closes a file it held the last reference to after mem->lock.
+host_check host_unmap_close unmap-close-ok fd_close
+# Reads in a folder with a host watch cost no host stat; new names are
+# inserted into the host snapshot in order, without a sort each.
+host_check host_fsnotify_refresh fsnotify-refresh-ok fstatat fstatat64 qsort
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
+# Switching net.listen off cuts off the sockets it let reach the network.
+host_check host_net_listen_revoke net-listen-revoke-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.

@@ -109,6 +109,12 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask);
 // guest path of such watches; fakefs_bind_unmount reports the mount point.
 void fsnotify_note_bind_path(struct mount *mount, ino_t ino, const char *guest_path);
 void fsnotify_bind_unmounted(const char *mount_point);
+// Watches do not keep a file system busy (sys_umount2): the mount references
+// held by watches on the mount, and, when it is unmounted, IN_UNMOUNT and
+// IN_IGNORED to each of them, which drops those references. The count may be
+// taken under mounts_lock; fsnotify_mount_unmounting must run without it.
+unsigned fsnotify_mount_watch_refs(struct mount *mount);
+void fsnotify_mount_unmounting(struct mount *mount);
 
 // Called when the last reference to an inode_data goes away; delivers a
 // deferred IN_DELETE_SELF for a file that was unlinked while open.

@@ -245,6 +245,8 @@ void task_run_current() {
 #endif
         read_wrunlock(&mem->lock);
         handle_interrupt(interrupt);
+        // Files whose last mapping went in this call or fault.
+        mem_close_unmapped_files();
     }
 
     // Never reached in practice (loop only exits via pthread_exit/do_exit),
