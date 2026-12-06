@@ -18,7 +18,12 @@ python3 -m http.server 8000                # or any other server
 
 `termios serve` answers `GET` and `HEAD` for static files until Ctrl-C. It
 listens only on `127.0.0.1` unless `-a` is given, which makes the files
-reachable from other devices on the same network.
+reachable from other devices on the same network. `-a` needs **Allow servers
+on the local network** in Settings > Permissions, which is off by default;
+without it the command stops at once with status 5, and turning the setting
+off while it serves stops it. Other servers, such as `python3 -m
+http.server`, follow the same setting
+([Servers reachable from other devices](permissions.md#servers-reachable-from-other-devices)).
 
 ## Looking at a page: termios preview
 
@@ -35,8 +40,11 @@ a PNG of the visible part, `-e` evaluates JavaScript and prints the result,
 sheet closes by itself when the work is done, so the command can run in a
 script.
 
-Each preview starts with empty cookies and storage. A page loaded from the
-internet cannot redirect itself to a local address such as `127.0.0.1`.
+Each preview starts with empty cookies and storage. `-p` uses the cookies
+and sign-ins Termios keeps between sessions instead, and needs **Web
+automation with saved sign-ins** (`web.persistent`), which is off by
+default. A page loaded from the internet cannot redirect itself to a local
+address such as `127.0.0.1`.
 
 ## Testing a page: termios web
 
@@ -71,6 +79,14 @@ Limits worth knowing:
   full screen, sound) may not react.
 - Anything typed into a page, passwords included, can be read back by any
   Linux program through `eval`, `query` and `html`.
+- Every step on a page from the network asks again for its host: **Allow
+  Once** covers one command, and only **Allow All Programs for Now** or
+  `always` for that host lets the following steps run without a prompt.
+- A page's own requests for the camera, the microphone or motion sensors are
+  refused unless that capability is allowed without a prompt, and WebKit then
+  still asks. Pages do not get `navigator.geolocation` while **Location
+  data** is off; this is best effort, since a frame WebKit runs no script in
+  can still reach it.
 
 The screenshots that `snapshot` saves can be read by `termios ocr` to check
 text that only appears as an image.

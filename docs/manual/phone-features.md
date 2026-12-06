@@ -29,7 +29,8 @@ termios SUBCOMMAND -h        # the options of one subcommand
 | 2 | Wrong usage, or a missing or unsuitable file. |
 | 3 | Termios was not in the foreground. |
 | 4 | Timed out. |
-| 5 | Reserved for a request denied by the permission policy (not used yet; see [Permissions and safe mode](permissions.md)). |
+| 5 | Denied by the permission policy or by the person at the prompt (see [Permissions and safe mode](permissions.md)). |
+| 7 | A rate limit; the message says how long to wait. |
 | 6 | Another command is already showing a sheet or alert. |
 
 A script can therefore tell "the user said no" (1) from "try again when
@@ -44,12 +45,18 @@ Termios is in front" (3) or "wait for the other sheet" (6).
 | A yes or no question on screen | `termios dialog confirm "Delete build output?" && rm -rf build` |
 | A line of text from the user | `name=$(termios dialog input -d main "Branch to deploy")` |
 | One choice from a list | `termios dialog choose "Environment" staging production` |
+| Several choices, one per line | `termios dialog checkbox "Run which checks?" lint unit e2e` |
+| A date, a time or a number | `termios dialog date -d 2027-01-15 "Start date"`, `termios dialog time "Alarm"`, `termios dialog counter -r 1,20 "Copies"` |
 | Speak | `termios say -l en-GB "The build has finished"` |
 | A vibration | `termios haptic success` |
 | Confirm it is the owner | `termios auth "Deploy to production?" && ./deploy.sh` |
 
 Dialogs are always titled "A Linux program asks", so they cannot pass for a
-question from iOS or from Termios itself. Questions and notifications are
+question from iOS or from Termios itself. `checkbox`, `date`, `time` and
+`counter` show a sheet that cannot be swiped away, whose OK takes taps only a
+moment after it appears; dates are printed as `YYYY-MM-DD` in the Gregorian
+calendar and times as `HH:MM` on the 24-hour clock
+([Dialogs](../guest-commands/dialogs.md)). Questions and notifications are
 described in [Keeping work alive](background.md#notifications-and-questions).
 
 ## Opening links and handing work to other apps
@@ -107,8 +114,12 @@ See [Files in and out](files.md).
 | Read codes in an image file | `termios barcode label.png` |
 | Pick contacts | `termios contacts -m` |
 
-Text recognition runs on the phone. The photo, contact and document pickers
-run outside Termios and hand over only what the user picks.
+Text recognition runs on the phone. `termios ocr` prints the text, one line
+for each line in the image; `--json` adds each line's confidence and
+position, `--lang en-US,de-DE` names the languages, `--fast` trades accuracy
+for speed, and `-` reads the image from standard input, as in
+`curl -s URL | termios ocr -`. The photo, contact and document pickers run
+outside Termios and hand over only what the user picks.
 
 ## Sound and speech
 
@@ -118,10 +129,35 @@ run outside Termios and hand over only what the user picks.
 | Transcribe speech | `termios listen -d 15 -l en-GB` |
 | Transcribe a recording | `termios listen memo.m4a` |
 | List voices for `say` | `termios voices -l en-GB` |
+| Play an audio file | `termios media play song.mp3` |
+| Pause, continue or stop it | `termios media pause`, `resume`, `stop`; `termios media info` |
 
 While the microphone is open, an alert titled "A Linux program is recording"
 with a Stop button stays on screen. Speech recognition uses only the phone
 unless `-n` allows Apple's servers for a language the phone cannot handle.
+
+`termios media` (also `termux-media-player`) plays one file at a time, even
+with the silent switch on. Playback pauses when Termios goes to the
+background or a call comes in, and `termios media resume` continues it once
+Termios is in front again; it never keeps Termios running in the background
+by itself ([termios media](../guest-commands/media.md#termios-media)).
+
+## MIDI instruments
+
+| Task | Example |
+|---|---|
+| List connected instruments | `termios midi list` |
+| Print what an instrument plays | `termios midi monitor` (Ctrl-C ends it) |
+| Play a note | `termios midi send 0 --note 60 --velocity 80 --ms 250` |
+| Send raw MIDI bytes | `termios midi send "Launchkey Mini" b0 07 64` |
+
+Instruments connected over USB, and Bluetooth instruments already connected
+in another app such as GarageBand, can be reached. Each use asks for the
+**MIDI instruments** permission, every time by default; with nothing
+connected, `list` prints nothing and asks nothing. A monitor allowed only
+for now ends with exit status 5 when that permission ends. Pairing Bluetooth
+instruments, MIDI network sessions and MIDI 2.0 are not provided
+([termios midi](../guest-commands/media.md#termios-midi)).
 
 ## The device
 
@@ -185,12 +221,25 @@ Termios make that comfortable on a phone:
 - **Staying alive.** `termios busy run -- COMMAND` keeps Termios running
   while a long task works, with a notification at the end
   ([Busy jobs](background.md#busy-jobs)).
+- **Coming back to it.** `termios keep agent --resume 'COMMAND --continue'
+  -- COMMAND` keeps the agent program in a tmux session between visits and,
+  after the app was stopped, starts it again in the same directory with its
+  own option to continue ([Kept programs](background.md#kept-programs)).
+- **What such programs expect.** `termios setup apply agent-cli` installs
+  the GNU tools, `bash`, Git, ripgrep, tmux and the other programs these
+  tools call, and `termios setup doctor agent` checks the rest
+  ([Getting started](getting-started.md#setting-up-for-development)).
+- **Fast searches.** `rg` runs as a native program at the phone's own speed,
+  and so do the searches agent programs make with it
+  ([Self-test and troubleshooting](troubleshooting.md#native-programs)).
 
 ## Background work, web pages and the self-test
 
 | Task | Example | Chapter |
 |---|---|---|
 | Keep running in the background | `termios keepalive on` | [Keeping work alive](background.md) |
+| Keep a program running between visits | `termios keep agent -- my-agent` | [Keeping work alive](background.md#kept-programs) |
+| Queue a job, or run one every hour | `termios job add -- make test` | [Keeping work alive](background.md#jobs-and-services) |
 | Download while suspended | `termios download -o big.iso https://example.com/big.iso` | [Keeping work alive](background.md#downloads-that-continue-while-suspended) |
 | Serve a directory | `termios serve ~/site` | [Web apps and iOS apps](web-and-apps.md) |
 | Look at a page | `termios preview http://127.0.0.1:8000/` | [Web apps and iOS apps](web-and-apps.md) |

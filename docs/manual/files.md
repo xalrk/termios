@@ -59,7 +59,11 @@ termios mounts remove NAME    # unmount; the folder's files are not touched
 ```
 
 Swiping a row in Settings > Mounts also removes a mount. Up to 32 folders and
-files can be mounted at once.
+files can be mounted at once. Linux programs cannot mount host folders
+themselves: `mount -t ios` and `mount -t real` fail with "Operation not
+permitted", so a folder reaches Linux only when it is picked here. Folders
+of another computer can be mounted over SSH with `sshfs`
+([Networking](linux.md#networking)).
 
 Things to know:
 
@@ -131,6 +135,16 @@ images, PDFs, text, audio, video, Office documents and 3D models.
 filesystem, keys and stored tokens included, to a place picked in the Files
 app; the copy is made in a temporary folder that is deleted afterwards, never
 in the shared folder.
+
+## Device backups
+
+iCloud and computer backups of the phone leave the Linux systems out unless
+Settings > Filesystems > **Include Linux Files in Device Backups** is on (off
+by default), because they hold every key, token and sign-in programs stored.
+The shared folder is backed up as usual. After a restore without the
+switch, Termios starts with a fresh Linux system; Settings > Filesystems
+exports a system as an archive to keep a copy
+([Device backups](linux.md#device-backups)).
 
 ## The clipboard
 
