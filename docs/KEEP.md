@@ -53,6 +53,13 @@ of the program stays. The next `termios keep agent`:
 add `--resume` again to keep a resume command. Giving a different command
 than the recorded one also starts anew and replaces the record.
 
+Every argument after `--` is part of the recorded command, and runs again
+at each later start from the record: after the app was stopped when there
+is no resume command, after the program ended by itself, at warm start and
+at auto resume. Text meant for one start only, such as a first instruction
+for an agent program, goes in `--prompt` instead (see
+[Text for one start](#text-for-one-start)).
+
 What survives the app being stopped, and what does not:
 
 | Kept | Lost |
@@ -111,7 +118,8 @@ shown.
 |---|---|
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see [A snapshot before a run](#a-snapshot-before-a-run)). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
-| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND was given (it was not started; `send` types a line into the running program instead), 0 without COMMAND. See [Starting from a script](#starting-from-a-script). |
+| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [--prompt TEXT] [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND or `--prompt` was given (nothing was started; `send` types a line into the running program instead), 0 otherwise. See [Starting from a script](#starting-from-a-script). |
+| `termios keep NAME ... --prompt TEXT ...` | Add TEXT as the last argument of the command this one start runs (the command, the resume command or the recorded one); it is never recorded, so no later start runs it again (see [Text for one start](#text-for-one-start)). |
 | `termios keep send NAME [--no-enter] [--unless-screen ERE] [--] TEXT...`, `termios keep send NAME [--no-enter] [--unless-screen ERE] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
 | `termios keep screen NAME [--lines N]` | Print the text the running program NAME shows, or its last N lines (see [Reading what a kept program shows](#reading-what-a-kept-program-shows)). Exit statuses as for `send`. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
@@ -150,6 +158,43 @@ the wait runs out, the start exits 1 and starts nothing.
 A start ends an existing session of NAME only when the program in it has
 ended (the session left open until Enter is pressed); a session whose
 program still runs is never ended by a start.
+
+### Text for one start
+
+`--prompt TEXT` adds TEXT as the last argument of the command that this
+start runs, quoted once for the shell, and nowhere else:
+
+```sh
+termios keep agent --detached --resume 'my-agent --continue' --prompt 'run the tests' -- my-agent
+```
+
+- On a first start (or with a new command) it follows COMMAND:
+  `my-agent 'run the tests'`.
+- When the recorded program is continued with its resume command, it
+  follows the resume command: `my-agent --continue 'run the tests'`. A
+  resume command that ends in `;`, `&`, `|`, `(`, `)`, `{`, `}`, `<`, `>`,
+  a backslash or a comment cannot take it, and the start is refused (exit 2)
+  rather than run TEXT as a command or a file name.
+- When the recorded program is started again (it ended by itself, or has no
+  resume command), it follows the recorded command.
+
+TEXT is never written to the record, so `list`, `list --json` and the
+messages of later starts do not show it, and no later start, warm start or
+auto resume runs it again. It is cleaned as `send` cleans a line (control
+characters removed, newlines and tabs as spaces, at most 8,000 bytes); text
+left with nothing but spaces is a usage error. When NAME is already
+running, TEXT goes nowhere: `--detached` exits 3, and without it a warning
+says so before attaching. A script hands a dictated instruction to an agent
+program that may or may not run with these two steps:
+
+```sh
+termios keep agent --detached --dir ~/project --resume 'my-agent --continue' --prompt "$text" -- my-agent
+[ $? = 3 ] && printf '%s' "$text" | termios keep send agent -
+```
+
+When the other start began only a moment earlier, the program may not read
+its input yet; a caller can wait until `termios keep screen agent` shows the
+program's input line before it sends.
 
 ## Sending a line to a kept program
 

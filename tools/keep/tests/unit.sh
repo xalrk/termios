@@ -610,6 +610,50 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# --prompt: the last argument of this one start, never recorded.
+
+reset
+case_ '--prompt: the last argument of the first start'
+run demo --detached --resume 'prog --continue' --prompt "it's \"one\"$(printf '\n\033')two" -- prog -x
+expect_rc 0; expect_file "$STUB_LOG" "[_run] [demo] ['prog' '-x' 'it'\\''s \"one\" two' ]"
+case_ '--prompt: not in the record, nor in list'
+expect_file "$STATE/demo.conf" "command='prog' '-x'"; expect_nofile "$STATE/demo.conf" 'one'
+run list; expect_rc 0; expect_no 'one'; run list --json; expect_no 'one'
+rm -f "$STUB_SESS/demo"
+case_ '--prompt: a later start from the record runs without it'; run demo --detached
+expect_rc 0; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'; expect_no 'one'
+rm -f "$STUB_SESS/demo"
+case_ '--prompt: after the resume command'; run demo --detached --prompt 'next step' -- prog -x
+expect_rc 0; expect_file "$STUB_LOG" "[_run] [demo] [prog --continue 'next step' ]"
+expect_file "$STATE/demo.conf" 'resume=prog --continue'; expect_nofile "$STATE/demo.conf" 'next step'
+case_ '--prompt while running, detached: exit 3, nothing started'; run demo --detached --prompt 'more'
+expect_rc 3; expect_err 'already running'; expect_nofile "$STUB_LOG" 'new-session'
+rm -f "$STUB_SESS/demo"
+printf '0 1700000000\n' > "$STATE/demo.exit"
+case_ '--prompt: after the recorded command when the program ended'; run demo --detached --prompt 'again'
+expect_rc 0; expect_file "$STUB_LOG" "[_run] [demo] ['prog' '-x' 'again' ]"
+rm -f "$STUB_SESS/demo"
+case_ '--prompt: _boot never passes it'; run warm demo on >/dev/null 2>&1; run _boot "$STATE"
+expect_nofile "$STUB_LOG" 'again'; run warm demo off
+rm -f "$STUB_SESS/demo"
+for r in 'prog --continue;' 'prog &' 'prog |' 'prog >' 'prog # note' 'prog \\' 'prog --continue && ' 'prog (' ; do
+    record demo "$TMP/home/proj" "'prog'" "$r"
+    case_ "--prompt refused after the resume command '$r'"; run demo --detached --prompt 'x'
+    expect_rc 2; expect_err 'cannot follow the resume command'; expect_nofile "$STUB_LOG" 'new-session'
+    expect_file "$STATE/demo.conf" "resume=$r"
+done
+record demo "$TMP/home/proj" "'prog'" 'prog --tag=#1'
+case_ '--prompt after a resume command with a # inside a word'; run demo --detached --prompt 'x'
+expect_rc 0; expect_file "$STUB_LOG" "[_run] [demo] [prog --tag=#1 'x' ]"
+rm -f "$STUB_SESS/demo"
+case_ '--prompt: empty, or only control characters and spaces'; run demo --detached --prompt ''; expect_rc 2
+run demo --detached --prompt "$(printf ' \033\a ')"; expect_rc 2; expect_nofile "$STUB_LOG" 'new-session'
+run demo --detached --prompt; expect_rc 2
+case_ '--prompt: at most 8000 bytes'
+run demo --detached --prompt "$(head -c 8001 /dev/zero | tr '\0' x)"; expect_rc 2; expect_err 'longer than 8000'
+run demo --detached --prompt "$(head -c 8000 /dev/zero | tr '\0' x)"; expect_rc 0
+
+# ---------------------------------------------------------------------------
 # One start of a NAME at a time.
 
 # Two detached starts of one stopped NAME at once: one starts, the other
@@ -882,6 +926,13 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     real screen show --lines 2; expect_rc 0; [ "$OUT" = "$(printf 'row30\nend')" ] && ok || no
     real screen show --lines 40; expect_rc 0; expect_out 'one'; expect_out 'two'; expect_no "$(printf '\033')"
     real stop show
+    case_ 'real tmux: --prompt is the last argument of this start only'
+    real args --detached --prompt "it's  two" -- sh -c 'printf "<%s>" "$@" >> "$0"; echo >> "$0"; exec sleep 60' "$TMP/args" first
+    expect_rc 0; wait_for "$TMP/args" "<first><it's  two>" && ok || no
+    real stop args; real args --detached; expect_rc 0
+    wait_for "$TMP/args" '<first>' && ok || no
+    [ "$(tail -n 1 "$TMP/args")" = '<first>' ] && ok || no
+    real stop args
     # A program that asks a question of its own: --unless-screen keeps the
     # line and its Enter from answering it.
     case_ 'real tmux: --unless-screen, a question already on the screen'

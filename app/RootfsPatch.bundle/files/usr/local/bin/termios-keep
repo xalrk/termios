@@ -38,7 +38,8 @@ NL='
 
 usage() {
     cat <<EOF
-Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [--detached] [-- COMMAND...]
+Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [--detached]
+                 [--prompt TEXT] [-- COMMAND...]
                             attach to the kept program NAME; when it is not
                             running, start COMMAND (or the recorded one) in
                             DIR (default: here) and attach. After the app was
@@ -48,8 +49,11 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             takes a snapshot of DIR before COMMAND first
                             starts (=require: not without one); --detached
                             starts it without attaching, and leaves a
-                            running one as it is: exit 3 when COMMAND was
-                            given, which was not started
+                            running one as it is: exit 3 when COMMAND or
+                            --prompt was given, and nothing was started;
+                            --prompt adds TEXT as the last argument of the
+                            command this start runs, and is never recorded
+                            (COMMAND is, and runs again at later starts)
        $PROG send NAME [--no-enter] [--unless-screen ERE] [--] TEXT...
        $PROG send NAME [--no-enter] [--unless-screen ERE] -
                             type TEXT (or standard input) into the running
@@ -80,7 +84,7 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
 
 Detach with Ctrl-B then D; the program keeps running. Names use letters,
 digits, '_' and '-'. Exit status: 0 success, 1 failure, 2 usage error, 3
-running already (--detached with COMMAND).
+running already (--detached with COMMAND or --prompt).
 EOF
 }
 
@@ -267,9 +271,12 @@ take_snapshot() {
 # The keep command itself.
 cmd_keep() {
     local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0 snapshot='' detached=0
+    local prompt='' have_prompt=0 st
     while [ $# -gt 0 ]; do
         case $1 in
             --detached) detached=1 ;;
+            --prompt) [ $# -ge 2 ] || usage_error "--prompt needs text"; prompt=$2; have_prompt=1; shift ;;
+            --prompt=*) prompt=${1#--prompt=}; have_prompt=1 ;;
             --snapshot) snapshot=try ;;
             --snapshot=require) snapshot=require ;;
             --snapshot=*) usage_error "--snapshot takes no value but require" ;;
@@ -286,6 +293,15 @@ cmd_keep() {
     done
     need_name "$name"
     [ $have_cmd = 0 ] || [ $# -gt 0 ] || usage_error "no command after --"
+    if [ $have_prompt = 1 ]; then
+        # Cleaned as send cleans a line, and quoted once for sh -c.
+        prompt=$(printf '%s' "$prompt" | clean_line)
+        st=$?
+        [ $st != 3 ] || usage_error "the --prompt text is longer than $SEND_MAX bytes"
+        [ $st = 0 ] || die "could not read the --prompt text"
+        case $prompt in *[!' ']*) ;; *) usage_error "--prompt: no text once control characters and spaces are removed" ;; esac
+        prompt=$(q "$prompt")
+    fi
     have_tmux
 
     # Inside the kept program itself: never nest.
@@ -344,6 +360,8 @@ cmd_keep() {
                 "$PROG" "$name" "${st:-?}" "$when" "$r_cmd" "$r_dir"
         elif [ -n "$r_resume" ]; then
             how=resume
+            [ $have_prompt = 0 ] || takes_argument "$r_resume" ||
+                usage_error "--prompt cannot follow the resume command '$r_resume': it ends in an operator, '\\' or a comment"
             printf '%s: %s was running %s in %s, last seen %s; continuing with: %s\n' \
                 "$PROG" "$name" "$r_cmd" "$r_dir" "$when" "$r_resume"
         else
@@ -364,7 +382,10 @@ cmd_keep() {
     fi
     # A session left from a program that ended (waiting for Enter) goes.
     [ $ended_left = 0 ] || t kill-session -t "=$name" 2>/dev/null
-    if [ $how = resume ]; then start "$name" "$r_resume"; else start "$name" "$r_cmd"; fi
+    local run=$r_cmd
+    [ $how = start ] || run=$r_resume
+    [ $have_prompt = 0 ] || run="$run $prompt"
+    start "$name" "$run"
     release_lock
     if [ $detached = 0 ] && [ -t 0 ] && [ -t 1 ]; then
         attach "$name" hint
@@ -372,9 +393,22 @@ cmd_keep() {
     printf 'Started %s. Attach with: %s %s\n' "$name" "$PROG" "$name"
 }
 
+# takes_argument SHELL-TEXT: an argument added at the end of the text goes
+# to its last command, not to a separator, a redirection or a comment.
+takes_argument() {
+    local t=$1
+    while :; do
+        case $t in *' ' | *'	') t=${t%?} ;; *) break ;; esac
+    done
+    case $t in
+        '' | *[\;\&\|\(\)\{\}\<\>\\] | '#'* | *[' 	']'#'*) return 1 ;;
+    esac
+    return 0
+}
+
 # keep_running NAME [COMMAND...]: NAME runs. Attach to it or, with
-# --detached, leave it as it is: exit 0 without COMMAND, and 3 with one,
-# which was not started.
+# --detached, leave it as it is: exit 0 without COMMAND or --prompt, and 3
+# with either, as nothing was started.
 keep_running() {
     local n=$1 given=
     shift
@@ -385,13 +419,14 @@ keep_running() {
     fi
     mark_seen "$n"
     if [ $detached = 1 ]; then
-        if [ $have_cmd = 1 ]; then
+        if [ $have_cmd = 1 ] || [ $have_prompt = 1 ]; then
             warn "$n is already running; nothing was started (to type a line into it: $PROG send $n)"
             exit 3
         fi
         warn "$n is already running; nothing was started"
         exit 0
     fi
+    [ $have_prompt = 0 ] || warn "$n is already running; the --prompt text was not passed to it; attaching"
     attach "$n"
 }
 
