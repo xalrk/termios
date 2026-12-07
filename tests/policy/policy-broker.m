@@ -16,6 +16,7 @@
 void guest_policy_test_store(NSData *data, OSStatus status);
 void guest_policy_test_lose_item(void);
 NSData *guest_policy_test_stored(void);
+void guest_policy_test_before_first_unlock(bool value);
 void guest_policy_test_reload(void);
 bool guest_policy_test_device_services(void);
 bool guest_policy_test_net_listen(void);
@@ -187,6 +188,15 @@ static void test_storage(void) {
     guest_policy_test_store(nil, errSecItemNotFound);
     guest_policy_test_reload();
     CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS);
+
+    // Before the first unlock after a restart "not found" may stand for an
+    // item that cannot be read yet: safe mode until it can be, then defaults.
+    guest_policy_test_before_first_unlock(true);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_UNREADABLE && guest_policy_safe_mode());
+    guest_policy_test_before_first_unlock(false);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS && !guest_policy_safe_mode());
 
     // An item that disappears after one was saved (signed again under
     // another team) means safe mode, not the defaults, and settings say so.
