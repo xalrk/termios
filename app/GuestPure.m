@@ -1129,7 +1129,7 @@ NSDictionary *guest_ble_device(NSString *identifier, NSString *name, long rssi, 
     NSString *clean = guest_ble_name(name);
     return @{@"identifier": identifier ?: @"", @"name": clean ?: [NSNull null],
             @"rssi": rssi == 127 ? [NSNull null] : @(rssi), @"services": listed,
-            @"connectable": connectable < 0 ? [NSNull null] : @(connectable != 0)};
+            @"connectable": connectable < 0 ? [NSNull null] : connectable != 0 ? @YES : @NO};
 }
 
 NSData *guest_ble_scan_output(NSArray<NSDictionary *> *devices, bool json) {
