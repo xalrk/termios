@@ -187,10 +187,10 @@ static int poll_event_callback(void *context, int types, union poll_fd_info info
 // Up to this many entries, the poll arrays live on the stack.
 #define POLL_STACK_FDS 256
 
-static dword_t poll_entries(addr_t fds, dword_t nfds, int_t timeout, struct pollfd_ *polls, struct fd **files);
+// timeout: NULL to wait without end.
+static dword_t poll_entries(addr_t fds, dword_t nfds, struct timespec *timeout, struct pollfd_ *polls, struct fd **files);
 
-dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
-    STRACE("poll(0x%x, %d, %d)", fds, nfds, timeout);
+static dword_t poll_common(addr_t fds, dword_t nfds, struct timespec *timeout) {
     // As for select: RLIMIT_NOFILE may be raised without bound here, and
     // Linux never lets it pass fs.nr_open.
     if (nfds > rlimit(RLIMIT_NOFILE_) || nfds > SELECT_MAX_FDS)
@@ -208,7 +208,13 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
     return res;
 }
 
-static dword_t poll_entries(addr_t fds, dword_t nfds, int_t timeout, struct pollfd_ *polls, struct fd **files) {
+dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
+    STRACE("poll(0x%x, %d, %d)", fds, nfds, timeout);
+    struct timespec timeout_ts = {timeout / 1000, (timeout % 1000) * 1000000};
+    return poll_common(fds, nfds, timeout < 0 ? NULL : &timeout_ts);
+}
+
+static dword_t poll_entries(addr_t fds, dword_t nfds, struct timespec *timeout, struct pollfd_ *polls, struct fd **files) {
     if (fds != 0 || nfds != 0)
         if (user_read(fds, polls, sizeof(struct pollfd_) * nfds))
             return _EFAULT;
@@ -261,13 +267,10 @@ static dword_t poll_entries(addr_t fds, dword_t nfds, int_t timeout, struct poll
         }
     }
     struct poll_context context = {polls, files, nfds};
-    struct timespec timeout_ts;
-    if (invalid) timeout = 0;
-    if (timeout >= 0) {
-        timeout_ts.tv_sec = timeout / 1000;
-        timeout_ts.tv_nsec = (timeout % 1000) * 1000000;
-    }
-    res = poll_wait(poll, poll_event_callback, &context, timeout < 0 ? NULL : &timeout_ts);
+    struct timespec no_wait = {0, 0};
+    if (invalid)
+        timeout = &no_wait;
+    res = poll_wait(poll, poll_event_callback, &context, timeout);
     if (res >= 0) {
         // poll counts ready array entries, including duplicate fds and POLLNVAL.
         res = 0;
@@ -332,12 +335,19 @@ dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t
 }
 
 dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_addr, dword_t sigsetsize) {
-    int timeout = -1;
+    // The whole timespec: whole milliseconds made a wait under one return at
+    // once, and callers that wait in a loop spun (and a large tv_sec
+    // overflowed).
+    struct timespec timeout_ts;
+    struct timespec *timeout = NULL;
     if (timeout_addr != 0) {
         struct timespec_ timeout_timespec;
         if (user_get(timeout_addr, timeout_timespec))
             return _EFAULT;
-        timeout = timeout_timespec.sec * 1000 + timeout_timespec.nsec / 1000000;
+        if (timeout_timespec.sec < 0 || timeout_timespec.nsec < 0 || timeout_timespec.nsec >= 1000000000)
+            return _EINVAL;
+        timeout_ts = convert_timespec(timeout_timespec);
+        timeout = &timeout_ts;
     }
 
     sigset_t_ mask;
@@ -348,5 +358,7 @@ dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_
         sigmask_set_temp(mask);
     }
 
-    return sys_poll(fds, nfds, timeout);
+    STRACE("ppoll(0x%x, %d, %lld.%09lds)", fds, nfds, timeout ? (long long) timeout->tv_sec : -1LL,
+            timeout ? (long) timeout->tv_nsec : 0L);
+    return poll_common(fds, nfds, timeout);
 }

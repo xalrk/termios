@@ -476,6 +476,11 @@ LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)
 build regress_cpu_clocks
 check regress_cpu_clocks 'cpu-clocks: 0 failure(s)'
 
+# ppoll waits for timeouts under a millisecond and for long ones; a bad
+# timespec is EINVAL; select counts every ready bit.
+build regress_ppoll_timeout
+check regress_ppoll_timeout 'ppoll-timeout: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
