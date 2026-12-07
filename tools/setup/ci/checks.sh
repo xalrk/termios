@@ -104,15 +104,36 @@ retry() {
     done
 }
 
-# service_probe NAME PROBE...: start the termios service NAME (added by the
-# caller), run PROBE once a second until it succeeds (at most 120 times),
-# then stop the service. On failure the end of the service's log goes to
-# stderr.
+# retry_within SECONDS CMD...: run CMD once a second until it succeeds or
+# SECONDS have passed since the first try.
+retry_within() {
+    _end=$(($(date +%s) + $1))
+    shift
+    while :; do
+        "$@" && return 0
+        [ "$(date +%s)" -lt "$_end" ] || return 1
+        sleep 1
+    done
+}
+
+# service_probe [--within SECONDS] NAME PROBE...: start the termios service
+# NAME (added by the caller), run PROBE once a second until it succeeds (at
+# most 120 times, or until SECONDS have passed), then stop the service. On
+# failure the end of the service's log goes to stderr.
 service_probe() {
+    _within=
+    if [ "$1" = --within ]; then
+        _within=$2
+        shift 2
+    fi
     _service=$1
     shift
     termios-service start "$_service" || { tail -n 30 "/root/.termios/services/$_service/log" >&2; return 1; }
-    retry 120 "$@"
+    if [ -n "$_within" ]; then
+        retry_within "$_within" "$@"
+    else
+        retry 120 "$@"
+    fi
     _rc=$?
     termios-service stop "$_service" || _rc=1
     [ "$_rc" = 0 ] || tail -n 30 "/root/.termios/services/$_service/log" >&2
@@ -125,8 +146,10 @@ redis_answers() {
         [ "$(redis-cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ]
 }
 
+# One GET of at most 5 s: an nginx that accepts and never answers (no
+# worker) fails the check in about a minute.
 nginx_answers() {
-    [ "$(timeout 20 wget -q -T 10 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+    [ "$(timeout 5 wget -q -T 4 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
 }
 
 postgres_answers() {
@@ -346,7 +369,7 @@ PY
             _port=$((8080 + PORT_OFFSET))
             nginx -v 2>&1
             termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
-            service_probe nginx nginx_answers "$_port" ||
+            service_probe --within 60 nginx nginx_answers "$_port" ||
                 { tail -n 20 /var/log/nginx/error.log >&2; ps -o pid,user,args >&2; return 1; } ;;
         postgres-service)
             _port=$((5432 + PORT_OFFSET))
