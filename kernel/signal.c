@@ -1535,8 +1535,11 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize) {
             unlock(&current->sighand->lock);
             return _EAGAIN;
         }
+        // A signal the thread does not block, its own or its process's,
+        // ends the wait (restarted as read is), as on Linux; looping on it
+        // would spin until another thread took it, or for ever.
         int err = wait_for(&current->pause, &current->sighand->lock, NULL);
-        if (err < 0 && err != _EINTR) {
+        if (err < 0) {
             unlock(&current->sighand->lock);
             return err;
         }
