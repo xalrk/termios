@@ -137,9 +137,14 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
     if (!pages) return _EINVAL;
     page_t page;
     bool caller_hint_used = false;
-    if (addr != 0) {
-        if (PGOFFSET(addr) != 0)
+    if (addr != 0 && PGOFFSET(addr) != 0) {
+        // A hint is rounded up to a page, as on Linux; only MAP_FIXED needs
+        // an aligned address.
+        if (flags & MMAP_FIXED)
             return _EINVAL;
+        addr = addr > (addr_t) -PAGE_SIZE ? 0 : (addr + PAGE_SIZE - 1) & ~(addr_t) (PAGE_SIZE - 1);
+    }
+    if (addr != 0) {
         page = PAGE(addr);
 #ifdef GUEST_ARM64
         // ARM64 has a 48-bit guest page table, so high-address hints are

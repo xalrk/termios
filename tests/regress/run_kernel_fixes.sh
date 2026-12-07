@@ -486,6 +486,10 @@ check regress_ppoll_timeout 'ppoll-timeout: 0 failure(s)'
 build regress_getdents_small
 LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 0 failure(s)'
 
+# mmap with an unaligned hint and no MAP_FIXED maps; with MAP_FIXED: EINVAL.
+build regress_mmap_hint
+check regress_mmap_hint 'mmap-hint: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
