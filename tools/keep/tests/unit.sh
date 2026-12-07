@@ -43,6 +43,12 @@ case $1 in
         : > "$STUB_SESS/$name" ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
+    load-buffer) cat > "$STUB_BUF" ;;
+    paste-buffer|send-keys)
+        [ -n "${STUB_NO_PASTE:-}" ] && [ "$1" = paste-buffer ] && exit 1
+        target=
+        while [ $# -gt 0 ]; do [ "$1" = -t ] && target=${2#=}; shift; done
+        [ -e "$STUB_SESS/${target%:}" ] ;;
     *) exit 0 ;;
 esac
 EOF
@@ -53,7 +59,7 @@ for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date to
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
 SCRIPT=$KIT/termios-keep
-export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions"
+export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer"
 STATE=$TMP/home/.local/state/termios/keep
 INITTAB=$TMP/inittab
 # The app's launch id: none (an older app) unless a case writes it.
@@ -67,7 +73,8 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" \
-        setsid $RUN_SHELL "$SCRIPT" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" \
+        setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"
     RC=$?
     OUT=$(cat "$TMP/out")
     ERR=$(cat "$TMP/err")
@@ -525,6 +532,145 @@ if [ ! -e /usr/local/bin/termios-keep ]; then
     case_ 'profile without termios-keep: nothing'
     OUT=$(env HOME="$TMP/home" PATH="$PATH_UNDER_TEST" $RUN_SHELL -ic ". '$PROFILE'" < /dev/null 2>&1); RC=$?
     expect_no 'kept:'
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# --detached: start and record, never attach; a running program is left.
+
+reset
+case_ 'detached start'; run demo --detached --resume 'prog --continue' -- prog
+expect_rc 0; expect_out 'Started demo'; expect_file "$STUB_LOG" '[new-session] [-d] [-s] [demo]'
+expect_file "$STATE/demo.conf" 'resume=prog --continue'; expect_nofile "$STUB_LOG" 'attach-session'
+case_ 'detached while running: nothing started'; run demo --detached -- prog
+expect_rc 0; expect_err 'demo is already running; nothing was started'
+expect_nofile "$STUB_LOG" 'new-session'; expect_nofile "$STUB_LOG" 'attach-session'
+case_ 'detached inside the program itself'; IN_TMUX=/tmp/tmux-0/termios-keep,1,0 IN_KEEP=demo run demo --detached
+expect_rc 0; expect_err 'already running'
+case_ 'detached --fresh while running'; run demo --detached --fresh -- prog; expect_rc 1; expect_err 'stop it first'
+rm -f "$TMP/sessions/demo"
+case_ 'detached restart of the record'; run demo --detached
+expect_rc 0; expect_out 'continuing with: prog --continue'; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'
+expect_nofile "$STUB_LOG" 'attach-session'
+case_ 'detached with nothing kept'; run other --detached; expect_rc 1; expect_err 'nothing is kept as other'
+if [ $HAVE_SCRIPT = 1 ]; then
+    reset
+    case_ 'detached on a terminal does not attach'; run_tty demo --detached -- prog
+    expect_out 'Started demo'; expect_nofile "$STUB_LOG" 'attach-session'
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# send: a line typed into a running program, as a paste, then Enter.
+
+reset
+# buffer_is TEXT: the text the last send loaded into its tmux buffer.
+buffer_is() { [ "$(cat "$STUB_BUF" 2>/dev/null; echo .)" = "$1." ] && ok || no; }
+# calls: the tmux subcommands of the last run, in order.
+calls() { grep '^tmux' "$STUB_LOG" | sed 's/^tmux \[\([a-z-]*\)\].*/\1/' | tr '\n' ' '; }
+case_ 'send: a name is needed'; run send; expect_rc 2
+case_ 'send: invalid name'; run send 'a b' hi; expect_rc 2
+case_ 'send: unknown option'; run send demo --bogus hi; expect_rc 2; expect_err 'unknown option'
+case_ 'send: unknown NAME'; run send demo hi; expect_rc 2; expect_err 'nothing is kept as demo'
+expect_nofile "$STUB_LOG" 'paste-buffer'
+case_ 'send: "send" is not a name'; run send -- prog; expect_rc 2
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'send: recorded, not running'; run send demo hi; expect_rc 1; expect_err 'demo is not running'
+expect_nofile "$STUB_LOG" 'load-buffer'
+: > "$TMP/sessions/demo"
+printf '0 1700000000\n' > "$STATE/demo.exit"
+case_ 'send: ended, waiting for Enter'; run send demo hi; expect_rc 1; expect_err 'demo has ended'
+expect_nofile "$STUB_LOG" 'send-keys'
+rm -f "$STATE/demo.exit"
+touch -t 200001010000 "$STATE/demo.seen"
+case_ 'send: words joined by spaces, pasted, then Enter'; rm -f "$TMP/buffer"; run send demo -- hello '-n' 'two  words;'
+expect_rc 0; expect_quiet; buffer_is 'hello -n two  words;'
+expect_file "$STUB_LOG" 'tmux [load-buffer] [-b] [termios-keep-send-'
+expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
+expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [=demo:] [Enter]'
+[ "$(calls)" = 'has-session load-buffer paste-buffer send-keys ' ] && ok || no
+case_ 'send: last seen unchanged'; [ "$(date -r "$STATE/demo.seen" +%Y)" = 2000 ] && ok || no
+case_ 'send: no attach, no start'; expect_nofile "$STUB_LOG" 'attach-session'; expect_nofile "$STUB_LOG" 'new-session'
+case_ 'send: --no-enter'; run send demo --no-enter -- partial; expect_rc 0; buffer_is 'partial'
+expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: control characters, newlines, tabs and bad UTF-8 cleaned'
+rm -f "$TMP/buffer"
+printf '\n\tone\r\n\n\ttwo\033[1m\a three\302\205\177\377 \303\251\342\202\254\000x\n\n' > "$TMP/input"
+CLEANED=$(printf 'one two[1m three? \303\251\342\202\254x')
+RUN_STDIN="$TMP/input" run send demo -
+expect_rc 0; buffer_is "$CLEANED"
+case_ 'send: standard input without "-" when it is not a terminal'; rm -f "$TMP/buffer"
+RUN_STDIN="$TMP/input" run send demo; expect_rc 0; buffer_is "$CLEANED"
+case_ 'send: the same cleaning for arguments'; rm -f "$TMP/buffer"
+run send demo -- "$(printf 'a\tb\033c\302\233d')" "$(printf 'e\nf')"; expect_rc 0; buffer_is 'a bcd e f'
+case_ 'send: empty text presses Enter only'; rm -f "$TMP/buffer"; run send demo
+expect_rc 0; expect_nofile "$STUB_LOG" 'load-buffer'; expect_file "$STUB_LOG" '[send-keys] [-t] [=demo:] [Enter]'
+case_ 'send: "-" comes last'; run send demo - more; expect_rc 2
+case_ 'send: no text after --'; run send demo --; expect_rc 2
+case_ 'send: 8000 bytes'; head -c 8000 /dev/zero | tr '\0' x > "$TMP/input"
+RUN_STDIN="$TMP/input" run send demo -; expect_rc 0
+[ "$(wc -c < "$TMP/buffer")" -eq 8000 ] && ok || no
+case_ 'send: 8001 bytes is a usage error'; printf y >> "$TMP/input"; rm -f "$TMP/buffer"
+RUN_STDIN="$TMP/input" run send demo -; expect_rc 2; expect_err 'longer than 8000 bytes'
+expect_nofile "$STUB_LOG" 'load-buffer'
+case_ 'send: 8001 bytes of arguments'; run send demo -- "$(cat "$TMP/input")"; expect_rc 2
+case_ 'send: counted after cleaning'; tr y '\033' < "$TMP/input" > "$TMP/input2"; printf '\033\n\n' >> "$TMP/input2"
+RUN_STDIN="$TMP/input2" run send demo -; expect_rc 0
+case_ 'send: a paste that fails'; STUB_NO_PASTE=1 run send demo hi
+expect_rc 1; expect_err 'could not send to demo'; expect_file "$STUB_LOG" '[delete-buffer] [-b] [termios-keep-send-'
+expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send demo hi; expect_rc 1
+case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
+
+# ---------------------------------------------------------------------------
+# send and --detached with the real tmux, when this machine has it.
+
+REAL_TMUX=$(command -v tmux 2>/dev/null)
+if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev/null 2>&1; then
+    reset
+    SOCK=termios-keep-test-$$
+    real() {
+        env PATH="$PATH" HOME="$TMP/home" TERM=xterm TMUX= TERMIOS_KEEP= TERMIOS_KEEP_TMUX="$REAL_TMUX" \
+            TERMIOS_KEEP_SOCKET="$SOCK" setsid $RUN_SHELL "$SCRIPT" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"
+        RC=$?
+        OUT=$(cat "$TMP/out")
+        ERR=$(cat "$TMP/err")
+    }
+    # wait_for FILE TEXT: up to 10 s for FILE to hold TEXT.
+    wait_for() {
+        local n=0
+        while [ $n -lt 100 ]; do grep -Fq -- "$2" "$1" 2>/dev/null && return 0; sleep 0.1; n=$((n + 1)); done
+        return 1
+    }
+    : > "$STUB_LOG"
+    case_ 'real tmux: detached start without a terminal'
+    real reader --detached -- sh -c "while IFS= read -r l; do printf '<%s>\\n' \"\$l\" >> '$TMP/lines'; done"
+    expect_rc 0; expect_out 'Started reader'
+    "$REAL_TMUX" -L "$SOCK" has-session -t =reader 2>/dev/null && ok || no
+    case_ 'real tmux: detached again starts nothing'; real reader --detached -- sh -c 'exit 0'
+    expect_rc 0; expect_err 'already running'
+    [ "$("$REAL_TMUX" -L "$SOCK" list-sessions -F '#{session_name}' | wc -l)" -eq 1 ] && ok || no
+    case_ 'real tmux: lines arrive in a program reading its terminal'
+    real send reader -- 'first line;' "$(printf 'a\tb\033c')"
+    expect_rc 0; wait_for "$TMP/lines" '<first line; a bc>' && ok || no
+    real send reader --no-enter -- 'part'
+    real send reader -- ' two'
+    wait_for "$TMP/lines" '<part two>' && ok || no
+    # A program that asked for bracketed paste gets the text inside the
+    # markers and Enter (a carriage return) after them, not within.
+    case_ 'real tmux: bracketed paste, then a separate Enter'
+    real raw --detached -- sh -c "printf '\\033[?2004h'; stty raw -echo; exec cat > '$TMP/raw'"
+    sleep 1
+    real send raw -- 'hi there'
+    expect_rc 0
+    wait_for "$TMP/raw" "$(printf '\r')" && ok || no
+    [ "$(od -An -c "$TMP/raw" | tr -s ' \n' '  ')" = ' 033 [ 2 0 0 ~ h i t h e r e 033 [ 2 0 1 ~ \r ' ] && ok || no
+    case_ 'real tmux: no buffer left'
+    [ -z "$("$REAL_TMUX" -L "$SOCK" list-buffers 2>/dev/null)" ] && ok || no
+    case_ 'real tmux: stopped program'; real stop reader; real send reader hi; expect_rc 1
+    "$REAL_TMUX" -L "$SOCK" kill-server 2>/dev/null
 else
     SKIP=$((SKIP + 1))
 fi

@@ -111,6 +111,8 @@ shown.
 |---|---|
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see [A snapshot before a run](#a-snapshot-before-a-run)). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
+| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started, and 0 with a message on standard error when NAME is already running, which is left as it is. |
+| `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit 0 sent, 1 NAME has a record but is not running, 2 usage error or unknown NAME. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
 | `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
@@ -120,12 +122,54 @@ shown.
 | `termios keep forget NAME` | Remove the record of a program that is not running. |
 | `termios keep warm NAME on`, `off` | Start NAME, detached, whenever the guest starts (see below). `termios keep warm NAME` prints the setting. |
 
-Names use letters, digits, `_` and `-`. Exit status: 0 success, 1 failure,
-2 usage error, except for `status`.
+Names use letters, digits, `_` and `-`, and are not one of the subcommands
+(`list`, `ls`, `status`, `send`, `stop`, `forget`, `warm`, `auto`, `help`).
+Exit status: 0 success, 1 failure, 2 usage error, except for `status` and
+`send`.
 
 Without a terminal (a script, or `ssh` without `-t`), `termios keep NAME --
 COMMAND` starts the program detached and prints how to attach; attaching
 needs a terminal (`ssh -t phone termios keep agent`).
+
+## Sending a line to a kept program
+
+`termios keep send` lets a script hand a line of text to a kept program, for
+example a prompt to a coding agent left running:
+
+```sh
+termios keep agent --detached --resume 'my-agent --continue' -- my-agent
+termios keep send agent -- 'run the tests and summarise the failures'
+git log -1 --format=%s | termios keep send agent -
+```
+
+It types the text into the program as if it were pasted, then presses Enter
+(not with `--no-enter`). The text is the words of TEXT joined by spaces or,
+with `-` (or with no TEXT when standard input is not a terminal), standard
+input. It is cleaned first: control characters are removed (C0, DEL and C1,
+so escape sequences cannot be typed), each run of newlines and tabs becomes
+one space (none at the start or end), and each byte that is not part of
+valid UTF-8 becomes `?`. What is left may be at most 8,000 bytes; longer
+text is a usage error (exit 2), never cut. Empty text presses Enter only.
+
+The text goes through a tmux buffer of the command's own, pasted with
+bracketed paste when the program has turned it on (as most line editors and
+coding agents do) and deleted at once; Enter follows as a key of its own
+after 0.3 seconds, because a program that has just received a paste may
+otherwise take the Enter as part of it. The text is never sent as tmux key
+names.
+
+`send` does not attach, does not start a program that is not running, and
+does not change "last seen". Exit status: 0 sent; 1 when NAME has a record
+but is not running (stopped, or ended by itself and waiting for Enter), or
+tmux failed; 2 for a usage error or when nothing is kept as NAME.
+
+**Whatever can run this command types into that program, with your authority
+there.** A coding agent, a shell or an editor does with a sent line whatever
+it would do with a line you typed. Anything that runs as your guest user,
+such as a job, a service, a shortcut or an SSH login, can therefore act
+through every kept program; there is no separate permission. Send only text
+you would type yourself, and keep untrusted text (a web page, a message, a
+file from elsewhere) out of a line sent to a program that can run commands.
 
 ## A snapshot before a run
 
@@ -234,5 +278,9 @@ the restart with the resume command, `--fresh`, warm start on and off
 across guest restarts, the login hint (none with nothing kept, once after
 a restart), `status --brief` and its time with nothing kept, auto resume in
 the console's login shell, `--snapshot` with a stand-in for
-`termios-snapshot`, and the exit codes. The `Keep tests` workflow
+`termios-snapshot`, `--detached` and `send` from a script without a
+terminal, and the exit codes. Where the machine running `unit.sh` has tmux,
+it also checks `--detached` and `send` against the real tmux: lines reaching
+a program that reads its terminal, the bracketed paste and the separate
+Enter. The `Keep tests` workflow
 (`.github/workflows/keep-tests.yml`) runs both on an AArch64 runner.

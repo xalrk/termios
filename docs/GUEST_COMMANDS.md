@@ -97,7 +97,7 @@ The subcommands are described on one page per area:
 | [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
 | [JIT lane](JIT_LANE.md#termios-jit-exec) | `jit-exec` |
 | [Log in from another computer](INBOUND_ACCESS.md) | `sshd`, `session` |
-| [Kept programs](KEEP.md) | `keep` |
+| [Kept programs](KEEP.md) | `keep`, `keep send` |
 
 The sections below link each subcommand to its page.
 
@@ -241,6 +241,17 @@ files between the Files app and the guest; see [Files](FILES.md).
 ## termios ssh-key
 
 Create, list or delete SSH keys kept in the Secure Enclave, for `termios ssh-agent`. See [SSH key agent](HOST_BUS.md#ssh-key-agent).
+
+## termios keep
+
+Keep a long-lived terminal program running between visits and start it
+again where it left off; `--detached` starts it without attaching. See
+[Kept programs](KEEP.md).
+
+## termios keep send
+
+Type a line into a running kept program, then press Enter. See [Sending a
+line to a kept program](KEEP.md#sending-a-line-to-a-kept-program).
 
 ## termios jit-exec
 
