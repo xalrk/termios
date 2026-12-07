@@ -1786,6 +1786,10 @@ NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, lon
     return @{@"id": identifier ?: @"", @"position": where, @"type": type, @"name": name ?: @""};
 }
 
+// The helpers below use guest_clean_text and guest_clean_line, which exist in
+// the guest builds only.
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+
 NSArray<NSDictionary *> *guest_camera_sizes(NSArray<NSArray<NSNumber *> *> *sizes) {
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
@@ -1961,3 +1965,5 @@ NSArray<NSDictionary *> *guest_contact_list(NSArray<NSDictionary *> *contacts) {
     }];
     return out;
 }
+
+#endif
