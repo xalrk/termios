@@ -495,6 +495,11 @@ check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 build regress_eintr_retry
 LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retry 'eintr-retry: 0 failure(s)'
 
+# ADR and ADRP (alone and fused with ADD) give all 64 bits of a target that
+# wraps round from code below 4 GB.
+build regress_adrp_high
+SAME_AS_NATIVE=1 check regress_adrp_high 'adrp-high: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

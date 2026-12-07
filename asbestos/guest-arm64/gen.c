@@ -2049,6 +2049,19 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
             target = state->orig_ip + imm;
         }
 
+        // A target past 48 bits (a negative offset from code below 4 GB
+        // wraps round to the top of the address space): the result is all
+        // 64 bits, as on hardware. gadget_adr and the fused forms carry 48;
+        // gadget_fused_adrp_add takes a whole word (with imm12 0 here).
+        if ((target >> 48) != 0) {
+            if (rd != 31) {
+                gen(state, (unsigned long) gadget_fused_adrp_add);
+                gen(state, rd);
+                gen(state, target);
+            }
+            return 1;
+        }
+
         // Try fused ADRP+LDR64: ADRP Xd, #page; LDR Xt, [Xd, #imm]
         if (is_adrp && rd != 31) {
             uint32_t next;
@@ -2090,7 +2103,13 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
                         // Still consume both guest instructions: jit_step_end
                         // derives n=2 from the eight-byte ip advance, independent
                         // of the gadget stream size (and rejects unit overflow).
-                        uint64_t address = (target + add_imm12) & 0xffffffffffffULL;
+                        uint64_t address = target + add_imm12;
+                        if ((address >> 48) != 0) {
+                            gen(state, (unsigned long) gadget_fused_adrp_add);
+                            gen(state, rd);
+                            gen(state, address);
+                            return 1;
+                        }
                         gen(state, (unsigned long) gadget_adr);
                         gen(state, rd | (address << 8));
                         return 1;
@@ -2102,7 +2121,7 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
         // Generate: store immediate to register
         // Pack rd(0:4) | target(8:55) in single code-stream word
         gen(state, (unsigned long) gadget_adr);
-        gen(state, rd | ((uint64_t)(target & 0xffffffffffffULL) << 8));
+        gen(state, rd | ((uint64_t) target << 8));
         return 1;
     }
 

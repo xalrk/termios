@@ -2987,17 +2987,17 @@ fused_ldr8_cbnz_t_unchained:
  * Fused ADRP+ADD gadget
  * When ADRP Xd, #page is immediately followed by ADD Xd, Xd, #imm12,
  * we compute the final address directly without intermediate register writes.
- * Code stream: [gadget addr][rd(0:4) | imm12(8:19)][adrp_target (48-bit)]
+ * Code stream: [gadget addr][rd(0:4) | imm12(8:19)][adrp_target (64-bit)]
  */
 .gadget fused_adrp_add
     ldr x22, [_pc]
-    ldr x23, [_pc, #8]          // adrp_target (48-bit)
+    ldr x23, [_pc, #8]          // adrp_target (all 64 bits)
     add _pc, _pc, #16
 
-    // Compute final address = adrp_target + imm12
+    // Compute final address = adrp_target + imm12: all 64 bits, as ADRP and
+    // ADD give them (gen uses this gadget for targets past 48 bits).
     ubfx x10, x22, #8, #12      // imm12
     add x8, x23, x10
-    and x8, x8, #0xffffffffffff
 
     // Store to rd
     and x9, x22, #0x1f          // rd
