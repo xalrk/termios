@@ -237,7 +237,7 @@ static int record_stop(int stdout_fd) {
 // when Termios left the front, GUEST_EXIT_DENIED when the permission no
 // longer allows it, -1 when the command was cancelled.
 static int wait_with_banner(TermiosRecorderDelegate *delegate, bool without_asking, bool *stopped) {
-    __block _Atomic bool left = false;
+    __block volatile bool left = false;
     NSMutableArray *observers = [NSMutableArray array];
     for (NSNotificationName notification in @[UIApplicationDidEnterBackgroundNotification,
             AVAudioSessionInterruptionNotification]) {
@@ -402,9 +402,10 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             recording_stop = true;
         });
         status = shown == 0 ? GUEST_EXIT_BACKGROUND : wait_with_banner(delegate, without_asking, &stopped);
-        if (!delegate.ended)
+        if (!delegate.ended) {
             [recorder stop];
-        guest_wait(delegate.done, 2);
+            guest_wait(delegate.done, 2);
+        }
         guest_banner_end(shown);
     } else {
         __block bool withdrawn = false;
