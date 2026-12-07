@@ -497,6 +497,22 @@ nearby, then with the device:
 | M24 | A characteristic `info` showed as `read`: `termios ble read DEVICE UUID`; one showed as `notify`: `termios ble notify DEVICE UUID --count 5; echo $?`, then `termios ble notify DEVICE UUID` and switch to another app and back | A line of hex; five lines of hex and status 0; the last ends with status 3 when Termios goes to the background, and `termios ble scan` finds the device advertising again. |
 | M25 | A UART board: `printf 'hello\n' \| termios ble uart DEVICE; echo $?`; then a command the board answers late (after 2 seconds or more): `printf 'CMD\n' \| termios ble uart -d 10 DEVICE; echo $?`; while `termios ble uart DEVICE` runs, switch the board off | The board receives `hello`, what it answers is printed, and the command ends about 1 second after the last byte; status 0. With `-d 10` the late answer is printed and the command ends after 10 seconds; status 0. Switching the board off ends the third with status 9. Set **Bluetooth devices** back to **Off**. |
 
+The commands for Termux:API's camera, microphone, sensor, notification, toast,
+text message and contact commands, with the permissions as installed first:
+
+| Id | Do | Expected |
+|---|---|---|
+| M26 | `termios camera --list \| head -c 600`; `termux-camera-info \| head -c 600` | No prompt and no iOS dialog; the back wide-angle camera first and the front one second, with `photo_sizes`, `exposure_modes`, `flash` and the rest; then Termux's fields with ids `0`, `1` and so on. Note the cameras listed. |
+| M27 | `termios camera --capture ~/c.jpg; echo $?`; `termios contacts --all; echo $?` | No prompt and no iOS dialog for either; "denied by policy" naming `camera.capture`, then `contacts.list`; status 5 twice. |
+| M28 | Settings > Permissions > **Photos without the camera screen** to **Session** (it asks for authentication; read its footnote); `termux-camera-photo -c 1 ~/selfie.jpg; echo $?`, tap **Allow All Programs for Now**; then `termux-camera-photo ~/back.jpg`, and `meta ~/selfie.jpg ~/back.jpg` | Termios's prompt first, then iOS's camera access request (allow it); a banner at the top names the program while the camera is on, a short haptic tap (and the shutter sound unless silenced), status 0. The second takes the back camera without a prompt. Both files are JPEG without GPS fields. |
+| M29 | `termios camera --capture ~/x.jpg` and tap **Stop** in the banner at once; then `termios camera --capture ~/y.jpg` and switch to another app at once | Status 1 and no `x.jpg`; then status 3 and no `y.jpg`. Set the level back to **Off**. |
+| M30 | Settings > Permissions > **Read all contacts**: read the footnote, set **Session**; `termux-contact-list \| head -c 400`, tap **Allow All Programs for Now** | The footnote says that at Always every Linux program can read all contacts without asking. Termios's prompt, then iOS's contacts request (allow it); then `[{"name":...,"number":...},...]` sorted by name. Set the level back to **Off**. |
+| M31 | `termux-microphone-record -f ~/memo.m4a -l 20`, tap **Allow Once**; `termux-microphone-record -i`; speak a few words; `termux-microphone-record -q`; then `termux-microphone-record -d` and switch to another app at once; come back, `termux-microphone-record -i` | "Recording started: /root/memo.m4a" and "Max Duration: 00:20"; a banner naming the program with Stop, and iOS's orange dot; `-i` prints `isRecording` true with the file; `-q` prints "Recording finished" and the orange dot goes out at once. The second recording ends when Termios leaves the front; `-i` then prints `{"isRecording":false}` and its file exists. `termios media play ~/memo.m4a` plays the words. |
+| M32 | `termux-sensor -s 'rotation,step,linear' -n 3 -d 500` while turning the phone; `termux-sensor -l` | Three lines with `Rotation Vector` (four values), `Step Counter` (today's steps, as the Health app shows them) and `Linear Acceleration`; iOS asks once for Motion & Fitness. Lying flat, screen up, `termux-sensor -s acc -n 1` shows about +9.8 as the third value. |
+| M33 | `termux-notification -t Termios -c "Tap me" -i tap1 --action 'date > ~/tapped' --button1 Hi --button1-action 'echo hi > ~/hi'`; lock the phone; tap the notification and unlock; then `cat ~/tapped`; post it again and press **Hi** instead; `cat ~/hi`; post it a third time and run `termux-notification-remove tap1` | The tap opens Termios and `~/tapped` holds the time; **Hi** writes `~/hi` without opening Termios. After the removal nothing runs when the notification would have been tapped (it is gone). |
+| M34 | `termux-notification -c "With a picture" --image-path ~/selfie.jpg`; `termux-toast -g top -b teal -c white "A toast"`; `termux-toast -s "Later"` and switch away within a second | The notification shows the photo (touch and hold to see it large). The toast is a banner at the top marked "From a Linux program" for about 3.5 seconds; the second, with Termios not in front, is printed on the terminal instead. |
+| M35 | `termux-sms-send -n 5550100 "hello"; echo $?`; Settings > Permissions > **Other Apps' Link Types**: add `sms` as **Ask**; the same again, tap **Allow Once**, then **Cancel** in Messages; once more, and send it to a number of your own | Status 5 and nothing shown; then the Messages sheet with the number and "hello", status 1 and "cancelled"; then status 0 and "sent". Remove `sms` from the list. |
+
 ## 9. Clipboard and diff
 
 | Id | Do | Expected |
@@ -981,6 +997,7 @@ mount names and recent events; read it before sending.
 | M1 to M13 | | What the Live Photo became: |
 | M14 to M19 sound and MIDI | | Instrument used: |
 | M20 to M25 Bluetooth | | Device used; devices M21 listed: |
+| M26 to M35 Termux camera, microphone, sensors, notifications, SMS, contacts | | Cameras M26 listed: |
 | C1 to C6 | | Seconds until the 4 MiB diff showed: |
 | T1 to T8 | | |
 | T9 to T13 SSH | | Seconds to log in: |
