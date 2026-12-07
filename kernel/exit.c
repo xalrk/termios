@@ -700,12 +700,13 @@ int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage
 retry:
     ;
     if (idtype != P_PID_) {
-        // look for a zombie child
+        // look for a zombie child: a child of any thread of the process, as
+        // on Linux (each thread keeps the children it forked)
         bool no_children = true;
         struct task *parent;
         list_for_each_entry(&current->group->threads, parent, group_links) {
             struct task *task;
-            list_for_each_entry(&current->children, task, siblings) {
+            list_for_each_entry(&parent->children, task, siblings) {
                 if (!task_is_leader(task))
                     continue;
                 if (idtype == P_PGID_ && task->group->pgid != id)
