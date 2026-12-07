@@ -89,6 +89,8 @@ check "ble write needs the bytes" 2 termios ble write name:x 2a19
 check "ble write takes the bytes once" 2 termios ble write name:x 2a19 --hex 01 --text a
 check "ble notify refuses --count 0" 2 termios ble notify name:x 2a19 --count 0
 check "ble uart needs --service, --rx and --tx together" 2 termios ble uart name:x --rx 2a19
+check "ble uart refuses -d 0" 2 termios ble uart name:x -d 0
+check "ble uart refuses -d 86401" 2 termios ble uart name:x -d 86401
 # The bluetooth permission is off by default: an allowed command asks nothing.
 check "ble scan is denied while bluetooth is off" 5 termios ble scan -d 1
 check "media needs an action" 2 termios media
