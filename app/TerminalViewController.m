@@ -124,6 +124,8 @@ static void scheduleSigningExpiryNotification(void);
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", bootError];
         if (bootError == _EINVAL)
             subtitle = [subtitle stringByAppendingString:@"\n(try reinstalling the app, see release notes for details)"];
+        if (bootError == _E2BIG)
+            subtitle = @"The boot command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
         [self showMessage:message subtitle:subtitle];
         NSLog(@"boot failed with code %d", bootError);
     }
@@ -254,8 +256,10 @@ static const NSUInteger kMaximumSessions = 9;
     int err = [self startSession:&session preparing:prepare];
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
-        [self showMessage:@"could not start session"
-                 subtitle:[NSString stringWithFormat:@"error code %d", err]];
+        NSString *subtitle = [NSString stringWithFormat:@"error code %d", err];
+        if (err == _E2BIG)
+            subtitle = @"The launch command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
+        [self showMessage:@"could not start session" subtitle:subtitle];
         return nil;
     }
     return session;
@@ -417,6 +421,13 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     NSLog(@"starting terminal session with command: %@", [command componentsJoinedByString:@" "]);
 
 #if !ISH_LINUX
+    // Before anything is set up: a command that does not fit is refused, and
+    // openSessionPreparing: says so.
+    char argv[4096];
+    if (![Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)]) {
+        NSLog(@"terminal session launch command does not fit in %zu bytes", sizeof(argv));
+        return _E2BIG;
+    }
     int err = become_new_init_child();
     if (err < 0)
         return err;
@@ -433,8 +444,6 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
         return err;
     tty_release(tty);
 
-    char argv[4096];
-    [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
     // NUL-separated, ending with an empty string.
     NSMutableData *envp = [NSMutableData new];
     for (NSString *variable in self.sessionEnvironment) {

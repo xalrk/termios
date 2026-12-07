@@ -57,7 +57,9 @@ BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail);
 + (void)reloadTerminalPages;
 @property (readonly) NSUUID *uuid;
 
-+ (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;
+// Packs the command into argv for do_execve (app/TerminalArgs.h). Returns NO,
+// and runs nothing, when it needs more than maxSize bytes.
++ (BOOL)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
