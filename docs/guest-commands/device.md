@@ -180,7 +180,9 @@ advertise the same name, so `name:` reaches whichever device answers to it.
 The identifier from `scan` names one device on this phone: it is the safe way
 to address a device used before, above all for `write` and `uart`. UUIDs are 4 hex digits
 (`180F`) or the 36-character form, in either case, and print in upper case.
-`--service` picks a characteristic that several services have. `-T SECONDS`
+`--service` picks a characteristic that several services have; when the
+device has that service more than once, the first one it lists is used, and
+stderr says so. `-T SECONDS`
 (default 10, at most 60) limits connecting and each step after it: listing
 the services, a read, a write, starting notifications.
 

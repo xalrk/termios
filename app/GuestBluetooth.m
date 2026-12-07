@@ -814,7 +814,9 @@ static NSArray<CBService *> *listed_services(TermiosBleSession *session) {
 }
 
 // The characteristic wanted (in service, when given); NULL after a message
-// when there is none or there are several.
+// when there is none, or there are several and no service was given. With a
+// service the device has more than once, the first the device lists is
+// taken, and stderr says so.
 static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSString *service, NSString *wanted,
         int stderr_fd, const char *name, int *status) {
     __block CBCharacteristic *found = nil;
@@ -825,7 +827,8 @@ static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSStrin
                 continue;
             for (CBCharacteristic *characteristic in candidate.characteristics) {
                 if ([uuid_text(characteristic.UUID) isEqualToString:wanted]) {
-                    found = characteristic;
+                    if (found == nil)
+                        found = characteristic;
                     matches++;
                 }
             }
@@ -833,6 +836,11 @@ static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSStrin
     });
     if (matches == 1)
         return found;
+    if (matches > 1 && service != nil) {
+        dprintf(stderr_fd, "%s: the device has characteristic %s %d times in service %s; the first is used\n", name,
+                wanted.UTF8String, matches, service.UTF8String);
+        return found;
+    }
     if (matches > 1) {
         dprintf(stderr_fd, "%s: characteristic %s is in several services; give --service\n", name, wanted.UTF8String);
         *status = GUEST_EXIT_USAGE;
