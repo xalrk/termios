@@ -1477,6 +1477,69 @@ static void test_location(void) {
     check(guest_location_json(NULL, 0) == nil, "location: no fix");
 }
 
+static void test_widget_snapshot(void) {
+    // Lines: escapes, control and bidirectional characters removed, not replaced.
+    NSArray *lines = widget_snapshot_lines(@"one\n\x1b[1;32m  two\x1b[0m\r\nev‮il⁦x⁩\x07\nbar\tbaz   \n\n\n", 12);
+    check([lines isEqual:@[@"one", @"  two", @"evilx", @"bar    baz"]],
+            "widgets: escapes, controls and bidirectional characters are removed; leading spaces stay");
+    check(widget_snapshot_lines(nil, 5).count == 0 && widget_snapshot_lines(@"a", 0).count == 0,
+            "widgets: no screen, no lines");
+    NSMutableString *many = [NSMutableString string];
+    for (int i = 0; i < 40; i++)
+        [many appendFormat:@"line %d %@\n", i, [@"" stringByPaddingToLength:100 withString:@"x" startingAtIndex:0]];
+    lines = widget_snapshot_lines(many, WIDGET_SNAPSHOT_LINES);
+    check(lines.count == WIDGET_SNAPSHOT_LINES && [lines.lastObject hasPrefix:@"line 39 "] &&
+            [lines.lastObject length] == WIDGET_SNAPSHOT_LINE_CHARS, "widgets: the last lines, each cut to the width");
+    check([widget_snapshot_clean_line(@"ééé", 2) isEqual:@"éé"],
+            "widgets: a composed character is never split");
+
+    NSArray *kept = sessions_kept_list(@[
+        @{@"name": @"agent", @"state": @"alive", @"attached": @YES, @"last_output": @1797244205, @"directory": @"/root",
+          @"command": @"a"},
+        @{@"name": @"old", @"state": @"stopped", @"attached": [NSNull null], @"last_output": [NSNull null],
+          @"directory": @"/", @"command": @"b"},
+        @{@"name": @"bad name", @"state": @"alive", @"directory": @"/", @"command": @"c"},
+        @{@"name": @"odd", @"state": @"‮alive", @"directory": @"/", @"command": @"d"},
+    ]);
+    NSDictionary *screens = @{@"agent": @"hello\n\x1b]8;;http://example.com\x07link\x1b]8;;\x07\n", @"old": @"secret"};
+    NSDictionary *snapshot = widget_snapshot(kept, screens, YES, 1797244300.5);
+    NSArray *sessions = snapshot[@"sessions"];
+    check([snapshot[@"format"] isEqual:WIDGET_SNAPSHOT_FORMAT] && [snapshot[@"generated"] isEqual:@1797244300] &&
+            [snapshot[@"text"] isEqual:@YES], "widgets: format, time and text setting");
+    check(sessions.count == 3, "widgets: a name termios keep would refuse is left out");
+    check([sessions[0] isEqual:@{@"name": @"agent", @"state": @"running", @"attached": @YES,
+            @"last_output": @1797244205, @"lines": @[@"hello", @"link"]}],
+            "widgets: a running program with its lines, without the link target");
+    check([sessions[1] isEqual:@{@"name": @"old", @"state": @"stopped", @"attached": @NO}],
+            "widgets: a stopped program has no lines even when a screen was given");
+    check([sessions[2][@"state"] isEqual:@"unknown"], "widgets: a state outside the fixed set is unknown");
+    NSDictionary *plain = widget_snapshot(kept, screens, NO, 1797244300);
+    check(plain[@"sessions"][0][@"lines"] == nil && [plain[@"text"] isEqual:@NO],
+            "widgets: no text with the setting off");
+    check(widget_snapshot_same(snapshot, widget_snapshot(kept, screens, YES, 1797249999)) &&
+            !widget_snapshot_same(snapshot, plain), "widgets: snapshots compare without their time");
+    NSDictionary *stopped = widget_snapshot_stopped(snapshot, 1797244400);
+    check([stopped[@"sessions"][0] isEqual:@{@"name": @"agent", @"state": @"stopped", @"attached": @NO,
+            @"last_output": @1797244205}], "widgets: when the app ends, running programs become stopped");
+
+    // Bounds: programs, and the file size.
+    NSMutableArray *rows = [NSMutableArray array];
+    NSMutableDictionary *big = [NSMutableDictionary dictionary];
+    NSString *wide = [@"" stringByPaddingToLength:WIDGET_SNAPSHOT_LINE_CHARS withString:@"\U0001F642" startingAtIndex:0];
+    NSMutableString *screen = [NSMutableString string];
+    for (int i = 0; i < 20; i++)
+        [screen appendFormat:@"%@\n", wide];
+    for (int i = 0; i < 30; i++) {
+        NSString *name = [NSString stringWithFormat:@"p%d", i];
+        [rows addObject:@{@"name": name, @"state": @"alive", @"directory": @"/", @"command": @"x"}];
+        big[name] = screen;
+    }
+    NSDictionary *full = widget_snapshot(sessions_kept_list(rows), big, YES, 1797244300);
+    check([full[@"sessions"] count] == WIDGET_SNAPSHOT_SESSIONS, "widgets: at most the session limit");
+    check(widget_snapshot_data(full).length <= WIDGET_SNAPSHOT_BYTES, "widgets: the file stays within its size");
+    check([full[@"sessions"][0][@"lines"] count] > 0, "widgets: the first programs keep their lines");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -1513,6 +1576,7 @@ int main(void) {
         test_sessions_rows();
         test_sessions_report();
         test_sessions_lines();
+        test_widget_snapshot();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

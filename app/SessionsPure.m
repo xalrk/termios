@@ -707,3 +707,130 @@ NSArray<NSString *> *sessions_last_lines(NSString *text, NSUInteger count, NSUIn
         [lines removeObjectsInRange:NSMakeRange(0, lines.count - count)];
     return lines;
 }
+
+// --- The widgets' snapshot ---
+
+static NSString *widget_state(NSString *state) {
+    if ([state isEqual:@"alive"])
+        return @"running";
+    if ([state isEqual:@"stopped"] || [state isEqual:@"ended"])
+        return state;
+    return @"unknown";
+}
+
+NSString *widget_snapshot_clean_line(NSString *line, NSUInteger limit) {
+    if (![line isKindOfClass:NSString.class] || limit == 0)
+        return @"";
+    // Enough for limit composed characters of up to 8 code units each.
+    NSUInteger scan = limit * 8 + 1;
+    line = [line stringByReplacingOccurrencesOfString:@"\t" withString:@"    "];
+    NSString *visible = [replace_hidden(line, scan) stringByReplacingOccurrencesOfString:@"\uFFFD" withString:@""];
+    NSUInteger end = 0, kept = 0;
+    while (end < visible.length && kept < limit) {
+        end = NSMaxRange([visible rangeOfComposedCharacterSequenceAtIndex:end]);
+        kept++;
+    }
+    NSString *cut = [visible substringToIndex:end];
+    NSRange trailing = [cut rangeOfCharacterFromSet:[NSCharacterSet.whitespaceCharacterSet invertedSet]
+                                            options:NSBackwardsSearch];
+    return trailing.location == NSNotFound ? @"" : [cut substringToIndex:NSMaxRange(trailing)];
+}
+
+NSArray<NSString *> *widget_snapshot_lines(NSString *screen, NSUInteger count) {
+    if (![screen isKindOfClass:NSString.class] || count == 0)
+        return @[];
+    // Only the end is shown, so only the end is read.
+    if (screen.length > 64 * 1024)
+        screen = [screen substringFromIndex:[screen rangeOfComposedCharacterSequenceAtIndex:screen.length - 64 * 1024].location];
+    static NSRegularExpression *escapes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        escapes = [NSRegularExpression regularExpressionWithPattern:
+                @"\\x1b\\[[0-?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\)?|\\x1b[@-Z\\\\-_]"
+                options:0 error:nil];
+    });
+    screen = [escapes stringByReplacingMatchesInString:screen options:0 range:NSMakeRange(0, screen.length)
+                                          withTemplate:@""];
+    screen = [screen stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *raw in [screen componentsSeparatedByString:@"\n"]) {
+        NSString *shown = [raw componentsSeparatedByString:@"\r"].lastObject;
+        [lines addObject:widget_snapshot_clean_line(shown, WIDGET_SNAPSHOT_LINE_CHARS)];
+    }
+    while (lines.count > 0 && lines.lastObject.length == 0)
+        [lines removeLastObject];
+    if (lines.count > count)
+        [lines removeObjectsInRange:NSMakeRange(0, lines.count - count)];
+    return lines;
+}
+
+static NSMutableDictionary *widget_snapshot_base(BOOL text, NSTimeInterval generated) {
+    return [@{
+        @"format": WIDGET_SNAPSHOT_FORMAT,
+        @"generated": @(isfinite(generated) && generated > 0 ? floor(generated) : 0),
+        @"text": @(text),
+    } mutableCopy];
+}
+
+NSData *widget_snapshot_data(NSDictionary *snapshot) {
+    return [NSJSONSerialization dataWithJSONObject:snapshot options:NSJSONWritingSortedKeys error:nil] ?: [NSData data];
+}
+
+NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSString *, NSString *> *screens, BOOL text,
+        NSTimeInterval generated) {
+    NSMutableArray<NSMutableDictionary *> *sessions = [NSMutableArray array];
+    for (NSDictionary *row in [kept isKindOfClass:NSArray.class] ? kept : @[]) {
+        if (sessions.count >= WIDGET_SNAPSHOT_SESSIONS)
+            break;
+        if (![row isKindOfClass:NSDictionary.class] || !sessions_valid_keep_name(row[@"name"]))
+            continue;
+        NSString *state = widget_state(row[@"state"]);
+        NSMutableDictionary *session = [@{
+            @"name": row[@"name"],
+            @"state": state,
+            @"attached": @((BOOL) ([state isEqual:@"running"] && is_bool(row[@"attached"]) && [row[@"attached"] boolValue])),
+        } mutableCopy];
+        put(session, @"last_output", time_value(row[@"last_output"]));
+        NSString *screen = [screens isKindOfClass:NSDictionary.class] ? screens[row[@"name"]] : nil;
+        if (text && [state isEqual:@"running"] && [screen isKindOfClass:NSString.class])
+            session[@"lines"] = widget_snapshot_lines(screen, WIDGET_SNAPSHOT_LINES);
+        [sessions addObject:session];
+    }
+    NSMutableDictionary *snapshot = widget_snapshot_base(text, generated);
+    snapshot[@"sessions"] = sessions;
+    // Over the size limit: lines go, the last program's first.
+    for (NSInteger i = (NSInteger) sessions.count - 1;
+            i >= 0 && widget_snapshot_data(snapshot).length > WIDGET_SNAPSHOT_BYTES; i--) {
+        NSMutableArray *lines = [sessions[(NSUInteger) i][@"lines"] mutableCopy];
+        while (lines.count > 0 && widget_snapshot_data(snapshot).length > WIDGET_SNAPSHOT_BYTES) {
+            [lines removeObjectAtIndex:0];
+            sessions[(NSUInteger) i][@"lines"] = [lines copy];
+        }
+    }
+    return snapshot;
+}
+
+NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval generated) {
+    NSMutableDictionary *stopped = widget_snapshot_base([snapshot[@"text"] boolValue], generated);
+    NSMutableArray *sessions = [NSMutableArray array];
+    for (NSDictionary *session in snapshot[@"sessions"]) {
+        NSMutableDictionary *copy = [session mutableCopy];
+        if ([copy[@"state"] isEqual:@"running"]) {
+            copy[@"state"] = @"stopped";
+            copy[@"attached"] = @NO;
+            [copy removeObjectForKey:@"lines"];
+        }
+        [sessions addObject:copy];
+    }
+    stopped[@"sessions"] = sessions;
+    return stopped;
+}
+
+BOOL widget_snapshot_same(NSDictionary *a, NSDictionary *b) {
+    if (a == nil || b == nil)
+        return a == b;
+    NSMutableDictionary *left = [a mutableCopy], *right = [b mutableCopy];
+    [left removeObjectForKey:@"generated"];
+    [right removeObjectForKey:@"generated"];
+    return [widget_snapshot_data(left) isEqualToData:widget_snapshot_data(right)];
+}
