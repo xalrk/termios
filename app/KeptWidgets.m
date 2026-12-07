@@ -26,6 +26,8 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import "AppGroup.h"
+#import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #import "SessionsPure.h"
 #import "ShortcutsRun.h"
 #import "TerminalKeyBar.h"
@@ -401,16 +403,27 @@ NSString *kept_widgets_url_name(NSURL *url) {
     return nil;
 }
 
+#define LINK_WINDOW_TRIES 20      // a quarter second each: the window of a launch
+#define LINK_PROMPT_TRIES 1200    // a quarter second each: five minutes
+
 // Waits briefly for the terminal window, which a launch from a widget
-// connects just after the URL arrives.
-static void show_when_ready(TerminalViewController *terminal, NSString *name, int tries) {
-    if (terminal.viewIfLoaded.window != nil || tries <= 0) {
-        if (terminal.viewIfLoaded.window != nil)
-            [terminal showKeptProgramNamed:name];
+// connects just after the URL arrives, and for as long as a permission
+// prompt or a Linux program's dialog shows (up to five minutes): nothing is
+// presented under or over one. Then the sessions screen, unless another
+// screen is open (showKeptProgramNamed: leaves it alone).
+static void show_when_ready(TerminalViewController *terminal, NSString *name, int windowTries, int promptTries) {
+    BOOL window = terminal.viewIfLoaded.window != nil;
+    BOOL prompt = guest_consent_showing() || guest_ui_busy();
+    if (!window && windowTries <= 0)
+        return;
+    if (prompt && promptTries <= 0)
+        return;
+    if (window && !prompt) {
+        [terminal showKeptProgramNamed:name];
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (NSEC_PER_SEC / 4)), dispatch_get_main_queue(), ^{
-        show_when_ready(terminal, name, tries - 1);
+        show_when_ready(terminal, name, window ? windowTries : windowTries - 1, prompt ? promptTries - 1 : promptTries);
     });
 }
 
@@ -421,7 +434,7 @@ BOOL kept_widgets_handle_url(NSURL *url, UIViewController *terminal) {
         return YES;
     NSString *name = kept_widgets_url_name(url);
     dispatch_async(dispatch_get_main_queue(), ^{
-        show_when_ready((TerminalViewController *) terminal, name, 20);
+        show_when_ready((TerminalViewController *) terminal, name, LINK_WINDOW_TRIES, LINK_PROMPT_TRIES);
     });
     return YES;
 }

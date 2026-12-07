@@ -71,8 +71,11 @@ by a crash, it ends at the next start of Termios.
   `?name=NAME`. Termios accepts the name only when it is a valid kept
   program name in the last snapshot; the link then opens the sessions list
   and the [sessions dashboard](SESSIONS.md) with that program selected. It
-  never starts, attaches, types or runs anything, and it does nothing while
-  another screen (such as a permission prompt) is shown.
+  never starts, attaches, types or runs anything. While a permission prompt
+  or a Linux program's dialog is shown, the link waits until it is gone (at
+  most five minutes, then it is dropped), so nothing opens under or over
+  it. While another screen, such as Settings, is open, the link does
+  nothing.
 
 ## Where the state comes from
 
