@@ -91,6 +91,18 @@ static NSDictionary *read_snapshot(void) {
             snapshot : nil;
 }
 
+// Left by the extension when it drew a widget while the phone was locked
+// (it could not read the snapshot then): such a widget says "Unlock to see"
+// until it is reloaded, and the snapshot itself may not change.
+static void reload_after_unlock(void) {
+    NSURL *container = ContainerURL();
+    NSURL *mark = [container URLByAppendingPathComponent:@"widgets-locked" isDirectory:NO];
+    if (mark == nil || ![NSFileManager.defaultManager fileExistsAtPath:mark.path])
+        return;
+    [NSFileManager.defaultManager removeItemAtURL:mark error:nil];
+    [bridge() reloadWidgets];
+}
+
 static BOOL write_snapshot(NSDictionary *snapshot) {
     NSURL *url = snapshot_url();
     if (url == nil)
@@ -318,6 +330,7 @@ void kept_widgets_start(void) {
             // has ended.
             if (activitySetting)
                 update_activity(lastSnapshot);
+            reload_after_unlock();
             request_refresh();
         }];
         // Still in front: the last moment a Live Activity can start before
@@ -329,6 +342,7 @@ void kept_widgets_start(void) {
         }];
         [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:main
                         usingBlock:^(NSNotification *note) {
+            reload_after_unlock();
             request_refresh();
         }];
         [center addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:main

@@ -32,9 +32,11 @@ struct KeptEntry: TimelineEntry {
         let status = KeptSnapshotStore.load()
         let now = Date()
         guard case .ready(let snapshot) = status else {
-            // Locked: try again later; the app asks for a reload on change.
+            // Locked: the app reloads the widgets after the next unlock
+            // (KeptSnapshotStore.lockedMarkURL). An hourly try covers an app
+            // that is not running then.
             let entry = KeptEntry(date: now, status: status, chosen: chosen, stale: false, sample: false)
-            return Timeline(entries: [entry], policy: status == .unreadable ? .after(now.addingTimeInterval(300)) : .never)
+            return Timeline(entries: [entry], policy: status == .unreadable ? .after(now.addingTimeInterval(3600)) : .never)
         }
         let staleAt = snapshot.generated.addingTimeInterval(staleAfter)
         var entries = [KeptEntry(date: now, status: status, chosen: chosen, stale: staleAt <= now, sample: false)]

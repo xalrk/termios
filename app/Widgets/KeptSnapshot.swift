@@ -47,16 +47,32 @@ enum KeptSnapshotStore {
             .appendingPathComponent("snapshot.json", isDirectory: false)
     }
 
+    // An empty file that asks the app for a reload after the next unlock:
+    // left when a widget was drawn while the phone was locked. It holds
+    // nothing and is readable after the first unlock since starting.
+    static var lockedMarkURL: URL? {
+        ContainerURL()?.appendingPathComponent("widgets-locked", isDirectory: false)
+    }
+
     static func load() -> KeptSnapshotStatus {
         guard let url = url else { return .missing }
         if !FileManager.default.fileExists(atPath: url.path) {
             return .missing
         }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return .unreadable }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            markLocked()
+            return .unreadable
+        }
         defer { try? handle.close() }
         let data = handle.readData(ofLength: maxBytes + 1)
         guard data.count <= maxBytes, let snapshot = parse(data) else { return .unreadable }
         return .ready(snapshot)
+    }
+
+    private static func markLocked() {
+        guard let mark = lockedMarkURL, !FileManager.default.fileExists(atPath: mark.path) else { return }
+        FileManager.default.createFile(atPath: mark.path, contents: Data(),
+                                       attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
     }
 
     static func parse(_ data: Data) -> KeptSnapshot? {
