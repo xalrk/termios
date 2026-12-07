@@ -9,6 +9,23 @@ which is derived from [ish-arm64](https://github.com/OpenMinis/ish-arm64) and
 statements below are iSH's own, unchanged. In iSH they are the files
 `LICENSE.md` and `LICENSE.IOS`.
 
+## Termios and the App Store
+
+The Termios developers are aware that the terms of service that apply to
+apps distributed via Apple's App Store services may conflict with rights
+granted under the GNU General Public License, version 3. The copyright
+holders of the changes made for Termios do not wish this conflict to prevent
+the otherwise-compliant distribution of derived apps via the App Store.
+Therefore, we have committed not to pursue any license violation that results
+solely from the conflict between the GNU GPLv3 and the Apple App Store terms
+of service. In other words, as long as you comply with the GPL in all other
+respects, including its requirements to provide users with source code and
+the text of the license, we will not object to your distribution of Termios,
+or of apps derived from it, through the App Store.
+
+This statement covers the changes made for Termios. iSH's own statement, for
+iSH's code, is below.
+
 ## iSH: LICENSE.md
 
 iSH is licensed under the [GPLv3][]. The additional terms in LICENSE.IOS also apply.
