@@ -19,6 +19,15 @@ static void check(int ok, const char *what) {
         failures++;
 }
 
+// The kernel's record (musl has no struct dirent64).
+struct linux_dirent64_ {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
 static long getdents64_(int fd, void *buf, size_t size) {
     return syscall(SYS_getdents64, fd, buf, size);
 }
@@ -27,7 +36,7 @@ static long getdents64_(int fd, void *buf, size_t size) {
 static int count_ours(char *buf, long n) {
     int found = 0;
     for (long off = 0; off < n;) {
-        struct dirent64 *d = (struct dirent64 *) (buf + off);
+        struct linux_dirent64_ *d = (struct linux_dirent64_ *) (buf + off);
         if (strncmp(d->d_name, "entry-with-a-long-name-", 23) == 0)
             found++;
         off += d->d_reclen;
