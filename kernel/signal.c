@@ -1477,9 +1477,19 @@ static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct si
     out->signo = in->sig;
     out->err = in->sig_errno;
     out->code = in->code;
-    if (in->code == SI_USER_ || in->code == SI_TKILL_ || in->code == SI_TIMER_) {
+    if (in->code == SI_USER_) {
         out->pid = in->kill.pid;
         out->uid = in->kill.uid;
+    }
+    // Linux's SIL_RT layout for a negative si_code (tkill's SI_TKILL,
+    // sigqueue's SI_QUEUE, a forged one sent to the caller's own process):
+    // kill's fields and the value sent. A timer's SI_TIMER keeps its id and
+    // overrun where these have the pid and uid.
+    if (in->code < 0) {
+        out->pid = in->rt.pid;
+        out->uid = in->rt.uid;
+        out->int_ = in->rt.value.sv_int;
+        out->ptr = in->rt.value.sv_ptr;
     }
     if (in->sig == SIGCHLD_) {
         out->pid = in->child.pid;
@@ -1800,6 +1810,10 @@ int kill_process_locked(struct task *task, int sig) {
     return kill_task(task, sig, kill_info(SI_USER_), false);
 }
 
+int kill_process_info_locked(struct task *task, int sig, struct siginfo_ info) {
+    return kill_task(task, sig, info, false);
+}
+
 // Called with pids_lock held; the caller releases it.
 static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
     struct pid *pid = pid_get(pgid);
@@ -1879,4 +1893,42 @@ dword_t sys_tkill(pid_t_ tid, dword_t sig) {
     if (tid <= 0)
         return _EINVAL;
     return do_kill(tid, sig, 0, kill_info(SI_TKILL_), true);
+}
+
+int user_get_siginfo(addr_t addr, int sig, struct siginfo_ *info) {
+    if (user_get(addr, *info))
+        return _EFAULT;
+    info->sig = sig;
+    return 0;
+}
+
+// sigqueue(): the caller's siginfo, value included, goes with the signal.
+// Not even root may pass off a signal as the kernel's (si_code > 0) or as
+// kill()'s or tkill()'s to another process (Linux's do_rt_sigqueueinfo).
+int_t sys_rt_sigqueueinfo(pid_t_ pid, int_t sig, addr_t info_addr) {
+    STRACE("rt_sigqueueinfo(%d, %d, %#llx)", pid, sig, (unsigned long long) info_addr);
+    struct siginfo_ info;
+    int err = user_get_siginfo(info_addr, sig, &info);
+    if (err < 0)
+        return err;
+    if ((info.code >= 0 || info.code == SI_TKILL_) && pid != current->pid)
+        return _EPERM;
+    // POSIX.1b names a process here, never a process group.
+    if (pid <= 0)
+        return _ESRCH;
+    return do_kill(pid, sig, 0, info, false);
+}
+
+// pthread_sigqueue(): as rt_sigqueueinfo, to one thread.
+int_t sys_rt_tgsigqueueinfo(pid_t_ tgid, pid_t_ tid, int_t sig, addr_t info_addr) {
+    STRACE("rt_tgsigqueueinfo(%d, %d, %d, %#llx)", tgid, tid, sig, (unsigned long long) info_addr);
+    struct siginfo_ info;
+    int err = user_get_siginfo(info_addr, sig, &info);
+    if (err < 0)
+        return err;
+    if (tid <= 0 || tgid <= 0)
+        return _EINVAL;
+    if ((info.code >= 0 || info.code == SI_TKILL_) && tid != current->pid)
+        return _EPERM;
+    return do_kill(tid, sig, tgid, info, true);
 }

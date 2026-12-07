@@ -64,6 +64,7 @@ struct sigaction_ {
 #define SIGSYS_    31
 
 #define SI_USER_ 0
+#define SI_QUEUE_ -1
 #define SI_TIMER_ -2
 #define SI_TKILL_ -6
 #define SI_KERNEL_ 128
@@ -99,6 +100,13 @@ struct siginfo_ {
             pid_t_ pid;
             uid_t_ uid;
         } kill;
+        // sigqueue() and other negative si_code values: kill's fields and
+        // the value sent.
+        struct {
+            pid_t_ pid;
+            uid_t_ uid;
+            union sigval_ value;
+        } rt;
         struct {
             pid_t_ pid;
             uid_t_ uid;
@@ -179,6 +187,10 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
 // Sends to the process of task, as kill(2) does, also when task is a thread
 // that has exited. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
+// kill() of the process task belongs to with a caller-made siginfo
+// (pidfd_send_signal), permission checked, with pids_lock held. Returns
+// _EAGAIN for a real-time signal past the queue limit.
+int kill_process_info_locked(struct task *task, int sig, struct siginfo_ info);
 // Empties the process's shared queue once its last thread is gone.
 void signal_group_flush(struct tgroup *group);
 // An exiting thread, its slot emptied and sighand locked: the shared
@@ -267,6 +279,11 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
 dword_t sys_kill(pid_t_ pid, dword_t sig);
 dword_t sys_tkill(pid_t_ tid, dword_t sig);
 dword_t sys_tgkill(pid_t_ tgid, pid_t_ tid, dword_t sig);
+int_t sys_rt_sigqueueinfo(pid_t_ pid, int_t sig, addr_t info_addr);
+int_t sys_rt_tgsigqueueinfo(pid_t_ tgid, pid_t_ tid, int_t sig, addr_t info_addr);
+// Copies a siginfo from the guest for sig, as Linux's
+// __copy_siginfo_from_user: si_signo is set to sig.
+int user_get_siginfo(addr_t addr, int sig, struct siginfo_ *info);
 
 // signal frame structs. There's a good chance this should go in its own header file
 

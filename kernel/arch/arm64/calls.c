@@ -155,7 +155,7 @@ syscall_t syscall_table[] = {
     [135] = (syscall_t) sys_rt_sigprocmask,
     [136] = (syscall_t) sys_rt_sigpending,
     [137] = (syscall_t) sys_rt_sigtimedwait,
-    [138] = (syscall_t) syscall_stub, // rt_sigqueueinfo
+    [138] = (syscall_t) sys_rt_sigqueueinfo,
     [139] = (syscall_t) sys_rt_sigreturn,
     [140] = (syscall_t) sys_setpriority,
     [141] = (syscall_t) sys_getpriority,
@@ -258,7 +258,7 @@ syscall_t syscall_table[] = {
     [237] = (syscall_t) syscall_silent_stub, // set_mempolicy
     [238] = (syscall_t) syscall_silent_stub, // migrate_pages
     [239] = (syscall_t) syscall_silent_stub, // move_pages
-    [240] = (syscall_t) syscall_stub, // rt_tgsigqueueinfo
+    [240] = (syscall_t) sys_rt_tgsigqueueinfo,
     [241] = (syscall_t) syscall_eacces_stub, // perf_event_open (as with perf_event_paranoid >= 2)
     [242] = (syscall_t) sys_accept4,
     [243] = (syscall_t) sys_recvmmsg,

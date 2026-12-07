@@ -95,8 +95,8 @@ void pidfd_notify_exit(pid_t_ pid) {
                 pid, matched, total);
 }
 
-// pidfd_send_signal(2) without a siginfo: kill() of the process the pidfd
-// names. The pidfd holds the pid number, not the process, so the process
+// pidfd_send_signal(2): kill() of the process the pidfd names, or with a
+// siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The pidfd holds the pid number, not the process, so the process
 // is taken as gone once its exit was seen (exited): a zombie still takes
 // the call, as on Linux, and a later process with the same number is never
 // signalled through it.
@@ -106,9 +106,6 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     // process-group targets (Linux 6.9) are not supported.
     if (flags & ~2u)
         return _EINVAL;
-    // A caller-made siginfo is not supported.
-    if (info_addr != 0)
-        return _EOPNOTSUPP;
     struct fd *fd FD_REF = f_get_retained(pidfd);
     if (fd == NULL)
         return _EBADF;
@@ -117,6 +114,18 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     if (sig < 0 || sig >= NUM_SIGS)
         return _EINVAL;
     pid_t_ pid = fd->pidfd.pid;
+    // A caller-made siginfo must name the signal sent, and may pass the
+    // signal off as the kernel's or as kill()'s only to the caller itself
+    // (Linux compares the calling thread with the pidfd's pid).
+    struct siginfo_ info;
+    if (info_addr != 0) {
+        if (user_get(info_addr, info))
+            return _EFAULT;
+        if (info.sig != sig)
+            return _EINVAL;
+        if ((info.code >= 0 || info.code == SI_TKILL_) && pid != current->pid)
+            return _EPERM;
+    }
     // Checked and sent under pids_lock, under which the exit is published
     // (pidfd_notify_exit) and the pid is freed: the process cannot be reaped
     // and its number given to another between the check and the signal.
@@ -127,7 +136,12 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
         err = task != NULL && task->zombie ? 0 : _ESRCH;
     } else {
         struct task *task = pid_get_task(pid);
-        err = task == NULL ? _ESRCH : kill_process_locked(task, sig);
+        if (task == NULL)
+            err = _ESRCH;
+        else if (info_addr != 0)
+            err = kill_process_info_locked(task, sig, info);
+        else
+            err = kill_process_locked(task, sig);
     }
     unlock(&pids_lock);
     return err;
