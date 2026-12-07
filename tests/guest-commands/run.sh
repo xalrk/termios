@@ -112,8 +112,12 @@ check "listen help names --partial" 0 termios listen -h
 contains "listen help has --partial" "--partial"
 check "camera --list" 0 termios camera --list
 contains "camera --list prints cameras" '"cameras"'
+if grep -q '"id"' "$WORK/out"; then
+    contains "camera --list names the photo sizes" '"photo_sizes"'
+else
+    skip "camera --list names the photo sizes" "no camera here"
+fi
 check "camera --list takes nothing else" 2 termios camera --list -f
-contains "camera --list names the photo sizes" '"photo_sizes"'
 # camera.capture and contacts.list are off by default: a usage error is 2,
 # a valid request is refused (5) before any camera, contact or iOS dialog.
 check "camera --capture needs a file" 2 termios camera --capture
