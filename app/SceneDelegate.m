@@ -12,6 +12,10 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestCommands.h"
 #endif
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "Roots.h"
+#import "RootSetupViewController.h"
+#endif
 
 TerminalViewController *currentTerminalViewController = NULL;
 
@@ -33,6 +37,15 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         self.window.rootViewController = vc;
         return;
     }
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // No Linux file system: what failed and Try Again, instead of a
+    // terminal that could not boot.
+    if (Roots.instance.startupFailure != nil) {
+        self.window.rootViewController = [[UINavigationController alloc]
+                initWithRootViewController:[RootSetupViewController new]];
+        return;
+    }
+#endif
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
     // A callback can arrive while the scene is being (re)connected.

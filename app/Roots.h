@@ -31,6 +31,16 @@ NS_ASSUME_NONNULL_BEGIN
 // roots folder and every root in it.
 - (void)applyBackupSetting;
 
+// What failed when the file systems were prepared at launch (the folder of
+// file systems could not be read, or the Linux system that comes with the app
+// could not be unpacked), or nil. Linux then cannot boot, and the app shows
+// this with Try Again (RootSetupViewController) instead of a terminal.
+@property (readonly, atomic, nullable, copy) NSString *startupFailure;
+// Try Again: prepares the file systems once more, after removing what a
+// failed attempt left. YES once there is a default file system; Linux boots
+// at the next launch of the app. Takes a while: call it off the main thread.
+- (BOOL)retryDefaultRoot:(NSError **)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

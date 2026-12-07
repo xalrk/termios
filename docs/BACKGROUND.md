@@ -260,6 +260,15 @@ that cannot be used (wrong types, too large, not a regular file) is set
 aside as `journal.json.bad-SECONDS` in that storage, and `last-exit.json`
 then has a `problem` field saying what was wrong.
 
+On the first launch Termios unpacks the Linux system that comes with the app.
+When that fails (for example when the device is out of space), or when the
+folder that holds the Linux file systems cannot be read, Termios opens on a
+screen that says what failed, with **Try Again**, instead of a terminal that
+could not boot. Try Again removes what the failed attempt left, so no half
+unpacked file system stays behind, and unpacks the system again. Linux starts
+when the app opens, so after a successful retry the screen asks to close
+Termios (its **Close Termios** button) and open it again.
+
 `termios keepalive doctor` explains in plain words whether Termios is
 protected right now and why: the mode, permissions, battery and thermal
 releases, the audio session, continued processing, notification permission

@@ -27,31 +27,40 @@ static NSURL *RootsDir(void) {
 }
 
 static NSString *kDefaultRoot = @"Default Root";
+// The name of the file system unpacked from the app's root.tar.gz.
+static NSString *const kBundledRoot = @"default";
 
 @interface Roots ()
 @property NSMutableOrderedSet<NSString *> *roots;
 @property BOOL updatingDomains;
 @property BOOL domainsNeedUpdate;
+@property (atomic, nullable, copy) NSString *startupFailure;
 @end
+
+// Both parts of a file system: its metadata database and its data folder.
+static BOOL root_complete(NSURL *root) {
+    BOOL directory = NO;
+    NSFileManager *manager = NSFileManager.defaultManager;
+    return [manager fileExistsAtPath:[root URLByAppendingPathComponent:@"meta.db"].path] &&
+            [manager fileExistsAtPath:[root URLByAppendingPathComponent:@"data"].path isDirectory:&directory] &&
+            directory;
+}
+
+static void on_main_thread(dispatch_block_t block) {
+    if (NSThread.isMainThread)
+        block();
+    else
+        dispatch_sync(dispatch_get_main_queue(), block);
+}
 
 @implementation Roots
 
 - (instancetype)init {
     if (self = [super init]) {
-        NSError *error = nil;
-        NSArray<NSString *> *rootNames = [NSFileManager.defaultManager contentsOfDirectoryAtPath:RootsDir().path error:&error];
-        NSAssert(error == nil, @"couldn't list roots: %@", error);
-        self.roots = [rootNames mutableCopy];
-        if (!self.roots.count) {
-            // import default root
-            NSError *error;
-            if (![self importRootFromArchive:[NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"]
-                                        name:@"default"
-                                       error:&error
-                            progressReporter:nil]) {
-                NSAssert(NO, @"failed to import default root, error %@", error);
-            }
-        }
+        self.roots = [NSMutableOrderedSet orderedSet];
+        self.startupFailure = [self prepareRoots];
+        if (self.startupFailure != nil)
+            NSLog(@"roots: %@", self.startupFailure);
         [self observe:@[@"roots"] options:0 owner:self usingBlock:^(typeof(self) self) {
             if (self.defaultRoot == nil && self.roots.count)
                 self.defaultRoot = self.roots[0];
@@ -59,11 +68,65 @@ static NSString *kDefaultRoot = @"Default Root";
         }];
         [self syncFileProviderDomains];
 
-        if ((!self.defaultRoot || ![self.roots containsObject:self.defaultRoot]) && self.roots.count)
-            self.defaultRoot = self.roots.firstObject;
+        [self chooseDefaultRoot];
         [self applyBackupSetting];
     }
     return self;
+}
+
+- (void)chooseDefaultRoot {
+    if ((!self.defaultRoot || ![self.roots containsObject:self.defaultRoot]) && self.roots.count)
+        self.defaultRoot = self.roots.firstObject;
+}
+
+// Lists the file systems and, when there is none, unpacks the one that comes
+// with the app. Returns what failed, for the start-up screen, or nil. The
+// failures are never assertions: a release build drops those and would go on
+// without a file system to boot.
+- (NSString *)prepareRoots {
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSError *error = nil;
+    NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath:RootsDir().path error:&error];
+    if (names == nil)
+        return [NSString stringWithFormat:@"The folder of Linux file systems could not be read: %@",
+                error.localizedDescription ?: @"unknown error"];
+    // An unpacking that stopped half way can leave a "default" folder
+    // without its database or data. When it is the only file system it is
+    // removed and unpacked again; other file systems are never touched.
+    if (names.count == 1 && [names[0] isEqualToString:kBundledRoot] && !root_complete([self rootUrl:kBundledRoot])) {
+        NSLog(@"roots: removing the incomplete file system %@", kBundledRoot);
+        if (![manager removeItemAtURL:[self rootUrl:kBundledRoot] error:&error])
+            return [NSString stringWithFormat:@"An incomplete Linux file system could not be removed: %@",
+                    error.localizedDescription ?: @"unknown error"];
+        names = @[];
+    }
+    on_main_thread(^{
+        self.roots = [NSMutableOrderedSet orderedSetWithArray:names];
+    });
+    if (names.count > 0)
+        return nil;
+    NSURL *archive = [NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"];
+    if (archive == nil)
+        return @"This copy of Termios holds no Linux system to unpack (root.tar.gz is missing). Install Termios again.";
+    error = nil;
+    if (![self importRootFromArchive:archive name:kBundledRoot error:&error progressReporter:nil])
+        return [NSString stringWithFormat:@"The Linux system that comes with Termios could not be unpacked: %@",
+                error.localizedDescription ?: @"unknown error"];
+    return nil;
+}
+
+- (BOOL)retryDefaultRoot:(NSError **)error {
+    NSString *failure = [self prepareRoots];
+    on_main_thread(^{
+        self.startupFailure = failure;
+        [self chooseDefaultRoot];
+    });
+    if (failure == nil)
+        return YES;
+    NSLog(@"roots: %@", failure);
+    if (error != NULL)
+        *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: failure}];
+    return NO;
 }
 
 - (void)applyBackupSetting {
@@ -79,6 +142,10 @@ static NSString *kDefaultRoot = @"Default Root";
 }
 
 - (NSURL *)rootUrl:(NSString *)name {
+    // Without a file system (see startupFailure) there is no default root:
+    // a folder that does not exist, so that mounting it fails.
+    if (name.length == 0)
+        return [RootsDir() URLByAppendingPathComponent:@".no-root" isDirectory:YES];
     return [RootsDir() URLByAppendingPathComponent:name];
 }
 
@@ -155,8 +222,13 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
         [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
         return NO;
     }
-    if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error])
+    if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error]) {
+        // Nothing half made stays behind: neither the unpacked copy nor
+        // what a move that copies may have left at the destination.
+        [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
+        [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
         return NO;
+    }
     [self applyBackupSetting];
 
     void (^addRoot)(void) = ^{
