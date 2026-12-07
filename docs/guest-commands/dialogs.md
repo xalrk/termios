@@ -87,5 +87,9 @@ Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
 vibrates continuously for MS milliseconds, 1 to 5000, as strongly as
 `light`, `medium` (the default) or `heavy`, through Core Haptics; the command
 returns while it plays, and exits 1 on a device without a haptic engine.
+A new `-d` replaces a vibration still playing, and all of them together
+vibrate at most 5 seconds in any 10 seconds, so no program keeps the phone
+vibrating without a break: a longer request is cut (with a message on
+standard error), and one with nothing left of that budget exits 1.
 Haptics play only while Termios is in the foreground; otherwise the command
 exits 3.

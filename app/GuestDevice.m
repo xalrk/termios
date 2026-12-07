@@ -109,29 +109,86 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
 
 // --- termios haptic ---
 
-// A continuous vibration of the given length and strength (0 to 1) through
-// Core Haptics; nil when it plays, else why not. Main thread. The engine
-// stops itself shortly after the vibration ends.
-static NSString *play_continuous_haptic(double seconds, float intensity) {
+// Continuous vibrations through Core Haptics share one engine, and a new one
+// replaces the one playing. Together they may last HAPTIC_BUDGET seconds in
+// any HAPTIC_WINDOW seconds, so that no guest program keeps the phone
+// vibrating without a break. Main thread only.
+#define HAPTIC_WINDOW 10.0
+#define HAPTIC_BUDGET 5.0
+#define HAPTIC_SPANS 128
+static CHHapticEngine *haptic_engine;
+static id<CHHapticPatternPlayer> haptic_player;
+static unsigned haptic_plays;
+// When each recent vibration started and ended (or will end).
+static CFAbsoluteTime haptic_spans[HAPTIC_SPANS][2];
+static int haptic_span_count;
+
+// A continuous vibration of up to *seconds and the given strength (0 to 1);
+// nil when it plays, with *seconds cut to what the budget leaves, else why
+// not. The engine stops itself shortly after the last vibration ends.
+static NSString *play_continuous_haptic(double *seconds, float intensity) {
     if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics)
         return @"this device cannot play a haptic of a chosen length";
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (haptic_player != nil) {
+        [haptic_player stopAtTime:CHHapticTimeImmediate error:nil];
+        haptic_player = nil;
+    }
+    // The vibration time used in the last HAPTIC_WINDOW seconds; the one
+    // just stopped counts until now.
+    double used = 0;
+    int kept = 0;
+    for (int i = 0; i < haptic_span_count; i++) {
+        CFAbsoluteTime start = haptic_spans[i][0], end = MIN(haptic_spans[i][1], now);
+        if (end <= now - HAPTIC_WINDOW)
+            continue;
+        haptic_spans[kept][0] = start;
+        haptic_spans[kept][1] = end;
+        kept++;
+        used += end - MAX(start, now - HAPTIC_WINDOW);
+    }
+    haptic_span_count = kept;
+    double left = HAPTIC_BUDGET - used;
+    if (left < 0.05)
+        return [NSString stringWithFormat:@"no vibration: at most %g s of it in any %g s; try again in a moment",
+                HAPTIC_BUDGET, HAPTIC_WINDOW];
+    if (*seconds > left)
+        *seconds = left;
     NSError *error = nil;
-    CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
-    engine.playsHapticsOnly = YES;
-    if (engine == nil || ![engine startAndReturnError:&error])
+    if (haptic_engine == nil) {
+        haptic_engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+        haptic_engine.playsHapticsOnly = YES;
+    }
+    if (haptic_engine == nil || ![haptic_engine startAndReturnError:&error]) {
+        haptic_engine = nil;
         return error.localizedDescription ?: @"the haptic engine did not start";
+    }
+    CHHapticEngine *engine = haptic_engine;
     CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity],
         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.5],
-    ] relativeTime:0 duration:seconds];
+    ] relativeTime:0 duration:*seconds];
     CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:&error];
     id<CHHapticPatternPlayer> player = pattern != nil ? [engine createPlayerWithPattern:pattern error:&error] : nil;
+    unsigned play = ++haptic_plays;
     if (player == nil || ![player startAtTime:CHHapticTimeImmediate error:&error]) {
         [engine stopWithCompletionHandler:nil];
         return error.localizedDescription ?: @"the haptic did not play";
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((seconds + 0.25) * NSEC_PER_SEC)),
+    haptic_player = player;
+    if (haptic_span_count == HAPTIC_SPANS) {
+        memmove(haptic_spans, haptic_spans + 1, sizeof(haptic_spans[0]) * (HAPTIC_SPANS - 1));
+        haptic_span_count--;
+    }
+    haptic_spans[haptic_span_count][0] = now;
+    haptic_spans[haptic_span_count][1] = now + *seconds;
+    haptic_span_count++;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((*seconds + 0.25) * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
+        // Unless a later vibration took over the engine.
+        if (play != haptic_plays)
+            return;
+        haptic_player = nil;
         [engine stopWithCompletionHandler:nil];
     });
     return nil;
@@ -149,7 +206,9 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         haptic_usage(stdout_fd, name);
         dprintf(stdout_fd, "Plays a haptic feedback pattern (default medium). -d (--duration) vibrates\n"
                 "for MS milliseconds (1 to %d) instead, as strongly as light, medium or heavy,\n"
-                "and returns while it plays.\n", GUEST_HAPTIC_MAX_MS);
+                "and returns while it plays; it replaces a vibration still playing, and all\n"
+                "of them together last at most %g s in any %g s.\n", GUEST_HAPTIC_MAX_MS, HAPTIC_BUDGET,
+                HAPTIC_WINDOW);
         return 0;
     }
     static const struct guest_long_option long_options[] = {
@@ -177,14 +236,18 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     bool active = guest_foreground(3);
     if (active && ms > 0) {
         __block NSString *failure = @"the haptic engine did not answer";
+        __block double seconds = ms / 1000.0;
         static const float strengths[] = {0.4f, 0.7f, 1.0f};
         guest_on_main(3, ^{
-            failure = play_continuous_haptic(ms / 1000.0, strengths[index]);
+            failure = play_continuous_haptic(&seconds, strengths[index]);
         });
         if (failure != nil) {
             dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
             return 1;
         }
+        if (seconds < ms / 1000.0 - 0.0005)
+            dprintf(stderr_fd, "%s: vibrating for %ld ms only: at most %g s of it in any %g s\n", name,
+                    (long) (seconds * 1000), HAPTIC_BUDGET, HAPTIC_WINDOW);
         return 0;
     }
     if (active) guest_on_main(2, ^{
