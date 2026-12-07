@@ -1574,6 +1574,39 @@ esac
 show notify
 shot after-notify 1
 
+# termios toast in front: a banner inside the app, no iOS dialog; usage
+# errors are refused.
+check toast 0 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast"
+shot toast 1
+check toast-usage 2 20 termios toast -g sideways hello
+check toast-empty 2 20 termios toast "  "
+# termios notify --image and --tap: their arguments are read before anything
+# is posted. Each call counts against the notify rate (5 at once).
+printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
+check notify-tap-usage 2 20 termios notify --tap hello
+check notify-image-missing 2 20 termios notify --image "$WORK/no-such.png" hello
+timeout 25 termios notify -t "Termios self-test" --image "$WORK/dot.gif" "an image" </dev/null >"$LOGS/notify-image.out" 2>&1
+rc=$?
+case $rc in
+    0) result PASS notify-image "scheduled with the image" ;;
+    1) result WARN notify-image "exit 1: not allowed or the image was refused" ; show notify-image ;;
+    *) result FAIL notify-image "exit $rc"; show notify-image ;;
+esac
+
+# The permissions of the Termux:API gaps are off by default: a valid request
+# is refused at once with status 5, before any iOS dialog.
+check capture-permission-off 0 20 sh -c "termios permissions | tr -d ' \\n\\t' | grep -q '\"camera.capture\":{[^}]*\"level\":\"off\"'"
+check capture-denied 5 20 termios camera --capture "$WORK/photo.jpg"
+expect capture-denied-says capture-denied 'camera\.capture' "the refusal names the permission"
+check contacts-list-permission-off 0 20 sh -c "termios permissions | tr -d ' \\n\\t' | grep -q '\"contacts.list\":{[^}]*\"level\":\"off\"'"
+check contacts-all-denied 5 20 termios contacts --all
+expect contacts-all-denied-says contacts-all-denied 'contacts\.list' "the refusal names the permission"
+check sms-denied 5 20 termios sms -n 5550100 "Termios self-test"
+check record-status 0 20 termios record --status
+expect record-status-idle record-status '"recording" *: *false' "nothing records"
+check sensor-steps 0 30 termios sensor --steps
+expect sensor-steps-says sensor-steps '"steps_available"' "says whether steps are counted"
+
 # ---------------------------------------------------------------------------
 stage jit "termios jit-exec is registered and off until the user turns it on"
 
