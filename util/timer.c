@@ -88,12 +88,28 @@ int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *ol
     return err;
 }
 
+static struct timer_spec timer_get_locked(struct timer *timer, struct timespec now) {
+    struct timer_spec spec = {.interval = timer->interval};
+    struct timespec remaining = timespec_subtract(timer->end, now);
+    // A one-shot timer that has fired stays active with its end passed.
+    if (timer->active && timespec_positive(remaining))
+        spec.value = remaining;
+    return spec;
+}
+
+struct timer_spec timer_get(struct timer *timer) {
+    lock(&timer->lock);
+    struct timer_spec spec = timer_get_locked(timer, timespec_now(timer->clockid));
+    unlock(&timer->lock);
+    return spec;
+}
+
 int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec) {
     struct timespec now = timespec_now(timer->clockid);
-    if (oldspec != NULL) {
-        oldspec->value = timespec_subtract(timer->end, now);
-        oldspec->interval = timer->interval;
-    }
+    // (The time left was end - now even for a timer that had run out or was
+    // not set: alarm() then gave a huge number of seconds.)
+    if (oldspec != NULL)
+        *oldspec = timer_get_locked(timer, now);
 
     timer->start = now;
     timer->end = timespec_add(timer->start, spec.value);

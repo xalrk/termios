@@ -123,6 +123,11 @@ struct task {
     dword_t exit_code;
     bool zombie;
     bool exiting;
+    // Set in do_exit, with group->lock held, when the thread's CPU time is
+    // added to group->rusage; cpu_time is that time. Until then the CPU-time
+    // clocks read the running host thread's clock.
+    bool cpu_time_counted;
+    struct rusage_ cpu_time;
     // [T-ish-mm-leak-refcount-handoff] Set by the do_exit_group safety valve
     // when it orphans a thread stuck in an uninterruptible host syscall: the
     // valve can't mm_release() now (the thread may still hold mem->lock inside

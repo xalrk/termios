@@ -67,6 +67,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->shared_pending = 0;
     list_init(&group->shared_queue);
     group->children_rusage = (struct rusage_) {};
+    // The CPU time of the parent's threads that exited is the parent's.
+    group->rusage = (struct rusage_) {};
     {
         struct timespec _ts;
         clock_gettime(CLOCK_MONOTONIC, &_ts);

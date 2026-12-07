@@ -209,6 +209,8 @@ noreturn void do_exit(int status) {
     struct rusage_ rusage = rusage_get_current();
     lock(&current->group->lock);
     rusage_add(&current->group->rusage, &rusage);
+    current->cpu_time = rusage;
+    current->cpu_time_counted = true;
     struct rusage_ group_rusage = current->group->rusage;
     unlock(&current->group->lock);
 

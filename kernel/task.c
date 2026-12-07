@@ -77,6 +77,7 @@ struct task *task_create_(struct task *parent) {
     task->pid = pid->id;
     pid->task = task;
     task->started = false;
+    task->cpu_time_counted = false;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
     // Offload state belongs to one execution, never a copied/forked child.

@@ -2,7 +2,11 @@
 #include <time.h>
 #include <signal.h>
 #include <sched.h>
+#include <pthread.h>
 #include <sys/time.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/resource.h"
@@ -58,15 +62,128 @@ dword_t sys_stime(addr_t UNUSED(time)) {
     return _EPERM;
 }
 
+// CPU-time clocks. Each guest thread runs on a host thread of its own, so
+// a thread's clock is its host thread's, and a process's is the sum of its
+// live threads' and what the threads that exited used (group->rusage).
+
+static struct timespec timespec_from_rusage(struct rusage_ usage) {
+    struct timespec ts = {
+        .tv_sec = usage.utime.sec + usage.stime.sec,
+        .tv_nsec = (usage.utime.usec + usage.stime.usec) * 1000,
+    };
+    while (ts.tv_nsec >= 1000000000) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000;
+    }
+    return ts;
+}
+
+// The CPU time task's host thread has used. For another thread, with
+// task->group->lock held: until cpu_time_counted is set (in do_exit, with
+// that lock) its host thread is running.
+static struct timespec task_cpu_time(struct task *task) {
+    struct timespec ts = {0, 0};
+    if (task == current) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return ts;
+    }
+    if (task->cpu_time_counted)
+        return timespec_from_rusage(task->cpu_time);
+    if (!__atomic_load_n(&task->started, __ATOMIC_ACQUIRE))
+        return ts;
+#ifdef __APPLE__
+    // Not a new right: pthread_mach_thread_np's port is not released here.
+    mach_port_t thread = pthread_mach_thread_np(task->thread);
+    thread_basic_info_data_t info = {};
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(thread, THREAD_BASIC_INFO, (thread_info_t) &info, &count) == KERN_SUCCESS) {
+        ts.tv_sec = info.user_time.seconds + info.system_time.seconds;
+        ts.tv_nsec = (long) (info.user_time.microseconds + info.system_time.microseconds) * 1000;
+        while (ts.tv_nsec >= 1000000000) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000;
+        }
+    }
+#else
+    clockid_t clock;
+    if (pthread_getcpuclockid(task->thread, &clock) == 0)
+        clock_gettime(clock, &ts);
+#endif
+    return ts;
+}
+
+// Clock ids as Linux makes them for clock_getcpuclockid and
+// pthread_getcpuclockid: ~pid << 3, bit 2 for a thread, the kind of time
+// in the low two bits (all three are given the same time here).
+#define CPUCLOCK_PID_(clock) ((pid_t_) ~((clock) >> 3))
+#define CPUCLOCK_PERTHREAD_(clock) (((clock) & 4) != 0)
+#define CPUCLOCK_WHICH_(clock) ((clock) & 3)
+#define CPUCLOCK_MAX_ 3
+
+static bool clock_is_cpu(int_t clock) {
+    return clock < 0 || clock == CLOCK_PROCESS_CPUTIME_ID_ || clock == CLOCK_THREAD_CPUTIME_ID_;
+}
+
+// A CPU-time clock's time: the calling thread's or process's, or (a clock id
+// from clock_getcpuclockid or pthread_getcpuclockid) a thread of the calling
+// process or any process. _EINVAL for a clock that names no such thread or
+// process; out may be NULL to check the clock only (clock_getres).
+static int cpu_clock_get(int_t clock, struct timespec *out) {
+    if (clock == CLOCK_THREAD_CPUTIME_ID_) {
+        if (out != NULL)
+            *out = task_cpu_time(current);
+        return 0;
+    }
+    lock(&pids_lock);
+    struct task *task;
+    bool thread = false;
+    if (clock == CLOCK_PROCESS_CPUTIME_ID_) {
+        task = current;
+    } else {
+        if (CPUCLOCK_WHICH_(clock) >= CPUCLOCK_MAX_) {
+            unlock(&pids_lock);
+            return _EINVAL;
+        }
+        thread = CPUCLOCK_PERTHREAD_(clock);
+        pid_t_ id = CPUCLOCK_PID_(clock);
+        task = id == 0 ? current : pid_get_task_zombie(id);
+        // A thread's clock is readable from its own process only.
+        if (task == NULL || (thread && task->group != current->group)) {
+            unlock(&pids_lock);
+            return _EINVAL;
+        }
+    }
+    if (out == NULL) {
+        unlock(&pids_lock);
+        return 0;
+    }
+    struct tgroup *group = task->group;
+    lock(&group->lock);
+    struct timespec ts;
+    if (thread) {
+        ts = task_cpu_time(task);
+    } else {
+        ts = timespec_from_rusage(group->rusage);
+        struct task *other;
+        list_for_each_entry(&group->threads, other, group_links) {
+            if (!other->cpu_time_counted)
+                ts = timespec_add(ts, task_cpu_time(other));
+        }
+    }
+    unlock(&group->lock);
+    unlock(&pids_lock);
+    *out = ts;
+    return 0;
+}
+
 dword_t sys_clock_gettime(dword_t clock, addr_t tp) {
     STRACE("clock_gettime(%d, 0x%x)", clock, tp);
 
     struct timespec ts;
-    if (clock == CLOCK_PROCESS_CPUTIME_ID_) {
-        // FIXME this is thread usage, not process usage
-        struct rusage_ rusage = rusage_get_current();
-        ts.tv_sec = rusage.utime.sec;
-        ts.tv_nsec = rusage.utime.usec * 1000;
+    if (clock_is_cpu((int_t) clock)) {
+        int err = cpu_clock_get((int_t) clock, &ts);
+        if (err < 0)
+            return err;
     } else {
         clockid_t clock_id;
         if (clockid_to_real(clock, &clock_id)) return _EINVAL;
@@ -85,13 +202,22 @@ dword_t sys_clock_gettime(dword_t clock, addr_t tp) {
 
 dword_t sys_clock_getres(dword_t clock, addr_t res_addr) {
     STRACE("clock_getres(%d, %#x)", clock, res_addr);
-    clockid_t clock_id;
-    if (clockid_to_real(clock, &clock_id)) return _EINVAL;
-
     struct timespec res;
-    int err = clock_getres(clock_id, &res);
-    if (err < 0)
-        return errno_map();
+    if (clock_is_cpu((int_t) clock)) {
+        // A CPU-time clock counts in nanoseconds, as Linux reports it.
+        int err = cpu_clock_get((int_t) clock, NULL);
+        if (err < 0)
+            return err;
+        res = (struct timespec) {0, 1};
+    } else {
+        clockid_t clock_id;
+        if (clockid_to_real(clock, &clock_id)) return _EINVAL;
+        int err = clock_getres(clock_id, &res);
+        if (err < 0)
+            return errno_map();
+    }
+    if (res_addr == 0)
+        return 0;
     struct timespec_ t;
     t.sec = res.tv_sec;
     t.nsec = res.tv_nsec;
@@ -114,10 +240,18 @@ static void itimer_notify(struct task *task) {
 }
 
 static int itimer_set(struct tgroup *group, int which, struct timer_spec spec, struct timer_spec *old_spec) {
-    if (which != ITIMER_REAL_) {
+    if (which == ITIMER_VIRTUAL_ || which == ITIMER_PROF_) {
+        // CPU-time interval timers are not kept: turning one off (or
+        // reading it) is fine, since none is ever set.
+        if (old_spec != NULL)
+            *old_spec = (struct timer_spec) {};
+        if (timespec_is_zero(spec.value))
+            return 0;
         FIXME("unimplemented setitimer %d", which);
         return _EINVAL;
     }
+    if (which != ITIMER_REAL_)
+        return _EINVAL;
 
     if (!group->itimer) {
         struct timer *timer = timer_new(CLOCK_REALTIME, (timer_callback_t) itimer_notify, current);
@@ -164,6 +298,35 @@ int_t sys_setitimer(int_t which, addr_t new_val_addr, addr_t old_val_addr) {
             return _EFAULT;
     }
 
+    return 0;
+}
+
+int_t sys_getitimer(int_t which, addr_t val_addr) {
+    STRACE("getitimer(%d, %#llx)", which, (unsigned long long) val_addr);
+    if (which != ITIMER_REAL_ && which != ITIMER_VIRTUAL_ && which != ITIMER_PROF_)
+        return _EINVAL;
+    struct timer_spec spec = {};
+    struct tgroup *group = current->group;
+    lock(&group->timers_lock);
+    if (which == ITIMER_REAL_ && group->itimer != NULL)
+        spec = timer_get(group->itimer);
+    unlock(&group->timers_lock);
+    struct itimerval_ val = {
+        .interval.sec = spec.interval.tv_sec,
+        .interval.usec = spec.interval.tv_nsec / 1000,
+        .value.sec = spec.value.tv_sec,
+        .value.usec = spec.value.tv_nsec / 1000,
+    };
+    // Time left rounds up, as on Linux: a running timer never reads 0.
+    if (spec.value.tv_nsec % 1000 != 0) {
+        val.value.usec++;
+        if (val.value.usec == 1000000) {
+            val.value.usec = 0;
+            val.value.sec++;
+        }
+    }
+    if (user_put(val_addr, val))
+        return _EFAULT;
     return 0;
 }
 
