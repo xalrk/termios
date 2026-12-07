@@ -661,8 +661,19 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 // setting on posts a notification, at most one per session every 30 s.
 - (void)terminalRangBell:(NSNotification *)notification {
     TerminalSession *session = [self sessionForTerminal:notification.object];
-    if (session == nil || [self sessionIsOnScreen:session])
+    if (session == nil)
         return;
+    if ([self sessionIsOnScreen:session]) {
+        // A program can ring the bell in a loop: two taps a second at most.
+        static NSDate *lastTap;
+        NSDate *now = NSDate.date;
+        if (![NSUserDefaults.standardUserDefaults boolForKey:TerminalBellHapticKey] ||
+                (lastTap != nil && [now timeIntervalSinceDate:lastTap] < 0.5))
+            return;
+        lastTap = now;
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        return;
+    }
     [self markSession:session needsAttention:@"rang the bell"];
     if (![NSUserDefaults.standardUserDefaults boolForKey:TerminalBellNotificationsKey])
         return;

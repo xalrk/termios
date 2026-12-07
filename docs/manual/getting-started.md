@@ -314,7 +314,10 @@ not on screen. These appear only if notifications were already allowed, for
 example by running `termios notify` once. A program can also show progress
 with OSC 9;4, which draws a thin bar on its tab. With **Notify on Bell** on
 (Settings > Terminal, off by default), a session that is not on screen and
-rings the bell posts a notification, at most one every 30 seconds.
+rings the bell posts a notification, at most one every 30 seconds. With
+**Haptic on Bell** on (also off by default), the session on screen ringing
+the bell plays a light haptic tap instead of staying silent, at most two a
+second.
 
 ## Settings
 
@@ -324,7 +327,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 |---|---|
 | Appearance | Theme, font, size, accent, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
-| Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell. |
+| Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell. |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
