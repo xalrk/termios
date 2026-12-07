@@ -78,6 +78,19 @@ check "midi send refuses an incomplete message" 2 termios midi send 0 90 3c
 check "midi send refuses a sysex without f7" 2 termios midi send 0 f0 01 02
 check "midi send --note refuses note 128" 2 termios midi send 0 --note 128
 check "midi monitor refuses two sources" 2 termios midi monitor a b
+check "ble needs an action" 2 termios ble
+check "ble scan refuses -d 0" 2 termios ble scan -d 0
+check "ble scan refuses -d 61" 2 termios ble scan -d 61
+check "ble scan refuses a bad service UUID" 2 termios ble scan --service 180
+check "ble info refuses a device that is not an identifier" 2 termios ble info my-device
+check "ble read refuses a bad characteristic UUID" 2 termios ble read name:x 2a19x
+check "ble write refuses bad hex" 2 termios ble write name:x 2a19 --hex 0g
+check "ble write needs the bytes" 2 termios ble write name:x 2a19
+check "ble write takes the bytes once" 2 termios ble write name:x 2a19 --hex 01 --text a
+check "ble notify refuses --count 0" 2 termios ble notify name:x 2a19 --count 0
+check "ble uart needs --service, --rx and --tx together" 2 termios ble uart name:x --rx 2a19
+# The bluetooth permission is off by default: an allowed command asks nothing.
+check "ble scan is denied while bluetooth is off" 5 termios ble scan -d 1
 check "media needs an action" 2 termios media
 check "media play needs a file" 2 termios media play
 check "media play of a missing file exits 2" 2 termios media play no-such-file.mp3

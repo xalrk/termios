@@ -72,6 +72,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Programs running in Termios can find nearby Bluetooth devices and exchange data with them when you run a command that uses Bluetooth.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Programs running in Termios can take a photo or scan a document when you run a command that uses the camera, and a web page shown in Termios can when you choose to upload one.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
