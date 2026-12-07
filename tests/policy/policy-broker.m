@@ -17,6 +17,7 @@ void guest_policy_test_store(NSData *data, OSStatus status);
 void guest_policy_test_lose_item(void);
 NSData *guest_policy_test_stored(void);
 void guest_policy_test_before_first_unlock(bool value);
+int guest_policy_test_unlock_markers(void);
 void guest_policy_test_reload(void);
 bool guest_policy_test_device_services(void);
 bool guest_policy_test_net_listen(void);
@@ -162,10 +163,13 @@ static void test_storage(void) {
     struct guest_policy *stored = new_policy();
     CHECK(guest_policy_decode(guest_policy_test_stored(), stored));
     CHECK(guest_policy_entry_level(stored, GUEST_CAP_OPEN_WEB, "github.com") == GUEST_LEVEL_ALWAYS);
+    int markers = guest_policy_test_unlock_markers();
     guest_policy_test_reload();
     CHECK(guest_policy_storage_state() == GUEST_POLICY_STORED);
     guest_policy_copy(stored);
     CHECK(guest_policy_entry_level(stored, GUEST_CAP_OPEN_WEB, "github.com") == GUEST_LEVEL_ALWAYS);
+    // Reading a stored policy also makes the "before first unlock" marker.
+    CHECK(guest_policy_test_unlock_markers() == markers + 1);
 
     // An item that exists but cannot be read means safe mode, not defaults.
     guest_policy_test_store(guest_policy_test_stored(), errSecInteractionNotAllowed);

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #import "GuestPolicy.h"
@@ -183,6 +184,14 @@ void guest_policy_test_before_first_unlock(bool value) {
 static bool before_first_unlock(void) {
     return test_before_first_unlock;
 }
+static int test_unlock_markers;
+static void ensure_unlock_marker(void) {
+    test_unlock_markers++;
+}
+// How many times the marker below was made sure of.
+int guest_policy_test_unlock_markers(void) {
+    return test_unlock_markers;
+}
 #else
 // The item is pinned to the app's own application identifier, so a team-wide
 // access group added by a re-signing tool is never used.
@@ -265,13 +274,27 @@ static void store_mark_saved(void) {
 
 // Before the first unlock after a restart the Keychain may answer "not found"
 // for an item it cannot read yet. A file of the item's protection class tells
-// that state apart: it cannot be opened until that unlock. It is made the
-// first time it is missing while it can be made.
-static bool before_first_unlock(void) {
+// that state apart: it cannot be opened until that unlock. It is made
+// whenever it is missing while it can be made: when the policy is read,
+// whatever the answer, and when protected data becomes available.
+static NSString *unlock_marker_path(void) {
     NSString *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
-    if (library == nil)
+    return library != nil ? [library stringByAppendingPathComponent:@"guest-policy-unlock-check"] : nil;
+}
+
+static void ensure_unlock_marker(void) {
+    NSString *path = unlock_marker_path();
+    struct stat status;
+    if (path == nil || lstat(path.fileSystemRepresentation, &status) == 0 || errno != ENOENT)
+        return;
+    [NSFileManager.defaultManager createFileAtPath:path contents:[NSData data]
+            attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication}];
+}
+
+static bool before_first_unlock(void) {
+    NSString *path = unlock_marker_path();
+    if (path == nil)
         return false;
-    NSString *path = [library stringByAppendingPathComponent:@"guest-policy-unlock-check"];
     int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd >= 0) {
         close(fd);
@@ -280,8 +303,7 @@ static bool before_first_unlock(void) {
     if (errno == EPERM || errno == EACCES)
         return true;
     if (errno == ENOENT)
-        [NSFileManager.defaultManager createFileAtPath:path contents:[NSData data]
-                attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication}];
+        ensure_unlock_marker();
     return false;
 }
 #endif
@@ -345,6 +367,9 @@ static void load_locked(void) {
         policy = *decoded;
         storage = GUEST_POLICY_STORED;
         store_mark_saved();
+        // A phone whose policy is stored needs the marker as much as a new
+        // installation: the next restart may answer "not found".
+        ensure_unlock_marker();
     } else if (status == errSecItemNotFound && before_first_unlock()) {
         guest_policy_defaults(&policy);
         policy.safe_mode = true;
@@ -1278,6 +1303,7 @@ void guest_policy_init(void) {
     // is in safe mode; it is read again as soon as the phone is unlocked.
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
                                                      queue:nil usingBlock:^(NSNotification *note) {
+        ensure_unlock_marker();
         guest_policy_reload_if_unreadable();
     }];
     // "Allow for This Session" lasts while Termios stays in the foreground
