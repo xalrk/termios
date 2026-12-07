@@ -19,6 +19,9 @@
 // sessions it can or the session could not start.
 - (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory;
 @property (readonly) NSUUID *sessionTerminalUUID; // 0 means invalid
+// The sessions screen with its dashboard, scrolled to the kept program name
+// when it is not nil (a widget's link). Shows; never starts or types.
+- (void)showKeptProgramNamed:(NSString *)name;
 @property UISceneSession *sceneSession API_AVAILABLE(ios(13.0));
 
 @end

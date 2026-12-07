@@ -450,6 +450,25 @@ typedef NS_ENUM(NSInteger, SessionsSection) {
     self.reloadPending = NO;
     [self updateSections];
     [self.tableView reloadData];
+    [self scrollToHighlightedKept];
+}
+
+// Once: the kept program a widget's link named, when the list has it.
+- (void)scrollToHighlightedKept {
+    if (self.highlightKept == nil)
+        return;
+    NSUInteger section = [self.sections indexOfObject:@(SessionsSectionKept)];
+    NSUInteger row = [self.keptRows indexOfObjectPassingTest:^BOOL(NSDictionary *kept, NSUInteger index, BOOL *stop) {
+        return [kept[@"name"] isEqual:self.highlightKept];
+    }];
+    if (section == NSNotFound || row == NSNotFound)
+        return;
+    self.highlightKept = nil;
+    NSIndexPath *path = [NSIndexPath indexPathForRow:(NSInteger) row inSection:(NSInteger) section];
+    [self.tableView selectRowAtIndexPath:path animated:YES scrollPosition:UITableViewScrollPositionMiddle];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [self.tableView deselectRowAtIndexPath:path animated:YES];
+    });
 }
 
 - (void)endInteraction {

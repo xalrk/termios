@@ -353,6 +353,10 @@
 		B0B05000000000000000B005 /* HostBusAgent.m in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A005 /* HostBusAgent.m */; };
 		B0B05000000000000000B006 /* HostBusVerify.m in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A006 /* HostBusVerify.m */; };
 		B0B05000000000000000B007 /* HostBusEd25519.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A007 /* HostBusEd25519.swift */; };
+		7D6E74000000000000000011 /* KeptWidgets.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000002 /* KeptWidgets.m */; };
+		7D6E74000000000000000012 /* KeptWidgets.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000002 /* KeptWidgets.m */; };
+		7D6E74000000000000000013 /* WidgetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000003 /* WidgetBridge.swift */; };
+		7D6E74000000000000000014 /* KeptSessionsAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000004 /* KeptSessionsAttributes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -932,6 +936,10 @@
 		B0B05000000000000000A005 /* HostBusAgent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HostBusAgent.m; sourceTree = "<group>"; };
 		B0B05000000000000000A006 /* HostBusVerify.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HostBusVerify.m; sourceTree = "<group>"; };
 		B0B05000000000000000A007 /* HostBusEd25519.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostBusEd25519.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000001 /* KeptWidgets.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeptWidgets.h; sourceTree = "<group>"; };
+		7D6E74000000000000000002 /* KeptWidgets.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeptWidgets.m; sourceTree = "<group>"; };
+		7D6E74000000000000000003 /* WidgetBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetBridge.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000004 /* KeptSessionsAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeptSessionsAttributes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1253,6 +1261,7 @@
 				BB88F4A4215476BA00A341FD /* iSH.entitlements */,
 				BB88F4912154760800A341FD /* FileProvider */,
 				BB41591D255EF9E300E0950C /* UITests */,
+				7D6E74000000000000000020 /* Widgets */,
 			);
 			path = app;
 			sourceTree = "<group>";
@@ -1604,6 +1613,9 @@
 				491B31E52883BF22008EEFB0 /* ThemeViewController.m */,
 				8632A7BD219A59FB00F02325 /* UserPreferences.h */,
 				8632A7BE219A59FB00F02325 /* UserPreferences.m */,
+				7D6E74000000000000000001 /* KeptWidgets.h */,
+				7D6E74000000000000000002 /* KeptWidgets.m */,
+				7D6E74000000000000000003 /* WidgetBridge.swift */,
 			);
 			name = About;
 			sourceTree = "<group>";
@@ -1617,6 +1629,14 @@
 				BBFB557F21587B6800DFE6DE /* ArrowBarButton.m */,
 			);
 			name = Bar;
+			sourceTree = "<group>";
+		};
+		7D6E74000000000000000020 /* Widgets */ = {
+			isa = PBXGroup;
+			children = (
+				7D6E74000000000000000004 /* KeptSessionsAttributes.swift */,
+			);
+			path = Widgets;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -2654,6 +2674,9 @@
 				F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */,
 				F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */,
 				5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */,
+				7D6E74000000000000000011 /* KeptWidgets.m in Sources */,
+				7D6E74000000000000000013 /* WidgetBridge.swift in Sources */,
+				7D6E74000000000000000014 /* KeptSessionsAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2761,6 +2784,7 @@
 				496C7AB327CC734D005D7613 /* ThemesViewController.m in Sources */,
 				BB77636726E486A7008DB44A /* fakefs.c in Sources */,
 				BB28C7B826896CE600BDC834 /* ArrowBarButton.m in Sources */,
+				7D6E74000000000000000012 /* KeptWidgets.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -19,6 +19,8 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "SessionsDashboard.h"
+#import "KeptWidgets.h"
 #import "TerminalBarLayout.h"
 #import "InboundFiles.h"
 #import "DevMode.h"
@@ -141,6 +143,7 @@ static void scheduleSigningExpiryNotification(void);
     [self installExtraKeys];
     [self installSessionStrip];
     [self installFullScreen];
+    kept_widgets_start();
     scheduleSigningExpiryNotification();
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(signingExpiryMayHaveChanged:)
                                                name:UIApplicationWillEnterForegroundNotification object:nil];
@@ -632,6 +635,21 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (@available(iOS 15.0, *))
         navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent,
                                                             UISheetPresentationControllerDetent.largeDetent];
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)showKeptProgramNamed:(NSString *)name {
+    // Whatever is already shown (a permission prompt, Settings) stays: a
+    // link must not close it.
+    if (self.presentedViewController != nil || !self.isViewLoaded)
+        return;
+    TerminalSessionListViewController *list =
+        [[TerminalSessionListViewController alloc] initWithSessions:self.sessions active:self.activeSession delegate:self];
+    SessionsDashboardViewController *dashboard = [[SessionsDashboardViewController alloc] initWithDelegate:self];
+    dashboard.highlightKept = name;
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:list];
+    [navigation pushViewController:dashboard animated:NO];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:navigation animated:YES completion:nil];
 }
 

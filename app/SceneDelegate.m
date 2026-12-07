@@ -8,6 +8,7 @@
 #import "SceneDelegate.h"
 #import "AboutViewController.h"
 #import "InboundFiles.h"
+#import "KeptWidgets.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestCommands.h"
 #endif
@@ -48,6 +49,8 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         [vc reconnectSessionFromTerminalUUID:
          [[NSUUID alloc] initWithUUIDString:self.terminalUUID]];
     }
+    for (UIOpenURLContext *context in connectionOptions.URLContexts)
+        kept_widgets_handle_url(context.URL, vc);
     inbound_files_scene_connected(scene, connectionOptions.URLContexts);
 }
 
@@ -68,6 +71,8 @@ static NSString *const TerminalUUID = @"TerminalUUID";
     for (UIOpenURLContext *context in URLContexts)
         guest_commands_handle_url(context.URL);
 #endif
+    for (UIOpenURLContext *context in URLContexts)
+        kept_widgets_handle_url(context.URL, self.window.rootViewController);
     inbound_files_open_url_contexts(URLContexts);
 }
 

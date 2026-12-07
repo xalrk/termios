@@ -48,6 +48,9 @@ extern NSString *const TerminalBellHapticKey;          // BOOL, default NO
 extern NSString *const TerminalConfirmPasteKey;        // BOOL, default YES
 extern NSString *const TerminalPreloadPageKey;         // BOOL, default NO
 extern NSString *const TerminalFullScreenKey;          // BOOL, default NO
+// The widget build only (docs/WIDGETS.md).
+extern NSString *const TerminalWidgetTextKey;          // BOOL, default NO
+extern NSString *const TerminalLiveActivityKey;        // BOOL, default NO
 
 // Settings > Terminal: the key bar and the terminal's own switches.
 @interface TerminalSettingsViewController : UITableViewController
