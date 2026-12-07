@@ -86,9 +86,9 @@ The subcommands are described on one page per area:
 
 | Page | Subcommands |
 |---|---|
-| [Links, sharing and other apps](guest-commands/links.md) | `open`, `xdg-open`, `share`, `open-in`, `shortcut`, `install-ipa` |
+| [Links, sharing and other apps](guest-commands/links.md) | `open`, `xdg-open`, `sms`, `share`, `open-in`, `shortcut`, `install-ipa` |
 | [Notifications, keep-alive and downloads](guest-commands/notifications.md) | `notify`, `keepalive`, `download` |
-| [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
+| [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `toast`, `haptic` |
 | [Web preview, diff view, web driver and file server](guest-commands/web.md) | `preview`, `diff`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `location`, `ble`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
@@ -125,6 +125,10 @@ Share files or stdin with the share sheet. See [the termios share section](guest
 
 Offer a file to another app. See [the termios open-in section](guest-commands/links.md#termios-open-in).
 
+## termios sms
+
+Open a text message, filled in, for the user to send. See [the termios sms section](guest-commands/links.md#termios-sms).
+
 ## termios dialog
 
 Ask with an alert (confirm|input|choose) or a sheet (checkbox|date|time|counter). See [the termios dialog section](guest-commands/dialogs.md#termios-dialog).
@@ -132,6 +136,10 @@ Ask with an alert (confirm|input|choose) or a sheet (checkbox|date|time|counter)
 ## termios say
 
 Speak text. See [the termios say section](guest-commands/dialogs.md#termios-say).
+
+## termios toast
+
+Show a short message in a banner inside Termios, only while it is in front. See [the termios toast section](guest-commands/dialogs.md#termios-toast).
 
 ## termios haptic
 
@@ -203,7 +211,7 @@ List the terminal sessions, kept programs, queued and running jobs and busy work
 
 ## termios sensor, termios network
 
-`sensor`: print a motion, attitude, pressure and proximity reading; `network`: print network interfaces and the current path. See [the termios sensor section](guest-commands/device.md#termios-sensor-termios-network).
+`sensor`: print a motion, attitude, pressure, proximity and step reading; `network`: print network interfaces and the current path. See [the termios sensor section](guest-commands/device.md#termios-sensor-termios-network).
 
 ## termios location
 
