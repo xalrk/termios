@@ -3,14 +3,8 @@ Termios is licensed under the [GPLv3][]. It is derived from
 [ish-arm64](https://github.com/OpenMinis/ish-arm64) and
 [iSH](https://github.com/ish-app/ish), and carries their terms.
 
-The changes made for Termios, which are the commits in this repository that are
-in none of those projects, are additionally licensed under the [GPLv2][], as
-iSH's later contributions are. This lets iSH, ios-linuxkit and GPLv2 projects
-use them.
-
-The full licence texts are in [COPYING](COPYING) (version 3) and
-[COPYING.GPLv2](COPYING.GPLv2) (version 2). LICENSE.IOS is a statement by the
-iSH developers about their code.
+The full licence text is in [COPYING](COPYING). LICENSE.IOS is a statement by
+the iSH developers about their code.
 
 The notice below is iSH's own, unchanged.
 
