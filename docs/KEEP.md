@@ -112,7 +112,7 @@ shown.
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see [A snapshot before a run](#a-snapshot-before-a-run)). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND was given (it was not started; `send` types a line into the running program instead), 0 without COMMAND. See [Starting from a script](#starting-from-a-script). |
-| `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit 0 sent, 1 NAME has a record but is not running, 2 usage error or unknown NAME. |
+| `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
 | `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
@@ -183,9 +183,14 @@ otherwise take the Enter as part of it. The text is never sent as tmux key
 names.
 
 `send` does not attach, does not start a program that is not running, and
-does not change "last seen". Exit status: 0 sent; 1 when NAME has a record
-but is not running (stopped, or ended by itself and waiting for Enter), or
-tmux failed; 2 for a usage error or when nothing is kept as NAME.
+does not change "last seen". Its exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | Sent: the text was typed and Enter pressed (or only one of them, as asked). |
+| 1 | NAME has a record but is not running: stopped, ended by itself and waiting for Enter, or its pane is gone. Nothing was sent. |
+| 2 | A usage error (text longer than 8,000 bytes included), or nothing is kept as NAME. Nothing was sent. |
+| 4 | tmux failed. The message on standard error says whether the text was already typed without Enter, so that a caller does not type it twice. |
 
 **Whatever can run this command types into that program, with your authority
 there.** A coding agent, a shell or an editor does with a sent line whatever

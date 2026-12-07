@@ -50,6 +50,10 @@ case $1 in
         case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
+    send-keys) [ -z "${STUB_NO_KEYS:-}" ] || exit 1
+        target=
+        while [ $# -gt 0 ]; do [ "$1" = -t ] && target=$2; shift; done
+        grep -qx -- "$target" "$STUB_SESS"/* 2>/dev/null ;;
     list-panes)
         for a; do [ "$prev" = -t ] && name=${a#=}; prev=$a; done
         [ -e "$STUB_SESS/$name" ] || exit 1
@@ -90,7 +94,7 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
@@ -722,7 +726,7 @@ case_ 'send: 8001 bytes of arguments'; run send demo -- "$(cat "$TMP/input")"; e
 case_ 'send: counted after cleaning'; tr y '\033' < "$TMP/input" > "$TMP/input2"; printf '\033\n\n' >> "$TMP/input2"
 RUN_STDIN="$TMP/input2" run send demo -; expect_rc 0
 case_ 'send: a paste that fails'; STUB_NO_PASTE=1 run send demo hi
-expect_rc 1; expect_err 'could not send to demo'; expect_file "$STUB_LOG" '[delete-buffer] [-b] [termios-keep-send-'
+expect_rc 4; expect_err 'could not send to demo (tmux failed); nothing was sent'; expect_file "$STUB_LOG" '[delete-buffer] [-b] [termios-keep-send-'
 expect_nofile "$STUB_LOG" 'send-keys'
 case_ 'send: to the pane named in NAME.pane'; echo %90 > "$STATE/demo.pane"; run send demo hi
 expect_rc 0; expect_nofile "$STUB_LOG" 'list-panes'; expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [%90] [Enter]'
@@ -730,6 +734,10 @@ case_ 'send: the program'\''s pane is gone'; echo %77 > "$STATE/demo.pane"; run 
 expect_rc 1; expect_err 'no longer runs in its session'; expect_nofile "$STUB_LOG" 'load-buffer'
 expect_nofile "$STUB_LOG" 'send-keys'
 rm -f "$STATE/demo.pane"
+case_ 'send: Enter that fails after the text'; STUB_NO_KEYS=1 run send demo hi
+expect_rc 4; expect_err 'the text was typed into demo, but Enter could not be pressed'
+case_ 'send: Enter alone that fails'; STUB_NO_KEYS=1 run send demo ''
+expect_rc 4; expect_err 'could not press Enter in demo'
 case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send demo hi; expect_rc 1
 case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
 

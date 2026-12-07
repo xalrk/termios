@@ -54,7 +54,9 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
        $PROG send NAME [--no-enter] -
                             type TEXT (or standard input) into the running
                             program NAME as one pasted line, then Enter;
-                            exit 0 sent, 1 not running, 2 unknown NAME
+                            exit 0 sent, 1 not running (has a record), 2
+                            unknown NAME or usage error, 4 tmux failed (the
+                            message says whether the text was typed)
        $PROG list [--json]  kept programs: state, directory, last seen
        $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown;
                             names the snapshot taken before its first start
@@ -76,6 +78,8 @@ EOF
 
 warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 die() { warn "$*"; exit 1; }
+# send_failed: tmux failed in send or screen (exit 4).
+send_failed() { warn "$*"; exit 4; }
 usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit 2; }
 
 valid_name() {
@@ -454,7 +458,7 @@ cmd_send() {
     fi
     st=$?
     [ $st = 3 ] && usage_error "the text is longer than $SEND_MAX bytes"
-    [ $st = 0 ] || die "could not read the text"
+    [ $st = 0 ] || send_failed "could not read the text; nothing was sent"
     if ! command -v "$TMUX_BIN" >/dev/null 2>&1 || ! alive "$name"; then
         if [ -e "$STATE/$name.conf" ]; then
             if [ -e "$STATE/$name.exit" ]; then
@@ -470,20 +474,22 @@ cmd_send() {
     if [ -n "$text" ]; then
         buf="termios-keep-send-$$"
         printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
-            die "could not send to $name"
+            send_failed "could not send to $name (tmux failed); nothing was sent"
         # -p: a bracketed paste when the program asked for them; -d: the
         # buffer goes with the paste.
         if ! t paste-buffer -d -p -b "$buf" -t "$pane" 2>/dev/null; then
             t delete-buffer -b "$buf" 2>/dev/null
             alive "$name" || die "$name is not running; nothing was sent"
-            die "could not send to $name"
+            send_failed "could not send to $name (tmux failed); nothing was sent"
         fi
     fi
     [ $enter = 1 ] || return 0
     # A program that has just read a paste can take a key that follows at
     # once as part of it.
     [ -z "$text" ] || sleep 0.3 2>/dev/null || sleep 1
-    t send-keys -t "$pane" Enter 2>/dev/null || die "could not press Enter in $name"
+    t send-keys -t "$pane" Enter 2>/dev/null && return 0
+    [ -z "$text" ] || send_failed "the text was typed into $name, but Enter could not be pressed (tmux failed)"
+    send_failed "could not press Enter in $name (tmux failed)"
 }
 
 # _run NAME SHELL-COMMAND: inside the session. Runs the program and records
