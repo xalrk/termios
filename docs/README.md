@@ -82,6 +82,6 @@ Reports record a result at a named date or revision. Paths, package versions and
 - [legacy/ORIGINAL_ISH_README_2026-05.md](legacy/ORIGINAL_ISH_README_2026-05.md) preserves the pre-rewrite fork README and its embedded upstream material.
 - [legacy/](legacy/README.md) also contains upstream translations and the superseded May 2026 Chinese backend guide.
 - [SECURITY.md](../SECURITY.md) defines the security model and how to report a vulnerability privately.
-- [LICENSE.md](../LICENSE.md) and [LICENSE.IOS](../LICENSE.IOS) contain licence terms.
+- [LICENSE](../LICENSE) is the licence; [NOTICE.md](../NOTICE.md) carries the notices of the projects Termios derives from.
 
 Executable `.pi/skills/*/SKILL.md` files serve their associated tools. Vendored component notes under `app/terminal/` describe only the bundled third-party assets at their named revisions.
