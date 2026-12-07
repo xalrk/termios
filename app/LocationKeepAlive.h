@@ -17,9 +17,19 @@ void location_keepalive_set(bool enabled);
 // accuracy while it has the device open.
 void location_keepalive_set_reduced_accuracy(bool reduced);
 
-// Shows the location permission prompt when permission is undetermined and the
-// app is in the foreground. Safe to call from any thread.
+// Shows the keep-alive's location permission prompt, only while the app is
+// in the foreground: when-in-use permission when it is undetermined, and
+// Always when the keep-alive has when-in-use permission and may have to start
+// in the background (below). Reading the location never asks for Always.
+// Safe to call from any thread.
 void location_keepalive_request_permission(void);
+
+// Whether the keep-alive may have to start location updates while the app is
+// in the background, as at a launch in the background with persist on. iOS
+// refuses such a start with when-in-use permission, so only then does the
+// keep-alive ask for Always (once; iOS shows that prompt at most once).
+// Safe to call from any thread.
+void location_keepalive_set_background_start(bool needed);
 
 // Location data for guest programs is a capability separate from the
 // keep-alive: opening /dev/location fails with EACCES unless it is allowed,

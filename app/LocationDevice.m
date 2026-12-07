@@ -29,6 +29,9 @@ static void run_on_main(dispatch_block_t block) {
 }
 
 static BOOL reduced_accuracy = YES;
+// The keep-alive may have to start location updates while Termios is in the
+// background (location_keepalive_set_background_start). Main thread only.
+static BOOL background_start = NO;
 // Bumped when location data is withdrawn: files opened before then fail with
 // EIO and no longer count as readers.
 static atomic_uint data_generation;
@@ -52,6 +55,11 @@ static atomic_uint data_generation;
 // or kept alive for another reason, and never keeps the app running itself.
 @property BOOL heldByKeepalive;
 @property BOOL updating;
+// Updates were started in the background with when-in-use permission, which
+// iOS does not run (Apple: "Attempts to start location updates while your
+// app runs in the background will fail"); they are started again at the
+// next return to the foreground.
+@property BOOL startedInBackground;
 @property BOOL paused;
 @property int lastError;
 
@@ -67,6 +75,24 @@ static BOOL CLIsAuthorized(CLAuthorizationStatus status) {
 
 static BOOL app_in_foreground(void) {
     return UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
+}
+
+// The permission prompts, in the foreground only (iOS shows them only there).
+// Reading the location and the keep-alive ask for when-in-use permission,
+// which covers both while Termios is on screen and, with the location
+// background mode, updates started on screen that go on in the background.
+// Always is asked for only by a keep-alive that may have to start updates
+// in the background (a launch in the background with persist on), which
+// when-in-use permission does not allow; iOS shows that prompt at most once.
+// Main thread.
+static void ask_permission(CLLocationManager *manager, BOOL keepalive) {
+    if (!app_in_foreground())
+        return;
+    CLAuthorizationStatus status = manager.authorizationStatus;
+    if (status == kCLAuthorizationStatusNotDetermined)
+        [manager requestWhenInUseAuthorization];
+    else if (status == kCLAuthorizationStatusAuthorizedWhenInUse && keepalive && background_start)
+        [manager requestAlwaysAuthorization];
 }
 
 // Main thread only.
@@ -116,20 +142,23 @@ static __weak LocationTracker *shared_tracker;
 // current readers, and creates the background session when it can work.
 - (void)refresh {
     CLAuthorizationStatus status = self.authorization;
-    if (!CLIsAuthorized(status)) {
-        if (status == kCLAuthorizationStatusNotDetermined && app_in_foreground())
-            [self.locationManager requestAlwaysAuthorization];
+    ask_permission(self.locationManager, self.heldByKeepalive);
+    if (!CLIsAuthorized(status))
         return;
-    }
     CLLocationAccuracy accuracy = self.readers > 0 ? kCLLocationAccuracyBest :
             reduced_accuracy ? kCLLocationAccuracyThreeKilometers : kCLLocationAccuracyHundredMeters;
     if (self.locationManager.desiredAccuracy != accuracy)
         self.locationManager.desiredAccuracy = accuracy;
     if (self.locationManager.allowsBackgroundLocationUpdates != self.heldByKeepalive)
         self.locationManager.allowsBackgroundLocationUpdates = self.heldByKeepalive;
+    if (self.updating && self.startedInBackground && app_in_foreground()) {
+        [self.locationManager stopUpdatingLocation];
+        self.updating = NO;
+    }
     if (!self.updating) {
         [self.locationManager startUpdatingLocation];
         self.updating = YES;
+        self.startedInBackground = status != kCLAuthorizationStatusAuthorizedAlways && !app_in_foreground();
     }
     if (@available(iOS 17.0, *)) {
         if (!self.heldByKeepalive && self.backgroundSession != nil) {
@@ -400,8 +429,16 @@ void location_keepalive_request_permission(void) {
         static CLLocationManager *prompter;
         if (prompter == nil)
             prompter = [CLLocationManager new];
-        if (prompter.authorizationStatus == kCLAuthorizationStatusNotDetermined && app_in_foreground())
-            [prompter requestAlwaysAuthorization];
+        ask_permission(prompter, YES);
+    });
+}
+
+void location_keepalive_set_background_start(bool needed) {
+    run_on_main(^{
+        if (background_start == needed)
+            return;
+        background_start = needed;
+        [keepalive_tracker refresh];
     });
 }
 
