@@ -47,6 +47,11 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("serve", GUEST_CAP_SERVE),
     HANDLER("open", NULL),
     DISPATCH("notify", GUEST_CAP_NOTIFY),
+    // A short banner inside the app, marked as coming from Linux, like a dialog.
+    DISPATCH("toast", GUEST_CAP_DIALOG),
+    // The Messages sheet: open.scheme for sms, as an sms: link, once the
+    // numbers and text are read.
+    HANDLER("sms", NULL),
     ACTIONS("keepalive", keepalive_actions),
     DISPATCH("share", GUEST_CAP_SHARE),
     DISPATCH("open-in", GUEST_CAP_OPEN_IN),
@@ -71,7 +76,9 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("barcode", GUEST_CAP_VISION),
     // The program's own files, decoded in the app like ocr and barcode.
     DISPATCH("convert-image", GUEST_CAP_VISION),
-    DISPATCH("record", GUEST_CAP_RECORD),
+    // Recording asks for record once its arguments are read; --status and
+    // --stop report on, or end, a recording already allowed.
+    ACTIONS("record", NULL),
     DISPATCH("listen", GUEST_CAP_SPEECH),
     DISPATCH("torch", GUEST_CAP_TORCH),
     DISPATCH("brightness", GUEST_CAP_BRIGHTNESS),
