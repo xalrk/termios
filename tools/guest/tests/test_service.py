@@ -103,7 +103,9 @@ class Service(SpoolTest):
             self.assertLess(os.path.getsize(log), 4096 * 4)
             time.sleep(0.2)
         self.assertEqual(self.pid_of("chatty", "child"), child, "the program was restarted")
-        self.assertIn("of a service that keeps writing", read_text(log))
+        # The log is empty for a moment each time it is cut.
+        self.wait_until(lambda: "of a service that keeps writing" in read_text(log), scaled(10),
+                        "nothing was written to the log after it was cut")
         self.svc("stop", "chatty")
 
     def test_restart_always(self):

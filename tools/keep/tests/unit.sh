@@ -988,11 +988,13 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     wait_for "$TMP/args" '<first>' && ok || no
     [ "$(tail -n 1 "$TMP/args")" = '<first>' ] && ok || no
     real stop args
+    # The program draws for 2 s (a new dot every 0.3 s), then says so in a
+    # file and reads a line: a send that waited for the screen to stay the
+    # same cannot return before that file exists.
     case_ 'real tmux: --settle waits for a program that is still starting'
-    real slow --detached -- sh -c "printf 'starting'; sleep 2; printf '\\nready> '; IFS= read -r l; echo \"<\$l>\" >> '$TMP/slow'; exec sleep 60"
-    t0=$(date +%s)
+    real slow --detached -- sh -c "printf 'starting'; for i in 1 2 3 4 5 6 7; do sleep 0.3; printf .; done; printf '\\nready> '; : > '$TMP/slow.ready'; IFS= read -r l; echo \"<\$l>\" >> '$TMP/slow'; exec sleep 60"
     real send slow --settle 1000 -- 'first words'
-    expect_rc 0; [ $(($(date +%s) - t0)) -ge 2 ] && ok || no
+    expect_rc 0; [ -e "$TMP/slow.ready" ] && ok || no
     wait_for "$TMP/slow" '<first words>' && ok || no
     real stop slow
     # A program that asks a question of its own: --unless-screen keeps the
