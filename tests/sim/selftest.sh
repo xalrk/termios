@@ -1554,6 +1554,20 @@ else
     SERVER=
 fi
 
+# termios toast in front: a banner inside the app, no iOS dialog; usage
+# errors are refused. It runs before the notification alert, which takes the
+# app out of the foreground until it is answered.
+timeout 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast" </dev/null >"$LOGS/toast.out" 2>&1
+rc=$?
+case $rc in
+    0) result PASS toast "shown" ;;
+    3) result WARN toast "exit 3: the app was not in the foreground" ; show toast ;;
+    *) result FAIL toast "exit $rc"; show toast ;;
+esac
+shot toast 1
+check toast-usage 2 20 termios toast -g sideways hello
+check toast-empty 2 20 termios toast "  "
+
 shot terminal-before-notify 3
 
 # ---------------------------------------------------------------------------
@@ -1574,12 +1588,6 @@ esac
 show notify
 shot after-notify 1
 
-# termios toast in front: a banner inside the app, no iOS dialog; usage
-# errors are refused.
-check toast 0 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast"
-shot toast 1
-check toast-usage 2 20 termios toast -g sideways hello
-check toast-empty 2 20 termios toast "  "
 # termios notify --image and --tap: their arguments are read before anything
 # is posted. Each call counts against the notify rate (5 at once).
 printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
@@ -1590,6 +1598,7 @@ rc=$?
 case $rc in
     0) result PASS notify-image "scheduled with the image" ;;
     1) result WARN notify-image "exit 1: not allowed or the image was refused" ; show notify-image ;;
+    143|124) result WARN notify-image "still waiting after 25 s (permission alert unanswered), cancelled" ;;
     *) result FAIL notify-image "exit $rc"; show notify-image ;;
 esac
 
