@@ -422,6 +422,26 @@ SAME_AS_NATIVE=1 check regress_sigaction_ignore 'sigaction-ignore: 0 failure(s)'
 build regress_rt_queue
 SAME_AS_NATIVE=1 check regress_rt_queue 'rt-queue: 0 failure(s)'
 
+# A signal sent to a process waits on a queue its threads share: every
+# thread's sigpending, signalfd and sigtimedwait sees it, one thread takes
+# it; tgkill stays with its thread; fork, execve and SIGCHLD.
+build regress_signal_shared
+SAME_AS_NATIVE=1 check regress_signal_shared 'signal-shared: 0 failure(s)'
+
+# It ends an interruptible sleep once, in a thread that does not block it.
+build regress_signal_shared_sleep
+SAME_AS_NATIVE=1 check regress_signal_shared_sleep 'signal-shared-sleep: 0 failure(s)'
+
+# Sent just as another thread starts to wait for it, 300 times from another
+# thread and from another process: none lost, none twice, no hang.
+build regress_signal_shared_race
+SAME_AS_NATIVE=1 check regress_signal_shared_race 'signal-shared-race: 0 failure(s)'
+
+# Stop, continue and kill of a process whose threads all wait for every
+# signal in sigwaitinfo.
+build regress_signal_shared_kill
+SAME_AS_NATIVE=1 check regress_signal_shared_kill 'signal-shared-kill: 0 failure(s)'
+
 # sync_file_range checks its arguments as Linux does, quietly.
 build regress_sync_file_range
 CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
