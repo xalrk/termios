@@ -2519,10 +2519,10 @@ class Daemon:
             code = os.WEXITSTATUS(status)
         elif os.WIFSIGNALED(status):
             sig = os.WTERMSIG(status)
-        if run.wrapped and code is not None and 128 < code <= 128 + 64:
-            # The keep-alive wrapper is a shell script: it reports a command
-            # killed by signal N as exit status 128 + N.
-            code, sig = None, code - 128
+        # Under the keep-alive wrapper, a status above 128 may be a signal that
+        # ended the command or a status it chose; the shell that runs it cannot
+        # tell, so it stays an exit status. A signal sent to the wrapper itself
+        # (a cancel or a timeout) is raised again and arrives as a signal.
         st = run.state
         spec = run.spec
         now_m, now_w = self.clock.both()

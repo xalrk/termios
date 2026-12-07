@@ -1,5 +1,6 @@
 # End-to-end tests of termios jobd and termios job, run as separate processes.
 
+import ast
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import subprocess
 import time
 import unittest
 
-from helpers import DEFAULT_PATH, JOB, PY, SpoolTest, jobd_module, load_json, read_text, scaled
+from helpers import DEFAULT_PATH, HERE, JOB, PY, SpoolTest, jobd_module, load_json, read_text, scaled
 
 
 def alive(pid):
@@ -890,24 +891,51 @@ class Hooks(SpoolTest):
         jid = self.add("--", "true")
         self.assertTrue(self.wait_finished(jid)["attempts"][0].get("keepalive_wrapper"))
 
+    def real_busy_wrapper(self):
+        """Installs the termios-busy script that the app writes into the
+        guest, taken from its source, with a stand-in for termios that logs
+        the job records."""
+        source = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "app", "KeepAlive.m")
+        if not os.path.exists(source):
+            self.skipTest("the app's source is not here")
+        text = read_text(source)
+        body = text[text.index("static const char busy_script[] ="):]
+        body = body[:body.index(";\n")]
+        script = "".join(ast.literal_eval(chunk) for chunk in re.findall(r'^\s*("(?:[^"\\]|\\.)*")\s*$', body, re.M))
+        path = os.path.join(self.bin, "termios-busy")
+        with open(path, "w") as f:
+            f.write(script)
+        os.chmod(path, 0o755)
+        calls = os.path.join(self.dir, "calls")
+        self.fake_command("termios", 'echo "termios $*" >> %s; [ "$3" = begin ] && echo 7; exit 0' % calls)
+        return calls
+
     def test_signal_under_the_keepalive_wrapper(self):
-        # A wrapper that runs the command as a shell does, so a signal comes
-        # back as exit status 128 + N.
-        self.fake_command("termios-busy", (
-            'if [ "$1" = -h ]; then exit 0; fi\n'
-            'while [ "$1" != -- ]; do shift; done; shift; "$@"; exit $?'))
+        calls = self.real_busy_wrapper()
+        timed = self.add("--timeout", "2s", "--kill-grace", "5s", "--", "sleep", "60")
+        chose = self.add("--", "sh", "-c", "exit 130")
         killed = self.add("--retry", "1", "--retry-on", "signal", "--retry-delay", "1", "--",
                           "sh", "-c", 'kill -9 $$')
-        exited = self.add("--", "sh", "-c", "exit 3")
-        self.once()
-        first = self.status(killed)["attempts"][0]
+        p = self.start_daemon()
+        for jid in (timed, chose):
+            self.wait_finished(jid, 60)
+        self.wait_until(lambda: self.place(killed) in ("done", "failed"), scaled(30), self.daemon_output(p))
+        # Stopped by the daemon: the wrapper raises the signal again.
+        first = self.result(timed)["attempts"][0]
         self.assertTrue(first.get("keepalive_wrapper"))
-        self.assertEqual(first["signal"], 9)
-        self.assertIsNone(first["exit_code"])
-        self.assertEqual(self.place(killed), "incoming", "a signal should be retried")
-        res = self.result(exited)
-        self.assertEqual(res["attempts"][0]["exit_code"], 3)
-        self.assertIsNone(res["attempts"][0]["signal"])
+        self.assertEqual((first["outcome"], first["signal"], first["exit_code"]), ("timed_out", signal.SIGTERM, None))
+        # A command's own status above 128 stays an exit status.
+        res = self.result(chose)
+        self.assertEqual((res["attempts"][0]["exit_code"], res["attempts"][0]["signal"]), (130, None))
+        # A signal inside the wrapper cannot be told from that, so it is an
+        # exit status too, and a retry for signals does not apply.
+        res = self.result(killed)
+        self.assertEqual((res["attempts"][0]["exit_code"], res["attempts"][0]["signal"]), (137, None))
+        self.assertEqual(len(res["attempts"]), 1)
+        self.assertIn("exit status 137", res["reason"])
+        log = read_text(calls)
+        self.assertIn("--status 143", log)
+        self.assertIn("--status 130", log)
 
     def test_app_job_notifications(self):
         # The result path of a job queued by the app: a notification through
