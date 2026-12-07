@@ -1,0 +1,22 @@
+// The widget extension (docs/WIDGETS.md): the kept-session widgets and the
+// Live Activity. Built with the app and embedded in its PlugIns folder; the
+// IPA workflow keeps it only in Termios-widgets.ipa.
+#include "../iOS.xcconfig"
+
+PRODUCT_NAME = TermiosWidgets
+PRODUCT_BUNDLE_IDENTIFIER = $(ROOT_BUNDLE_IDENTIFIER).Widgets
+INFOPLIST_FILE = app/Widgets/Info.plist
+// The app group only, so the extension finds the snapshot the way the app
+// does (app/AppGroup.m reads the group from the extension's signature).
+CODE_SIGN_ENTITLEMENTS = app/Widgets/TermiosWidgets.entitlements
+MARKETING_VERSION = 2.6.1
+SKIP_INSTALL = YES
+APPLICATION_EXTENSION_API_ONLY = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+SWIFT_VERSION = 5.0
+SWIFT_OBJC_BRIDGING_HEADER = app/Widgets/Widgets-Bridging-Header.h
+// App Intents (the Session widget's settings, iOS 17) and ActivityKit (the
+// Live Activity, iOS 16.1) are linked weakly: on iOS 15 only the Sessions
+// widget exists.
+OTHER_LDFLAGS = $(inherited) -weak_framework AppIntents -weak_framework ActivityKit
+ASSETCATALOG_COMPILER_APPICON_NAME =

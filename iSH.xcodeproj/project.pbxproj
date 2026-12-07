@@ -357,6 +357,12 @@
 		7D6E74000000000000000012 /* KeptWidgets.m in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000002 /* KeptWidgets.m */; };
 		7D6E74000000000000000013 /* WidgetBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000003 /* WidgetBridge.swift */; };
 		7D6E74000000000000000014 /* KeptSessionsAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000004 /* KeptSessionsAttributes.swift */; };
+		7D6E74000000000000000041 /* TermiosWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000034 /* TermiosWidgets.swift */; };
+		7D6E74000000000000000042 /* KeptSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000035 /* KeptSnapshot.swift */; };
+		7D6E74000000000000000043 /* KeptSessionsLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000036 /* KeptSessionsLiveActivity.swift */; };
+		7D6E74000000000000000044 /* KeptSessionsAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000004 /* KeptSessionsAttributes.swift */; };
+		7D6E74000000000000000045 /* AppGroup.m in Sources */ = {isa = PBXBuildFile; fileRef = BB9C7B84240A240E00F5D4F0 /* AppGroup.m */; };
+		7D6E74000000000000000046 /* TermiosWidgets.appex in Embed Widget Extension */ = {isa = PBXBuildFile; fileRef = 7D6E74000000000000000037 /* TermiosWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -494,6 +500,13 @@
 			remoteGlobalIDString = BB13F7D0200ACCA2003D1C4D;
 			remoteInfo = Ninja;
 		};
+		7D6E74000000000000000070 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BB792B461F96D8E000FFB7A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7D6E74000000000000000060;
+			remoteInfo = TermiosWidgets;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -525,6 +538,17 @@
 				BBBF9CBF27C44114002A30F7 /* iSHFileProvider.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D6E74000000000000000053 /* Embed Widget Extension */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				7D6E74000000000000000046 /* TermiosWidgets.appex in Embed Widget Extension */,
+			);
+			name = "Embed Widget Extension";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -940,6 +964,14 @@
 		7D6E74000000000000000002 /* KeptWidgets.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeptWidgets.m; sourceTree = "<group>"; };
 		7D6E74000000000000000003 /* WidgetBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetBridge.swift; sourceTree = "<group>"; };
 		7D6E74000000000000000004 /* KeptSessionsAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeptSessionsAttributes.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000030 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		7D6E74000000000000000031 /* TermiosWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TermiosWidgets.entitlements; sourceTree = "<group>"; };
+		7D6E74000000000000000032 /* Widgets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Widgets.xcconfig; sourceTree = "<group>"; };
+		7D6E74000000000000000033 /* Widgets-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Widgets-Bridging-Header.h; sourceTree = "<group>"; };
+		7D6E74000000000000000034 /* TermiosWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermiosWidgets.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000035 /* KeptSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeptSnapshot.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000036 /* KeptSessionsLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeptSessionsLiveActivity.swift; sourceTree = "<group>"; };
+		7D6E74000000000000000037 /* TermiosWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TermiosWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1017,6 +1049,13 @@
 				BBEF1976268066D1001225BD /* libbz2.tbd in Frameworks */,
 				BBEF1977268066D1001225BD /* libiconv.tbd in Frameworks */,
 				BBEF1978268066D1001225BD /* libresolv.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D6E74000000000000000051 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1220,6 +1259,7 @@
 				BBECF3B8269136E100DEC937 /* liblinux.a */,
 				BBBDDF8F2CE00F6B0071F1F3 /* libiSHLinuxUser.a */,
 				AA9C2BB72F44A3DD00F41633 /* iSH ARM64 ffmpeg.app */,
+				7D6E74000000000000000037 /* TermiosWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1635,6 +1675,13 @@
 			isa = PBXGroup;
 			children = (
 				7D6E74000000000000000004 /* KeptSessionsAttributes.swift */,
+				7D6E74000000000000000030 /* Info.plist */,
+				7D6E74000000000000000031 /* TermiosWidgets.entitlements */,
+				7D6E74000000000000000032 /* Widgets.xcconfig */,
+				7D6E74000000000000000033 /* Widgets-Bridging-Header.h */,
+				7D6E74000000000000000034 /* TermiosWidgets.swift */,
+				7D6E74000000000000000035 /* KeptSnapshot.swift */,
+				7D6E74000000000000000036 /* KeptSessionsLiveActivity.swift */,
 			);
 			path = Widgets;
 			sourceTree = "<group>";
@@ -1768,12 +1815,14 @@
 				AA000013AF96D90D00FFB7A4 /* Compile JavaScript */,
 				AA000010AF96D90D00FFB7A4 /* Resources */,
 				AA000014AF96D90D00FFB7A4 /* Embed Foundation Extensions */,
+				7D6E74000000000000000053 /* Embed Widget Extension */,
 			);
 			buildRules = (
 				AA000200AF96D90D00FFB7A4 /* PBXBuildRule */,
 			);
 			dependencies = (
 				AA000062AF96D90D00FFB7A4 /* PBXTargetDependency */,
+				7D6E74000000000000000071 /* PBXTargetDependency */,
 			);
 			name = "iSH-ARM64";
 			productName = "iSH ARM64";
@@ -1973,6 +2022,23 @@
 			productReference = BBFB2C5B2590257E00545EAB /* libish_emu.a */;
 			productType = "com.apple.product-type.library.static";
 		};
+		7D6E74000000000000000060 /* TermiosWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7D6E74000000000000000061 /* Build configuration list for PBXNativeTarget "TermiosWidgets" */;
+			buildPhases = (
+				7D6E74000000000000000050 /* Sources */,
+				7D6E74000000000000000051 /* Frameworks */,
+				7D6E74000000000000000052 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TermiosWidgets;
+			productName = TermiosWidgets;
+			productReference = 7D6E74000000000000000037 /* TermiosWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -2071,6 +2137,7 @@
 				BB13F7D0200ACCA2003D1C4D /* Ninja */,
 				BBECF3AF269136E100DEC937 /* liblinux */,
 				74B674687BE68C2FE768F439 /* iSH-ARM64-ffmpeg */,
+				7D6E74000000000000000060 /* TermiosWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -2191,6 +2258,13 @@
 				FC000007AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-Regular.ttf in Resources */,
 				FC000008AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-Bold.ttf in Resources */,
 				FC000009AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-VENDORED.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D6E74000000000000000052 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2788,6 +2862,18 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7D6E74000000000000000050 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7D6E74000000000000000041 /* TermiosWidgets.swift in Sources */,
+				7D6E74000000000000000042 /* KeptSnapshot.swift in Sources */,
+				7D6E74000000000000000043 /* KeptSessionsLiveActivity.swift in Sources */,
+				7D6E74000000000000000044 /* KeptSessionsAttributes.swift in Sources */,
+				7D6E74000000000000000045 /* AppGroup.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -2864,6 +2950,11 @@
 			isa = PBXTargetDependency;
 			target = BB13F7D0200ACCA2003D1C4D /* Ninja */;
 			targetProxy = BBFB2C562590257E00545EAB /* PBXContainerItemProxy */;
+		};
+		7D6E74000000000000000071 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7D6E74000000000000000060 /* TermiosWidgets */;
+			targetProxy = 7D6E74000000000000000070 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -3501,6 +3592,34 @@
 			};
 			name = Release;
 		};
+		7D6E74000000000000000062 /* Debug-ApplePleaseFixFB19282108 */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7D6E74000000000000000032 /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = "Debug-ApplePleaseFixFB19282108";
+		};
+		7D6E74000000000000000063 /* DebugLinux */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7D6E74000000000000000032 /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = DebugLinux;
+		};
+		7D6E74000000000000000064 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7D6E74000000000000000032 /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		7D6E74000000000000000065 /* ReleaseLinux */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7D6E74000000000000000032 /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = ReleaseLinux;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -3707,6 +3826,17 @@
 				BB7F620E2688EAB5003C0220 /* DebugLinux */,
 				BBFB2C5A2590257E00545EAB /* Release */,
 				BBEF19B426806D1F001225BD /* ReleaseLinux */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7D6E74000000000000000061 /* Build configuration list for PBXNativeTarget "TermiosWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7D6E74000000000000000062 /* Debug-ApplePleaseFixFB19282108 */,
+				7D6E74000000000000000063 /* DebugLinux */,
+				7D6E74000000000000000064 /* Release */,
+				7D6E74000000000000000065 /* ReleaseLinux */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
