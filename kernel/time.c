@@ -231,8 +231,10 @@ dword_t sys_clock_settime(dword_t UNUSED(clock), addr_t UNUSED(tp)) {
 }
 
 static void itimer_notify(struct task *task) {
+    // SI_KERNEL, as Linux's it_real_fn sends it: only a POSIX timer's
+    // signal is SI_TIMER, with a timer id.
     struct siginfo_ info = {
-        .code = SI_TIMER_,
+        .code = SI_KERNEL_,
     };
     // SIGALRM is the process's (Linux's it_real_fn); task is a live thread
     // of it, the timer moved on when that thread exits (exit_tgroup).

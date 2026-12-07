@@ -524,6 +524,11 @@ check regress_sigchld_info 'sigchld-info: 0 failure(s)'
 build regress_ttin_group
 LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
 
+# signalfd gives a POSIX timer's id in ssi_tid; alarm's SIGALRM is SI_KERNEL,
+# and a wait that ends as the alarm comes still takes it.
+build regress_signalfd_timer
+TIMEOUT_S=20 check regress_signalfd_timer 'signalfd-timer: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

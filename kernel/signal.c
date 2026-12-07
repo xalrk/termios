@@ -1496,11 +1496,17 @@ static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct si
         out->pid = in->kill.pid;
         out->uid = in->kill.uid;
     }
-    // Linux's SIL_RT layout for a negative si_code (tkill's SI_TKILL,
-    // sigqueue's SI_QUEUE, a forged one sent to the caller's own process):
-    // kill's fields and the value sent. A timer's SI_TIMER keeps its id and
-    // overrun where these have the pid and uid.
-    if (in->code < 0) {
+    // Linux's SIL_TIMER layout: the timer's id in ssi_tid and its overrun
+    // in ssi_overrun (they went to ssi_pid and ssi_uid), and the value.
+    if (in->code == SI_TIMER_) {
+        out->tid = in->timer.timer;
+        out->overrun = in->timer.overrun;
+        out->int_ = in->timer.value.sv_int;
+        out->ptr = in->timer.value.sv_ptr;
+    } else if (in->code < 0) {
+        // Linux's SIL_RT layout for another negative si_code (tkill's
+        // SI_TKILL, sigqueue's SI_QUEUE, a forged one sent to the caller's
+        // own process): kill's fields and the value sent.
         out->pid = in->rt.pid;
         out->uid = in->rt.uid;
         out->int_ = in->rt.value.sv_int;
