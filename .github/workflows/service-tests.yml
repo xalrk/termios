@@ -99,24 +99,37 @@ jobs:
         if: always() && inputs.trace
         run: |
           mkdir -p compat-results/trace
+          guest_path='export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          # Installs and configures a server the checks left out, untraced,
+          # with the check's own prepare step (from stdin).
+          prepare() {
+            sudo timeout -k 5 600 "$ISH" -f "$WORK/fakefs" /bin/sh -c "$guest_path; sh -s prepare $1 && $2" \
+              < tools/setup/ci/checks.sh
+          }
           trace() {
-            sudo timeout -k 5 180 "$ISH_STRACE" -f "$WORK/fakefs" /bin/sh -c \
-              "export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; $2" \
-              > "compat-results/trace/$1.stdout" 2> "compat-results/trace/$1.strace"
             echo "=== $1"
+            sudo timeout -k 5 180 "$ISH_STRACE" -f "$WORK/fakefs" /bin/sh -c "$guest_path; $2" \
+              > "compat-results/trace/$1.stdout" 2> "compat-results/trace/$1.strace" || echo "exit status $?"
             cat "compat-results/trace/$1.stdout"
             echo "--- failed calls in the last 3000 trace lines"
-            tail -n 3000 "compat-results/trace/$1.strace" | grep -E '= -[0-9]|stub|missing' | tail -n 60
+            tail -n 3000 "compat-results/trace/$1.strace" | grep -E '= -[0-9]|stub|missing' | tail -n 60 || true
             echo "--- last trace lines"
             tail -n 40 "compat-results/trace/$1.strace"
             sudo gzip -f "compat-results/trace/$1.strace"
           }
-          trace nginx 'nginx -g "daemon off;" & sleep 20; timeout 15 wget -q -T 5 -O - http://127.0.0.1:8080/check.html;
-            echo "wget exit=$?"; kill $!; sleep 2; echo "--- error.log"; tail -n 20 /var/log/nginx/error.log'
-          trace postgres 'rm -f /var/lib/postgresql/data/postmaster.pid;
-            su postgres -s /bin/sh -c "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p 5432 -k /tmp" &
-            sleep 30; PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -U postgres -Atc "select 1"; echo "psql exit=$?";
-            kill $!; sleep 5'
+          if prepare nginx-service 'command -v nginx'; then
+            trace nginx 'nginx -g "daemon off;" & sleep 20; timeout 15 wget -q -T 5 -O - http://127.0.0.1:8080/check.html;
+              echo "wget exit=$?"; kill $!; sleep 2; echo "--- error.log"; tail -n 20 /var/log/nginx/error.log'
+          else
+            echo "=== nginx: could not be installed in the guest; not traced"
+          fi
+          if prepare postgres-service "command -v postgres && su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null"; then
+            trace postgres 'su postgres -s /bin/sh -c "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p 5432 -k /tmp" &
+              sleep 30; PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -U postgres -Atc "select 1"; echo "psql exit=$?";
+              kill $!; sleep 5'
+          else
+            echo "=== postgres: could not be installed in the guest; not traced"
+          fi
 
       - name: Upload results
         if: always()
