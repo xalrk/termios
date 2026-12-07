@@ -678,6 +678,28 @@ it start. The data, `dump.rdb`, is in `/var/lib/redis`, and the server's log
 is the service's log, `~/.termios/services/redis/log` (`termios service logs
 redis`). `termios service enable redis` also starts it whenever Linux starts.
 
+#### nginx
+
+```sh
+apk add nginx
+printf 'server {\n\tlisten 127.0.0.1:8080;\n\troot /var/lib/nginx/html;\n}\n' \
+  > /etc/nginx/http.d/default.conf
+termios service add nginx -- nginx -g 'daemon off;'
+termios service start nginx
+wget -qO- http://127.0.0.1:8080/    # /var/lib/nginx/html/index.html
+termios service stop nginx
+```
+
+The `printf` line replaces Alpine's default site, which listens on port 80
+of every address, with one on 127.0.0.1, port 8080, that serves the files in
+`/var/lib/nginx/html`. `daemon off;` keeps nginx in the foreground, as a
+service needs. The master process runs as `root` and its workers as the
+`nginx` user. Requests and errors go to `/var/log/nginx/access.log` and
+`/var/log/nginx/error.log`; the service's log, `~/.termios/services/nginx/log`,
+gets what nginx prints before those files are open. Each worker logs
+`io_setup() failed (38: Function not implemented)` as it starts: the guest
+kernel has no asynchronous file I/O, and nginx goes on without it.
+
 #### PostgreSQL
 
 ```sh
