@@ -102,10 +102,13 @@ boot_tz() {
     zone=
     owner=$(stat -c %u "${HOME:-/}" 2>/dev/null)
     for f in "${TERMIOS_SESSION_DIR:-/run/termios-session}"/session-*; do
-        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
         u=$(stat -c %u "$f" 2>/dev/null) || continue
         [ "$u" = 0 ] || [ "$u" = "$owner" ] || continue
-        [ -f "$launch_file" ] && [ "$f" -ot "$launch_file" ] && continue
+        if launched=$(stat -c %Y "$launch_file" 2>/dev/null) && made=$(stat -c %Y "$f" 2>/dev/null) &&
+                [ "$made" -lt "$launched" ]; then
+            continue
+        fi
         zone=$(sed -n 's/^TZ=//p' "$f" 2>/dev/null | head -n 1)
         valid_tz "$zone" && return 0
     done
@@ -635,7 +638,7 @@ boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
 inittab_lock_stale() {
     l=$inittab.termios-lock
     if [ -f "$l/pid" ]; then
-        holder= holder_launch=
+        holder='' holder_launch=''
         { read -r holder holder_launch <"$l/pid"; } 2>/dev/null
         is_uint "$holder" && [ "$holder" -gt 0 ] || return 0
         launch=
