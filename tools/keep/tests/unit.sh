@@ -50,6 +50,7 @@ case $1 in
         case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
+    copy-mode) [ -n "${STUB_STUCK_MODE:-}" ] || rm -f "$STUB_MODE" ;;
     send-keys) [ -z "${STUB_NO_KEYS:-}" ] || exit 1
         target=
         while [ $# -gt 0 ]; do [ "$1" = -t ] && target=$2; shift; done
@@ -60,6 +61,8 @@ case $1 in
         printf '%s "%s" _run %s "%s"\n' "$(cat "$STUB_SESS/$name")" /usr/local/bin/termios-keep "$name" "'prog' " ;;
     display-message)
         for a; do [ "$prev" = -t ] && target=$a; prev=$a; done
+        # STUB_MODE: a file holding 1 while the pane is in a mode.
+        if [ "$a" = '#{pane_in_mode}' ]; then cat "$STUB_MODE" 2>/dev/null || echo 0; exit 0; fi
         for f in "$STUB_SESS"/*; do
             [ "$(cat "$f" 2>/dev/null)" = "$target" ] && { echo "${f##*/}"; exit 0; }
         done
@@ -80,7 +83,7 @@ for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date to
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
 SCRIPT=$KIT/termios-keep
-export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer"
+export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer" STUB_MODE="$TMP/mode"
 STATE=$TMP/home/.local/state/termios/keep
 INITTAB=$TMP/inittab
 # The app's launch id: none (an older app) unless a case writes it.
@@ -94,7 +97,7 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
@@ -697,7 +700,7 @@ expect_file "$STUB_LOG" 'tmux [load-buffer] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[-t] [%90]'; expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [%90] [Enter]'
-[ "$(calls)" = 'has-session list-panes display-message load-buffer paste-buffer send-keys ' ] && ok || no
+[ "$(calls)" = 'has-session list-panes display-message display-message load-buffer paste-buffer display-message send-keys ' ] && ok || no
 case_ 'send: last seen unchanged'; [ "$(date -r "$STATE/demo.seen" +%Y)" = 2000 ] && ok || no
 case_ 'send: no attach, no start'; expect_nofile "$STUB_LOG" 'attach-session'; expect_nofile "$STUB_LOG" 'new-session'
 case_ 'send: --no-enter'; run send demo --no-enter -- partial; expect_rc 0; buffer_is 'partial'
@@ -738,6 +741,12 @@ case_ 'send: Enter that fails after the text'; STUB_NO_KEYS=1 run send demo hi
 expect_rc 4; expect_err 'the text was typed into demo, but Enter could not be pressed'
 case_ 'send: Enter alone that fails'; STUB_NO_KEYS=1 run send demo ''
 expect_rc 4; expect_err 'could not press Enter in demo'
+case_ 'send: a pane in copy mode leaves it first'; echo 1 > "$STUB_MODE"; run send demo hi
+expect_rc 0; expect_file "$STUB_LOG" 'tmux [copy-mode] [-q] [-t] [%90]'; expect_gone "$STUB_MODE"
+[ "$(calls)" = 'has-session list-panes display-message display-message copy-mode display-message load-buffer paste-buffer display-message send-keys ' ] && ok || no
+case_ 'send: a mode that cannot be left'; echo 1 > "$STUB_MODE"; STUB_STUCK_MODE=1 run send demo hi
+expect_rc 4; expect_err 'could not be left; nothing was sent'; expect_nofile "$STUB_LOG" 'load-buffer'
+rm -f "$STUB_MODE"
 case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send demo hi; expect_rc 1
 case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
 
@@ -797,6 +806,14 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     expect_rc 0; wait_for "$TMP/lines" '<to the program>' && ok || no
     sleep 0.3
     [ ! -s "$TMP/other1" ] && [ ! -s "$TMP/other2" ] && ok || no
+    case_ 'real tmux: a pane left in copy mode or another mode'
+    "$REAL_TMUX" -L "$SOCK" select-window -t "$(cat "$STATE/reader.pane")"
+    "$REAL_TMUX" -L "$SOCK" copy-mode -t "$(cat "$STATE/reader.pane")"
+    real send reader -- 'after copy mode'
+    expect_rc 0; wait_for "$TMP/lines" '<after copy mode>' && ok || no
+    "$REAL_TMUX" -L "$SOCK" choose-tree -t "$(cat "$STATE/reader.pane")"
+    real send reader -- 'after tree mode'
+    expect_rc 0; wait_for "$TMP/lines" '<after tree mode>' && ok || no
     case_ 'real tmux: the program'\''s pane gone, its session left: not running'
     "$REAL_TMUX" -L "$SOCK" kill-pane -t "$(cat "$STATE/reader.pane")"
     real send reader -- 'lost'; expect_rc 1; expect_err 'no longer runs'

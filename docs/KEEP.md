@@ -173,7 +173,9 @@ The text goes to the pane that runs the kept program, whichever window or
 pane is current in its session: another window opened there, by hand or by
 the program itself (`tmux new-window`), never receives it. When that pane
 is gone while the session stays, `send` exits 1, as for a program that is
-not running.
+not running. When that pane is in copy mode (left there after scrolling
+back) or another tmux mode, `send` first leaves the mode, before the text
+and again before Enter, so that both reach the program instead of the mode.
 
 The text goes through a tmux buffer of the command's own, pasted with
 bracketed paste when the program has turned it on (as most line editors and

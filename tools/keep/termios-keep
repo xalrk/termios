@@ -427,6 +427,15 @@ BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; 
 END { if (long) exit 3; printf "%s", out }'
 }
 
+# leave_mode PANE: take the pane out of copy mode (left there after
+# scrolling back) or any other tmux mode, which would otherwise read the
+# keys instead of the program. Fails when the pane stays in a mode.
+leave_mode() {
+    [ "$(t display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" = 1 ] || return 0
+    t copy-mode -q -t "$1" 2>/dev/null || t send-keys -t "$1" -X cancel 2>/dev/null
+    [ "$(t display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" != 1 ]
+}
+
 # send NAME [--no-enter] [--] TEXT... | -: type a line into the running
 # program, in its own pane, as a paste through a tmux buffer of this
 # command's own, then press Enter separately. Starts nothing, attaches
@@ -472,6 +481,7 @@ cmd_send() {
     pane=$(program_pane "$name") ||
         die "the program of $name no longer runs in its session; nothing was sent"
     if [ -n "$text" ]; then
+        leave_mode "$pane" || send_failed "$name is in a tmux mode that could not be left; nothing was sent"
         buf="termios-keep-send-$$"
         printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
             send_failed "could not send to $name (tmux failed); nothing was sent"
@@ -487,7 +497,7 @@ cmd_send() {
     # A program that has just read a paste can take a key that follows at
     # once as part of it.
     [ -z "$text" ] || sleep 0.3 2>/dev/null || sleep 1
-    t send-keys -t "$pane" Enter 2>/dev/null && return 0
+    leave_mode "$pane" && t send-keys -t "$pane" Enter 2>/dev/null && return 0
     [ -z "$text" ] || send_failed "the text was typed into $name, but Enter could not be pressed (tmux failed)"
     send_failed "could not press Enter in $name (tmux failed)"
 }
