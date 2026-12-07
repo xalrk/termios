@@ -1,9 +1,14 @@
 """Checks the JSON printed by the Termux:API compatibility commands: it parses
-and has Termux's field names, with null where iOS has no value.
+and has Termux's field names, with null where iOS has no value. Also checks
+that every command of Termux:API's script set has a row in
+docs/TERMUX_COMPAT.md and, run without arguments, does what its status there
+says.
 
 usage: python3 -I check_json.py OUT
 """
 import json
+import os
+import re
 import sys
 
 out = sys.argv[1] + "/json/"
@@ -129,6 +134,50 @@ fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
 if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":
     problems.append("fingerprint: %r" % fingerprint)
+
+# Every command of Termux:API's script set, run without arguments (run.sh):
+# one that is not possible or not provided prints one line on stderr that
+# says which and exits 1; any other exits 0, or exits 1 with its usage line
+# when it needs arguments.
+HERE = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(HERE, "termux-api-scripts.txt"), encoding="utf-8") as f:
+    commands = [line.split()[0] for line in f if line.strip() and not line.startswith("#")]
+if len(commands) != 57 or len(set(commands)) != 57:
+    problems.append("termux-api-scripts.txt: %d names, Termux:API has 57" % len(commands))
+statuses = {}
+with open(os.path.join(HERE, "..", "..", "docs", "TERMUX_COMPAT.md"), encoding="utf-8") as f:
+    page = f.read()
+table = page[page.index("## Commands"):page.index("From Termux's own tools:")]
+for row in table.splitlines():
+    cells = row.split("|")
+    if len(cells) < 4:
+        continue
+    for command in re.findall(r"`(termux-[a-z0-9-]+)`", cells[1]):
+        if command in statuses:
+            problems.append("docs/TERMUX_COMPAT.md: two rows for %s" % command)
+        statuses[command] = cells[2].strip()
+REFUSALS = {"Not possible": "not possible on iOS: ", "Not provided": "not provided in Termios: "}
+for command in commands:
+    if command not in statuses:
+        problems.append("docs/TERMUX_COMPAT.md: no row for %s" % command)
+        continue
+    try:
+        with open(os.path.join(sys.argv[1], "all", command + ".status")) as f:
+            code = int(f.read())
+        with open(os.path.join(sys.argv[1], "all", command + ".err"), encoding="utf-8") as f:
+            err = f.read().splitlines()
+    except (OSError, ValueError):
+        problems.append("%s: not run" % command)
+        continue
+    status = statuses[command]
+    if status in REFUSALS:
+        if code != 1 or len(err) != 1 or not err[0].startswith("%s: %s" % (command, REFUSALS[status])):
+            problems.append("%s (%s): status %d, stderr %r" % (command, status, code, err[:3]))
+    elif status in ("Works", "Partial"):
+        if not (code == 0 or (code == 1 and err and err[0].startswith("usage: " + command))):
+            problems.append("%s (%s): status %d, stderr %r" % (command, status, code, err[:3]))
+    else:
+        problems.append("docs/TERMUX_COMPAT.md: %s has the status %r" % (command, status))
 
 if problems:
     print("\n".join("FAIL " + p for p in problems))

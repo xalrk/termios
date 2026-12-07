@@ -226,6 +226,37 @@ t media-help 0 - media-player
 t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
+# Every command of Termux:API's script set (termux-api-scripts.txt) has a
+# launcher, as app/GuestCommands.m lists them, and run without arguments it
+# exits 0, 1 or 2, never 127 (not found). check_json.py compares what each
+# prints with its status in docs/TERMUX_COMPAT.md.
+launchers() {  # ARRAY: the names in app/GuestCommands.m's "ARRAY[] = {...};"
+    awk -v array="$1[] = {" 'index($0, array) { on = 1; next } on && /^};/ { exit } on' "$ROOT/app/GuestCommands.m" |
+        tr ',' '\n' | sed -n 's/^ *"\([^"]*\)".*/\1/p'
+}
+compat=$(launchers termux_commands)
+clipboard=$(launchers clipboard_commands)
+mkdir -p "$OUT/all"
+printf 'copied' > "$STUB_STATE/clipboard"
+while read -r command _; do
+    case $command in ''|'#'*) continue ;; esac
+    if printf '%s\n' "$compat" | grep -qxF "${command#termux-}"; then
+        set -- sh "$COMPAT" "${command#termux-}"
+    elif printf '%s\n' "$clipboard" | grep -qxF "$command"; then
+        set -- sh "$ROOT/app/termios-clipboard.sh" "$command"
+    else
+        echo "FAIL $command: no launcher in app/GuestCommands.m"; failed=$((failed + 1))
+        continue
+    fi
+    "$@" > "$OUT/all/$command.out" 2> "$OUT/all/$command.err" < /dev/null
+    status=$?
+    echo "$status" > "$OUT/all/$command.status"
+    case $status in
+    0|1|2) echo "PASS $command answers (status $status)"; passed=$((passed + 1)) ;;
+    *) echo "FAIL $command: status $status ($(head -c 200 "$OUT/all/$command.err"))"; failed=$((failed + 1)) ;;
+    esac
+done < "$HERE/termux-api-scripts.txt"
+
 # storage-get moves the picked file into place, also to a name that starts
 # with '-', and never into a directory.
 if [ "$(cat "$HOME/picked.pdf" 2>/dev/null)" = picked ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
