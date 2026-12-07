@@ -14,6 +14,22 @@ facts)
     [ -s "$STUB/clipboard" ] && has=true items=1
     printf '%s\n' '{"app":{"app_build":"42","app_version":"1.0","bundle_id":"dev.termios.app.ABCDE12345","executable":"Termios"},"app_group_container":{"group":"group.dev.termios.app.ABCDE12345","path":"/private/var/mobile/Containers/Shared/AppGroup/X","resolves":true},"background_sessions":["dev.termios.app.ABCDE12345.guest-downloads"],"clipboard":{"has_text":'"$has"',"items":'"$items"'},"commands":{"version":1,"info":3},"data_protection":{"documents":"NSFileProtectionCompleteUntilFirstUserAuthentication","roots":[{"data":"NSFileProtectionCompleteUntilFirstUserAuthentication","database":"NSFileProtectionCompleteUntilFirstUserAuthentication","name":"default"}]},"debugger_attached":false,"device":{"model":"iPhone17,5","os":"Version 26.1 (Build 23B85)","processors":6},"format":"termios-facts/1","keepalive":{"enabled":false,"session":false},"location":"not determined","low_power_mode":false,"memory":{"available":3145728000,"footprint":209715200,"limit_bytes_remaining":3145728000,"limit_estimate":3355443200,"physical":8589934592},"notifications":"authorized","signature":{"app_groups":["group.dev.termios.app.ABCDE12345"],"application_identifier":"ABCDE12345.dev.termios.app.ABCDE12345","entitlements":{},"extended_virtual_addressing":true,"get_task_allow":true,"increased_memory_limit":true,"keychain_access_groups":["ABCDE12345.dev.termios.app.ABCDE12345"],"signed":true,"team_id":"ABCDE12345"},"thermal_state":0}' ;;
 version) echo 'Termios 1.0 (42)' ;;
+job)
+    # termios job (the guest program) as termux-job-scheduler uses it.
+    case $1:${2:-} in
+    schedule:list)
+        echo 'NAME                 WHEN                   NEXT                 RUNS  MISSED COMMAND'
+        echo 'termux-job-7         every 15m              2026-12-07T04:00Z    0     0      /root/a.sh'
+        echo 'nightly              cron 0 3 * * *         2026-12-08T03:00Z    2     0      make' ;;
+    schedule:remove) [ "$3" = termux-job-7 ] || { echo "termios job: no schedule $3" >&2; exit 4; }; echo "removed $3" ;;
+    schedule:add) ;;
+    list:*)
+        echo 'ID                                   STATE              UPDATED              COMMAND'
+        echo 'termux-job-3-1765000000              queued             2026-12-07T03:00Z    /root/b.sh' ;;
+    add:*) echo "$3" ;;
+    cancel:*) ;;
+    *) exit 2 ;;
+    esac ;;
 dev)
     # As with developer mode off: status says so, every other action exits 1.
     if [ "$*" = status ]; then echo 'developer mode: off'

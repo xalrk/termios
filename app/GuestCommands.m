@@ -368,6 +368,7 @@ static const char *const termux_commands[] = {
     "notification", "notification-remove", "toast", "open", "open-url", "share", "dialog", "battery-status",
     "brightness", "vibrate", "torch", "tts-engines", "tts-speak", "speech-to-text", "location", "sensor",
     "camera-info", "camera-photo", "microphone-record", "download", "fingerprint", "storage-get", "setup-storage", "info",
+    "job-scheduler",
     "reload-settings", "change-repo", "wifi-connectioninfo", "wifi-scaninfo", "wifi-enable", "telephony-call",
     "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
     "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",

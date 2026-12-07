@@ -119,6 +119,19 @@ t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
 t camera-photo-front 0 'termios [camera] [-f] [--] [selfie.jpg]' camera-photo -c 1 selfie.jpg
 t camera-photo-other 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 2 shot.jpg
 t camera-info 0 'termios [camera] [--list]' camera-info
+printf 'echo hi\n' > "$HOME/job.sh"
+t job-periodic 0 "termios [job] [schedule] [add] [termux-job-7] [--every] [900] [--replace] [--] [/bin/sh] [$HOME/job.sh]" \
+    job-scheduler -s "$HOME/job.sh" --job-id 7 --period-ms 900000 --network any --charging false
+t job-periodic-short 0 "termios [job] [schedule] [add] [termux-job-0] [--every] [60] [--replace] [--] [/bin/sh] [$HOME/job.sh]" \
+    job-scheduler --script "$HOME/job.sh" --period-ms 1500
+chmod +x "$HOME/job.sh"
+t job-once 0 "termios [job] [add] [--id] [termux-job-2-*]" job-scheduler -s "$HOME/job.sh" --job-id 2
+t job-missing 1 - job-scheduler -s "$HOME/no-such.sh"
+t job-bad-id 1 - job-scheduler -s "$HOME/job.sh" --job-id x
+t job-pending 0 'termios [job] [schedule] [list]' job-scheduler --pending
+t job-cancel 0 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 7
+t job-cancel-none 1 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 9
+t job-cancel-all 0 'termios [job] [cancel] [termux-job-3-1765000000]' job-scheduler --cancel-all
 t camera-info-args 1 - camera-info extra
 t camera-photo-name 0 'termios [camera] [--] [shot]' camera-photo shot
 t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5

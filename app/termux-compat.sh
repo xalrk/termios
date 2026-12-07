@@ -666,6 +666,70 @@ download)
     fi
     termios download -o "$path" -- "$1" > /dev/null ;;
 
+job-scheduler)
+    # Jobs for termios jobd, named termux-job-ID: a periodic job is a
+    # schedule, a one-off job is queued at once. They run while the guest
+    # runs and termios jobd is started (termios service enable jobd).
+    script='' id=0 period=0 action=schedule
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -s|--script) script=$2; shift ;;
+        --job-id) id=$2; shift ;;
+        --period-ms) period=$2; shift ;;
+        -p|--pending) action=pending ;;
+        --cancel) action=cancel ;;
+        --cancel-all) action=cancel-all ;;
+        --network) [ "$2" = any ] || ignored "--network $2"; shift ;;
+        --battery-not-low) [ "$2" = true ] || ignored "--battery-not-low $2"; shift ;;
+        --storage-not-low|--charging|--persisted)
+            [ "$2" = false ] || ignored "$1 $2 (a schedule always persists)"; shift ;;
+        --trigger-content-uri|--trigger-content-flag) ignored "$1"; shift ;;
+        *) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
+        esac
+        shift
+    done
+    case $id$period in
+    ''|*[!0-9]*) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
+    esac
+    [ "${#id}" -le 9 ] || die "--job-id $id is too large"
+    job=termux-job-$id
+    case $action in
+    pending) exec termios job schedule list ;;
+    cancel)
+        # A schedule, or a one-off job still waiting; either may be gone.
+        removed=1
+        termios job schedule remove "$job" > /dev/null 2>&1 && removed=0
+        for one in $(termios job list --state submitted,queued,waiting 2>/dev/null | awk -v p="$job-" 'index($1, p) == 1 { print $1 }'); do
+            termios job cancel "$one" > /dev/null 2>&1 && removed=0
+        done
+        [ $removed = 0 ] || die "no pending job $id"
+        echo "Cancelled job $id" ;;
+    cancel-all)
+        for one in $(termios job schedule list 2>/dev/null | awk 'index($1, "termux-job-") == 1 { print $1 }'); do
+            termios job schedule remove "$one" > /dev/null && echo "Cancelled schedule ${one#termux-job-}"
+        done
+        for one in $(termios job list --state submitted,queued,waiting 2>/dev/null | awk 'index($1, "termux-job-") == 1 { print $1 }'); do
+            termios job cancel "$one" > /dev/null && echo "Cancelled job $one"
+        done ;;
+    schedule)
+        [ -n "$script" ] || usage "-s SCRIPT [--job-id ID] [--period-ms MS]"
+        case $script in /*) ;; *) script=$(pwd)/$script ;; esac
+        [ -f "$script" ] || die "no such script: $script"
+        run=''
+        [ -x "$script" ] || run=/bin/sh
+        if [ "$period" -gt 0 ]; then
+            # Android runs a periodic job at most every 15 minutes; termios
+            # jobd at most every minute.
+            seconds=$(( (period + 999) / 1000 ))
+            [ "$seconds" -ge 60 ] || seconds=60
+            termios job schedule add "$job" --every "$seconds" --replace -- $run "$script" > /dev/null || exit 1
+            echo "Scheduled job $id every $seconds seconds: $script"
+        else
+            one=$(termios job add --id "$job-$(date +%s)" -- $run "$script") || exit 1
+            echo "Queued job $id as $one: $script"
+        fi ;;
+    esac ;;
+
 wake-lock|wake-unlock)
     # Keep-alive under Termux's names: termios-wake-lock and -unlock where
     # Termios ships them, termios keepalive otherwise.
