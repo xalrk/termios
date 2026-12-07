@@ -1709,6 +1709,67 @@ static void test_camera_entry(void) {
             isEqual:@"lidar-depth"], "camera: LiDAR");
 }
 
+static void test_camera_sizes(void) {
+    NSArray *sizes = guest_camera_sizes(@[@[@4032, @3024], @[@1920, @1080], @[@4032, @3024], @[@8064, @6048],
+            @[@0, @10], @[@12.5, @10], @[@3024, @4032], @"x", @[@1]]);
+    check([sizes isEqual:(@[@{@"width": @8064, @"height": @6048}, @{@"width": @4032, @"height": @3024},
+            @{@"width": @3024, @"height": @4032}, @{@"width": @1920, @"height": @1080}])],
+            "camera sizes: each once, largest first, wider first at equal area, bad ones left out");
+    check(guest_camera_sizes(@[]).count == 0, "camera sizes: none");
+}
+
+static void test_toast(void) {
+    check([guest_toast_text(@"  hello\n") isEqual:@"hello"], "toast: trimmed");
+    check([guest_toast_text(@"a\x1b[31mb\tc‮d") isEqual:@"a[31mb cd"], "toast: controls and bidi removed, tab a space");
+    check([guest_toast_text(@"1\n2\n3\n4\n5\n6\n7\n8") isEqual:@"1\n2\n3\n4\n5\n6…"], "toast: at most 6 lines");
+    NSString *long_text = [@"" stringByPaddingToLength:400 withString:@"x" startingAtIndex:0];
+    NSString *cut = guest_toast_text(long_text);
+    check(cut.length == GUEST_TOAST_MAX_CHARS + 1 && [cut hasSuffix:@"…"], "toast: at most 300 characters");
+    check(guest_toast_text(@"\x01\x02 ").length == 0 && guest_toast_text(nil).length == 0, "toast: nothing left");
+    check([guest_toast_text(@"a b") isEqual:@"a\nb"], "toast: a line separator is a line break");
+    uint32_t color = 0;
+    check(guest_parse_color("#FF0000", &color) && color == 0xffff0000u, "color: #RRGGBB is opaque");
+    check(guest_parse_color("#80ff0000", &color) && color == 0x80ff0000u, "color: #AARRGGBB");
+    check(guest_parse_color("Teal", &color) && color == 0xff008080u, "color: a name in any case");
+    check(guest_parse_color("lightgrey", &color) && color == 0xffcccccc, "color: the grey spellings");
+    check(!guest_parse_color("#ff00", &color) && !guest_parse_color("#gg0000", &color) &&
+            !guest_parse_color("orange", &color) && !guest_parse_color("", &color) && !guest_parse_color(NULL, &color),
+            "color: anything else is refused");
+}
+
+static void test_sms(void) {
+    NSString *error = nil;
+    NSArray *numbers = guest_sms_recipients("+1 555-123-4567,0123 456", &error);
+    check([numbers isEqual:(@[@"+15551234567", @"0123456"])], "sms: numbers without spaces and hyphens");
+    check(guest_sms_recipients("*21#", &error) == nil && [error containsString:@"service code"], "sms: no service codes");
+    check(guest_sms_recipients("555,", &error) == nil && [error containsString:@"empty"], "sms: no empty recipient");
+    check(guest_sms_recipients("12+3", &error) == nil && guest_sms_recipients("+ -", &error) == nil &&
+            guest_sms_recipients("555; reboot", &error) == nil && guest_sms_recipients("a@example.com", &error) == nil,
+            "sms: only digits and a leading +");
+    check(guest_sms_recipients("123456789012345678901234567890123", &error) == nil &&
+            [error containsString:@"too long"], "sms: at most 32 digits");
+    check(guest_sms_recipients("1,2,3,4,5,6,7,8,9,10", &error).count == 10 &&
+            guest_sms_recipients("1,2,3,4,5,6,7,8,9,10,11", &error) == nil, "sms: at most 10 recipients");
+    check([guest_sms_text(@"hi\x07 there\n", &error) isEqual:@"hi there\n"], "sms: controls removed, newline kept");
+    check(guest_sms_text(@" \n", &error) == nil && [error containsString:@"no text"], "sms: empty text refused");
+    NSString *long_text = [@"" stringByPaddingToLength:GUEST_SMS_TEXT_MAX + 1 withString:@"x" startingAtIndex:0];
+    check(guest_sms_text(long_text, &error) == nil && [error containsString:@"longer"], "sms: text limit");
+}
+
+static void test_contact_list(void) {
+    NSArray *list = guest_contact_list(@[
+        @{@"name": @"Zoë Example", @"numbers": @[@"+44 20 7946 0000", @"0161 496 0000"]},
+        @{@"name": @"No Number", @"numbers": @[]},
+        @{@"name": @"émile", @"numbers": @[@"", @"555 0100"]},
+        @{@"name": @"adam\x1b[2J", @"numbers": @[@"555\n0199"]},
+        @"junk",
+    ]);
+    check([list isEqual:(@[@{@"name": @"adam[2J", @"number": @"555 0199"}, @{@"name": @"émile", @"number": @"555 0100"},
+            @{@"name": @"Zoë Example", @"number": @"+44 20 7946 0000"}])],
+            "contact list: name and first number, sorted ignoring case and accents, contacts without a number left out");
+    check(guest_contact_list(@[]).count == 0, "contact list: empty");
+}
+
 static void test_location(void) {
     struct guest_location_fix fix = {
         .latitude = 51.5, .longitude = -0.12, .horizontal_accuracy = 8,
@@ -1893,6 +1954,10 @@ int main(void) {
         test_location();
         test_say_and_haptic();
         test_camera_entry();
+        test_camera_sizes();
+        test_toast();
+        test_sms();
+        test_contact_list();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();
