@@ -154,8 +154,10 @@ NSData *guest_read_fd(int fd, size_t limit) {
     char buffer[GUEST_IO_CHUNK];
     for (;;) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
-        // A guest signal interrupts the read; give up when it cancelled the
-        // command, so a never-closed pipe cannot hold it.
+        // A guest signal only marks the command cancelled
+        // (kernel/native_cancel.c); it does not interrupt this read, which
+        // waits until the writer writes or closes. A host EINTR is retried
+        // unless the command was cancelled meanwhile.
         if (n < 0 && errno == EINTR && guest_cancelled())
             return nil;
         if (n < 0 && errno == EINTR)

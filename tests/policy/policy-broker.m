@@ -881,8 +881,28 @@ static void test_bluetooth_requests(void) {
     CHECK(on_thread(^int {
         return guest_policy_check(null_fd, "termios ble", GUEST_CAP_BLUETOOTH, "", "read 2A37");
     }) == 0 && prompts == 1 && guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""));
+    // A running command allowed by the session grant ends with the grant;
+    // one allowed once at the prompt goes on while the level is not off.
+    CHECK(guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, true));
     guest_policy_clear_session();
     CHECK(!guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""));
+    CHECK(!guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, true) &&
+            guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, false));
+    // At always: turning the permission off, or safe mode, ends every
+    // running command, however it was allowed.
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, true) &&
+            guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, false));
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, true) &&
+            !guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, false));
+    policy->safe_mode = false;
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, true) &&
+            !guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, false));
     guest_policy_defaults(policy);
     guest_policy_apply(policy);
     next_answer = GUEST_ANSWER_DENY;

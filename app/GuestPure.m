@@ -1083,11 +1083,17 @@ NSString *guest_ble_uuid_text(const uint8_t *uuid, size_t length) {
 }
 
 NSString *guest_ble_hex(NSData *data) {
+    // From a table: this runs on the Bluetooth queue for every notification.
+    static const char digits[] = "0123456789abcdef";
     const uint8_t *bytes = data.bytes;
-    NSMutableString *text = [NSMutableString stringWithCapacity:data.length * 2];
-    for (NSUInteger i = 0; i < data.length; i++)
-        [text appendFormat:@"%02x", bytes[i]];
-    return text;
+    NSUInteger length = data.length;
+    NSMutableData *text = [NSMutableData dataWithLength:length * 2];
+    char *out = text.mutableBytes;
+    for (NSUInteger i = 0; i < length; i++) {
+        out[2 * i] = digits[bytes[i] >> 4];
+        out[2 * i + 1] = digits[bytes[i] & 0xf];
+    }
+    return [[NSString alloc] initWithData:text encoding:NSASCIIStringEncoding] ?: @"";
 }
 
 NSString *guest_ble_name(NSString *name) {
@@ -1095,6 +1101,22 @@ NSString *guest_ble_name(NSString *name) {
         return nil;
     NSString *clean = guest_clean_line(name, GUEST_BLE_NAME_MAX);
     return clean.length > 0 ? clean : nil;
+}
+
+bool guest_ble_name_matches(NSString *advertised, const char *text) {
+    if (![advertised isKindOfClass:NSString.class] || text == NULL)
+        return false;
+    // nil for a string that is not valid Unicode (a lone surrogate).
+    NSData *bytes = [advertised dataUsingEncoding:NSUTF8StringEncoding];
+    size_t length = strlen(text);
+    return bytes != nil && bytes.length == length && memcmp(bytes.bytes, text, length) == 0;
+}
+
+NSString *guest_ble_device_detail(const char *text, bool by_name) {
+    // Quoted, so a name cannot read as part of the sentence around it.
+    NSString *clean = guest_clean_line(guest_string(text != NULL ? text : ""), GUEST_BLE_DETAIL_MAX);
+    return by_name ? [NSString stringWithFormat:@"the device named \"%@\"", clean] :
+            [NSString stringWithFormat:@"device %@", clean];
 }
 
 NSArray<NSString *> *guest_ble_properties(unsigned long properties) {
@@ -1264,20 +1286,11 @@ NSData *guest_ble_info_text(NSDictionary *device) {
         _begun = 0;
     }
     // Written outside the lock, so other threads can still add meanwhile.
-    const char *bytes = rest.bytes;
-    size_t remaining = rest.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR && (cancelled == nil || !cancelled()))
-            continue;
-        if (written <= 0) {
-            @synchronized (self) {
-                [self failLocked];
-            }
-            return false;
+    if (!guest_write_cancellable(fd, rest.bytes, rest.length, cancelled)) {
+        @synchronized (self) {
+            [self failLocked];
         }
-        bytes += written;
-        remaining -= (size_t) written;
+        return false;
     }
     return true;
 }
@@ -1295,6 +1308,32 @@ NSData *guest_ble_info_text(NSDictionary *device) {
 }
 
 @end
+
+bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+    const char *next = bytes;
+    while (length > 0) {
+        // A guest signal only marks the command cancelled; it never
+        // interrupts a host write, so the wait for room is cut into slices.
+        if (cancelled != nil && cancelled())
+            return false;
+        struct pollfd ready = {.fd = fd, .events = POLLOUT};
+        int polled = poll(&ready, 1, GUEST_WRITE_SLICE_MS);
+        if (polled < 0 && errno == EINTR)
+            continue;
+        if (polled < 0 || (polled > 0 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0))
+            return false;
+        if (polled == 0 || (ready.revents & POLLOUT) == 0)
+            continue;
+        ssize_t written = write(fd, next, MIN(length, (size_t) GUEST_PENDING_CHUNK));
+        if (written < 0 && (errno == EINTR || errno == EAGAIN))
+            continue;
+        if (written <= 0)
+            return false;
+        next += written;
+        length -= (size_t) written;
+    }
+    return true;
+}
 
 // --- The image slots ---
 

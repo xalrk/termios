@@ -303,13 +303,22 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
 // is not writable. False once fd has failed (its reader is gone, or an
 // error); what waits is then discarded, and so is what is added later.
 - (bool)flushNow:(int)fd;
-// Writes everything that waits, waiting for the reader as a blocking write
-// does. False on an error, or when a write is interrupted and cancelled (if
-// not NULL) says so.
+// Writes everything that waits, waiting for the reader as
+// guest_write_cancellable does. False on an error, or once cancelled (if not
+// NULL) says so.
 - (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled;
 @property (readonly) NSUInteger count;      // pieces waiting, the one begun included
 @property (readonly) unsigned long dropped; // pieces dropped so far
 @end
+
+// Writes length bytes to fd, waiting for the reader as a blocking write
+// does, but never inside write: it polls for room in slices of
+// GUEST_WRITE_SLICE_MS and asks cancelled (if not NULL) before each slice,
+// and writes at most GUEST_PENDING_CHUNK bytes once fd polls writable (a pipe
+// then takes that many at once). So a cancelled command stops waiting for a
+// reader that stopped reading. False on an error, or once cancelled says so.
+#define GUEST_WRITE_SLICE_MS 100
+bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
 
 // --- The image slots (GuestImage.m) ---
 
@@ -348,8 +357,11 @@ void guest_image_queue_release(struct guest_image_queue *queue);
 #define GUEST_BLE_ADVERTISED_MAX 16       // advertised services a scan lists per device
 #define GUEST_BLE_FILTERS_MAX 8           // --service options of one scan
 #define GUEST_BLE_NAME_MAX 64             // characters of a device name
+#define GUEST_BLE_NAME_BYTES_MAX 248      // UTF-8 bytes of a name as advertised (the most Bluetooth carries)
 #define GUEST_BLE_QUEUE_MAX 1024          // values or chunks that wait for a slow reader
 #define GUEST_BLE_UART_INPUT_MAX 4096     // bytes of input that wait for the device
+#define GUEST_BLE_UART_MAX 86400          // termios ble uart -d, in seconds
+#define GUEST_BLE_UART_QUIET 1            // seconds without a byte that end uart after its input
 // Exit statuses of termios ble beside the shared ones: Bluetooth is off,
 // missing, or not allowed for Termios in the iOS settings; the device was
 // not found, or it disconnected.
@@ -378,6 +390,16 @@ NSString *guest_ble_hex(NSData *data);
 // bidirectional characters removed, spaces collapsed, at most
 // GUEST_BLE_NAME_MAX characters. nil when nothing is left.
 NSString *guest_ble_name(NSString *name);
+// Whether advertised, a name as the device advertises it (before any
+// cleaning), is exactly text: the same UTF-8 bytes, with no cleaning and no
+// Unicode normalisation, for termios ble DEVICE name:TEXT. False for nil.
+bool guest_ble_name_matches(NSString *advertised, const char *text);
+// How termios ble names DEVICE in its permission prompt: "device TEXT" for
+// an identifier, 'the device named "TEXT"' for name:TEXT, where TEXT is the
+// guest's text cleaned with guest_clean_line and cut to
+// GUEST_BLE_DETAIL_MAX characters.
+#define GUEST_BLE_DETAIL_MAX 80
+NSString *guest_ble_device_detail(const char *text, bool by_name);
 // The names of the properties (CBCharacteristicProperties bits) that
 // termios ble info prints, in this order: broadcast, read,
 // write-without-response, write, notify, indicate, signed-write, extended.

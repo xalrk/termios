@@ -317,11 +317,11 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         if (denied)
             return denied;
     }
-    // Allowed by a session grant: the monitor ends when that grant does.
-    // Allowed once (the answer at "Ask every time") or always, it runs until
-    // it is interrupted: an "Allow" covers the whole run.
-    bool for_now = outside && !guest_policy_allowed_always(GUEST_CAP_MIDI, "") &&
-            guest_policy_allowed_now(GUEST_CAP_MIDI, "");
+    // As termios location --watch: allowed without asking (always, or a
+    // session grant), the monitor ends once that no longer holds; allowed
+    // once (the answer at "Ask every time"), once midi is turned off or safe
+    // mode is on.
+    bool without_asking = outside && guest_policy_allowed_now(GUEST_CAP_MIDI, "");
 
     // The read block runs on a CoreMIDI thread: it parses into the readers
     // and queues lines; this thread writes them. Both hold the queue's lock.
@@ -417,7 +417,7 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
             result = 128 + SIGPIPE;
             break;
         }
-        if (for_now && !guest_policy_allowed_now(GUEST_CAP_MIDI, "")) {
+        if (outside && !guest_policy_still_allowed(GUEST_CAP_MIDI, without_asking)) {
             dprintf(stderr_fd, "%s: the permission to receive MIDI has ended\n", name);
             result = GUEST_EXIT_DENIED;
             break;

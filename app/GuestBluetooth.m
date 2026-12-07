@@ -9,8 +9,9 @@
 //
 // A connection lives as long as the command that made it: everything is let
 // go when the command ends, is interrupted or killed (a guest signal cancels
-// it), when Termios goes to the background, or when the reader of its output
-// is gone. There is no background mode and no state restoration.
+// it), when Termios goes to the background, when the bluetooth permission no
+// longer allows it, or when the reader of its output is gone. There is no
+// background mode and no state restoration.
 // CoreBluetooth is called, and calls back, on one serial queue only; the
 // guest thread waits for it and alone writes to the guest's descriptors, so
 // a callback that comes after the command ended finds nothing to write to.
@@ -55,7 +56,7 @@ static void usage(int fd, const char *name) {
             "             (--hex HEX | --text TEXT | -)\n"
             "       %s notify DEVICE CHARACTERISTIC [--service UUID] [-d SECONDS] [--count N] [--raw]\n"
             "             [-T SECONDS]\n"
-            "       %s uart DEVICE [--service UUID --rx UUID --tx UUID] [-T SECONDS]\n",
+            "       %s uart DEVICE [--service UUID --rx UUID --tx UUID] [-d SECONDS] [-T SECONDS]\n",
             name, name, name, name, name, name);
 }
 
@@ -89,22 +90,10 @@ static NSString *failure_text(NSError *error) {
     return guest_clean_line(error.localizedDescription ?: @"unknown error", 200);
 }
 
+// Waits for the reader as a blocking write does, until the command is
+// cancelled.
 static bool write_all(int fd, NSData *data) {
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR) {
-            if (guest_cancelled())
-                return false;
-            continue;
-        }
-        if (written <= 0)
-            return false;
-        bytes += written;
-        remaining -= (size_t) written;
-    }
-    return true;
+    return guest_write_cancellable(fd, data.bytes, data.length, ^bool { return guest_cancelled(); });
 }
 
 // --- One command's state, kept on the Bluetooth queue ---
@@ -112,14 +101,17 @@ static bool write_all(int fd, NSData *data) {
 @interface TermiosBleSession : NSObject <CBPeripheralDelegate>
 // Signalled on every event; the guest thread waits on it.
 @property (readonly) dispatch_semaphore_t signal;
+// Guest thread only: whether the command was allowed without asking (see
+// guest_policy_still_allowed).
+@property BOOL withoutAsking;
 // Only on the Bluetooth queue from here on.
 @property BOOL ended;
 @property NSUUID *device;              // the device this command holds
 @property CBPeripheral *peripheral;
 @property BOOL connecting, connected, disconnected, failed;
 @property NSString *failure;
-// What a scan saw, by identifier: peripheral, name, rssi, services,
-// connectable.
+// What a scan saw, by identifier: peripheral, name (cleaned), raw (the name
+// as advertised, for name:TEXT), rssi, services, connectable.
 @property NSMutableDictionary<NSUUID *, NSMutableDictionary *> *seen;
 @property BOOL seenFull;
 @property BOOL servicesDone;
@@ -238,12 +230,23 @@ static bool write_all(int fd, NSData *data) {
         entry = [@{@"peripheral": peripheral, @"rssi": @127, @"connectable": @(-1),
                 @"services": [NSMutableOrderedSet orderedSet]} mutableCopy];
         self.seen[identifier] = entry;
+        // Only a new device can end a wait (name:TEXT, or an identifier
+        // looked for by a scan): later advertisements wake nobody.
+        [self poke];
     }
     // Names and services come from the device: cleaned and bounded here.
+    // name:TEXT is matched against the name as advertised, so that a name
+    // that only looks the same once cleaned is not a match.
     id name = advertisement[CBAdvertisementDataLocalNameKey];
-    NSString *clean = guest_ble_name([name isKindOfClass:NSString.class] ? name : peripheral.name);
-    if (clean != nil)
-        entry[@"name"] = clean;
+    // Cleaned again only when it changed.
+    NSString *raw = [name isKindOfClass:NSString.class] ? name : peripheral.name;
+    if ([raw isKindOfClass:NSString.class] && ![raw isEqualToString:entry[@"raw"]]) {
+        if ([raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= GUEST_BLE_NAME_BYTES_MAX)
+            entry[@"raw"] = [raw copy];
+        NSString *clean = guest_ble_name(raw);
+        if (clean != nil)
+            entry[@"name"] = clean;
+    }
     if ([rssi isKindOfClass:NSNumber.class] && rssi.longValue != 127)
         entry[@"rssi"] = @(rssi.longValue);
     id connectable = advertisement[CBAdvertisementDataIsConnectable];
@@ -259,7 +262,6 @@ static bool write_all(int fd, NSData *data) {
                 [services addObject:uuid_text(uuid)];
         }
     }
-    [self poke];
 }
 
 @end
@@ -272,8 +274,9 @@ static bool write_all(int fd, NSData *data) {
 @property NSMutableSet<TermiosBleSession *> *sessions;
 @property TermiosBleSession *scanner;    // one scan at a time
 @property NSMutableSet<NSUUID *> *devices; // in use, one command each
-// Any thread.
-@property (atomic) BOOL background;
+// Devices whose connection an ended command cancelled, until the end of that
+// connection is reported: that report belongs to no running command.
+@property NSMutableSet<NSUUID *> *closing;
 @end
 
 static TermiosBleHub *hub; // made and used on the Bluetooth queue
@@ -284,19 +287,7 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
     if ((self = [super init])) {
         _sessions = [NSMutableSet set];
         _devices = [NSMutableSet set];
-        __weak TermiosBleHub *weak = self;
-        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-        [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
-                usingBlock:^(NSNotification *notification) {
-            weak.background = YES;
-            dispatch_async(ble_queue(), ^{
-                [weak pokeAll];
-            });
-        }];
-        [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
-                usingBlock:^(NSNotification *notification) {
-            weak.background = NO;
-        }];
+        _closing = [NSMutableSet set];
     }
     return self;
 }
@@ -325,7 +316,22 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
         [scanner seePeripheral:peripheral advertisement:advertisementData rssi:RSSI];
 }
 
+// The end of a connection an ended command cancelled: taken here, so it is
+// never counted against the next command on that device.
+- (BOOL)closed:(CBPeripheral *)peripheral {
+    NSUUID *identifier = peripheral.identifier;
+    if (identifier == nil || ![self.closing containsObject:identifier])
+        return NO;
+    [self.closing removeObject:identifier];
+    [self pokeAll];
+    return YES;
+}
+
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    // Reports come in order: the old connection's end, if it was reported
+    // at all, came before this.
+    if (peripheral.identifier != nil)
+        [self.closing removeObject:peripheral.identifier];
     TermiosBleSession *session = [self sessionFor:peripheral];
     session.connected = YES;
     [session poke];
@@ -333,6 +339,8 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 - (void)centralManager:(CBCentralManager *)central didFailToConnectPeripheral:(CBPeripheral *)peripheral
         error:(NSError *)error {
+    if ([self closed:peripheral])
+        return;
     TermiosBleSession *session = [self sessionFor:peripheral];
     session.failed = YES;
     session.failure = failure_text(error);
@@ -341,21 +349,57 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)peripheral
         error:(NSError *)error {
+    if ([self closed:peripheral])
+        return;
     TermiosBleSession *session = [self sessionFor:peripheral];
-    session.disconnected = YES;
+    // Only a connection this command made can be lost.
+    if (session.connected)
+        session.disconnected = YES;
     [session poke];
 }
 
 @end
 
+// Whether Termios is in the background. Any thread.
+static _Atomic bool in_background;
+
+// Guest thread, before a command checks that Termios is in front: watches
+// for moves to the background from now on, with two observers registered on
+// the main thread the first time, and reads the state there. Both
+// notifications are posted on the main thread, so a move after this is seen
+// by the observers and one before it by the state. False when the main
+// thread did not answer in time.
+static bool watch_background(void) {
+    return guest_on_main(3, ^{
+        static BOOL watching;
+        if (!watching) {
+            watching = YES;
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *notification) {
+                in_background = true;
+                dispatch_async(ble_queue(), ^{
+                    [hub pokeAll];
+                });
+            }];
+            [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *notification) {
+                in_background = false;
+            }];
+        }
+        in_background = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+    });
+}
+
 // --- Waiting ---
 
-enum ble_end { BLE_DONE, BLE_TIMEOUT, BLE_CANCELLED, BLE_BACKGROUND, BLE_OFF, BLE_DISCONNECTED };
+enum ble_end { BLE_DONE, BLE_TIMEOUT, BLE_CANCELLED, BLE_BACKGROUND, BLE_OFF, BLE_DISCONNECTED, BLE_WITHDRAWN };
 
 // Waits up to seconds for done, which is asked on the Bluetooth queue. Ends
 // sooner when the command is cancelled, when Termios goes to the
-// background, when Bluetooth stops being on (with watch_power), or when the
-// session's device disconnects.
+// background, when the permission no longer allows the command, when
+// Bluetooth stops being on (with watch_power), or when the session's device
+// disconnects.
 static enum ble_end wait_for(TermiosBleSession *session, double seconds, bool watch_power, BOOL (^done)(void)) {
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     for (;;) {
@@ -371,10 +415,15 @@ static enum ble_end wait_for(TermiosBleSession *session, double seconds, bool wa
             return BLE_DISCONNECTED;
         if (off)
             return BLE_OFF;
-        if (hub.background)
+        if (in_background)
             return BLE_BACKGROUND;
         if (guest_cancelled())
             return BLE_CANCELLED;
+        // As termios location --watch: turning the permission off or safe
+        // mode on ends every command, a lowered level or an ended session
+        // grant the commands it no longer allows without asking.
+        if (!guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, session.withoutAsking))
+            return BLE_WITHDRAWN;
         double left = seconds - (CFAbsoluteTimeGetCurrent() - start);
         if (left <= 0)
             return BLE_TIMEOUT;
@@ -402,6 +451,9 @@ static int ended_status(enum ble_end end, int stderr_fd, const char *name, const
         case BLE_DISCONNECTED:
             dprintf(stderr_fd, "%s: the device disconnected\n", name);
             return GUEST_BLE_EXIT_NOT_FOUND;
+        case BLE_WITHDRAWN:
+            dprintf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
+            return GUEST_EXIT_DENIED;
     }
     return 1;
 }
@@ -413,15 +465,17 @@ static int allow(int stderr_fd, const char *name, NSString *detail) {
     int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_BLUETOOTH, "", detail.UTF8String);
     if (denied)
         return denied;
-    if (!guest_foreground(3)) {
+    if (!watch_background() || !guest_foreground(3)) {
         dprintf(stderr_fd, "%s: Termios is not in the foreground; Bluetooth commands run only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;
 }
 
+// Right after allow.
 static TermiosBleSession *start_session(void) {
     TermiosBleSession *session = [TermiosBleSession new];
+    session.withoutAsking = guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, "");
     on_ble(^{
         if (hub == nil)
             hub = [TermiosBleHub new];
@@ -445,8 +499,11 @@ static void end_session(TermiosBleSession *session) {
                 [peripheral setNotifyValue:NO forCharacteristic:session.watched];
             if (peripheral.delegate == session)
                 peripheral.delegate = nil;
-            if (session.connecting && peripheral.state != CBPeripheralStateDisconnected)
+            if (session.connecting && peripheral.state != CBPeripheralStateDisconnected) {
                 [hub.central cancelPeripheralConnection:peripheral];
+                if (peripheral.identifier != nil)
+                    [hub.closing addObject:peripheral.identifier];
+            }
         }
         if (session.device != nil)
             [hub.devices removeObject:session.device];
@@ -551,7 +608,7 @@ static bool parse_device(const char *text, struct ble_device_spec *spec) {
     spec->by_name = strncmp(text, "name:", 5) == 0;
     if (spec->by_name) {
         spec->text = text + 5;
-        return spec->text[0] != '\0' && strlen(spec->text) <= 248;
+        return spec->text[0] != '\0' && strlen(spec->text) <= GUEST_BLE_NAME_BYTES_MAX;
     }
     return guest_ble_parse_identifier(text, spec->identifier);
 }
@@ -576,9 +633,7 @@ static bool parse_seconds(const char *text, double maximum, double *seconds) {
 
 // How the device is named in a prompt.
 static NSString *device_detail(const struct ble_device_spec *spec) {
-    NSString *text = guest_clean_line(guest_string(spec->text), 80);
-    return spec->by_name ? [NSString stringWithFormat:@"the device named %@", text] :
-            [NSString stringWithFormat:@"device %@", text];
+    return guest_ble_device_detail(spec->text, spec->by_name);
 }
 
 // --- Reaching a device ---
@@ -605,16 +660,25 @@ static int find_device(TermiosBleSession *session, const struct ble_device_spec 
         stop_scan(session);
         if (end != BLE_DONE && end != BLE_TIMEOUT)
             return ended_status(end, stderr_fd, name, "", 0);
-        NSString *text = guest_string(spec->text);
+        const char *text = spec->text;
         NSMutableArray<CBPeripheral *> *matches = [NSMutableArray array];
+        __block BOOL full = NO;
         on_ble(^{
             for (NSUUID *key in session.seen) {
                 NSDictionary *entry = session.seen[key];
-                if (wanted != nil ? [key isEqual:wanted] : [entry[@"name"] isEqual:text])
+                if (wanted != nil ? [key isEqual:wanted] : guest_ble_name_matches(entry[@"raw"], text))
                     [matches addObject:entry[@"peripheral"]];
             }
+            full = session.seenFull;
             [session.seen removeAllObjects];
         });
+        // Devices past the limit were not looked at: one match could be one
+        // of several.
+        if (spec->by_name && full) {
+            dprintf(stderr_fd, "%s: more than %d devices are nearby, too many to choose one by name; give the "
+                    "identifier from termios ble scan\n", name, GUEST_BLE_DEVICES_MAX);
+            return GUEST_EXIT_USAGE;
+        }
         if (matches.count > 1) {
             dprintf(stderr_fd, "%s: several devices nearby are named %s; give the identifier from termios ble scan\n",
                     name, spec->text);
@@ -632,7 +696,8 @@ static int find_device(TermiosBleSession *session, const struct ble_device_spec 
 }
 
 // Connects to the device; at most GUEST_BLE_CONNECTIONS_MAX at a time and one
-// command per device.
+// command per device. A connection the previous command on the device
+// cancelled is let close first; all of it within timeout.
 static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, double timeout, int stderr_fd,
         const char *name) {
     __block int refused = 0;
@@ -644,10 +709,6 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
         } else {
             [hub.devices addObject:peripheral.identifier];
             session.device = peripheral.identifier;
-            session.peripheral = peripheral;
-            peripheral.delegate = session;
-            session.connecting = YES;
-            [hub.central connectPeripheral:peripheral options:nil];
         }
     });
     if (refused == 1)
@@ -657,7 +718,27 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
                 name, GUEST_BLE_CONNECTIONS_MAX);
     if (refused != 0)
         return GUEST_EXIT_BUSY;
+    // Once iOS has let the old connection go, its end, if still to be
+    // reported, is taken by the hub, never by this command.
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     enum ble_end end = wait_for(session, timeout, true, ^BOOL {
+        return ![hub.closing containsObject:peripheral.identifier] ||
+                peripheral.state == CBPeripheralStateDisconnected;
+    });
+    if (end == BLE_TIMEOUT) {
+        dprintf(stderr_fd, "%s: the previous connection to the device did not close within %g s\n", name, timeout);
+        return GUEST_EXIT_BUSY;
+    }
+    if (end != BLE_DONE)
+        return ended_status(end, stderr_fd, name, "", 0);
+    double left = timeout - (CFAbsoluteTimeGetCurrent() - start);
+    on_ble(^{
+        session.peripheral = peripheral;
+        peripheral.delegate = session;
+        session.connecting = YES;
+        [hub.central connectPeripheral:peripheral options:nil];
+    });
+    end = wait_for(session, MAX(left, 0.0), true, ^BOOL {
         return session.connected || session.failed;
     });
     if (end == BLE_TIMEOUT) {
@@ -737,25 +818,38 @@ static NSArray<CBService *> *listed_services(TermiosBleSession *session) {
 }
 
 // The characteristic wanted (in service, when given); NULL after a message
-// when there is none or there are several.
+// when there is none, or there are several and no service was given. With a
+// service the device has more than once, the first the device lists is
+// taken, and stderr says so. *properties are its properties, read on the
+// Bluetooth queue.
 static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSString *service, NSString *wanted,
-        int stderr_fd, const char *name, int *status) {
+        int stderr_fd, const char *name, int *status, CBCharacteristicProperties *properties) {
     __block CBCharacteristic *found = nil;
     __block int matches = 0;
+    __block CBCharacteristicProperties found_properties = 0;
     on_ble(^{
         for (CBService *candidate in listed_services(session)) {
             if (service != nil && ![uuid_text(candidate.UUID) isEqualToString:service])
                 continue;
             for (CBCharacteristic *characteristic in candidate.characteristics) {
                 if ([uuid_text(characteristic.UUID) isEqualToString:wanted]) {
-                    found = characteristic;
+                    if (found == nil) {
+                        found = characteristic;
+                        found_properties = characteristic.properties;
+                    }
                     matches++;
                 }
             }
         }
     });
+    *properties = found_properties;
     if (matches == 1)
         return found;
+    if (matches > 1 && service != nil) {
+        dprintf(stderr_fd, "%s: the device has characteristic %s %d times in service %s; the first is used\n", name,
+                wanted.UTF8String, matches, service.UTF8String);
+        return found;
+    }
     if (matches > 1) {
         dprintf(stderr_fd, "%s: characteristic %s is in several services; give --service\n", name, wanted.UTF8String);
         *status = GUEST_EXIT_USAGE;
@@ -784,8 +878,8 @@ static int open_device(const struct ble_device_spec *spec, CBUUID *service, NSAr
     return discover(session, service, characteristics, timeout, stderr_fd, name, more);
 }
 
-static NSString *property_text(CBCharacteristic *characteristic) {
-    NSArray *properties = guest_ble_properties(characteristic.properties);
+static NSString *property_text(CBCharacteristicProperties bits) {
+    NSArray *properties = guest_ble_properties(bits);
     return properties.count > 0 ? [properties componentsJoinedByString:@","] : @"none";
 }
 
@@ -935,14 +1029,14 @@ static bool parse_target(int count, char **positional, struct ble_target *target
 
 // Opens the device and finds the target's characteristic.
 static int open_target(const struct ble_target *target, int stderr_fd, const char *name, TermiosBleSession *session,
-        CBCharacteristic **found) {
+        CBCharacteristic **found, CBCharacteristicProperties *properties) {
     CBUUID *service = target->service.length > 0 ? uuid_object(target->service.bytes, target->service.length) : nil;
     CBUUID *wanted = uuid_object(target->characteristic.bytes, target->characteristic.length);
     int status = open_device(&target->device, service, @[wanted], target->timeout, stderr_fd, name, session, NULL);
     if (status != 0)
         return status;
     *found = find_characteristic(session, ble_uuid_text(&target->service), ble_uuid_text(&target->characteristic),
-            stderr_fd, name, &status);
+            stderr_fd, name, &status, properties);
     return *found != nil ? 0 : status;
 }
 
@@ -973,10 +1067,11 @@ static int read_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return status;
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
-    if (status == 0 && !(characteristic.properties & CBCharacteristicPropertyRead)) {
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
+    if (status == 0 && !(properties & CBCharacteristicPropertyRead)) {
         dprintf(stderr_fd, "%s: characteristic %s cannot be read (%s)\n", name,
-                ble_uuid_text(&target.characteristic).UTF8String, property_text(characteristic).UTF8String);
+                ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
     if (status == 0) {
@@ -1090,16 +1185,17 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
         return status;
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
     CBCharacteristicWriteType type = no_response ? CBCharacteristicWriteWithoutResponse :
             CBCharacteristicWriteWithResponse;
     CBCharacteristicProperties needed = no_response ? CBCharacteristicPropertyWriteWithoutResponse :
             CBCharacteristicPropertyWrite;
-    if (status == 0 && !(characteristic.properties & needed)) {
+    if (status == 0 && !(properties & needed)) {
         dprintf(stderr_fd, "%s: characteristic %s takes no writes %s (%s)\n", name,
                 ble_uuid_text(&target.characteristic).UTF8String,
                 no_response ? "without response" : "with response; try --no-response",
-                property_text(characteristic).UTF8String);
+                property_text(properties).UTF8String);
         status = 1;
     }
     __block NSUInteger maximum = 0;
@@ -1201,19 +1297,6 @@ static void finish_output(GuestPendingOutput *output, bool following, int status
         [output flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
 }
 
-static bool permission_ended(bool for_now, int stderr_fd, const char *name) {
-    if (!for_now || guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""))
-        return false;
-    dprintf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
-    return true;
-}
-
-// Allowed by a session grant, a running command ends when the grant does;
-// allowed once or always, an Allow covers the whole run.
-static bool allowed_for_now(void) {
-    return !guest_policy_allowed_always(GUEST_CAP_BLUETOOTH, "") && guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, "");
-}
-
 static bool parse_count(const char *text, unsigned long *count) {
     char *end = NULL;
     errno = 0;
@@ -1254,13 +1337,13 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
             ble_uuid_text(&target.characteristic), device_detail(&target.device)]);
     if (status != 0)
         return status;
-    bool for_now = allowed_for_now();
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
-    if (status == 0 && !(characteristic.properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
+    if (status == 0 && !(properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
         dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name,
-                ble_uuid_text(&target.characteristic).UTF8String, property_text(characteristic).UTF8String);
+                ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
     if (status == 0) {
@@ -1286,8 +1369,6 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
         if (seconds > 0 && CFAbsoluteTimeGetCurrent() - begin >= seconds)
             break;
-        if (permission_ended(for_now, stderr_fd, name))
-            status = GUEST_EXIT_DENIED;
     }
     GuestPendingOutput *output = session.output;
     end_session(session);
@@ -1302,16 +1383,17 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         {"service", "-s", true}, {"rx", "-r", true}, {"tx", "-t", true}, {NULL, NULL, false},
     };
     char *mapped[2 * argc + 1];
-    argc = guest_map_long_options(argc, argv, "s:r:t:T:", long_options, mapped);
+    argc = guest_map_long_options(argc, argv, "s:r:t:T:d:", long_options, mapped);
     __block struct ble_uuid service = {.length = 0}, rx = {.length = 0}, tx = {.length = 0};
-    __block double timeout = GUEST_BLE_TIMEOUT_DEFAULT;
+    __block double timeout = GUEST_BLE_TIMEOUT_DEFAULT, seconds = 0;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, mapped, "s:r:t:T:", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "s:r:t:T:d:", ^bool(char option, const char *value) {
         switch (option) {
             case 's': return parse_uuid(value, &service);
             case 'r': return parse_uuid(value, &rx);
             case 't': return parse_uuid(value, &tx);
             case 'T': return parse_seconds(value, GUEST_BLE_TIMEOUT_MAX, &timeout);
+            case 'd': return parse_seconds(value, GUEST_BLE_UART_MAX, &seconds);
         }
         return false;
     }, positional);
@@ -1333,26 +1415,26 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             device_detail(&spec), ble_uuid_text(&service)]);
     if (status != 0)
         return status;
-    bool for_now = allowed_for_now();
     NSString *service_text = ble_uuid_text(&service), *rx_text = ble_uuid_text(&rx), *tx_text = ble_uuid_text(&tx);
     TermiosBleSession *session = start_session();
     status = open_device(&spec, uuid_object(service.bytes, service.length),
             @[uuid_object(rx.bytes, rx.length), uuid_object(tx.bytes, tx.length)], timeout, stderr_fd, name, session,
             NULL);
     CBCharacteristic *input_end = nil, *output_end = nil;
+    CBCharacteristicProperties input_properties = 0, output_properties = 0;
     if (status == 0)
-        input_end = find_characteristic(session, service_text, rx_text, stderr_fd, name, &status);
+        input_end = find_characteristic(session, service_text, rx_text, stderr_fd, name, &status, &input_properties);
     if (status == 0)
-        output_end = find_characteristic(session, service_text, tx_text, stderr_fd, name, &status);
-    bool without = input_end != nil && (input_end.properties & CBCharacteristicPropertyWriteWithoutResponse);
-    if (status == 0 && !without && !(input_end.properties & CBCharacteristicPropertyWrite)) {
+        output_end = find_characteristic(session, service_text, tx_text, stderr_fd, name, &status, &output_properties);
+    bool without = input_end != nil && (input_properties & CBCharacteristicPropertyWriteWithoutResponse);
+    if (status == 0 && !without && !(input_properties & CBCharacteristicPropertyWrite)) {
         dprintf(stderr_fd, "%s: characteristic %s takes no writes (%s)\n", name, rx_text.UTF8String,
-                property_text(input_end).UTF8String);
+                property_text(input_properties).UTF8String);
         status = 1;
     }
-    if (status == 0 && !(output_end.properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
+    if (status == 0 && !(output_properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
         dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name, tx_text.UTF8String,
-                property_text(output_end).UTF8String);
+                property_text(output_properties).UTF8String);
         status = 1;
     }
     bool following = false;
@@ -1376,6 +1458,12 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "%s: standard input cannot be read here (pipe input in to send it); receiving only\n",
                 name);
     NSMutableData *input = [NSMutableData data];
+    // With -d, until that time whatever happens. Without it, once the input
+    // has ended and gone out, until the device has sent nothing for
+    // GUEST_BLE_UART_QUIET, and at most timeout after the input went out.
+    CFAbsoluteTime begin = CFAbsoluteTimeGetCurrent(), sent_at = 0, quiet_since = 0;
+    bool all_sent = false;
+    unsigned long received = 0;
     while (status == 0) {
         // Standard input, while there is room: a slow device holds the
         // input back rather than losing it.
@@ -1431,16 +1519,29 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         status = pass_on(session, stdout_fd, stderr_fd, name, &reported, "bytes from the device");
         if (status != 0)
             break;
-        if (eof && stdin_fd >= 0 && input.length == 0 && !writing) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (seconds > 0 && now - begin >= seconds)
+            break;
+        if (!all_sent && eof && stdin_fd >= 0 && input.length == 0 && !writing) {
             // All input is sent: once the queue takes more, it has gone out.
             if (without)
                 status = wait_can_send(session, timeout, stderr_fd, name);
-            dispatch_semaphore_t never = dispatch_semaphore_create(0);
-            if (status == 0)
-                guest_wait(never, 0.25);
-            if (status == 0)
-                status = pass_on(session, stdout_fd, stderr_fd, name, &reported, "bytes from the device");
-            break;
+            if (status != 0)
+                break;
+            all_sent = true;
+            sent_at = quiet_since = now = CFAbsoluteTimeGetCurrent();
+        }
+        if (all_sent && seconds <= 0) {
+            __block unsigned long arrived = 0;
+            on_ble(^{
+                arrived = session.received;
+            });
+            if (arrived != received) {
+                received = arrived;
+                quiet_since = now;
+            }
+            if (now - quiet_since >= GUEST_BLE_UART_QUIET || now - sent_at >= timeout)
+                break;
         }
         enum ble_end end = wait_for(session, UART_TICK, true, ^BOOL {
             return NO;
@@ -1449,8 +1550,6 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             status = ended_status(end, stderr_fd, name, "", 0);
             break;
         }
-        if (permission_ended(for_now, stderr_fd, name))
-            status = GUEST_EXIT_DENIED;
     }
     GuestPendingOutput *output = session.output;
     end_session(session);

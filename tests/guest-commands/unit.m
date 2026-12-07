@@ -1202,6 +1202,39 @@ static void test_pending_output(void) {
     ok = [output flushAll:p[1] cancelled:nil];
     text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
     check(ok && output.count == 0 && [text isEqualToString:@"one\ntwo\n"], "pending output: flushAll writes it all");
+
+    // A reader that stopped reading: the wait for room ends soon after the
+    // command is cancelled, although no write is ever interrupted.
+    fill(p[1]);
+    __block int asked = 0;
+    start = [NSDate date];
+    ok = guest_write_cancellable(p[1], "stuck\n", 6, ^bool { return ++asked >= 3; });
+    double waited = -start.timeIntervalSinceNow;
+    check(!ok && asked == 3 && waited >= 0.15 && waited < 2,
+            "cancellable write: a full pipe is left once cancelled, between slices");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"five\n")];
+    asked = 0;
+    start = [NSDate date];
+    ok = [output flushAll:p[1] cancelled:^bool { return ++asked >= 2; }];
+    check(!ok && asked == 2 && -start.timeIntervalSinceNow < 2, "pending output: flushAll stops once cancelled");
+    drain(p[0]);
+    NSMutableData *big = [NSMutableData dataWithLength:3000];
+    memset(big.mutableBytes, 'z', big.length);
+    __block NSMutableData *got = [NSMutableData data];
+    dispatch_semaphore_t read_all = dispatch_semaphore_create(0);
+    int reader = p[0];
+    [NSThread detachNewThreadWithBlock:^{
+        char buffer[700];
+        ssize_t n;
+        while (got.length < 3000 && (n = read(reader, buffer, sizeof(buffer))) > 0)
+            [got appendBytes:buffer length:(size_t) n];
+        dispatch_semaphore_signal(read_all);
+    }];
+    ok = guest_write_cancellable(p[1], big.bytes, big.length, nil);
+    dispatch_semaphore_wait(read_all, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    check(ok && [got isEqualToData:big], "cancellable write: everything arrives, in order");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
     close(p[0]);
 
     // With the reader gone, flushing fails at once, and what is added later
@@ -1263,6 +1296,14 @@ static void test_ble(void) {
     static const uint8_t value[] = {0x00, 0xab, 0x10, 0xff};
     check([guest_ble_hex([NSData dataWithBytes:value length:4]) isEqualToString:@"00ab10ff"] &&
             [guest_ble_hex([NSData data]) isEqualToString:@""], "ble: values as hex");
+    uint8_t every[256];
+    NSMutableString *every_hex = [NSMutableString string];
+    for (int i = 0; i < 256; i++) {
+        every[i] = (uint8_t) i;
+        [every_hex appendFormat:@"%02x", i];
+    }
+    check([guest_ble_hex([NSData dataWithBytes:every length:256]) isEqualToString:every_hex],
+            "ble: every byte value as hex");
 
     NSMutableString *long_name = [NSMutableString string];
     for (int i = 0; i < 100; i++)
@@ -1275,6 +1316,23 @@ static void test_ble(void) {
             guest_ble_name(@"\x01\x1b \u202e") == nil && guest_ble_name(nil) == nil &&
             guest_ble_name((NSString *) (id) @5) == nil,
             "ble: device names lose controls and bidirectional characters, and are cut");
+    check(guest_ble_name_matches(@"Board", "Board") && guest_ble_name_matches(@"Café", "Caf\xc3\xa9") &&
+            guest_ble_name_matches(long_name, long_name.UTF8String),
+            "ble: name: matches the advertised name exactly");
+    check(!guest_ble_name_matches(@"Board‮", "Board") && !guest_ble_name_matches(@"Bo\nard", "Bo ard") &&
+            !guest_ble_name_matches(@"Board ", "Board") && !guest_ble_name_matches(@"board", "Board") &&
+            !guest_ble_name_matches(@"Café", "Caf\xc3\xa9") && !guest_ble_name_matches(long_name, cut.UTF8String) && !guest_ble_name_matches(nil, "Board") &&
+            !guest_ble_name_matches((NSString *) (id) @5, "5") && !guest_ble_name_matches(@"Board", NULL),
+            "ble: a name that only looks the same, cleaned, cut or normalised, is no match");
+    NSString *detail = guest_ble_device_detail(long_name.UTF8String, true);
+    check([guest_ble_device_detail("Strap (read only, nothing is sent)", true)
+                    isEqualToString:@"the device named \"Strap (read only, nothing is sent)\""] &&
+            [guest_ble_device_detail("Lamp\n\x1b[2J\xe2\x80\xae" "1", true) isEqualToString:@"the device named \"Lamp [2J1\""] &&
+            [detail hasPrefix:@"the device named \"aaa"] && [detail hasSuffix:@"…\""] &&
+            detail.length == strlen("the device named \"\"") + GUEST_BLE_DETAIL_MAX + 1 &&
+            [guest_ble_device_detail("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", false)
+                    isEqualToString:@"device 6E400001-B5A3-F393-E0A9-E50E24DCCA9E"],
+            "ble: the prompt names a device by name in quotes, cleaned and cut");
 
     check([guest_ble_properties(0x02 | 0x10) isEqual:(@[@"read", @"notify"])] &&
             [guest_ble_properties(0x04 | 0x08 | 0x20) isEqual:(@[@"write-without-response", @"write", @"indicate"])] &&

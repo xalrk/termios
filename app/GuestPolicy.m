@@ -790,6 +790,11 @@ bool guest_policy_allowed_always(enum guest_capability capability, const char *t
     return decision.verdict == GUEST_VERDICT_ALLOW && decision.reason == GUEST_REASON_ALWAYS;
 }
 
+bool guest_policy_still_allowed(enum guest_capability capability, bool without_asking) {
+    return without_asking ? guest_policy_allowed_now(capability, "") :
+            guest_policy_level_now(capability) != GUEST_LEVEL_OFF;
+}
+
 int guest_policy_request_web_page(const char *text, bool persistent) {
     // Checked for every action, so turning it off ends what open sessions
     // with saved sign-ins can do; a switch, so it never prompts.

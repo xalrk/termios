@@ -133,7 +133,7 @@ termios ble info DEVICE [--json] [-T SECONDS]
 termios ble read DEVICE CHARACTERISTIC [--service UUID] [--raw] [-T SECONDS]
 termios ble write DEVICE CHARACTERISTIC [--service UUID] [--no-response] [-T SECONDS] (--hex HEX | --text TEXT | -)
 termios ble notify DEVICE CHARACTERISTIC [--service UUID] [-d SECONDS] [--count N] [--raw] [-T SECONDS]
-termios ble uart DEVICE [--service UUID --rx UUID --tx UUID] [-T SECONDS]
+termios ble uart DEVICE [--service UUID --rx UUID --tx UUID] [-d SECONDS] [-T SECONDS]
 ```
 
 The phone as a Bluetooth LE central, through CoreBluetooth: it finds devices
@@ -168,45 +168,72 @@ background.
   a serial-style service, by default the Nordic UART Service
   (`6E400001-B5A3-F393-E0A9-E50E24DCCA9E`, writes to `6E400002-...`, reads
   from `6E400003-...`); `--service`, `--rx` and `--tx` name another, all three
-  together. It ends when stdin ends and everything is sent, or when
-  interrupted. With stdin a terminal it only receives; pipe input in to send.
+  together. Once stdin has ended and everything is sent, it goes on
+  receiving until the device has sent nothing for 1 second, and at most `-T`
+  longer; it also ends when interrupted. `-d SECONDS` (at most 86400) runs it
+  for that long instead, whatever happens, for a device that takes longer to
+  answer. With stdin a terminal it only receives, until interrupted or `-d`;
+  pipe input in to send.
 
 DEVICE is an identifier from `scan` (`8A1F...-...`, valid on this phone only)
-or `name:TEXT`, the device that advertises exactly that name during a short
-scan; two devices of that name are a usage error. UUIDs are 4 hex digits
-(`180F`) or the 36-character form, in either case, and print in upper case.
-`--service` picks a characteristic that several services have. `-T SECONDS`
-(default 10, at most 60) limits connecting and each step after it: listing
-the services, a read, a write, starting notifications.
+or `name:TEXT`, the one device that advertises exactly that name, byte for
+byte, during a 4-second scan. No such device is status 9; two or more, or
+more than 256 devices nearby (too many to know the name is unique), are a
+usage error. A name is chosen by the device itself, and any device nearby can
+advertise the same name, so `name:` reaches whichever device answers to it.
+The identifier from `scan` names one device on this phone: it is the safe way
+to address a device used before, above all for `write` and `uart`. `scan`
+prints names cleaned and cut to 64 characters and `…`; for a longer name,
+use the identifier. UUIDs are 4 hex digits (`180F`) or the 36-character
+form, in either case, and print in upper case. `--service` picks a
+characteristic that several services have; when the device has that service
+more than once, the first one it lists is used, and stderr says so.
+`-T SECONDS` (default 10, at most 60) limits connecting and each step after
+it: listing the services, a read, a write, starting notifications. A device
+that needs pairing usually needs a longer `-T`, such as `-T 60`, to leave
+time for iOS's pairing prompt.
 
 ```sh
 termios ble scan --service 180F
 termios ble read name:Sensor 2A19                  # battery level, as hex
-termios ble write name:Lamp FFE1 --hex "01 ff 00"
+termios ble write 0F3C1A62-5D0B-4C3E-9A7E-2B1F4D6C8E90 FFE1 --hex "01 ff 00"
 termios ble notify name:Sensor 2A37 --count 10
-printf 'hello\n' | termios ble uart name:Board
+printf 'status\n' | termios ble uart -d 5 0F3C1A62-5D0B-4C3E-9A7E-2B1F4D6C8E90   # 5 s for the answer
+termios ble read --raw name:Sensor 2A00 | od -c     # the bytes, shown safely
 ```
+
+`read --raw`, `notify --raw` and `uart` pass the device's bytes to stdout
+unchanged. On a terminal that includes any escape sequence the device sends,
+and a device nearby can send anything. Leave `--raw` out to get hex, or pipe
+the bytes through a filter such as `od -c` before they reach the terminal.
 
 Exit statuses beyond the [shared ones](../GUEST_COMMANDS.md):
 8 when Bluetooth is off, not allowed for Termios in Settings > Termios, or
 missing on the device, and 9 when the device is not found, does not connect
-within `-T`, or disconnects. Status 6 means another `termios ble` command is
-scanning or using the same device, or 4 devices are already connected through
-`termios ble`; status 3 means Termios is not in the foreground or went to the
-background, which ends every running `termios ble` command.
+within `-T`, or disconnects. Status 4 means a step after connecting (listing
+the services, a read, a write, starting notifications) took longer than
+`-T`. Status 6 means another `termios ble` command is scanning or using the
+same device, the previous connection to the device did not close within
+`-T`, or 4 devices are already connected through `termios ble`; status 3
+means Termios is not in the foreground or went to the background, which ends
+every running `termios ble` command.
 
 The command needs the `bluetooth` permission: off by default, turned on in
 Settings > Permissions ([GUEST_POLICY.md](../GUEST_POLICY.md)); it exits 5
 while it is off. Nearby devices can reveal where the phone is, and a program
 allowed to connect can send them data. The first allowed use asks iOS for
-Bluetooth access; Termios never opens Settings itself. A device that needs
-pairing makes iOS show its own pairing prompt, and the command waits for it
-within `-T`. Names and services come from the devices themselves: names are
-cleaned of control and bidirectional characters and cut to 64 characters,
-and values print as hex unless `--raw`. When the reader of `notify` or
-`uart` falls behind, the oldest values wait no longer (at most 1024 wait),
-and stderr says so once. `notify` and `uart` stop with status 5 as soon as
-a session grant they ran under ends.
+Bluetooth access and waits up to 120 seconds for the answer; Termios never
+opens Settings itself. A device that needs pairing makes iOS show its own
+pairing prompt, and the command waits for it within `-T`. Names and services
+come from the devices themselves: names are cleaned of control and
+bidirectional characters and cut to 64 characters followed by `…`, and values
+print as hex unless `--raw`. When the reader of `notify` or `uart` falls
+behind, the oldest values wait no longer (at most 1024 wait), and stderr says
+so once. A running command, `notify` and `uart` included, stops with status 5
+as soon as the permission no longer allows it: when it was allowed without
+asking (at **Always**, or by a session grant), once that no longer holds; when
+it was allowed once at the prompt, once the permission is turned off or safe
+mode is on.
 
 ## termios auth
 

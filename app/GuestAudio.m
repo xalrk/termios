@@ -458,8 +458,8 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             print_partials();
         }
     }
-    // The microphone is off: what waits may now be written as a blocking
-    // write would, before the final result.
+    // The microphone is off: what waits may now wait for the reader, until
+    // the command is cancelled, before the final result.
     if (!guest_cancelled())
         [partials flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
     if (!finished)
@@ -480,8 +480,10 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     for (SFTranscriptionSegment *segment in final.bestTranscription.segments)
         [segments addObject:@{@"text": segment.substring, @"start": @(segment.timestamp),
                 @"duration": @(segment.duration), @"confidence": @(segment.confidence)}];
-    guest_print_json(stdout_fd, @{@"text": final.bestTranscription.formattedString ?: @"", @"segments": segments,
+    // A reader that stopped reading cannot hold the command after Ctrl-C.
+    NSData *line = guest_json_line(@{@"text": final.bestTranscription.formattedString ?: @"", @"segments": segments,
             @"on_device": @(on_device), @"language": recognizer.locale.localeIdentifier ?: @""});
+    guest_write_cancellable(stdout_fd, line.bytes, line.length, ^bool { return guest_cancelled(); });
     return 0;
 }
 

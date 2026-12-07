@@ -674,6 +674,28 @@ c_ble_off() {
     pass "every action is denied while bluetooth is off"
 }
 
+# The simulator has no Bluetooth: with bluetooth at always, every termios ble
+# action ends at once with status 8 and says so. A session grant cannot turn
+# the permission on, and at session an action would show a prompt, so the
+# check runs only when the user set always.
+c_ble_simulator() {
+    simulator || { skip "not the simulator"; return; }
+    termios permissions > "$W/permissions" 2> "$W/cmd.err" || { fail "termios permissions failed: $(head -c 200 "$W/cmd.err")"; return; }
+    if ! grep -q '"bluetooth":{[^}]*"level":"always"' "$W/permissions"; then
+        skip "bluetooth is not at always in Settings > Permissions; nothing tried"; return
+    fi
+    for action in "scan -d 1" "info name:x" "read name:x 2a19" "write name:x 2a19 --hex 01" \
+            "notify name:x 2a19" "uart name:x"; do
+        # shellcheck disable=SC2086
+        termios ble $action > "$W/cmd.out" 2> "$W/cmd.err" < /dev/null
+        got=$?
+        if [ "$got" -ne 8 ] || ! grep -q 'simulator has no Bluetooth' "$W/cmd.err"; then
+            fail "termios ble $action: exit $got, expected 8: $(head -c 160 "$W/cmd.err")"; return
+        fi
+    done
+    pass "every action ends with status 8: the simulator has no Bluetooth"
+}
+
 c_alloc() {  # MODE
     have_probe || { skip "native-probe is not installed"; return; }
     file=$STATE/$RUN.probe-$1.jsonl
@@ -741,6 +763,7 @@ automatic() {
     check policy.ble-uuid 15 expect 2 termios ble read name:x 2a19x
     check policy.ble-write-data 15 expect 2 termios ble write name:x 2a19
     check policy.ble-off 60 c_ble_off
+    check policy.ble-simulator 60 c_ble_simulator
     check commands.camera-list 15 expect_text 0 '"cameras"' termios camera --list
     check policy.preview-needs-url 15 expect 2 termios preview
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd
