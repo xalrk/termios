@@ -278,11 +278,27 @@ class CronArithmetic(unittest.TestCase):
         self.assertLess(len(calls), 200)  # a walk through every minute of two days: about 2900
 
 
+def local_moment(wall):
+    """The first moment whose local time reads wall (seconds, counted as if
+    local time were UTC), found by stepping through the moments a quarter of
+    an hour apart that can read it. A local time that clocks skip moves
+    forward by the length of the skip."""
+    t = wall - time.localtime(wall).tm_gmtoff - 3 * 3600
+    prev = None
+    while True:
+        off = time.localtime(t).tm_gmtoff
+        if t + off >= wall:
+            assert prev is not None, "the search started too late"
+            return t if t + off == wall else wall - prev
+        prev = off
+        t += 900
+
+
 def cron_slot_reference(expr, utc, last, now):
     """Every slot in (last, now] and the next one, found by converting each
-    matching day, hour and minute on its own. A local time that a clock change
-    skips moves forward, and one that occurs twice counts once, as for the
-    daemon. Plain and independent of the daemon's walk and its shortcuts."""
+    matching day, hour and minute on its own. A local time that occurs twice
+    counts once, at its first occurrence, as for the daemon. Plain and
+    independent of the daemon's walk and its shortcuts."""
     c = m.Cron(expr, utc=utc)
 
     def day_of(t):
@@ -301,7 +317,7 @@ def cron_slot_reference(expr, utc, last, now):
                     if utc:
                         ts = calendar.timegm((day.year, day.month, day.day, h, minute, 0, 0, 0, 0))
                     else:
-                        ts = time.mktime((day.year, day.month, day.day, h, minute, 0, 0, 0, -1))
+                        ts = local_moment(calendar.timegm((day.year, day.month, day.day, h, minute, 0, 0, 0, 0)))
                     if ts > last:
                         found.add(float(ts))
         if day > end and any(t > now for t in found):
@@ -322,7 +338,8 @@ class in_zone:
         self.old = os.environ.get("TZ")
         os.environ["TZ"] = self.zone
         time.tzset()
-        if self.zone != "UTC" and time.tzname[0] in ("UTC", "GMT") and time.timezone == 0:
+        offsets = {time.localtime(calendar.timegm((2026, mon, 15, 0, 0, 0, 0, 0, 0))).tm_gmtoff for mon in (1, 7)}
+        if self.zone != "UTC" and offsets == {0}:
             self.__exit__()
             self.test.skipTest("no zone data for %s" % self.zone)
         return self
@@ -378,6 +395,32 @@ class SparseSchedules(unittest.TestCase):
 
     def test_utc(self):
         self.sweep("UTC", ((2026, 12, 6, 12, 0, 30), (2027, 3, 1, 0, 0, 0), (2028, 3, 2, 3, 0, 0)))
+
+    def test_new_york(self):
+        # Clocks went forward on 8 March 2026 at 02:00 and back on 1 November.
+        self.sweep("America/New_York", ((2026, 3, 9, 1, 0, 0), (2026, 3, 10, 12, 0, 0), (2026, 3, 11, 6, 0, 0),
+                                        (2026, 11, 3, 0, 30, 0)))
+
+    def test_lord_howe(self):
+        # A half-hour change: 02:00 became 02:30 on 4 October 2026.
+        self.sweep("Australia/Lord_Howe", ((2026, 10, 5, 3, 0, 0), (2026, 10, 7, 1, 0, 0), (2026, 4, 6, 10, 0, 0)))
+
+    def test_santiago(self):
+        # Changes at midnight: Sunday 00:00 does not exist on 6 September 2026.
+        self.sweep("America/Santiago", ((2026, 9, 7, 0, 30, 0), (2026, 9, 8, 12, 0, 0), (2026, 4, 6, 23, 30, 0)))
+
+    def test_seeded_random_spans(self):
+        import random
+        rng = random.Random(20261206)
+        with in_zone(self, "Europe/Berlin"):
+            for _ in range(40):
+                expr = rng.choice(self.SPARSE + self.DENSE)
+                now = calendar.timegm((2026, 1, 1, 0, 0, 0, 0, 0, 0)) + rng.randrange(800 * self.DAY)
+                span = rng.choice((rng.randrange(3 * self.DAY, 4 * self.DAY), rng.randrange(400 * self.DAY)))
+                if expr in self.DENSE:
+                    span = min(span, 4 * self.DAY)
+                self.compare(expr, False, now - span, now, rng.choice(self.LIMITS))
+
 
 
 class Durations(unittest.TestCase):

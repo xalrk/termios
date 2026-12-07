@@ -923,16 +923,25 @@ class Cron:
         return dom or dow
 
     def _timestamp(self, d, h, m):
+        """The moment of time h:m on day d. A local time that occurs twice
+        when clocks go back is its first occurrence; one that clocks skip
+        moves forward by the length of the skip. Decided from the zone's
+        offsets alone, so every call gives the same answer (mktime with an
+        unknown daylight-saving flag depends on the calls before it)."""
+        wall = calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
         if self.utc:
-            return calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
-        return time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
+            return wall
+        before = time.localtime(wall - 86400).tm_gmtoff
+        after = time.localtime(wall + 86400).tm_gmtoff
+        found = [wall - off for off in {before, after} if time.localtime(wall - off).tm_gmtoff == off]
+        return min(found) if found else wall - before
 
     def day_of(self, t):
         tm = time.gmtime(t) if self.utc else time.localtime(t)
         return datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
 
     def day_slots(self, d):
-        """Matching times on day d, ignoring daylight-saving shifts."""
+        """Matching times on day d, ignoring clock changes."""
         if d.month in self.sets[3] and self._day_matches(d):
             return len(self.hours) * len(self.minutes)
         return 0
@@ -945,8 +954,16 @@ class Cron:
         day = self.day_of(start) - datetime.timedelta(days=1)
         last_minute = self.minutes[-1]
         for _ in range(5 * 366 + 2):
-            if (day.month in self.sets[3] and self._day_matches(day) and
-                    self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start):
+            if not (day.month in self.sets[3] and self._day_matches(day)):
+                pass
+            elif not self.utc and self._day_length(day) != 86400:
+                # Clocks change on this day: a skipped time moved forward can
+                # come after a real one, so the day's times are sorted.
+                for ts in sorted({self._timestamp(day, h, m) for h in self.hours for m in self.minutes}):
+                    if ts >= start:
+                        yield float(ts)
+                        start = ts + 60
+            elif self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start:
                 for h in self.hours:
                     if self._timestamp(day, h, last_minute) + 3600 < start:
                         continue
@@ -956,6 +973,16 @@ class Cron:
                             yield float(ts)
                             start = ts + 60
             day += datetime.timedelta(days=1)
+
+    def _day_length(self, d):
+        return self._timestamp(d + datetime.timedelta(days=1), 0, 0) - self._timestamp(d, 0, 0)
+
+    def day_count(self, d):
+        """The number of matching times on day d."""
+        n = self.day_slots(d)
+        if n and not self.utc and self._day_length(d) != 86400:
+            n = len(self.day_times(d))
+        return n
 
     def day_times(self, d):
         """The matching times on day d, walked."""
@@ -1005,7 +1032,7 @@ def schedule_due(sched, state, now, limit):
         busy = []
         day = first_day
         while day < cut_day:
-            n = cron.day_slots(day)
+            n = cron.day_count(day)
             if n:
                 count += n
                 busy.append(day)
