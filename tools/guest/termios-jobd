@@ -1015,11 +1015,11 @@ def schedule_due(sched, state, now, limit):
     slots = []
     count = 0
     t = last
-    if limit <= 1 and now - last > 3 * 86400:
+    if now - last > 3 * 86400:
         # Whole days before the last two are counted from the expression
         # instead of one slot at a time, so a long absence costs a few
-        # conversions per day. The latest slots among them are listed too:
-        # the last two days may hold none.
+        # conversions per day. Only the days that hold the latest `limit`
+        # slots among them are walked: the last two days may hold fewer.
         one = datetime.timedelta(days=1)
         first_day = cron.day_of(last) + one
         cut_day = cron.day_of(now - 2 * 86400)

@@ -268,6 +268,17 @@ class CronArithmetic(unittest.TestCase):
             self.assertEqual(slots, [now - 30])
             self.assertEqual(nxt, now + 30)
 
+    def test_long_absence_with_catch_up_all_is_quick(self):
+        now = calendar.timegm((2026, 12, 6, 12, 0, 30, 0, 0, 0))
+        for days in (7, 400):
+            began = time.monotonic()
+            count, slots, nxt = m.schedule_due({"cron": "* * * * *", "tz": "utc"}, {"last_slot": now - days * 86400},
+                                               now, 1000)
+            self.assertLess(time.monotonic() - began, scaled(1.0), "%d days" % days)
+            self.assertEqual(count, days * 1440)
+            self.assertEqual(slots, [now - 30 - 60 * k for k in range(999, -1, -1)])
+            self.assertEqual(nxt, now + 30)
+
     def test_next_slot_is_cheap(self):
         c = m.Cron("* * * * *", utc=True)
         t = calendar.timegm((2026, 12, 6, 23, 58, 0, 0, 0, 0))
