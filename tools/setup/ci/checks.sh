@@ -183,7 +183,9 @@ prepare() {
             apk add -q nginx > /dev/null || return 1
             mkdir -p /var/lib/nginx/html && echo 'served by nginx' > /var/lib/nginx/html/index.html &&
                 printf 'server {\n\tlisten 127.0.0.1:%s;\n\troot /var/lib/nginx/html;\n}\n' \
-                    "$((8080 + PORT_OFFSET))" > /etc/nginx/http.d/default.conf ;;
+                    "$((8080 + PORT_OFFSET))" > /etc/nginx/http.d/default.conf &&
+                sed -i 's/^worker_processes .*/worker_processes 1;/' /etc/nginx/nginx.conf &&
+                grep -qx 'worker_processes 1;' /etc/nginx/nginx.conf ;;
         postgres-service) apk add -q postgresql > /dev/null && rm -rf /var/lib/postgresql/data ;;
         git-clone) rm -rf "$W/repo"; mkdir -p "$W" ;;
         git-status) ensure_clone && echo "// edited" >> "$W/repo/README.md" && echo edited >> "$W/repo/Makefile" ;;
@@ -390,7 +392,7 @@ PY
         nginx-service)
             _port=$((8080 + PORT_OFFSET))
             nginx -v 2>&1
-            termios-service add nginx --replace -- nginx -g 'daemon off; worker_processes 1;' > /dev/null || return 1
+            termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
             service_probe --within 60 nginx nginx_answers "$_port" ||
                 { tail -n 20 /var/log/nginx/error.log >&2; ps -o pid,user,args >&2; return 1; } ;;
         postgres-service)

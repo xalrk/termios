@@ -696,7 +696,8 @@ redis`). `termios service enable redis` also starts it whenever Linux starts.
 apk add nginx
 printf 'server {\n\tlisten 127.0.0.1:8080;\n\troot /var/lib/nginx/html;\n}\n' \
   > /etc/nginx/http.d/default.conf
-termios service add nginx -- nginx -g 'daemon off; worker_processes 1;'
+sed -i 's/^worker_processes .*/worker_processes 1;/' /etc/nginx/nginx.conf
+termios service add nginx -- nginx -g 'daemon off;'
 termios service start nginx
 wget -qO- http://127.0.0.1:8080/    # /var/lib/nginx/html/index.html
 termios service stop nginx
@@ -706,10 +707,12 @@ The `printf` line replaces the file `/etc/nginx/http.d/default.conf`, and with
 it a site already edited there: Alpine's default site listens on port 80 of
 every address, the new one on 127.0.0.1, port 8080, and serves the files in
 `/var/lib/nginx/html`. The site serves static files and asks for no
-password. `daemon off;` keeps nginx in the foreground, as a service needs.
-`worker_processes 1;` starts one worker: Alpine's setting, `auto`, starts one
-per processor, and each worker is a process the interpreter runs, which costs
-memory and battery. The master process runs as `root` and its worker as the
+password. The `sed` line sets `worker_processes 1;` in
+`/etc/nginx/nginx.conf` (the directive cannot also be given with `-g`, which
+nginx then refuses as a duplicate): Alpine's setting, `auto`, starts one
+worker per processor, and each worker is a process the interpreter runs,
+which costs memory and battery. `daemon off;` keeps nginx in the foreground,
+as a service needs. The master process runs as `root` and its worker as the
 `nginx` user. Requests and errors go to `/var/log/nginx/access.log` and
 `/var/log/nginx/error.log`; the service's log, `~/.termios/services/nginx/log`,
 gets what nginx prints before those files are open. Each worker logs
