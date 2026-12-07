@@ -615,8 +615,8 @@ camera-photo)
         shift
     done
     [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
-    # JPEG, as in Termux, whatever the name (termios camera writes PNG only
-    # for names ending in .png).
+    # termios camera writes JPEG, as Termux does, except PNG for a name
+    # ending in .png.
     if [ -n "$front" ]; then
         termios camera -f -- "$1" > /dev/null
     else

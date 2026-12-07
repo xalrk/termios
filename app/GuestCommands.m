@@ -366,7 +366,9 @@ NSData *guest_commands_managed_file(const char *path) {
 
 // The Termux:API compatibility commands (docs/TERMUX_COMPAT.md): one shared
 // script and a small termux-NAME launcher for each. termux-clipboard-get/-set
-// and the wake-lock commands come from elsewhere and are not listed here.
+// come with the clipboard commands below and are not listed here; the
+// wake-lock launchers hand over to termios-wake-lock and -unlock where the
+// app installs them (app/KeepAlive.m).
 static const char *const termux_commands[] = {
     "notification", "notification-remove", "toast", "open", "open-url", "share", "dialog", "battery-status",
     "brightness", "vibrate", "torch", "tts-engines", "tts-speak", "speech-to-text", "location", "sensor",
