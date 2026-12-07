@@ -509,6 +509,11 @@ check regress_clone_settid_fault 'clone-settid-fault: 0 failure(s)'
 build regress_wait_signal_race
 check regress_wait_signal_race 'wait-signal-race: 0 failure(s)'
 
+# execve from the main thread or another one ends the other threads; the
+# new program runs alone with the same pid.
+build regress_exec_threads
+LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

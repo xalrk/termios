@@ -77,6 +77,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
             memory_order_relaxed);
     }
     cond_init(&group->child_exit);
+    cond_init(&group->thread_left);
+    group->exec_ending_threads = false;
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);
     lock_init(&group->timers_lock);

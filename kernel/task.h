@@ -128,6 +128,10 @@ struct task {
     // clocks read the running host thread's clock.
     bool cpu_time_counted;
     struct rusage_ cpu_time;
+    // Sent SIGKILL by another thread's execve (Linux's de_thread): the
+    // SIGKILL ends this thread only, not its process. Set with pids_lock
+    // held.
+    bool ended_by_exec;
     // [T-ish-mm-leak-refcount-handoff] Set by the do_exit_group safety valve
     // when it orphans a thread stuck in an uninterruptible host syscall: the
     // valve can't mm_release() now (the thread may still hold mem->lock inside
@@ -271,6 +275,12 @@ struct tgroup {
 
     struct rusage_ children_rusage;
     cond_t child_exit;
+    // Notified with pids_lock held when a thread leaves threads: what a
+    // group exit and an execve wait on for the other threads to be gone.
+    cond_t thread_left;
+    // Set, with pids_lock held, while an execve of one of the threads ends
+    // the others (exec_end_other_threads).
+    bool exec_ending_threads;
 
     dword_t personality;
 

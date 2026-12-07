@@ -32,6 +32,7 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     if (sighand_locked)
         lock(&sighand->lock);
     list_remove(&task->group_links);
+    notify(&group->thread_left);
     bool group_dead = list_empty(&group->threads);
     // The process's shared signals go with its last thread.
     if (group_dead)
@@ -351,11 +352,20 @@ noreturn void do_exit_group(int status) {
     struct tgroup *group = current->group;
     lock(&pids_lock);
     lock(&group->lock);
+    // Ended by another thread's execve, not by a group exit: this thread
+    // goes alone, and the process lives on in the new program.
+    if (current->ended_by_exec && !group->doing_group_exit) {
+        unlock(&group->lock);
+        unlock(&pids_lock);
+        do_exit(status);
+    }
     bool is_group_leader = false;
     if (!group->doing_group_exit) {
         group->doing_group_exit = true;
         group->group_exit_code = status;
         is_group_leader = true;  // First thread to call exit_group
+        // An execve waiting for the other threads stops waiting.
+        notify(&group->thread_left);
     } else {
         status = group->group_exit_code;
     }
@@ -518,6 +528,72 @@ noreturn void do_exit_group(int status) {
     do_exit(status);
 }
 
+// pids_lock held: the threads of group other than the caller.
+static int other_threads_locked(struct tgroup *group) {
+    int count = 0;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task != current)
+            count++;
+    }
+    return count;
+}
+
+// How long an execve waits for the threads it ends: as long as a group exit
+// waits, at most (a thread stuck in a host call must not hold it for ever).
+#define EXEC_END_THREADS_MAX_MS 10000
+
+int exec_end_other_threads(void) {
+    struct tgroup *group = current->group;
+    lock(&pids_lock);
+    // A group exit, or another thread's execve, already under way ends this
+    // thread too (Linux's de_thread gives EAGAIN).
+    if (group->doing_group_exit || group->exec_ending_threads || current->ended_by_exec) {
+        unlock(&pids_lock);
+        return _EAGAIN;
+    }
+    if (other_threads_locked(group) == 0) {
+        unlock(&pids_lock);
+        return 0;
+    }
+    group->exec_ending_threads = true;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task != current) {
+            task->ended_by_exec = true;
+            deliver_signal(task, SIGKILL_, SIGINFO_NIL);
+        }
+    }
+    lock(&group->lock);
+    group->stopped = false;
+    notify(&group->stopped_cond);
+    unlock(&group->lock);
+
+    // Each thread that leaves notifies thread_left under pids_lock, as does
+    // a group exit starting.
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += EXEC_END_THREADS_MAX_MS / 1000;
+    int remaining;
+    while ((remaining = other_threads_locked(group)) > 0 && !group->doing_group_exit) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        struct timespec left = timespec_subtract(deadline, now);
+        if (!timespec_positive(left))
+            break;
+        wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+    }
+    group->exec_ending_threads = false;
+    bool exiting = group->doing_group_exit;
+    unlock(&pids_lock);
+    if (exiting)
+        return _EAGAIN;
+    if (remaining > 0)
+        printk("exec: pid=%d: %d thread(s) did not end in %d ms\n", current->pid, remaining,
+                EXEC_END_THREADS_MAX_MS);
+    return 0;
+}
+
 // always called from init process
 // A task to stop: not the caller, and running on a host thread of its own.
 // One that was set up and never started (a session the app was preparing)
@@ -648,6 +724,7 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
 
     // tear down group
     cond_destroy(&task->group->child_exit);
+    cond_destroy(&task->group->thread_left);
     task_leave_session(task);
     list_remove(&task->group->pgroup);
     free(task->group);
