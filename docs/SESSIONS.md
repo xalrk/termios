@@ -38,6 +38,16 @@ Every action needs a tap on the screen; nothing a guest program prints can
 start one. Stopping, cancelling and closing a session with a program in it
 ask first, and the confirmation names the program by its checked name.
 
+### Home Screen quick actions
+
+Touching and holding the Termios icon on the Home Screen offers two quick
+actions. **New Session** opens a new terminal session and shows it, as the
+new-session key command does; when the action starts Termios, the session the
+launch opens is that new session, and a new one is added only when the launch
+brought back saved screens. **Sessions** opens this screen. Neither runs a
+command or types anything, so neither needs a permission. The actions are set
+by the app at each launch, so they appear after Termios has been opened once.
+
 ## termios sessions
 
 ```sh
