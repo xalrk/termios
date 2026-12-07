@@ -121,7 +121,8 @@ termios convert-image --max-edge 1600 --strip-location photo.jpg small.jpg
 ## termios camera
 
 ```sh
-termios camera [-c] [-T SECONDS] [FILE.jpg | FILE.png]
+termios camera [-c] [-f] [-T SECONDS] [FILE.jpg | FILE.png]
+termios camera --list
 ```
 
 Takes a photo with the camera and saves it to `FILE` as JPEG, or PNG when the
@@ -131,7 +132,18 @@ access; with access refused, the command exits 1 instead of showing a black
 camera view, and a `FILE` in a directory that does not exist is refused
 before the camera opens. PNG photos are stored upright (PNG has no
 orientation flag; JPEG keeps it). Prints the file, its size, the image
-dimensions and, with `-c`, the `codes` found.
+dimensions and, with `-c`, the `codes` found. `-f` (`--front`) opens the
+front camera instead of the back one (the user can still switch in the view);
+without a front camera the command exits 1.
+
+`termios camera --list` prints the cameras as
+`{"cameras":[{"id":...,"position":"back","type":"wide-angle","name":"Back Camera"},...]}`
+without opening the camera or asking for camera access: `id` is the device's
+unique identifier, `position` is `back`, `front` or `unspecified`, and
+`type` is `wide-angle`, `ultra-wide`, `telephoto`, `dual`, `dual-wide`,
+`triple` or `true-depth` (the combined `dual` and `triple` devices switch
+lenses by themselves). The camera view itself offers only the back and the
+front camera.
 
 ## termios contacts
 

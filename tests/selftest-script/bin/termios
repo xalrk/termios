@@ -199,6 +199,10 @@ web)
     esac ;;
 notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|barcode|download|install-ipa)
     [ "$sub" = shortcut ] && { echo ok; exit 0; }
+    [ "$sub:${1:-}" = camera:--list ] && {
+        echo '{"cameras":[{"id":"b0","position":"back","type":"wide-angle","name":"Back Camera"},{"id":"b1","position":"back","type":"ultra-wide","name":"Back Ultra Wide Camera"},{"id":"f0","position":"front","type":"true-depth","name":"Front TrueDepth Camera"}]}'
+        exit 0
+    }
     [ "$sub:$1:${2:-}" = haptic:-d:0 ] && exit 2
     exit 0 ;;
 *) echo "termios: unknown subcommand '$sub'" >&2; exit 2 ;;

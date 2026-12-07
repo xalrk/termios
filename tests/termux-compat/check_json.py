@@ -29,6 +29,10 @@ def keys(name, value, wanted):
         problems.append("%s: missing %s" % (name, missing))
 
 
+cameras = load("camera-info")
+if cameras != [{"id": "0", "facing": "back"}, {"id": "1", "facing": "front"}]:
+    problems.append("camera-info: %r" % cameras)
+
 # Termux leaves out battery fields it has no value for; so does Termios.
 battery = load("battery-status")
 if battery != {"status": "CHARGING", "percentage": 85}:

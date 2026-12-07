@@ -708,6 +708,7 @@ automatic() {
     check policy.say-pitch-range 15 expect 2 termios say -p 3 hello
     check policy.haptic-duration-range 15 expect 2 termios haptic -d 0
     check commands.location-help 15 expect_text 0 'altitude' termios location -h
+    check commands.camera-list 15 expect_text 0 '"cameras"' termios camera --list
     check policy.preview-needs-url 15 expect 2 termios preview
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd
     check policy.web-no-session 15 expect 1 termios web --session no-such-session text

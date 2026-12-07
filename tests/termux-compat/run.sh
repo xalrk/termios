@@ -116,6 +116,10 @@ t location-bad-request 1 - location -r sometimes
 t sensor-list 0 - sensor -l
 t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity -n 1
 t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
+t camera-photo-front 0 'termios [camera] [-f] [--] [selfie.jpg]' camera-photo -c 1 selfie.jpg
+t camera-photo-other 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 2 shot.jpg
+t camera-info 0 'termios [camera] [--list]' camera-info
+t camera-info-args 1 - camera-info extra
 t camera-photo-name 0 'termios [camera] [--] [shot]' camera-photo shot
 t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5
 t microphone-quit 1 - microphone-record -q

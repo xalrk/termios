@@ -1431,3 +1431,21 @@ bool guest_parse_haptic_ms(const char *text, long *ms) {
     *ms = value;
     return true;
 }
+
+// --- termios camera --list ---
+
+NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, long position, NSString *name) {
+    static NSDictionary<NSString *, NSString *> *types;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        types = @{@"WideAngleCamera": @"wide-angle", @"UltraWideCamera": @"ultra-wide",
+                @"TelephotoCamera": @"telephoto", @"DualCamera": @"dual", @"DualWideCamera": @"dual-wide",
+                @"TripleCamera": @"triple", @"TrueDepthCamera": @"true-depth", @"LiDARDepthCamera": @"lidar-depth"};
+    });
+    NSString *prefix = @"AVCaptureDeviceTypeBuiltIn", *type = deviceType ?: @"";
+    if ([type hasPrefix:prefix])
+        type = types[[type substringFromIndex:prefix.length]] ?: type;
+    // AVCaptureDevicePosition: 1 back, 2 front.
+    NSString *where = position == 1 ? @"back" : position == 2 ? @"front" : @"unspecified";
+    return @{@"id": identifier ?: @"", @"position": where, @"type": type, @"name": name ?: @""};
+}

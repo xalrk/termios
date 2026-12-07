@@ -1423,6 +1423,21 @@ static void test_say_and_haptic(void) {
             !guest_parse_haptic_ms("99999999999999999999", &ms), "haptic -d: out of range or not a number");
 }
 
+static void test_camera_entry(void) {
+    NSDictionary *back = guest_camera_entry(@"com.apple.avfoundation.avcapturedevice.built-in_video:0",
+            @"AVCaptureDeviceTypeBuiltInWideAngleCamera", 1, @"Back Camera");
+    check([back[@"position"] isEqual:@"back"] && [back[@"type"] isEqual:@"wide-angle"] &&
+            [back[@"name"] isEqual:@"Back Camera"] && [back[@"id"] hasSuffix:@"video:0"], "camera: the back camera");
+    NSDictionary *front = guest_camera_entry(@"x", @"AVCaptureDeviceTypeBuiltInTrueDepthCamera", 2, nil);
+    check([front[@"position"] isEqual:@"front"] && [front[@"type"] isEqual:@"true-depth"] && [front[@"name"] isEqual:@""],
+            "camera: the front camera");
+    NSDictionary *other = guest_camera_entry(@"y", @"AVCaptureDeviceTypeExternal", 0, @"USB");
+    check([other[@"position"] isEqual:@"unspecified"] && [other[@"type"] isEqual:@"AVCaptureDeviceTypeExternal"],
+            "camera: another type and no position");
+    check([guest_camera_entry(@"z", @"AVCaptureDeviceTypeBuiltInLiDARDepthCamera", 1, @"")[@"type"]
+            isEqual:@"lidar-depth"], "camera: LiDAR");
+}
+
 static void test_location(void) {
     struct guest_location_fix fix = {
         .latitude = 51.5, .longitude = -0.12, .horizontal_accuracy = 8,
@@ -1491,6 +1506,7 @@ int main(void) {
         test_fault_log();
         test_location();
         test_say_and_haptic();
+        test_camera_entry();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();

@@ -343,6 +343,15 @@ NSUInteger guest_voice_index(NSArray<NSDictionary *> *voices, NSString *wanted, 
 #define GUEST_HAPTIC_MAX_MS 5000
 bool guest_parse_haptic_ms(const char *text, long *ms);
 
+// --- termios camera --list (GuestMedia.m) ---
+
+// One camera as termios camera --list prints it: id (the device's unique
+// identifier), position (back, front or unspecified, from
+// AVCaptureDevicePosition), type (wide-angle, ultra-wide, telephoto, dual,
+// dual-wide, triple, true-depth or lidar-depth; another device type as
+// iOS names it) and name.
+NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, long position, NSString *name);
+
 // --- The host fault log, for the About screen (AboutViewController.m) ---
 
 // The last line of host-faults.log (platform/native_fault_app.c: seconds

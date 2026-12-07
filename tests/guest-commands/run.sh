@@ -95,6 +95,9 @@ check "haptic help names --duration" 0 termios haptic -h
 contains "haptic help has --duration" "--duration"
 check "listen help names --partial" 0 termios listen -h
 contains "listen help has --partial" "--partial"
+check "camera --list" 0 termios camera --list
+contains "camera --list prints cameras" '"cameras"'
+check "camera --list takes nothing else" 2 termios camera --list -f
 check "location help" 0 termios location -h
 contains "location help names the fields" 'altitude'
 # The location permission is off by default: refused (5) before the

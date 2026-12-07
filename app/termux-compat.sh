@@ -585,10 +585,27 @@ sensor)
         fi
     done ;;
 
+camera-info)
+    [ $# -eq 0 ] || usage ""
+    # Termux's usual ids: 0 the back camera, 1 the front one, the two that
+    # termux-camera-photo -c can open. Android's details (output sizes,
+    # focal lengths and the like) are not reported.
+    cameras=$(termios camera --list) || exit 1
+    out=''
+    case $cameras in *'"position":"back"'*) out='{"id":"0","facing":"back"}' ;; esac
+    case $cameras in *'"position":"front"'*) out="${out:+$out,}"'{"id":"1","facing":"front"}' ;; esac
+    echo "[$out]" ;;
+
 camera-photo)
+    front=''
     while [ $# -gt 0 ]; do
         case $1 in
-        -c) [ "$2" = 0 ] || ignored "-c $2 (the camera picker chooses the camera)"; shift ;;
+        -c) case $2 in
+            0) front='' ;;
+            1) front=1 ;;
+            *) ignored "-c $2 (0 is the back camera, 1 the front one)" ;;
+            esac
+            shift ;;
         *) break ;;
         esac
         shift
@@ -596,7 +613,11 @@ camera-photo)
     [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
     # JPEG, as in Termux, whatever the name (termios camera writes PNG only
     # for names ending in .png).
-    termios camera -- "$1" > /dev/null ;;
+    if [ -n "$front" ]; then
+        termios camera -f -- "$1" > /dev/null
+    else
+        termios camera -- "$1" > /dev/null
+    fi ;;
 
 microphone-record)
     file='' limit=''

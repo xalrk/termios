@@ -123,7 +123,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
         @"convert-image": @[@"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
         @"diff": @[@"-", @"stdin"],
-        @"camera": @[@"-c", @"-T", @"--"],
+        @"camera": @[@"-c", @"-T", @"--", @"-f", @"--front", @"--list"],
         @"contacts": @[@"-m", @"-T", @"--"],
         @"scan": @[@"-T", @"--"],
         @"ocr": @[@"-f", @"-l", @"--fast", @"--lang", @"--json", @"stdin", @"--"],
@@ -367,7 +367,7 @@ NSData *guest_commands_managed_file(const char *path) {
 static const char *const termux_commands[] = {
     "notification", "notification-remove", "toast", "open", "open-url", "share", "dialog", "battery-status",
     "brightness", "vibrate", "torch", "tts-engines", "tts-speak", "speech-to-text", "location", "sensor",
-    "camera-photo", "microphone-record", "download", "fingerprint", "storage-get", "setup-storage", "info",
+    "camera-info", "camera-photo", "microphone-record", "download", "fingerprint", "storage-get", "setup-storage", "info",
     "reload-settings", "change-repo", "wifi-connectioninfo", "wifi-scaninfo", "wifi-enable", "telephony-call",
     "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
     "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",
