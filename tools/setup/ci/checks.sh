@@ -72,7 +72,7 @@ login-hint|base|120|10|the first-run hint at login: shown before termios setup b
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1 with the password, refused without it, stop
-nginx-service|base|600|60|nginx as a termios service: start, GET on 127.0.0.1, stop
+nginx-service|base|600|60|nginx as a termios service: start, GET / on 127.0.0.1, stop
 postgres-service|base|900|300|PostgreSQL as a termios service: initdb, start, select 1 over the Unix socket and on 127.0.0.1 with the password, refused without it, stop
 EOF
 }
@@ -160,7 +160,7 @@ redis_answers() {
 # One GET of at most 5 s: an nginx that accepts and never answers (no
 # worker) fails the check in about a minute.
 nginx_answers() {
-    [ "$(timeout 5 wget -q -T 4 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+    [ "$(timeout 5 wget -q -T 4 -O - "http://127.0.0.1:$1/" 2>/dev/null)" = 'served by nginx' ]
 }
 
 # select 1 over the Unix socket and over TCP with the password from
@@ -181,7 +181,7 @@ prepare() {
         redis-service) apk add -q redis > /dev/null ;;
         nginx-service)
             apk add -q nginx > /dev/null || return 1
-            mkdir -p /var/lib/nginx/html && echo 'served by nginx' > /var/lib/nginx/html/check.html &&
+            mkdir -p /var/lib/nginx/html && echo 'served by nginx' > /var/lib/nginx/html/index.html &&
                 printf 'server {\n\tlisten 127.0.0.1:%s;\n\troot /var/lib/nginx/html;\n}\n' \
                     "$((8080 + PORT_OFFSET))" > /etc/nginx/http.d/default.conf ;;
         postgres-service) apk add -q postgresql > /dev/null && rm -rf /var/lib/postgresql/data ;;
@@ -390,7 +390,7 @@ PY
         nginx-service)
             _port=$((8080 + PORT_OFFSET))
             nginx -v 2>&1
-            termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
+            termios-service add nginx --replace -- nginx -g 'daemon off; worker_processes 1;' > /dev/null || return 1
             service_probe --within 60 nginx nginx_answers "$_port" ||
                 { tail -n 20 /var/log/nginx/error.log >&2; ps -o pid,user,args >&2; return 1; } ;;
         postgres-service)
