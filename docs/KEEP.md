@@ -112,7 +112,7 @@ shown.
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see [A snapshot before a run](#a-snapshot-before-a-run)). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND was given (it was not started; `send` types a line into the running program instead), 0 without COMMAND. See [Starting from a script](#starting-from-a-script). |
-| `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
+| `termios keep send NAME [--no-enter] [--unless-screen ERE] [--] TEXT...`, `termios keep send NAME [--no-enter] [--unless-screen ERE] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
 | `termios keep screen NAME [--lines N]` | Print the text the running program NAME shows, or its last N lines (see [Reading what a kept program shows](#reading-what-a-kept-program-shows)). Exit statuses as for `send`. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
@@ -157,10 +157,13 @@ program still runs is never ended by a start.
 example a prompt to a coding agent left running:
 
 ```sh
-termios keep agent --detached --resume 'my-agent --continue' -- my-agent
+termios keep agent --detached --resume 'my-agent --continue' -- my-agent || [ $? = 3 ]
 termios keep send agent -- 'run the tests and summarise the failures'
 git log -1 --format=%s | termios keep send agent -
 ```
+
+The first line starts the program unless it already runs (exit 3, which the
+`|| [ $? = 3 ]` accepts).
 
 It types the text into the program as if it were pasted, then presses Enter
 (not with `--no-enter`). The text is the words of TEXT joined by spaces or,
@@ -202,6 +205,41 @@ so two jobs that send at the same moment type two lines, each with its own
 Enter, never one merged line. A send waits up to 15 seconds for its turn,
 and then exits 4 without sending anything.
 
+**Whatever can run this command types into that program, with your authority
+there.** A coding agent, a shell or an editor does with a sent line whatever
+it would do with a line you typed. Anything that runs as your guest user,
+such as a job, a service, a shortcut or an SSH login, can therefore act
+through every kept program; there is no separate permission. Send only text
+you would type yourself, and keep untrusted text (a web page, a message, a
+file from elsewhere) out of a line sent to a program that can run commands.
+
+### Not while the program asks a question
+
+A program can be at a question of its own when a line arrives: a coding
+agent asking whether it may run a command, with "Yes" highlighted, takes
+the Enter that follows the text as the answer. `--unless-screen ERE` keeps
+`send` from typing into such a screen: it reads the program's screen (as
+`termios keep screen` prints it) just before the text and again just before
+Enter, and when a line of it matches the extended regular expression ERE
+(`grep -E`), it stops and exits 3:
+
+```sh
+termios keep send agent --unless-screen 'Do you want to (proceed|make this edit)' -- 'run the tests'
+```
+
+- A match at the first check sends nothing.
+- A match only at the second check (the question appeared while the text
+  was being typed) leaves the text in the program's input without Enter,
+  and the message on standard error says so.
+- The second check also sees the typed text itself, so a pattern that the
+  text can match makes that check refuse; anchor the pattern to the
+  question's own wording.
+- The checks sit next to the keys, but are not one step with them: a
+  question that appears in the instant between the second check and Enter
+  still gets the Enter.
+
+### Exit status
+
 `send` does not attach, does not start a program that is not running, and
 does not change "last seen". Its exit status:
 
@@ -210,15 +248,8 @@ does not change "last seen". Its exit status:
 | 0 | Sent: the text was typed and Enter pressed (or only one of them, as asked). |
 | 1 | NAME has a record but is not running: stopped, ended by itself and waiting for Enter, or its pane is gone. Nothing was sent. |
 | 2 | A usage error (text longer than 8,000 bytes included), or nothing is kept as NAME. Nothing was sent. |
+| 3 | Refused by `--unless-screen`: the screen matched. The message says whether the text was already typed (without Enter). |
 | 4 | tmux failed. The message on standard error says whether the text was already typed without Enter, so that a caller does not type it twice. |
-
-**Whatever can run this command types into that program, with your authority
-there.** A coding agent, a shell or an editor does with a sent line whatever
-it would do with a line you typed. Anything that runs as your guest user,
-such as a job, a service, a shortcut or an SSH login, can therefore act
-through every kept program; there is no separate permission. Send only text
-you would type yourself, and keep untrusted text (a web page, a message, a
-file from elsewhere) out of a line sent to a program that can run commands.
 
 ## Reading what a kept program shows
 
@@ -231,9 +262,9 @@ than the screen holds (N from 1 to 99,999). It attaches nothing, types
 nothing and changes nothing, last seen included, so a script can look at
 the program without talking to the private tmux server itself.
 
-Its exit statuses are those of `send`: 0 printed (nothing at all for an
-empty screen), 1 NAME has a record but is not running or its pane is gone,
-2 a usage error or nothing kept as NAME, 4 tmux failed.
+Its exit statuses are those of `send` (3 aside): 0 printed (nothing at all
+for an empty screen), 1 NAME has a record but is not running or its pane is
+gone, 2 a usage error or nothing kept as NAME, 4 tmux failed.
 
 ## A snapshot before a run
 

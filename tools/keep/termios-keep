@@ -50,14 +50,17 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             starts it without attaching, and leaves a
                             running one as it is: exit 3 when COMMAND was
                             given, which was not started
-       $PROG send NAME [--no-enter] [--] TEXT...
-       $PROG send NAME [--no-enter] -
+       $PROG send NAME [--no-enter] [--unless-screen ERE] [--] TEXT...
+       $PROG send NAME [--no-enter] [--unless-screen ERE] -
                             type TEXT (or standard input) into the running
                             program NAME as one pasted line, then Enter
-                            (Enter alone for an empty argument '');
-                            exit 0 sent, 1 not running (has a record), 2
-                            unknown NAME or usage error, 4 tmux failed (the
-                            message says whether the text was typed)
+                            (Enter alone for an empty argument ''); with
+                            --unless-screen, not while a line of its screen
+                            matches ERE (checked before the text and again
+                            before Enter); exit 0 sent, 1 not running (has
+                            a record), 2 unknown NAME or usage error, 3 the
+                            screen matched, 4 tmux failed (the messages say
+                            whether the text was typed)
        $PROG screen NAME [--lines N]
                             print the text the running program NAME shows
                             (its last N lines), without control characters;
@@ -490,15 +493,29 @@ leave_mode() {
     [ "$(t display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" != 1 ]
 }
 
-# send NAME [--no-enter] [--] TEXT... | -: type a line into the running
-# program, in its own pane, as a paste through a tmux buffer of this
-# command's own, then press Enter separately. Starts nothing, attaches
-# nothing, and leaves last seen.
+# screen_check PANE WHEN: with --unless-screen, exit 3 when the pane's
+# screen matches the pattern; WHEN ends the message.
+screen_check() {
+    local shown
+    [ -n "$ere" ] || return 0
+    shown=$(pane_text "$1") || send_failed "could not read the screen of $name (tmux failed)$2"
+    printf '%s\n' "$shown" | grep -Eq -e "$ere" || return 0
+    warn "the screen of $name matches the --unless-screen pattern$2"
+    exit 3
+}
+
+# send NAME [--no-enter] [--unless-screen ERE] [--] TEXT... | -: type a line
+# into the running program, in its own pane, as a paste through a tmux
+# buffer of this command's own, then press Enter separately. Starts
+# nothing, attaches nothing, and leaves last seen.
 cmd_send() {
-    local name='' enter=1 stdin=0 have_text=0 text buf st pane
+    local name='' enter=1 stdin=0 have_text=0 text buf st pane ere='' have_ere=0
     while [ $# -gt 0 ]; do
         case $1 in
             --no-enter) enter=0 ;;
+            --unless-screen) [ $# -ge 2 ] || usage_error "--unless-screen needs a pattern"
+                ere=$2; have_ere=1; shift ;;
+            --unless-screen=*) ere=${1#--unless-screen=}; have_ere=1 ;;
             --) shift; have_text=1; break ;;
             -) [ -n "$name" ] || usage_error "a name is needed"
                [ $# = 1 ] || usage_error "'-' reads the text from standard input and comes last"
@@ -509,6 +526,12 @@ cmd_send() {
         shift
     done
     need_name "$name"
+    if [ $have_ere = 1 ]; then
+        [ -n "$ere" ] || usage_error "--unless-screen needs a pattern"
+        st=0
+        printf '' | grep -Eq -e "$ere" 2>/dev/null || st=$?
+        [ $st -le 1 ] || usage_error "--unless-screen: not an extended regular expression: $ere"
+    fi
     if [ $stdin = 0 ] && { [ $have_text = 0 ] || [ $# = 0 ]; }; then
         [ $have_text = 1 ] && usage_error "no text after --"
         [ -t 0 ] && usage_error "no text: give TEXT, or '-' and the text on standard input"
@@ -538,8 +561,10 @@ cmd_send() {
     [ $? != 3 ] || send_failed "another send to $name is still in progress; nothing was sent"
     pane=$(program_pane "$name") ||
         die "the program of $name no longer runs in its session; nothing was sent"
+    leave_mode "$pane" || send_failed "$name is in a tmux mode that could not be left; nothing was sent"
+    # Just before the text, and again just before Enter.
+    screen_check "$pane" '; nothing was sent'
     if [ -n "$text" ]; then
-        leave_mode "$pane" || send_failed "$name is in a tmux mode that could not be left; nothing was sent"
         buf="termios-keep-send-$$"
         printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
             send_failed "could not send to $name (tmux failed); nothing was sent"
@@ -554,8 +579,13 @@ cmd_send() {
     [ $enter = 1 ] || return 0
     # A program that has just read a paste can take a key that follows at
     # once as part of it.
-    [ -z "$text" ] || sleep 0.3 2>/dev/null || sleep 1
-    leave_mode "$pane" && t send-keys -t "$pane" Enter 2>/dev/null && return 0
+    if [ -n "$text" ]; then
+        sleep 0.3 2>/dev/null || sleep 1
+        leave_mode "$pane" ||
+            send_failed "the text was typed into $name, but Enter could not be pressed (a tmux mode could not be left)"
+        screen_check "$pane" ' once the text was typed: the text is in its input, and Enter was not pressed'
+    fi
+    t send-keys -t "$pane" Enter 2>/dev/null && return 0
     [ -z "$text" ] || send_failed "the text was typed into $name, but Enter could not be pressed (tmux failed)"
     send_failed "could not press Enter in $name (tmux failed)"
 }

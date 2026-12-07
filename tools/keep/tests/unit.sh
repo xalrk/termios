@@ -71,6 +71,8 @@ case $1 in
     load-buffer) cat > "$STUB_BUF" ;;
     paste-buffer|send-keys)
         [ -n "${STUB_NO_PASTE:-}" ] && [ "$1" = paste-buffer ] && exit 1
+        # STUB_PASTE_SHOWS: what the program prints once it has the text.
+        [ -z "${STUB_PASTE_SHOWS:-}" ] || echo "$STUB_PASTE_SHOWS" >> "$STUB_SCREEN"
         target=
         while [ $# -gt 0 ]; do [ "$1" = -t ] && target=$2; shift; done
         grep -qx -- "$target" "$STUB_SESS"/* 2>/dev/null ;;
@@ -98,7 +100,7 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NO_CAPTURE="${STUB_NO_CAPTURE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NO_CAPTURE="${STUB_NO_CAPTURE:-}" STUB_PASTE_SHOWS="${STUB_PASTE_SHOWS:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
@@ -797,6 +799,29 @@ for bad in 0 -1 x 01 100000 ''; do
 done
 case_ 'screen: tmux fails'; STUB_NO_CAPTURE=1 run screen demo; expect_rc 4; expect_err 'could not read the screen'
 case_ 'screen: an empty screen prints nothing'; : > "$STUB_SCREEN"; run screen demo; expect_rc 0; expect_quiet
+echo %90 > "$STATE/demo.pane"
+case_ 'send --unless-screen: a pattern is needed'; run send demo --unless-screen '' hi; expect_rc 2
+run send demo --unless-screen; expect_rc 2
+case_ 'send --unless-screen: an invalid pattern'; run send demo --unless-screen '[' hi; expect_rc 2
+expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'capture-pane'
+printf 'some output\nDo you want to proceed?\n> 1. Yes\n' > "$STUB_SCREEN"
+case_ 'send --unless-screen: matches before the text'
+run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 3
+expect_err 'the screen of demo matches the --unless-screen pattern; nothing was sent'
+expect_nofile "$STUB_LOG" 'load-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send --unless-screen: Enter alone is refused the same way'
+run send demo --unless-screen='^> 1\. Yes' ''; expect_rc 3; expect_nofile "$STUB_LOG" 'send-keys'
+printf 'some output\n> \n' > "$STUB_SCREEN"
+case_ 'send --unless-screen: no match, checked before the text and before Enter'
+rm -f "$TMP/buffer"; run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 0; buffer_is hello
+[ "$(calls)" = 'has-session display-message display-message capture-pane load-buffer paste-buffer display-message capture-pane send-keys ' ] && ok || no
+case_ 'send --unless-screen: matches once the text was typed'
+STUB_PASTE_SHOWS='Do you want to proceed?' run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 3
+expect_err 'once the text was typed: the text is in its input, and Enter was not pressed'
+expect_file "$STUB_LOG" 'paste-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send --unless-screen: the screen cannot be read'; STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
+expect_rc 4; expect_err 'could not read the screen of demo (tmux failed); nothing was sent'
+expect_nofile "$STUB_LOG" 'load-buffer'
 case_ 'screen: the pane is gone'; echo %77 > "$STATE/demo.pane"; run screen demo; expect_rc 1
 expect_err 'no longer runs'
 
@@ -853,6 +878,23 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     real screen show --lines 2; expect_rc 0; [ "$OUT" = "$(printf 'row30\nend')" ] && ok || no
     real screen show --lines 40; expect_rc 0; expect_out 'one'; expect_out 'two'; expect_no "$(printf '\033')"
     real stop show
+    # A program that asks a question of its own: --unless-screen keeps the
+    # line and its Enter from answering it.
+    case_ 'real tmux: --unless-screen, a question already on the screen'
+    real ask --detached -- sh -c "printf 'Allow this? (y/n) '; IFS= read -r l; echo \"<\$l>\" >> '$TMP/ask'; exec sleep 60"
+    n=0; while [ $n -lt 50 ]; do real screen ask; case $OUT in *Allow*) break ;; esac; sleep 0.1; n=$((n + 1)); done
+    real send ask --unless-screen 'Allow this\?' -- 'y'; expect_rc 3; expect_err 'nothing was sent'
+    sleep 0.5; [ ! -e "$TMP/ask" ] && ok || no
+    real screen ask; [ "$OUT" = 'Allow this? (y/n)' ] && ok || no
+    real stop ask
+    case_ 'real tmux: --unless-screen, a question that comes with the text'
+    real ask2 --detached -- sh -c "stty raw -echo; dd bs=1 count=1 2>/dev/null > '$TMP/ask2'; printf 'Allow this? '; exec cat >> '$TMP/ask2'"
+    sleep 1
+    real send ask2 --unless-screen 'Allow this\?' -- 'hello'; expect_rc 3
+    expect_err 'the text is in its input, and Enter was not pressed'
+    wait_for "$TMP/ask2" 'ello' && ok || no
+    sleep 0.5; grep -q "$(printf '\r')" "$TMP/ask2" && no || ok
+    real stop ask2
     case_ 'real tmux: no buffer left'
     [ -z "$("$REAL_TMUX" -L "$SOCK" list-buffers 2>/dev/null)" ] && ok || no
     # Another window and a split pane, each now current in the session: the
