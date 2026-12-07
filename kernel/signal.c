@@ -125,15 +125,7 @@ static int signal_is_blockable(int sig) {
 #define SIGNAL_CALL_HANDLER 2
 #define SIGNAL_STOP 3
 
-static int signal_action(struct sighand *sighand, int sig) {
-    if (signal_is_blockable(sig)) {
-        struct sigaction_ *action = &sighand->action[sig];
-        if (action->handler == SIG_IGN_)
-            return SIGNAL_IGNORE;
-        if (action->handler != SIG_DFL_)
-            return SIGNAL_CALL_HANDLER;
-    }
-
+static int signal_default_action(int sig) {
     switch (sig) {
         case SIGURG_: case SIGCONT_: case SIGCHLD_:
         case SIGIO_: case SIGWINCH_:
@@ -145,6 +137,17 @@ static int signal_action(struct sighand *sighand, int sig) {
         default:
             return SIGNAL_KILL;
     }
+}
+
+static int signal_action(struct sighand *sighand, int sig) {
+    if (signal_is_blockable(sig)) {
+        struct sigaction_ *action = &sighand->action[sig];
+        if (action->handler == SIG_IGN_)
+            return SIGNAL_IGNORE;
+        if (action->handler != SIG_DFL_)
+            return SIGNAL_CALL_HANDLER;
+    }
+    return signal_default_action(sig);
 }
 
 // Real-time signals (>= SIGRTMIN) queue: each delivery is a distinct instance
@@ -1016,13 +1019,40 @@ static int do_sigaction(int sig, const struct sigaction_ *action, struct sigacti
     if (!signal_is_blockable(sig))
         return _EINVAL;
 
+    // An action that ignores the signal discards it where it is pending, in
+    // every thread of the process, also while blocked, as Linux does.
+    bool ignores = action != NULL && (action->handler == SIG_IGN_ ||
+            (action->handler == SIG_DFL_ && signal_default_action(sig) == SIGNAL_IGNORE));
+    // pids_lock keeps the list of the group's threads; it comes before
+    // the sighand lock, as in kill.
+    if (ignores)
+        lock(&pids_lock);
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
     if (oldaction)
         *oldaction = sighand->action[sig];
     if (action)
         sighand->action[sig] = *action;
+    if (ignores) {
+        struct task *task;
+        list_for_each_entry(&current->group->threads, task, group_links) {
+            // A thread whose slot is cleared is exiting and empties its
+            // own queue under this lock.
+            if (task->sighand != sighand)
+                continue;
+            struct sigqueue *sigqueue, *tmp;
+            list_for_each_entry_safe(&task->queue, sigqueue, tmp, queue) {
+                if (sigqueue->info.sig == sig) {
+                    list_remove(&sigqueue->queue);
+                    free(sigqueue);
+                }
+            }
+            sigset_del(&task->pending, sig);
+        }
+    }
     unlock(&sighand->lock);
+    if (ignores)
+        unlock(&pids_lock);
     return 0;
 }
 
