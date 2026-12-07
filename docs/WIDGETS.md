@@ -110,9 +110,21 @@ they read it.
 ## How stale data looks
 
 Every widget shows the age of the snapshot, the time of the last change
-Termios recorded. Fifteen minutes after that, the widget dims and the age
+Termios recorded (the small circular Lock Screen widget has no room for it
+and only dims). Fifteen minutes after that, the widget dims and the age
 turns yellow. iOS can stop Termios in the background at any time, so a
 widget never claims a program is running now: it shows what Termios saw at
 that time. When Termios closes normally, kept programs stop with it and the
 widgets show them as stopped, the state `termios keep list` gives them
 until they start again.
+
+### On the Lock Screen and in StandBy
+
+The snapshot file has complete data protection, so nothing can read it
+while the phone is locked, the widgets included. A widget on the Lock
+Screen or in StandBy therefore shows the state as of the last unlock, with
+the age of that snapshot; it does not follow kept programs while the phone
+stays locked. A widget that iOS redraws while the phone is locked shows
+**Unlock to see kept programs** instead. After the next unlock, Termios
+asks for the widgets to be drawn again when it runs; when it does not,
+they try again within an hour.

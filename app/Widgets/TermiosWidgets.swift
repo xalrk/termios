@@ -241,7 +241,7 @@ struct SessionsView: View {
     private var withAccessories: some View {
         switch family {
         case .accessoryInline:
-            Text(summary)
+            inline
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
@@ -252,11 +252,14 @@ struct SessionsView: View {
             }
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(sessions.prefix(3), id: \.self) { session in
+                ForEach(sessions.prefix(2), id: \.self) { session in
                     Text("\(session.name) \(keptStateText(session))").lineLimit(1).privacySensitive()
                 }
                 if sessions.isEmpty {
                     KeptMessage(status: entry.status)
+                } else {
+                    // The state as of the snapshot, never taken for live.
+                    KeptAge(entry: entry)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -301,6 +304,14 @@ struct SessionsView: View {
 
     private var running: Int {
         sessions.filter { $0.state == "running" }.count
+    }
+
+    // The summary with the snapshot's age.
+    private var inline: Text {
+        if case .ready(let snapshot) = entry.status, !entry.sample {
+            return Text(summary + ", ") + Text(snapshot.generated, style: .relative) + Text(" ago")
+        }
+        return Text(summary)
     }
 
     private var summary: String {
