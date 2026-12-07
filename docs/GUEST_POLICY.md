@@ -715,10 +715,4 @@ and `termios sshd setup --listen wifi|vpn|all|ADDRESS` and `start`
 ## Not yet verified on a device
 
 The core and the broker are tested on Linux and macOS, and the app builds in
-CI; nothing here has run on an iPhone yet. Still to check: that the Keychain
-item persists across launches and that safe mode comes on after re-signing
-under another team; the access group the signed app actually gets; Face ID,
-Touch ID and passcode prompts under development signing; the consent window
-above an open guest sheet and above the keyboard; Return and Escape on a
-hardware keyboard; and the 600 ms inert period after returning from Control
-Center.
+CI; nothing here has run on an iPhone yet.

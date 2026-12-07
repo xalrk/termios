@@ -1,0 +1,630 @@
+name: Update tests
+
+# One macOS job that installs a newer build of the app over an older one in
+# the arm64 iOS Simulator, as an update on a phone does, and checks that the
+# Linux system and the settings are kept:
+#
+# 1. Builds the OLD app from the base commit and the NEW app from the tested
+#    commit. The base is the input `from` on a manual run (default: the head
+#    of master), the commit before the push on a push to master, and the head
+#    of master on a push to integration. When both are the same commit, the
+#    one build is installed over itself.
+# 2. Installs OLD on a fresh simulator and launches it in self-test mode
+#    (app/SelfTest.m, as sim-tests.yml does), which runs
+#    tests/sim/update-prepare.sh as the terminal session for that launch
+#    only. (A script passed in the -Init Command launch argument is limited
+#    to about 4 KB: the launch command is copied into a 4096-byte buffer.)
+#    It puts files into the home folder and system files into /etc and
+#    /usr/local/bin, installs a package with apk when there is a network,
+#    sets the font size, and writes a manifest of all of it.
+# 3. Installs NEW over it, without uninstalling, and launches it in
+#    self-test mode with tests/sim/update-verify.sh, which checks every manifest line, the
+#    overlay version and the app's helper files, and reports what became of
+#    the edited /etc/motd and /etc/resolv.conf.
+# 4. Verifies again after a plain relaunch, after installing NEW over NEW
+#    (re-signing every week does that), and after installing a copy of NEW
+#    whose overlay version is raised by one (a release that brings new
+#    helper files). Each round checks what the overlay version rule says
+#    about an /etc/motd edited since the round before.
+# 5. Installs a copy raised by two while one folder of the overlay is a
+#    regular file in the guest: the files in it cannot be written, the
+#    version stays, and /ish/overlay-pending lists them. With the folder
+#    back, a relaunch writes only those files, keeps the edited /etc/motd
+#    and records the version.
+#
+# The workflow also checks, from outside the guest, that the app group
+# container still holds the same Linux system (no second import) and that
+# the app's preferences keep the font size and the default system.
+#
+# The job fails when a check fails, when the app is not running after an
+# install, or when a result file is missing. The test scripts always come
+# from the tested commit, also for the OLD build. Screenshots, the guest's
+# result files and the app's log are uploaded as artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Ref or commit to build the OLD app from (empty means the head of master)
+        required: false
+        default: ''
+  push:
+    branches:
+      - master
+      - integration
+    paths:
+      - app/**
+      - iSH.xcodeproj/**
+      - asbestos/**
+      - deps/**
+      - emu/**
+      - fs/**
+      - kernel/**
+      - platform/**
+      - util/**
+      - vdso/**
+      - '*.h'
+      - meson.build
+      - meson_options.txt
+      - tools/meson.build
+      - tools/fakefs*
+      - tools/staticdefine*
+      - tools/setup/**
+      - tools/guest/**
+      - .gitmodules
+      - tests/sim/update-*.sh
+      - .github/workflows/update-tests.yml
+
+permissions:
+  contents: read
+
+# A run that has started is left to finish: Apple-silicon runners are scarce,
+# and a newer push only replaces a run that is still waiting.
+concurrency:
+  group: update-tests-${{ github.ref }}-${{ inputs.from }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Install over an older build in the iOS Simulator (${{ github.ref_name }})
+    # Needs an Apple-silicon runner: the simulator must run arm64 code.
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      SCHEME: iSH-ARM64
+      CONFIGURATION: Release
+      BUNDLE_ID: dev.termios.app
+      OUT: ${{ github.workspace }}/out
+      ROUNDS: update relaunch reinstall overlay-raised overlay-blocked overlay-retry
+      # Seconds to wait for each guest script to finish.
+      PREPARE_TIMEOUT: '1500'
+      VERIFY_TIMEOUT: '900'
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Choose the base
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          FROM: ${{ inputs.from }}
+          BEFORE: ${{ github.event.before }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          ref=master
+          if [ "$EVENT" = workflow_dispatch ] && [ -n "$FROM" ]; then
+            ref=$FROM
+          elif [ "$EVENT" = push ] && [ "$BRANCH" = master ] && [ -n "$BEFORE" ] &&
+              [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            ref=$BEFORE
+          fi
+          echo "base ref: $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.base.outputs.ref }}
+          path: old
+          persist-credentials: false
+
+      - name: Prepare
+        run: |
+          base=$(git -C old rev-parse HEAD)
+          tested=$(git rev-parse HEAD)
+          git -C old log -1 --format='OLD %H %s'
+          git log -1 --format='NEW %H %s'
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "TESTED_SHA=$tested" >> "$GITHUB_ENV"
+          if [ "$base" = "$tested" ]; then echo "SAME=1"; else echo "SAME=0"; fi | tee -a "$GITHUB_ENV"
+          git submodule update --init --recursive
+          if [ "$base" != "$tested" ]; then
+            git -C old submodule update --init --recursive
+            # As sim-tests.yml does for older refs: build with this commit's
+            # app/xcode-meson.sh.
+            if ! cmp -s app/xcode-meson.sh old/app/xcode-meson.sh; then
+              echo "using the tested commit's app/xcode-meson.sh for the old build:"
+              diff -u old/app/xcode-meson.sh app/xcode-meson.sh || true
+              cp app/xcode-meson.sh old/app/xcode-meson.sh
+            fi
+          fi
+          brew install meson ninja
+          meson --version
+          ninja --version
+          mkdir -p build/apps "$OUT/screens" "$OUT/guest" "$OUT/host" "$OUT/launch"
+          : > "$OUT/host-checks.txt"
+          touch build/start-marker
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Build the apps (simulator, arm64)
+        run: |
+          # build_app SOURCE NAME: builds SOURCE, copies the app to
+          # build/apps/NAME and prints its settings to build/NAME.env.
+          build_app() {
+            src=$1 name=$2
+            derived="$GITHUB_WORKSPACE/build/DerivedData-$name"
+            set -- -project iSH.xcodeproj -scheme "$SCHEME" -configuration "$CONFIGURATION" \
+              -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator \
+              -derivedDataPath "$derived" IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+              ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" ARCHS=arm64
+            echo "--- building $name from $(git -C "$src" rev-parse HEAD)"
+            (cd "$src" && xcodebuild "$@" ONLY_ACTIVE_ARCH=NO DEVELOPMENT_TEAM= CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= build) > "build/xcodebuild-$name.log" 2>&1 || {
+              status=$?
+              echo "--- errors"
+              grep -E '(error|fatal):' "build/xcodebuild-$name.log" | sort -u | head -n 100
+              echo "--- last lines"
+              tail -n 150 "build/xcodebuild-$name.log"
+              return $status
+            }
+            tail -n 3 "build/xcodebuild-$name.log"
+            (cd "$src" && xcodebuild "$@" -showBuildSettings -json) > "build/settings-$name.json"
+            python3 - "build/settings-$name.json" "$name" <<'EOF'
+          import json, os, shutil, sys
+          settings = json.load(open(sys.argv[1]))
+          s = next(x["buildSettings"] for x in settings if x["target"] == "iSH-ARM64")
+          name = sys.argv[2]
+          app = f'{s["TARGET_BUILD_DIR"]}/{s["FULL_PRODUCT_NAME"]}'
+          dest = os.path.join("build", "apps", name, s["FULL_PRODUCT_NAME"])
+          shutil.copytree(app, dest, symlinks=True)
+          with open(f"build/{name}.env", "w") as f:
+              f.write(f'APP={os.path.abspath(dest)}\n')
+              f.write(f'APP_EXECUTABLE={s["EXECUTABLE_NAME"]}\n')
+              f.write(f'APP_GROUP={s["PRODUCT_APP_GROUP_IDENTIFIER"]}\n')
+              f.write(f'BUNDLE={s["PRODUCT_BUNDLE_IDENTIFIER"]}\n')
+          EOF
+            cat "build/$name.env"
+          }
+          build_app . new
+          if [ "$SAME" = 1 ]; then
+            echo "base and tested commit are the same: the new build is installed over itself"
+            cp -R build/apps/new build/apps/old
+            sed "s|/build/apps/new/|/build/apps/old/|" build/new.env > build/old.env
+          else
+            build_app old old
+          fi
+          {
+            sed -n 's/^APP=/OLD_APP=/p' build/old.env
+            sed -n 's/^APP_GROUP=/OLD_APP_GROUP=/p' build/old.env
+            sed -n 's/^APP=/NEW_APP=/p' build/new.env
+            sed -n 's/^APP_GROUP=/APP_GROUP=/p' build/new.env
+            sed -n 's/^APP_EXECUTABLE=/APP_EXECUTABLE=/p' build/new.env
+          } >> "$GITHUB_ENV"
+          # An update keeps the files only when both builds use the same app
+          # group and bundle identifier.
+          old_group=$(sed -n 's/^APP_GROUP=//p' build/old.env)
+          new_group=$(sed -n 's/^APP_GROUP=//p' build/new.env)
+          old_bundle=$(sed -n 's/^BUNDLE=//p' build/old.env)
+          new_bundle=$(sed -n 's/^BUNDLE=//p' build/new.env)
+          if [ "$old_group" = "$new_group" ] && [ "$old_bundle" = "$new_bundle" ]; then
+            echo "CHECK PASS host/identifiers: same bundle identifier and app group in both builds ($new_group)" | tee -a "$OUT/host-checks.txt"
+          else
+            echo "CHECK FAIL host/identifiers: old $old_bundle $old_group, new $new_bundle $new_group" | tee -a "$OUT/host-checks.txt"
+          fi
+          # Copies of NEW whose overlay version is one and two higher,
+          # signed again.
+          app_name=$(sed -n 's|^APP=.*/build/apps/new/||p' build/new.env)
+          version=$(plutil -extract version raw -o - "build/apps/new/$app_name/RootfsPatch.bundle/manifest.plist")
+          old_version=$(plutil -extract version raw -o - "build/apps/old/$app_name/RootfsPatch.bundle/manifest.plist")
+          for step in 1 2; do
+            copy="$GITHUB_WORKSPACE/build/apps/raised$step/$app_name"
+            mkdir -p "$(dirname "$copy")"
+            cp -R "build/apps/new/$app_name" "$copy"
+            plutil -replace version -integer $((version + step)) "$copy/RootfsPatch.bundle/manifest.plist"
+            # A build number of its own, as a release has: the simulator
+            # kept the previous copy's files when only the overlay differed.
+            build=$(plutil -extract CFBundleVersion raw -o - "$copy/Info.plist")
+            plutil -replace CFBundleVersion -string "$build.$step" "$copy/Info.plist"
+            codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$copy"
+            echo "RAISED${step}_APP=$copy" >> "$GITHUB_ENV"
+          done
+          echo "NEW_OVERLAY=$version" >> "$GITHUB_ENV"
+          echo "OLD_OVERLAY=$old_version" >> "$GITHUB_ENV"
+          echo "overlay version: old build $old_version, new build $version, raised copies $((version + 1)) and $((version + 2))"
+
+      - name: Boot simulator
+        run: |
+          python3 - >> "$GITHUB_ENV" <<'EOF'
+          import json, re, subprocess
+          listing = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          best = None
+          for runtime, devices in listing["devices"].items():
+              m = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              version = (int(m.group(1)), int(m.group(2)))
+              for device in devices:
+                  if not device["name"].startswith("iPhone"):
+                      continue
+                  key = (version, "Pro" in device["name"] and "Max" not in device["name"], device["name"])
+                  if best is None or key > best[0]:
+                      best = (key, device["udid"], device["name"], runtime)
+          if best is None:
+              raise SystemExit("no available iPhone simulator")
+          print(f"SIM_UDID={best[1]}")
+          print(f"SIM_NAME={best[2]}")
+          print(f"SIM_RUNTIME={best[3]}")
+          EOF
+          udid=$(sed -n 's/^SIM_UDID=//p' "$GITHUB_ENV" | tail -n 1)
+          # A fresh simulator: no earlier install of the app.
+          xcrun simctl shutdown "$udid" 2>/dev/null || true
+          xcrun simctl erase "$udid"
+          xcrun simctl list devices | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          # Shell functions for the next steps.
+          cat > build/functions.sh <<'EOF'
+          running() {
+            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
+              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
+            [ -n "$pid" ] && [ "$pid" != - ]
+          }
+          host_check() { echo "CHECK $1 host-$2/$3: $4" | tee -a "$OUT/host-checks.txt"; }
+          shoot() { xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/$1.png" >/dev/null 2>&1 || echo "no screenshot $1"; }
+          guest_root() { echo "$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP")/roots/default/data/root"; }
+          # launch_guest LABEL SECONDS DONE_FILE SCRIPT [FILES]: launches the
+          # app in self-test mode (app/SelfTest.m), which runs SCRIPT as the
+          # terminal session for this launch only and copies the files in the
+          # folder FILES to /var/tmp/termios-selftest/files in the guest. Waits
+          # for the script to end, checks that it left DONE_FILE (relative to
+          # the guest's /root) and that the app is still running. Sets outcome.
+          launch_guest() {
+            label=$1 limit=$2 done_file=$3
+            data=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data)
+            selftest="$data/Library/SelfTest"
+            rm -rf "$selftest"
+            mkdir -p "$selftest/files"
+            cp "$4" "$selftest/script.sh"
+            if [ -n "${5:-}" ]; then cp "$5"/* "$selftest/files/"; fi
+            xcrun simctl launch --terminate-running-process \
+              --stdout="$OUT/launch/$label-stdout.txt" --stderr="$OUT/launch/$label-stderr.txt" \
+              "$SIM_UDID" "$BUNDLE_ID" --termios-self-test || {
+              outcome=launch-failed; host_check FAIL "$label" launch "simctl launch failed"; return 1; }
+            root=$(guest_root)
+            echo "guest /root: $root"
+            start=$SECONDS gone=0 outcome=timeout next_shot=$((SECONDS + 120))
+            while [ $((SECONDS - start)) -lt "$limit" ]; do
+              sleep 5
+              if [ -f "$selftest/done" ]; then outcome=done; break; fi
+              if running; then gone=0; else gone=$((gone + 1)); fi
+              if [ $gone -ge 3 ]; then outcome=app-not-running; break; fi
+              if [ $SECONDS -ge $next_shot ]; then
+                shoot "$label-progress-$((SECONDS - start))s"
+                next_shot=$((SECONDS + 300))
+              fi
+            done
+            echo "$label: $outcome after $((SECONDS - start)) s; self-test: $(cat "$selftest/done" 2>/dev/null || echo 'no done file')"
+            cp "$selftest/output.txt" "$OUT/launch/$label-output.txt" 2>/dev/null || true
+            if [ "$outcome" = done ] && [ ! -f "$root/$done_file" ]; then outcome="script ended without $done_file"; fi
+            if [ "$outcome" = done ]; then
+              sleep 10
+              if running; then
+                host_check PASS "$label" app-running "the app is running after the guest script finished"
+              else
+                host_check FAIL "$label" app-running "the app is not running 10 s after the guest script finished"
+              fi
+            else
+              host_check FAIL "$label" guest-script "$outcome"
+              tail -n 20 "$OUT/launch/$label-output.txt" 2>/dev/null || true
+            fi
+            shoot "$label"
+            [ "$outcome" = done ]
+          }
+          # host_state LABEL: what the app keeps outside the guest.
+          host_state() {
+            group=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP" 2>/dev/null || true)
+            data=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data 2>/dev/null || true)
+            python3 - "$group" "$data" "$BUNDLE_ID" > "$OUT/host/state-$1.txt" <<'PY'
+          import os, plistlib, sys
+          group, data, bundle = sys.argv[1:4]
+          print(f"group-container {group}")
+          print(f"data-container {data}")
+          roots = os.path.join(group, "roots")
+          print("roots " + (" ".join(sorted(os.listdir(roots))) if os.path.isdir(roots) else "none"))
+          for name in ("roots/default", "roots/default/data", "roots/default/meta.db"):
+              path = os.path.join(group, name)
+              if os.path.exists(path):
+                  st = os.stat(path)
+                  print(f"inode:{name} {st.st_ino} {getattr(st, 'st_birthtime', 0):.0f}")
+          prefs = os.path.join(data, "Library", "Preferences", bundle + ".plist")
+          try:
+              with open(prefs, "rb") as f:
+                  values = plistlib.load(f)
+          except Exception as e:
+              values = {}
+              print(f"prefs-error {e}")
+          print(f"pref:Font Size {values.get('Font Size', 'none')}")
+          print(f"pref:Default Root {values.get('Default Root', 'none')}")
+          print("pref-keys " + "|".join(sorted(values)))
+          PY
+            cat "$OUT/host/state-$1.txt" | grep -v '^pref-keys'
+          }
+          state() { awk -v k="$2 " 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$OUT/host/state-$1.txt"; }
+          # host_compare ROUND: the state after ROUND against the prepared one.
+          host_compare() {
+            host_state "$1"
+            for key in roots inode:roots/default inode:roots/default/data inode:roots/default/meta.db; do
+              before=$(state prepared "$key") after=$(state "$1" "$key")
+              [ -z "$before" ] && [ -z "$after" ] && continue
+              if [ "$before" = "$after" ]; then
+                host_check PASS "$1" "same-$key" "unchanged: $after"
+              else
+                host_check FAIL "$1" "same-$key" "was '$before', now '$after': the Linux system was replaced"
+              fi
+            done
+            for key in "pref:Font Size" "pref:Default Root"; do
+              before=$(state prepared "$key") after=$(state "$1" "$key")
+              name=setting-$(echo "${key#pref:}" | tr 'A-Z ' 'a-z-')
+              if [ "$before" = "$after" ] && [ "$after" != none ]; then
+                host_check PASS "$1" "$name" "kept: ${key#pref:} $after"
+              else
+                host_check FAIL "$1" "$name" "${key#pref:} was '$before', now '$after'"
+              fi
+            done
+            lost=$(python3 -c 'import sys
+          a = set(sys.argv[1].split("|")) - {""}
+          b = set(sys.argv[2].split("|"))
+          print(" ".join(sorted(a - b)))' "$(state prepared pref-keys)" "$(state "$1" pref-keys)")
+            host_check INFO "$1" setting-keys "keys gone since the prepared state: ${lost:-none}"
+            if [ "$(state prepared group-container)" = "$(state "$1" group-container)" ]; then
+              host_check INFO "$1" group-container "same path"
+            else
+              host_check INFO "$1" group-container "the path changed: $(state "$1" group-container)"
+            fi
+          }
+          # expect_file APP: the lines tests/sim/update-verify.sh expects.
+          expect_file() {
+            python3 - "$1" "$(guest_root)/.update-test/before.txt" <<'PY'
+          import hashlib, os, plistlib, sys
+          app, before = sys.argv[1:3]
+          bundle = os.path.join(app, "RootfsPatch.bundle")
+          with open(os.path.join(bundle, "manifest.plist"), "rb") as f:
+              manifest = plistlib.load(f)
+          print(f"overlay-version {manifest['version']}")
+          print(f"app-overlay-version {manifest['version']}")
+          for line in open(before, encoding="utf-8"):
+              if line.startswith("root-id "):
+                  print(line.strip())
+          for entry in manifest["files"]:
+              with open(os.path.join(bundle, entry["src"]), "rb") as f:
+                  digest = hashlib.sha256(f.read()).hexdigest()
+              mode = format(entry["mode"] & 0o7777, "o") if "mode" in entry else "-"
+              print(f"overlay {entry['dst']} {digest} {mode}")
+          PY
+          }
+          # installed APP ROUND: checks that the simulator now holds APP's
+          # overlay, so a round never tests the previous install by mistake.
+          installed() {
+            dir=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" app 2>/dev/null || true)
+            want=$(plutil -extract version raw -o - "$1/RootfsPatch.bundle/manifest.plist")
+            have=$(plutil -extract version raw -o - "$dir/RootfsPatch.bundle/manifest.plist" 2>/dev/null || echo none)
+            build=$(plutil -extract CFBundleVersion raw -o - "$dir/Info.plist" 2>/dev/null || echo none)
+            if [ "$want" = "$have" ]; then
+              host_check PASS "$2" installed "the installed app carries overlay v$have (build $build)"
+            else
+              host_check FAIL "$2" installed "the installed app carries overlay v$have (build $build), want v$want"
+            fi
+          }
+          # verify ROUND APP [LINES]: launches with update-verify.sh and
+          # compares the host state. LINES are added to its expect.txt.
+          verify() {
+            installed "$2" "$1"
+            files="$GITHUB_WORKSPACE/build/files-$1"
+            mkdir -p "$files"
+            expect_file "$2" > "$files/expect.txt"
+            if [ -n "${3:-}" ]; then printf '%s\n' "$3" >> "$files/expect.txt"; fi
+            echo "$1" > "$files/round"
+            cp "$files/expect.txt" "$OUT/guest/expect-$1.txt"
+            launch_guest "$1" "$VERIFY_TIMEOUT" ".update-test/verify-$1.done" tests/sim/update-verify.sh "$files" || true
+            root=$(guest_root)
+            cp "$root/.update-test/verify-$1.txt" "$root/.update-test/verify-$1.done" \
+              "$root/.update-test/verify-$1-manifest.txt" "$OUT/guest/" 2>/dev/null || true
+            echo "::group::guest checks after $1"
+            cat "$OUT/guest/verify-$1.txt" 2>/dev/null || echo "no verify-$1.txt"
+            echo "::endgroup::"
+            xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+            sleep 3
+            host_compare "$1"
+          }
+          EOF
+
+      - name: Prepare the Linux system with the old build
+        run: |
+          . build/functions.sh
+          xcrun simctl install "$SIM_UDID" "$OLD_APP"
+          echo "app group container: $(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP")"
+          launch_guest prepared "$PREPARE_TIMEOUT" .update-test/prepared tests/sim/update-prepare.sh || true
+          root=$(guest_root)
+          ls -la "$(dirname "$(dirname "$root")")" || true
+          for f in prepare.txt before.txt manifest.txt prepared apk-files.txt; do
+            cp "$root/.update-test/$f" "$OUT/guest/" 2>/dev/null || true
+          done
+          echo "::group::guest preparation"
+          cat "$OUT/guest/prepare.txt" 2>/dev/null || echo "no prepare.txt"
+          echo "::endgroup::"
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          # The preferences reach the file shortly after the app wrote them.
+          for i in 1 2 3 4 5 6; do
+            sleep 5
+            host_state prepared > /dev/null
+            [ "$(state prepared 'pref:Font Size')" = 17 ] && break
+          done
+          host_state prepared
+          if [ "$(state prepared 'pref:Font Size')" = 17 ]; then
+            host_check PASS prepared setting-font-size "the app's preferences hold Font Size 17"
+          else
+            host_check FAIL prepared setting-font-size "Font Size in the app's preferences: $(state prepared 'pref:Font Size')"
+          fi
+          [ -f "$OUT/guest/prepared" ] || { echo "::error::the old build did not finish preparing"; exit 1; }
+
+      - name: Install the new build over it and verify
+        run: |
+          . build/functions.sh
+          echo "--- round update: install NEW over OLD"
+          # The overlay version rule: a launch writes the overlay, /etc/motd
+          # included, only when its version is higher than the installed one.
+          if [ "$NEW_OVERLAY" -gt "$OLD_OVERLAY" ]; then want=replaced; else want=kept; fi
+          xcrun simctl install "$SIM_UDID" "$NEW_APP"
+          verify update "$NEW_APP" "motd-want $want
+          pending-empty yes"
+
+          echo "--- round relaunch: a plain launch, then a launch that verifies"
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+          sleep 30
+          if running; then host_check PASS relaunch plain-launch "the app is running 30 s after a plain launch"
+          else host_check FAIL relaunch plain-launch "the app is not running 30 s after a plain launch"; fi
+          shoot relaunch-plain
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          sleep 2
+          verify relaunch "$NEW_APP" "motd-want kept
+          pending-empty yes"
+
+          echo "--- round reinstall: install NEW over NEW"
+          xcrun simctl install "$SIM_UDID" "$NEW_APP"
+          verify reinstall "$NEW_APP" "motd-want kept
+          pending-empty yes"
+
+          echo "--- round overlay-raised: NEW with its overlay version raised by one"
+          # At its end the guest replaces a folder of the overlay with a file,
+          # so the next version cannot write the files in it.
+          blocker=/usr/local/lib/termios-jit
+          xcrun simctl install "$SIM_UDID" "$RAISED1_APP"
+          verify overlay-raised "$RAISED1_APP" "motd-want replaced
+          pending-empty yes
+          after-block $blocker"
+
+          echo "--- round overlay-blocked: version raised by two, one folder blocked"
+          xcrun simctl install "$SIM_UDID" "$RAISED2_APP"
+          verify overlay-blocked "$RAISED2_APP" "overlay-version $((NEW_OVERLAY + 1))
+          blocked $blocker
+          motd-want replaced
+          after-unblock $blocker"
+
+          echo "--- round overlay-retry: a relaunch writes only the files that failed"
+          verify overlay-retry "$RAISED2_APP" "motd-want kept
+          pending-empty yes"
+          xcrun simctl spawn "$SIM_UDID" log show --style compact --last 15m \
+            --predicate "process == \"$APP_EXECUTABLE\" AND eventMessage CONTAINS \"RootfsPatch\"" > "$OUT/overlay-log.txt" 2>&1 || true
+          grep -a 'RootfsPatch\] \(retrying\|done\|applying\)' "$OUT/overlay-log.txt" || true
+          line="retrying the 3 files that failed for v$((NEW_OVERLAY + 2))"
+          if grep -aq "$line" "$OUT/overlay-log.txt"; then
+            host_check PASS overlay-retry retry-log "the app log says: $line"
+          else
+            host_check FAIL overlay-retry retry-log "no line '$line' in the app log"
+          fi
+
+      - name: Collect logs and crash reports
+        if: always()
+        run: |
+          mkdir -p "$OUT/crashes"
+          cp build/xcodebuild-*.log "$OUT/" 2>/dev/null || true
+          process=${APP_EXECUTABLE:-Termios}
+          if [ -n "${SIM_UDID:-}" ]; then
+            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 150m \
+              --predicate "process == \"$process\"" > "$OUT/app-log.txt" 2>&1 || true
+            echo "--- overlay lines"
+            grep -a 'RootfsPatch' "$OUT/app-log.txt" | tail -n 20 || true
+            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 150m \
+              --predicate "(process == \"runningboardd\" OR process == \"launchd_sim\" OR process == \"SpringBoard\") AND (eventMessage CONTAINS \"$process\" OR eventMessage CONTAINS \"$BUNDLE_ID\")" \
+              > "$OUT/lifecycle-log.txt" 2>&1 || true
+            dev="$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data"
+            find "$dev/Library/Logs" -type f -newer build/start-marker \( -name '*.ips' -o -name '*.crash' \) \
+              -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
+          fi
+          find "$HOME/Library/Logs/DiagnosticReports" -type f -newer build/start-marker \
+            -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
+          ls -la "$OUT/crashes"
+          for report in "$OUT"/crashes/*; do
+            [ -f "$report" ] || continue
+            echo "::group::$(basename "$report")"
+            head -c 20000 "$report"
+            echo
+            echo "::endgroup::"
+          done
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-screenshots
+          path: out/screens
+          if-no-files-found: warn
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-results
+          path: |
+            out
+            !out/screens
+          include-hidden-files: true
+          if-no-files-found: warn
+
+      - name: Evaluate
+        if: always()
+        run: |
+          problems=
+          files="$OUT/host-checks.txt $OUT/guest/prepare.txt"
+          [ -f "$OUT/guest/prepare.txt" ] || problems="$problems no prepare.txt;"
+          for round in $ROUNDS; do
+            files="$files $OUT/guest/verify-$round.txt"
+            [ -f "$OUT/guest/verify-$round.txt" ] || problems="$problems no verify-$round.txt;"
+            grep -q "^SUMMARY $round " "$OUT/guest/verify-$round.txt" 2>/dev/null ||
+              problems="$problems verify-$round.txt has no SUMMARY line;"
+          done
+          cat $files 2>/dev/null | grep '^CHECK ' > "$OUT/all-checks.txt" || true
+          passed=$(grep -c '^CHECK PASS ' "$OUT/all-checks.txt" || true)
+          failed=$(grep -c '^CHECK FAIL ' "$OUT/all-checks.txt" || true)
+          {
+            echo "## Update tests"
+            echo
+            echo "Simulator: ${SIM_NAME:-?} (${SIM_RUNTIME:-?})."
+            echo
+            echo "OLD: \`${BASE_SHA:-?}\`. NEW: \`${TESTED_SHA:-?}\`."
+            if [ "${SAME:-0}" = 1 ]; then
+              echo
+              echo "The base and the tested commit are the same: this run installs the same build over itself."
+            fi
+            echo
+            echo "$passed passed, $failed failed."
+            if [ -n "$problems" ]; then echo; echo "Missing results:$problems"; fi
+            echo
+            echo "What an update did to the edited files the app owns:"
+            echo
+            grep -hE '^CHECK INFO [a-z-]+/(motd|resolv-conf):' $files 2>/dev/null | sed 's/^CHECK INFO /- /' || true
+            echo
+            echo "| Result | Check | Detail |"
+            echo "|---|---|---|"
+            sed 's/|/\\|/g' "$OUT/all-checks.txt" |
+              sed -n 's/^CHECK \([A-Z]*\) \([^:]*\): \(.*\)$/| \1 | \2 | \3 |/p'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$passed passed, $failed failed"
+          grep '^CHECK FAIL ' "$OUT/all-checks.txt" || true
+          if [ -n "$problems" ]; then echo "::error::missing results:$problems"; exit 1; fi
+          if [ "$failed" -gt 0 ]; then echo "::error::$failed checks failed"; exit 1; fi

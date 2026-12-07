@@ -273,7 +273,10 @@ static int bootError;
     }
     NSLog(@"booting guest init with command: %@", [command componentsJoinedByString:@" "]);
     char argv[4096];
-    [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
+    if (![Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)]) {
+        NSLog(@"boot command does not fit in %zu bytes", sizeof(argv));
+        return _E2BIG;
+    }
     const char *envp =
         "TERM=xterm-256color\0"
         "HOME=/root\0"

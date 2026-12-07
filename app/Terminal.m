@@ -7,6 +7,7 @@
 
 #import "Terminal.h"
 #import "TerminalOutputBuffer.h"
+#import "TerminalArgs.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -1082,18 +1083,15 @@ static CFAbsoluteTime spareCreated;
     }];
 }
 
-+ (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize {
-    char *p = argv;
-    for (NSString *cmd in command) {
-        const char *c = cmd.UTF8String;
-        // Save space for the final NUL byte in argv
-        while (p < argv + maxSize - 1 && (*p++ = *c++));
-        // If we reach the end of the buffer, the last string still needs to be
-        // NUL terminated
-        *p = '\0';
-    }
-    // Add the final NUL byte to argv
-    *++p = '\0';
++ (BOOL)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize {
+    const char **args = calloc(command.count ?: 1, sizeof(*args));
+    if (args == NULL)
+        return NO;
+    for (NSUInteger i = 0; i < command.count; i++)
+        args[i] = command[i].UTF8String ?: "";
+    size_t used = terminal_pack_args(args, command.count, argv, maxSize);
+    free(args);
+    return used != 0;
 }
 
 + (Terminal *)terminalWithType:(int)type number:(int)number {

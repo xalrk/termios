@@ -5,9 +5,11 @@
   </picture>
 </h1>
 
-Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
+Termios is a Linux terminal for iPhone and iPad. No jailbreak is required: it runs unmodified Alpine Linux programs inside an ordinary iOS app, with no virtual machine and no JIT.
 
-Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
+Termios is built for real work. AI agents and other long-running programs keep going in the background and can ask for your approval from the lock screen. Linux programs also reach iOS itself, from notifications and Shortcuts to the camera and your files, each behind a permission you control.
+
+Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit). ios-linuxkit grew out of [ish-arm64](https://github.com/OpenMinis/ish-arm64), the fork of [iSH](https://ish.app/) that added the ARM64 Linux engine.
 
 ## Status
 
@@ -26,7 +28,7 @@ What this fork adds to ios-linuxkit, in short:
 
 [What changed since the fork](docs/manual/since-the-fork.md) in the manual lists the features one by one, with how far each has been tested.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device yet.
 
 ## How it works
 
@@ -84,7 +86,6 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | Document | Use it for |
 |---|---|
 | [Manual](docs/manual/README.md) | Using Termios, from installing to troubleshooting. |
-| [First session on a device](docs/DEVICE_DAY.md) | Checking a new device or build, with the self-test and a results table. |
 | [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, text recognition, MIDI, Bluetooth LE, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
@@ -134,10 +135,10 @@ The runtime documents (architecture, Linux development, native offload, AOT, val
 
 ## Upstream
 
-Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by either project.
+Termios builds on the work of the ios-linuxkit, ish-arm64 and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by any of these projects.
 
 ## Licence
 
-Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). [LICENSE.md](LICENSE.md) is the licence notice inherited from iSH, with the list of authors who also license their work under version 2. The full licence texts are in [COPYING](COPYING) (version 3) and [COPYING.GPLv2](COPYING.GPLv2) (version 2). See also [`docs/legacy/`](docs/legacy/).
+Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-arm64](https://github.com/OpenMinis/ish-arm64) and [ish-app/ish](https://github.com/ish-app/ish) and their dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). The full licence text is in [COPYING](COPYING). [LICENSE.md](LICENSE.md) also carries the licence notice inherited from iSH. See also [`docs/legacy/`](docs/legacy/).
 
 The Termios wordmark is drawn from a modified [Major Mono Display](https://fonts.google.com/specimen/Major+Mono+Display), a typeface licensed under the SIL Open Font License 1.1.

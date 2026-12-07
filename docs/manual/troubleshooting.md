@@ -27,8 +27,7 @@ To report a problem, send both report files; `termios share
 with them, and the guided run offers the same at its end. The reports
 contain the device model, iOS version, the app's signature details
 (including the signing team identifier) and measurements, and no files from
-the guest. [First session on a device](../DEVICE_DAY.md)
-is the full checklist for a new phone or build.
+the guest.
 
 ## When something fails
 

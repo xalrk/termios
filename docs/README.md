@@ -9,7 +9,6 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | File | Subject |
 |---|---|
 | [manual/](manual/README.md) | The user manual: installing, the terminal, the Linux system, files, background work, phone commands, web testing, permissions and troubleshooting, with a glossary. |
-| [DEVICE_DAY.md](DEVICE_DAY.md) | Checklist for the first session on a real device: install, the two self-test commands, deeper checks and a results table. |
 | [INSTALLING.md](INSTALLING.md) | Installing and updating release packages with SideStore or AltStore once a release is published, free Apple ID limits and checksums. |
 | [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` command: conventions, exit statuses, how other subcommands run, the clipboard and an index of the subcommands. |
 | [guest-commands/links.md](guest-commands/links.md) | `termios open`, `xdg-open`, `share`, `open-in`, `shortcut` and `install-ipa`. |
