@@ -24,7 +24,13 @@ name: Update tests
 # 4. Verifies again after a plain relaunch, after installing NEW over NEW
 #    (re-signing every week does that), and after installing a copy of NEW
 #    whose overlay version is raised by one (a release that brings new
-#    helper files).
+#    helper files). Each round checks what the overlay version rule says
+#    about an /etc/motd edited since the round before.
+# 5. Installs a copy raised by two while one folder of the overlay is a
+#    regular file in the guest: the files in it cannot be written, the
+#    version stays, and /ish/overlay-pending lists them. With the folder
+#    back, a relaunch writes only those files, keeps the edited /etc/motd
+#    and records the version.
 #
 # The workflow also checks, from outside the guest, that the app group
 # container still holds the same Linux system (no second import) and that
@@ -90,7 +96,7 @@ jobs:
       CONFIGURATION: Release
       BUNDLE_ID: dev.termios.app
       OUT: ${{ github.workspace }}/out
-      ROUNDS: update relaunch reinstall overlay-raised
+      ROUNDS: update relaunch reinstall overlay-raised overlay-blocked overlay-retry
       # Seconds to wait for each guest script to finish.
       PREPARE_TIMEOUT: '1500'
       VERIFY_TIMEOUT: '900'
@@ -220,17 +226,22 @@ jobs:
           else
             echo "CHECK FAIL host/identifiers: old $old_bundle $old_group, new $new_bundle $new_group" | tee -a "$OUT/host-checks.txt"
           fi
-          # A copy of NEW whose overlay version is one higher, signed again.
-          cp -R build/apps/new build/apps/raised
-          raised=$(sed -n 's|^APP=.*/build/apps/new/||p' build/new.env)
-          raised="$GITHUB_WORKSPACE/build/apps/raised/$raised"
-          manifest="$raised/RootfsPatch.bundle/manifest.plist"
-          version=$(plutil -extract version raw -o - "$manifest")
-          plutil -replace version -integer $((version + 1)) "$manifest"
-          codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$raised"
-          echo "RAISED_APP=$raised" >> "$GITHUB_ENV"
-          echo "overlay version: new build $version, raised copy $((version + 1))"
-          echo "old overlay version: $(plutil -extract version raw -o - "$(sed -n 's/^APP=//p' build/old.env)/RootfsPatch.bundle/manifest.plist")"
+          # Copies of NEW whose overlay version is one and two higher,
+          # signed again.
+          app_name=$(sed -n 's|^APP=.*/build/apps/new/||p' build/new.env)
+          version=$(plutil -extract version raw -o - "build/apps/new/$app_name/RootfsPatch.bundle/manifest.plist")
+          old_version=$(plutil -extract version raw -o - "build/apps/old/$app_name/RootfsPatch.bundle/manifest.plist")
+          for step in 1 2; do
+            copy="$GITHUB_WORKSPACE/build/apps/raised$step/$app_name"
+            mkdir -p "$(dirname "$copy")"
+            cp -R "build/apps/new/$app_name" "$copy"
+            plutil -replace version -integer $((version + step)) "$copy/RootfsPatch.bundle/manifest.plist"
+            codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$copy"
+            echo "RAISED${step}_APP=$copy" >> "$GITHUB_ENV"
+          done
+          echo "NEW_OVERLAY=$version" >> "$GITHUB_ENV"
+          echo "OLD_OVERLAY=$old_version" >> "$GITHUB_ENV"
+          echo "overlay version: old build $old_version, new build $version, raised copies $((version + 1)) and $((version + 2))"
 
       - name: Boot simulator
         run: |
@@ -392,6 +403,7 @@ jobs:
           with open(os.path.join(bundle, "manifest.plist"), "rb") as f:
               manifest = plistlib.load(f)
           print(f"overlay-version {manifest['version']}")
+          print(f"app-overlay-version {manifest['version']}")
           for line in open(before, encoding="utf-8"):
               if line.startswith("root-id "):
                   print(line.strip())
@@ -402,12 +414,13 @@ jobs:
               print(f"overlay {entry['dst']} {digest} {mode}")
           PY
           }
-          # verify ROUND APP: launches with update-verify.sh and compares the
-          # host state.
+          # verify ROUND APP [LINES]: launches with update-verify.sh and
+          # compares the host state. LINES are added to its expect.txt.
           verify() {
             files="$GITHUB_WORKSPACE/build/files-$1"
             mkdir -p "$files"
             expect_file "$2" > "$files/expect.txt"
+            if [ -n "${3:-}" ]; then printf '%s\n' "$3" >> "$files/expect.txt"; fi
             echo "$1" > "$files/round"
             cp "$files/expect.txt" "$OUT/guest/expect-$1.txt"
             launch_guest "$1" "$VERIFY_TIMEOUT" ".update-test/verify-$1.done" tests/sim/update-verify.sh "$files" || true
@@ -456,8 +469,12 @@ jobs:
         run: |
           . build/functions.sh
           echo "--- round update: install NEW over OLD"
+          # The overlay version rule: a launch writes the overlay, /etc/motd
+          # included, only when its version is higher than the installed one.
+          if [ "$NEW_OVERLAY" -gt "$OLD_OVERLAY" ]; then want=replaced; else want=kept; fi
           xcrun simctl install "$SIM_UDID" "$NEW_APP"
-          verify update "$NEW_APP"
+          verify update "$NEW_APP" "motd-want $want
+          pending-empty yes"
 
           echo "--- round relaunch: a plain launch, then a launch that verifies"
           xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
@@ -467,15 +484,42 @@ jobs:
           shoot relaunch-plain
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
           sleep 2
-          verify relaunch "$NEW_APP"
+          verify relaunch "$NEW_APP" "motd-want kept
+          pending-empty yes"
 
           echo "--- round reinstall: install NEW over NEW"
           xcrun simctl install "$SIM_UDID" "$NEW_APP"
-          verify reinstall "$NEW_APP"
+          verify reinstall "$NEW_APP" "motd-want kept
+          pending-empty yes"
 
           echo "--- round overlay-raised: NEW with its overlay version raised by one"
-          xcrun simctl install "$SIM_UDID" "$RAISED_APP"
-          verify overlay-raised "$RAISED_APP"
+          # At its end the guest replaces a folder of the overlay with a file,
+          # so the next version cannot write the files in it.
+          blocker=/usr/local/lib/termios-jit
+          xcrun simctl install "$SIM_UDID" "$RAISED1_APP"
+          verify overlay-raised "$RAISED1_APP" "motd-want replaced
+          pending-empty yes
+          after-block $blocker"
+
+          echo "--- round overlay-blocked: version raised by two, one folder blocked"
+          xcrun simctl install "$SIM_UDID" "$RAISED2_APP"
+          verify overlay-blocked "$RAISED2_APP" "overlay-version $((NEW_OVERLAY + 1))
+          blocked $blocker
+          motd-want replaced
+          after-unblock $blocker"
+
+          echo "--- round overlay-retry: a relaunch writes only the files that failed"
+          verify overlay-retry "$RAISED2_APP" "motd-want kept
+          pending-empty yes"
+          xcrun simctl spawn "$SIM_UDID" log show --style compact --last 15m \
+            --predicate "process == \"$APP_EXECUTABLE\" AND eventMessage CONTAINS \"RootfsPatch\"" > "$OUT/overlay-log.txt" 2>&1 || true
+          grep -a 'RootfsPatch\] \(retrying\|done\|applying\)' "$OUT/overlay-log.txt" || true
+          line="retrying the 3 files that failed for v$((NEW_OVERLAY + 2))"
+          if grep -aq "$line" "$OUT/overlay-log.txt"; then
+            host_check PASS overlay-retry retry-log "the app log says: $line"
+          else
+            host_check FAIL overlay-retry retry-log "no line '$line' in the app log"
+          fi
 
       - name: Collect logs and crash reports
         if: always()

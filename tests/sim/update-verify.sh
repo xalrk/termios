@@ -13,6 +13,18 @@
 #   overlay-version N        the overlay version of the installed build
 #   root-id ID               the id update-prepare.sh wrote in before.txt
 #   overlay DST SHA256 MODE  each file of the build's overlay (MODE or -)
+#   app-overlay-version N    the version in the build's overlay manifest
+#
+# and, for some rounds, lines that change what is expected or done:
+#
+#   overlay-version N        (again) the version expected after a partial
+#                            failure, when it differs from the build's
+#   blocked DIR              the overlay files under DIR cannot be written;
+#                            /ish/overlay-pending must list them
+#   pending-empty yes        /ish/overlay-pending must be empty or absent
+#   motd-want kept|replaced  what the launch must have done to /etc/motd
+#   after-block DIR          at the end, replace the folder DIR with a file
+#   after-unblock DIR        at the end, remove that file again
 #
 # Every check prints one line in the format of tests/sim/selftest.sh:
 #
@@ -67,7 +79,8 @@ finish() {
 }
 
 before() { sed -n "s/^$1 //p" "$D/before.txt" | head -n 1; }
-expect() { sed -n "s/^$1 //p" "$EXPECT" | head -n 1; }
+# The last line for KEY wins, so the workflow can append an override.
+expect() { sed -n "s/^$1 //p" "$EXPECT" | tail -n 1; }
 sha() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 
 # The same function as in tests/sim/update-prepare.sh.
@@ -223,10 +236,20 @@ if [ "$have" = "$want" ]; then
 else
     result FAIL overlay-version "overlay version '$have', the installed build has $want (was $(before overlay-version))"
 fi
-total=0 bad=0 detail=
+blocked=$(expect blocked)
+total=0 bad=0 detail= nblocked=0 written= pending_missing=
 while read -r kind dst sum mode; do
     [ "$kind" = overlay ] || continue
     case $dst in /etc/motd | /etc/resolv.conf) continue ;; esac
+    if [ -n "$blocked" ]; then
+        case $dst in "$blocked"/*)
+            nblocked=$((nblocked + 1))
+            [ -e "$dst" ] && written="$written $dst"
+            grep -qxF "$dst" /ish/overlay-pending 2>/dev/null || pending_missing="$pending_missing $dst"
+            continue
+            ;;
+        esac
+    fi
     total=$((total + 1))
     why=
     if [ ! -f "$dst" ]; then
@@ -249,6 +272,26 @@ elif [ $bad -eq 0 ]; then
 else
     result FAIL overlay-files "$bad of $total helper files are not the installed build's:$detail"
 fi
+if [ -n "$blocked" ]; then
+    if [ "$nblocked" -gt 0 ] && [ -z "$written" ]; then
+        result PASS overlay-blocked "the $nblocked files under $blocked, a regular file now, were not written"
+    else
+        result FAIL overlay-blocked "$nblocked files under $blocked; written anyway:${written:- none}"
+    fi
+    first=$(head -n 1 /ish/overlay-pending 2>/dev/null)
+    if [ "$first" = "version $(expect app-overlay-version)" ] && [ -z "$pending_missing" ]; then
+        result PASS overlay-pending "/ish/overlay-pending lists the $nblocked files for $first"
+    else
+        result FAIL overlay-pending "first line '$first', want 'version $(expect app-overlay-version)'; not listed:${pending_missing:- none}"
+    fi
+fi
+if [ "$(expect pending-empty)" = yes ]; then
+    if [ ! -s /ish/overlay-pending ]; then
+        result PASS overlay-pending-empty "no files wait for another attempt"
+    else
+        result FAIL overlay-pending-empty "/ish/overlay-pending still lists: $(head -c 200 /ish/overlay-pending | tr '\n' ' ')"
+    fi
+fi
 
 # --- What happened to the edited files the app owns.
 # Each round edits both files again at its end (below), so every launch
@@ -258,11 +301,22 @@ resolv_edited=$(cat "$D/resolv-edited" 2>/dev/null || before resolv-edited)
 now=$(sha /etc/motd)
 bundled=$(awk '$1 == "overlay" && $2 == "/etc/motd" { print $3 }' "$EXPECT")
 if [ "$now" = "$motd_edited" ]; then
+    motd=kept
     result INFO motd "kept: the edited /etc/motd is unchanged"
 elif [ "$now" = "$bundled" ]; then
+    motd=replaced
     result INFO motd "replaced: /etc/motd is the installed build's copy; the edit is gone"
 else
+    motd=other
     result INFO motd "changed otherwise: sha256 $now"
+fi
+want=$(expect motd-want)
+if [ -n "$want" ]; then
+    if [ "$motd" = "$want" ]; then
+        result PASS motd-rule "/etc/motd $motd, as the overlay version rule says"
+    else
+        result FAIL motd-rule "/etc/motd $motd, the overlay version rule says $want"
+    fi
 fi
 now=$(sha /etc/resolv.conf)
 if [ "$now" = "$resolv_edited" ]; then
@@ -278,6 +332,15 @@ result INFO versions "app $(termios version 2>&1 | tr '\n' ' ' | head -c 200)(be
 result INFO alpine-release "ctime $(stat -c %Z /etc/alpine-release 2>/dev/null), before $(before ctime-alpine-release); inode of / $(stat -c %i / 2>/dev/null), before $(before inode-root)"
 [ -s "$T/snap-stat.err" ] && result INFO stat-errors "$(head -c 300 "$T/snap-stat.err" | tr '\n' ' ')"
 
+dir=$(expect after-block)
+if [ -n "$dir" ]; then
+    rm -rf "$dir" && echo "a file where a folder of the overlay belongs" >"$dir" &&
+        result INFO after-block "$dir is now a regular file, for the next launch"
+fi
+dir=$(expect after-unblock)
+if [ -n "$dir" ]; then
+    [ -f "$dir" ] && rm -f "$dir" && result INFO after-unblock "removed the file $dir, for the next launch"
+fi
 echo "update-test: motd edited again after $ROUND" >>/etc/motd && sha /etc/motd >"$D/motd-edited"
 echo "# update-test: resolv.conf edited again after $ROUND" >>/etc/resolv.conf &&
     sha /etc/resolv.conf >"$D/resolv-edited"
