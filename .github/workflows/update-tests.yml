@@ -52,7 +52,6 @@ on:
     branches:
       - master
       - integration
-      - work/update-test
     paths:
       - app/**
       - iSH.xcodeproj/**
