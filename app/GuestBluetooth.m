@@ -264,6 +264,9 @@ static bool write_all(int fd, NSData *data) {
 @property NSMutableSet<TermiosBleSession *> *sessions;
 @property TermiosBleSession *scanner;    // one scan at a time
 @property NSMutableSet<NSUUID *> *devices; // in use, one command each
+// Devices whose connection an ended command cancelled, until the end of that
+// connection is reported: that report belongs to no running command.
+@property NSMutableSet<NSUUID *> *closing;
 // Any thread.
 @property (atomic) BOOL background;
 @end
@@ -276,6 +279,7 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
     if ((self = [super init])) {
         _sessions = [NSMutableSet set];
         _devices = [NSMutableSet set];
+        _closing = [NSMutableSet set];
         __weak TermiosBleHub *weak = self;
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
@@ -317,7 +321,22 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
         [scanner seePeripheral:peripheral advertisement:advertisementData rssi:RSSI];
 }
 
+// The end of a connection an ended command cancelled: taken here, so it is
+// never counted against the next command on that device.
+- (BOOL)closed:(CBPeripheral *)peripheral {
+    NSUUID *identifier = peripheral.identifier;
+    if (identifier == nil || ![self.closing containsObject:identifier])
+        return NO;
+    [self.closing removeObject:identifier];
+    [self pokeAll];
+    return YES;
+}
+
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    // Reports come in order: the old connection's end, if it was reported
+    // at all, came before this.
+    if (peripheral.identifier != nil)
+        [self.closing removeObject:peripheral.identifier];
     TermiosBleSession *session = [self sessionFor:peripheral];
     session.connected = YES;
     [session poke];
@@ -325,6 +344,8 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 - (void)centralManager:(CBCentralManager *)central didFailToConnectPeripheral:(CBPeripheral *)peripheral
         error:(NSError *)error {
+    if ([self closed:peripheral])
+        return;
     TermiosBleSession *session = [self sessionFor:peripheral];
     session.failed = YES;
     session.failure = failure_text(error);
@@ -333,8 +354,12 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)peripheral
         error:(NSError *)error {
+    if ([self closed:peripheral])
+        return;
     TermiosBleSession *session = [self sessionFor:peripheral];
-    session.disconnected = YES;
+    // Only a connection this command made can be lost.
+    if (session.connected)
+        session.disconnected = YES;
     [session poke];
 }
 
@@ -448,8 +473,11 @@ static void end_session(TermiosBleSession *session) {
                 [peripheral setNotifyValue:NO forCharacteristic:session.watched];
             if (peripheral.delegate == session)
                 peripheral.delegate = nil;
-            if (session.connecting && peripheral.state != CBPeripheralStateDisconnected)
+            if (session.connecting && peripheral.state != CBPeripheralStateDisconnected) {
                 [hub.central cancelPeripheralConnection:peripheral];
+                if (peripheral.identifier != nil)
+                    [hub.closing addObject:peripheral.identifier];
+            }
         }
         if (session.device != nil)
             [hub.devices removeObject:session.device];
@@ -635,7 +663,8 @@ static int find_device(TermiosBleSession *session, const struct ble_device_spec 
 }
 
 // Connects to the device; at most GUEST_BLE_CONNECTIONS_MAX at a time and one
-// command per device.
+// command per device. A connection the previous command on the device
+// cancelled is let close first; all of it within timeout.
 static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, double timeout, int stderr_fd,
         const char *name) {
     __block int refused = 0;
@@ -647,10 +676,6 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
         } else {
             [hub.devices addObject:peripheral.identifier];
             session.device = peripheral.identifier;
-            session.peripheral = peripheral;
-            peripheral.delegate = session;
-            session.connecting = YES;
-            [hub.central connectPeripheral:peripheral options:nil];
         }
     });
     if (refused == 1)
@@ -660,7 +685,27 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
                 name, GUEST_BLE_CONNECTIONS_MAX);
     if (refused != 0)
         return GUEST_EXIT_BUSY;
+    // Once iOS has let the old connection go, its end, if still to be
+    // reported, is taken by the hub, never by this command.
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     enum ble_end end = wait_for(session, timeout, true, ^BOOL {
+        return ![hub.closing containsObject:peripheral.identifier] ||
+                peripheral.state == CBPeripheralStateDisconnected;
+    });
+    if (end == BLE_TIMEOUT) {
+        dprintf(stderr_fd, "%s: the previous connection to the device did not close within %g s\n", name, timeout);
+        return GUEST_EXIT_BUSY;
+    }
+    if (end != BLE_DONE)
+        return ended_status(end, stderr_fd, name, "", 0);
+    double left = timeout - (CFAbsoluteTimeGetCurrent() - start);
+    on_ble(^{
+        session.peripheral = peripheral;
+        peripheral.delegate = session;
+        session.connecting = YES;
+        [hub.central connectPeripheral:peripheral options:nil];
+    });
+    end = wait_for(session, MAX(left, 0.0), true, ^BOOL {
         return session.connected || session.failed;
     });
     if (end == BLE_TIMEOUT) {
