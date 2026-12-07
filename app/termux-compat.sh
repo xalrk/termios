@@ -13,8 +13,11 @@ me=termux-$name
 die() { echo "$me: $*" >&2; exit 1; }
 # Termux's own commands exit 1 on a usage error; so do these.
 usage() { echo "usage: $me $*" >&2; exit 1; }
+# Options iOS has no equivalent for are accepted, with this note.
 ignored() { echo "$me: $1 is not supported on iOS and is ignored" >&2; }
 impossible() { echo "$me: not possible on iOS: $*" >&2; exit 1; }
+# Possible on iOS, but Termios does not offer it.
+not_provided() { echo "$me: not provided in Termios: $*" >&2; exit 1; }
 
 # A JSON string literal: control characters dropped, tabs as spaces.
 json() {
@@ -128,7 +131,7 @@ notification)
             ignored "$1"; shift ;;
         --sound) sound=1 ;;
         --ongoing) ongoing=1 ;;
-        --alert-once) ;;
+        --alert-once) ignored "$1" ;;
         -h|--help) usage "[-t TITLE] [-c CONTENT] [-i ID] [--group G] [--priority P] [--sound] [--buttonN TEXT --buttonN-action ACTION]" ;;
         *) die "unknown option $1" ;;
         esac
@@ -186,8 +189,8 @@ toast)
     # the user is looking when a program in it shows a toast.
     while [ $# -gt 0 ]; do
         case $1 in
-        -s) ;;
-        -b|-c|-g) shift ;;
+        -s) ignored "$1" ;;
+        -b|-c|-g) ignored "$1"; shift ;;
         -h) usage "[-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [TEXT]" ;;
         *) break ;;
         esac
@@ -202,8 +205,8 @@ open)
         case $1 in
         --send) mode=send ;;
         --view) mode=view ;;
-        --chooser) ;;
-        --content-type) shift ;;
+        --chooser) ignored "$1" ;;
+        --content-type) ignored "$1"; shift ;;
         -h) usage "[--send | --view] [--chooser] [--content-type TYPE] PATH-OR-URL" ;;
         --) shift; break ;;
         *) break ;;
@@ -227,8 +230,8 @@ share)
     while [ $# -gt 0 ]; do
         case $1 in
         -a) action=$2; shift ;;
-        -c) shift ;;
-        -d) ;;
+        -c) ignored "$1"; shift ;;
+        -d) ignored "$1" ;;
         -t) title=$2; shift ;;
         -h) usage "[-a edit|send|view] [-c TYPE] [-d] [-t TITLE] [FILE]" ;;
         *) break ;;
@@ -246,7 +249,7 @@ share)
     exec termios share -- "$@" ;;
 
 dialog)
-    widget=text title='' hint='' values='' multiline='' range='' date_format=''
+    widget=text title='' hint='' values='' range='' date_format=''
     case $1 in
     -l)
         cat <<'EOF'
@@ -269,15 +272,13 @@ EOF
         -t) title=$2; shift ;;
         -i) hint=$2; shift ;;
         -v) values=$2; shift ;;
-        -m) multiline=1 ;;
-        -n|-p) ignored "$1" ;;
+        -m|-n|-p) ignored "$1" ;;
         -r) range=$2; shift ;;
         -d) date_format=$2; shift ;;
         *) die "unknown option $1" ;;
         esac
         shift
     done
-    : "$multiline"
     question=${title:-$hint}
     [ -n "$question" ] || question="Input"
     # The result of a dialog that was not answered with OK; Cancel (status 1)
@@ -448,7 +449,7 @@ tts-speak)
     language='' region='' rate=1 pitch=1
     while [ $# -gt 0 ]; do
         case $1 in
-        -e|-v|-s) shift ;;
+        -e|-v|-s) ignored "$1"; shift ;;
         -p) pitch=$2; shift ;;
         -l) language=$2; shift ;;
         -n) region=$2; shift ;;
@@ -487,7 +488,7 @@ location)
     request=once
     while [ $# -gt 0 ]; do
         case $1 in
-        -p) shift ;;
+        -p) ignored "$1"; shift ;;
         -r) request=$2; shift ;;
         *) usage "[-p gps|network|passive] [-r once|last|updates]" ;;
         esac
@@ -614,8 +615,8 @@ camera-photo)
         shift
     done
     [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
-    # JPEG, as in Termux, whatever the name (termios camera writes PNG only
-    # for names ending in .png).
+    # termios camera writes JPEG, as Termux does, except PNG for a name
+    # ending in .png.
     if [ -n "$front" ]; then
         termios camera -f -- "$1" > /dev/null
     else
@@ -628,7 +629,7 @@ microphone-record)
         case $1 in
         -f) file=$2; shift ;;
         -l) limit=$2; shift ;;
-        -d) ;;
+        -d) ;;  # Termux: record with the defaults, as here
         -e|-b|-r|-c) ignored "$1"; shift ;;
         -i) echo '{"isRecording":false}'; exit 0 ;;
         -q) die "-q is not supported: recording runs in the foreground until its limit or Stop" ;;
@@ -647,17 +648,15 @@ microphone-record)
     echo "Recording finished: $file" ;;
 
 download)
-    title='' path=''
+    path=''
     while [ $# -gt 0 ]; do
         case $1 in
-        -t) title=$2; shift ;;
-        -d) shift ;;
+        -t|-d) ignored "$1"; shift ;;
         -p) path=$2; shift ;;
         *) break ;;
         esac
         shift
     done
-    : "$title"
     [ $# -eq 1 ] || usage "[-t TITLE] [-d DESCRIPTION] URL"
     if [ -z "$path" ]; then
         directory=$HOME/storage/downloads
@@ -752,7 +751,7 @@ fingerprint)
     while [ $# -gt 0 ]; do
         case $1 in
         -t) title=$2; shift ;;
-        -d|-s|-c) shift ;;
+        -d|-s|-c) ignored "$1"; shift ;;
         *) usage "[-t TITLE] [-d DESCRIPTION] [-s SUBTITLE] [-c CANCEL]" ;;
         esac
         shift
@@ -812,6 +811,44 @@ info)
 reload-settings)
     echo "termux-reload-settings: nothing to reload; Termios applies its settings at once" >&2 ;;
 
+api-start|api-stop)
+    # Termux starts and stops a service of its API app; the termios commands
+    # need none.
+    ;;
+
+audio-info)
+    [ $# -eq 0 ] || usage ""
+    # Termux's fields from termios audio: the output's sample rate and route.
+    # iOS reports no buffer sizes (null); Termux leaves out the low-latency
+    # and power-saving fields when they equal the plain ones.
+    audio=$(termios audio) || exit $?
+    rate=$(printf '%s\n' "$audio" | value sample_rate)
+    case $rate in
+    ''|null) rate=null quoted=null ;;
+    *) rate=$(awk -v r="$rate" 'BEGIN { printf "%d", r + 0.5 }'); quoted="\"$rate\"" ;;
+    esac
+    outputs=$(printf '%s\n' "$audio" | value outputs)
+    bluetooth=false headset=false
+    case $outputs in *'"type":"BluetoothA2DPOutput"'*) bluetooth=true ;; esac
+    case $outputs in *'"type":"Headphones"'*) headset=true ;; esac
+    printf '{"PROPERTY_OUTPUT_SAMPLE_RATE":%s,"PROPERTY_OUTPUT_FRAMES_PER_BUFFER":null,' "$quoted"
+    printf '"AUDIOTRACK_SAMPLE_RATE":%s,"AUDIOTRACK_BUFFER_SIZE_IN_FRAMES":null,' "$rate"
+    printf '"BLUETOOTH_A2DP_IS_ON":%s,"WIREDHEADSET_IS_CONNECTED":%s}\n' "$bluetooth" "$headset" ;;
+
+volume)
+    # iOS has one output volume, which apps can read but not set: it is
+    # the music stream here, in percent. The other streams are left out.
+    case $# in
+    0) ;;
+    2) impossible "apps cannot set the volume (use the volume buttons or Control Center)" ;;
+    *) usage "[STREAM VOLUME]" ;;
+    esac
+    level=$(termios audio | value output_volume) || exit 1
+    case $level in
+    ''|null|-*) die "termios audio did not report the volume" ;;
+    esac
+    awk -v v="$level" 'BEGIN { printf "[{\"stream\":\"music\",\"volume\":%d,\"max_volume\":100}]\n", v * 100 + 0.5 }' ;;
+
 change-repo)
     cat <<'EOF'
 Termios uses Alpine Linux packages. The mirrors are listed in
@@ -822,18 +859,45 @@ EOF
 
 wifi-connectioninfo|wifi-scaninfo|wifi-enable)
     impossible "apps cannot read or change Wi-Fi details without an entitlement free accounts lack (termios network shows interfaces and addresses)" ;;
-telephony-call|telephony-cellinfo|telephony-deviceinfo)
-    impossible "apps cannot place calls or read the cellular network or device identity" ;;
-sms-list|sms-send|sms-inbox)
-    impossible "apps cannot read or send text messages" ;;
+telephony-call)
+    # As termux-open tel:NUMBER: iOS shows the number and asks before it
+    # calls. Spaces and hyphens are only separators; '+' may only lead.
+    [ $# -eq 1 ] || usage "NUMBER"
+    number=$(printf '%s' "$1" | tr -d ' -')
+    case $number in
+    ''|*[!0-9+*#]*|?*+*) die "not a phone number: digits, a leading +, *, #, spaces and hyphens" ;;
+    *[0-9]*) ;;
+    *) die "not a phone number: no digits" ;;
+    esac
+    [ "${#1}" -le 48 ] && [ "${#number}" -le 32 ] || die "not a phone number: too long"
+    exec termios open -a -- "tel:$(printf '%s' "$number" | sed 's/#/%23/g')" ;;
+telephony-cellinfo|telephony-deviceinfo)
+    impossible "apps cannot read the cellular network or device identity" ;;
+sms-list|sms-inbox)
+    impossible "apps cannot read text messages" ;;
+sms-send)
+    # iOS allows only a prefilled message that the user sends.
+    not_provided "iOS does not let apps send text messages themselves (termux-open sms:NUMBER opens Messages)" ;;
 contact-list)
-    impossible "apps cannot list all contacts here (termios contacts returns the ones the user picks)" ;;
+    # iOS allows it with the Contacts permission; for privacy, Termios
+    # hands over only contacts the user picks.
+    not_provided "Termios does not read the whole address book (termios contacts returns the contacts the user picks)" ;;
 call-log)
     impossible "apps cannot read the call history" ;;
 media-player)
     # Termux's messages, from termios media and its JSON state.
     action=$1
     [ $# -gt 0 ] && shift
+    case $action in
+    ''|help)
+        # As Termux: the commands, with status 0.
+        printf 'Usage: termux-media-player cmd [args]\n\n'
+        printf '%-11s %s\n' help 'Shows this help' info 'Displays current playback information' \
+            play 'Resumes playback if paused' 'play <file>' 'Plays specified media file' pause 'Pauses playback' \
+            stop 'Quits playback'
+        exit 0 ;;
+    play) [ $# -gt 0 ] || action=resume ;;
+    esac
     media_time() {
         awk -v t="$1" 'BEGIN { t = int(t); h = int(t / 3600); m = int(t % 3600 / 60); s = t % 60
             if (h > 0) printf "%02d:", h; printf "%02d:%02d", m, s }'
@@ -851,7 +915,6 @@ media-player)
         *) echo "No track currently!" ;;
         esac ;;
     play)
-        [ $# -ge 1 ] || { echo "No file was specified"; exit 1; }
         termios media play "$1" > /dev/null || exit $?
         echo "Now Playing: ${1##*/}" ;;
     pause)
@@ -876,6 +939,179 @@ media-player)
     esac ;;
 infrared-frequencies|infrared-transmit|nfc|usb)
     impossible "there is no API for this hardware" ;;
+wallpaper)
+    impossible "apps cannot set the wallpaper" ;;
+
+saf-managedir)
+    not_provided "folders are mounted from the Files app instead: termios files -d mounts one and prints its path, which the other termux-saf-* commands take" ;;
+
+saf-*)
+    # Termux's storage access framework commands over the folders mounted
+    # from the Files app (termios mounts list): a document is named by its
+    # path in place of a content:// URI. A path is resolved ('..' and
+    # symbolic links included) and has to stay inside a mounted folder.
+    # termux-saf-rm exits 2 where Termux does (no such document).
+    missing=1
+    [ "$name" = saf-rm ] && missing=2
+    case $name in
+    saf-dirs) [ $# -eq 0 ] || usage "" ;;
+    saf-ls|saf-stat|saf-read|saf-write|saf-rm) [ $# -eq 1 ] || usage "PATH" ;;
+    saf-mkdir) [ $# -eq 2 ] || usage "FOLDER NAME" ;;
+    saf-create)
+        if [ "$1" = -t ]; then
+            [ $# -ge 2 ] || usage "[-t TYPE] FOLDER NAME"
+            ignored -t
+            shift 2
+        fi
+        [ $# -eq 2 ] || usage "[-t TYPE] FOLDER NAME" ;;
+    *) echo "termux-compat: unknown command $name" >&2; exit 127 ;;
+    esac
+    mounts=$(termios mounts list) || die "cannot list the folders mounted from Files (termios mounts list)"
+    mounts=$(printf '%s\n' "$mounts" | tr '{' '\n' | sed -n 's/.*"mounted":true.*"path":"\([^"]*\)".*/\1/p')
+    # saf_inside PATH: when the resolved PATH is a mounted folder or inside
+    # one, sets saf_real (the resolved path), saf_root (that folder,
+    # resolved) and saf_uri (the path under the mount point as listed).
+    saf_inside() {
+        saf_real=$(realpath "$1" 2> /dev/null) || return 1
+        while IFS= read -r point; do
+            [ -n "$point" ] || continue
+            saf_root=$(realpath "$point" 2> /dev/null) || continue
+            [ "$saf_root" != / ] || continue
+            case $saf_real in
+            "$saf_root") saf_uri=$point; return 0 ;;
+            "$saf_root"/*) saf_uri=$point${saf_real#"$saf_root"}; return 0 ;;
+            esac
+        done <<EOF
+$mounts
+EOF
+        return 1
+    }
+    # saf_path PATH: as saf_inside, or exits with a message.
+    saf_path() {
+        case $1 in
+        *://*) echo "$me: $1: give the path of a file or folder under a mounted folder in place of a URI" >&2
+            exit "$missing" ;;
+        /*) set -- "$1" "$1" ;;
+        *) set -- "$1" "./$1" ;;
+        esac
+        if [ ! -e "$2" ]; then echo "$me: $1: no such file or folder" >&2; exit "$missing"; fi
+        if ! saf_inside "$2"; then
+            echo "$me: $1: not under a folder mounted from Files (termios mounts list)" >&2
+            exit "$missing"
+        fi
+    }
+    # The type Android would give: from the name, as its MimeTypeMap does.
+    saf_type() {
+        case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in
+        *.txt|*.log|*.conf|*.ini|*.sh|*.py|*.c|*.h) echo text/plain ;;
+        *.md) echo text/markdown ;;
+        *.html|*.htm) echo text/html ;;
+        *.css) echo text/css ;;
+        *.csv) echo text/csv ;;
+        *.js) echo text/javascript ;;
+        *.json) echo application/json ;;
+        *.xml) echo text/xml ;;
+        *.pdf) echo application/pdf ;;
+        *.zip) echo application/zip ;;
+        *.gz|*.tgz) echo application/gzip ;;
+        *.tar) echo application/x-tar ;;
+        *.jpg|*.jpeg) echo image/jpeg ;;
+        *.png) echo image/png ;;
+        *.gif) echo image/gif ;;
+        *.heic) echo image/heic ;;
+        *.webp) echo image/webp ;;
+        *.svg) echo image/svg+xml ;;
+        *.mp3) echo audio/mpeg ;;
+        *.m4a|*.aac) echo audio/mp4 ;;
+        *.wav) echo audio/x-wav ;;
+        *.ogg) echo audio/ogg ;;
+        *.flac) echo audio/flac ;;
+        *.mp4|*.m4v) echo video/mp4 ;;
+        *.mov) echo video/quicktime ;;
+        *.webm) echo video/webm ;;
+        *) echo application/octet-stream ;;
+        esac
+    }
+    # saf_stat REAL URI NAME: one entry as termux-saf-stat and -ls print it.
+    saf_stat() {
+        modified=$(stat -c %Y "$1" 2> /dev/null) && modified=,\"last_modified\":${modified}000
+        if [ -d "$1" ]; then
+            printf '{"name":%s,"type":"vnd.android.document/directory","uri":%s%s}' \
+                "$(json "$3")" "$(json "$2")" "$modified"
+        else
+            printf '{"name":%s,"type":"%s","uri":%s%s,"length":%s}' "$(json "$3")" "$(saf_type "$3")" \
+                "$(json "$2")" "$modified" "$(stat -c %s "$1" 2> /dev/null || echo null)"
+        fi
+    }
+    case $name in
+    saf-dirs)
+        out=''
+        while IFS= read -r point; do
+            [ -n "$point" ] && [ -d "$point" ] && saf_inside "$point" || continue
+            out="$out${out:+,}$(saf_stat "$saf_real" "$saf_uri" "${saf_uri##*/}")"
+        done <<EOF
+$mounts
+EOF
+        printf '[%s]\n' "$out" ;;
+    saf-stat)
+        saf_path "$1"
+        printf '%s\n' "$(saf_stat "$saf_real" "$saf_uri" "${saf_uri##*/}")" ;;
+    saf-ls)
+        saf_path "$1"
+        [ -d "$saf_real" ] || die "$1: not a folder"
+        folder=$saf_real folder_uri=$saf_uri out=''
+        # Every entry, dot files included; links that lead outside the
+        # mounted folders are left out.
+        for entry in "$folder"/* "$folder"/.[!.]* "$folder"/..?*; do
+            [ -e "$entry" ] && saf_inside "$entry" || continue
+            out="$out${out:+,}$(saf_stat "$saf_real" "$folder_uri/${entry##*/}" "${entry##*/}")"
+        done
+        printf '[%s]\n' "$out" ;;
+    saf-read)
+        saf_path "$1"
+        [ -f "$saf_real" ] || die "$1: not a file"
+        exec cat "$saf_real" ;;
+    saf-write)
+        # Replaces the contents of an existing file with stdin.
+        saf_path "$1"
+        [ -f "$saf_real" ] || die "$1: not a file (termux-saf-create makes one)"
+        cat > "$saf_real" || exit 1 ;;
+    saf-rm)
+        saf_path "$1"
+        [ "$saf_real" != "$saf_root" ] || die "$1 is a mounted folder itself (termios mounts remove NAME unmounts it)"
+        rm -rf "$saf_real" || exit 1 ;;
+    saf-create|saf-mkdir)
+        case $2 in
+        ''|.|..|*/*) die "$2: not a valid name" ;;
+        esac
+        saf_path "$1"
+        [ -d "$saf_real" ] || die "$1: not a folder"
+        # As on Android, a name already in use gets a number: "notes (1).txt".
+        stem=${2%.*} extension=''
+        if [ -n "$stem" ] && [ "$stem" != "$2" ]; then extension=.${2##*.}; else stem=$2; fi
+        candidate=$2 number=0
+        while :; do
+            target=$saf_real/$candidate
+            if [ "$name" = saf-mkdir ]; then
+                mkdir "$target" 2> /dev/null && break
+            else
+                (set -C; : > "$target") 2> /dev/null && break
+            fi
+            [ -e "$target" ] || [ -L "$target" ] || die "cannot create $saf_uri/$candidate"
+            number=$((number + 1))
+            [ "$number" -le 99 ] || die "cannot find a free name for $2 in $saf_uri"
+            candidate="$stem ($number)$extension"
+        done
+        printf '%s\n' "$saf_uri/$candidate" ;;
+    esac ;;
+notification-channel)
+    impossible "iOS has no notification channels (termux-notification --group groups notifications, --priority low delivers them quietly)" ;;
+notification-list)
+    impossible "apps cannot read other apps' notifications (termios notify --list lists Termios's own)" ;;
+keystore)
+    not_provided "termios secret stores secret values, not signing keys, and is not a stand-in for Android's keystore" ;;
+media-scan)
+    not_provided "iOS has no shared media index; to add a picture or video to Photos, run termios share FILE and choose Save Image or Save Video" ;;
 
 pkg)
     # Termux's package front end over Alpine's apk. Package names differ

@@ -71,6 +71,7 @@ java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
+redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1, stop
 EOF
 }
 
@@ -99,6 +100,27 @@ retry() {
         [ "$_n" -gt 0 ] || return 1
         sleep 1
     done
+}
+
+# service_probe NAME PROBE...: start the termios service NAME (added by the
+# caller), run PROBE once a second until it succeeds (at most 120 times),
+# then stop the service. On failure the end of the service's log goes to
+# stderr.
+service_probe() {
+    _service=$1
+    shift
+    termios-service start "$_service" || { tail -n 30 "/root/.termios/services/$_service/log" >&2; return 1; }
+    retry 120 "$@"
+    _rc=$?
+    termios-service stop "$_service" || _rc=1
+    [ "$_rc" = 0 ] || tail -n 30 "/root/.termios/services/$_service/log" >&2
+    return $_rc
+}
+
+redis_answers() {
+    [ "$(redis-cli -h 127.0.0.1 -p "$1" ping 2>/dev/null)" = PONG ] &&
+        redis-cli -h 127.0.0.1 -p "$1" set termios-check ok > /dev/null &&
+        [ "$(redis-cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ]
 }
 
 prepare() {
@@ -143,6 +165,7 @@ prepare() {
         go-build) rm -rf "$W/hello-go" "$W/gocache"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/hello-go" "$W/hello-go" ;;
         zig-build) rm -rf "$W/hello-zig"; mkdir -p "$W/hello-zig" && cp "$ASSETS/fixtures/hello.zig" "$W/hello-zig/" ;;
         java-hello) rm -rf "$W/java"; mkdir -p "$W/java" && cp "$ASSETS/fixtures/Hello.java" "$W/java/" ;;
+        redis-service) apk add -q redis > /dev/null ;;
         *) : ;;
     esac
 }
@@ -292,6 +315,17 @@ PY
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;
         agent-doctor) termios-setup doctor agent ;;
+        # The definition in docs/JOB_SPOOL.md, "Server services", with
+        # termios-service, which termios service runs.
+        redis-service)
+            _port=$((6379 + PORT_OFFSET))
+            redis-server --version
+            # Redis refuses to start on AArch64 when it cannot test the
+            # kernel for a copy-on-write bug of some Linux versions.
+            redis-server --check-system 2>&1 | tail -n 5
+            termios-service add redis --replace -- redis-server --bind 127.0.0.1 --port "$_port" \
+                --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG > /dev/null || return 1
+            service_probe redis redis_answers "$_port" ;;
         java-hello) cd "$W/java" && /usr/lib/jvm/default-jvm/bin/javac Hello.java && /usr/lib/jvm/default-jvm/bin/java -cp . Hello ;;
         *) die "unknown check: $1" ;;
     esac

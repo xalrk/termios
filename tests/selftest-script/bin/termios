@@ -69,6 +69,12 @@ notify)
         while [ $# -gt 0 ]; do [ "$1" = --option ] && { echo "$2"; exit 0; }; shift; done
     fi
     exit 0 ;;
+mounts)
+    # list: one folder mounted at STUB_MOUNT and one that is not mounted.
+    [ "${1:-}" = list ] || exit 2
+    point=${STUB_MOUNT:-$STUB/mnt/Docs}
+    mkdir -p "$point"
+    echo '{"mounts":[{"builtin":true,"display_name":"Termios","error":null,"host_path":"/private/var/mobile/Documents","kind":"folder","mounted":true,"name":"Docs","path":"'"$point"'","read_only":false,"stale":false},{"builtin":false,"display_name":"USB","error":"the drive is not connected","host_path":"/private/var/mobile/USB","kind":"folder","mounted":false,"name":"USB","path":"/mnt/USB","read_only":false,"stale":false}]}' ;;
 network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
 media)
     # One track kept in the stub state: play FILE, pause, resume, stop, info.
@@ -87,7 +93,7 @@ media)
         fi ;;
     *) exit 2 ;;
     esac ;;
-audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
+audio) echo '{"category":"AVAudioSessionCategoryPlayback","inputs":[],"other_audio_playing":false,"output_volume":0.5,"outputs":[{"name":"Headphones","type":"Headphones"}],"sample_rate":48000}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
 brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
 sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;

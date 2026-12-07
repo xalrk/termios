@@ -152,22 +152,110 @@ t setup-storage 1 'termios [help]' setup-storage
 t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
 t change-repo 0 - change-repo
+t api-start 0 - api-start
+t api-stop 0 - api-stop
+t audio-info 0 'termios [audio]' audio-info
+t volume 0 'termios [audio]' volume
+t volume-set 1 - volume music 5
 for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
-        sms-send contact-list call-log nfc usb; do
+        sms-send contact-list call-log nfc usb wallpaper notification-channel notification-list keystore media-scan; do
     t "$stub" 1 - "$stub"
 done
+t telephony-call-number 0 'termios [open] [-a] [--] [tel:+15551234567]' telephony-call '+1 555-123-4567'
+t telephony-call-codes 0 'termios [open] [-a] [--] [tel:*21%23]' telephony-call '*21#'
+t telephony-call-text 1 - telephony-call '555; reboot'
+t telephony-call-inner-plus 1 - telephony-call '12+3'
+t telephony-call-no-digits 1 - telephony-call '+ -'
+t telephony-call-long 1 - telephony-call 123456789012345678901234567890123
+# termux-saf-*: paths under the folder the stub reports as mounted, never
+# outside it through a symbolic link or '..'.
+export STUB_MOUNT="$HOME/mnt/Docs"
+mkdir -p "$STUB_MOUNT/sub" "$HOME/outside"
+printf 'hello' > "$STUB_MOUNT/note.txt"
+printf 'secret' > "$HOME/outside/secret.txt"
+ln -s "$HOME/outside" "$STUB_MOUNT/escape"
+ln -s note.txt "$STUB_MOUNT/link.txt"
+mounts='termios [mounts] [list]'
+t saf-dirs 0 "$mounts" saf-dirs
+t saf-ls 0 "$mounts" saf-ls "$STUB_MOUNT"
+t saf-stat 0 "$mounts" saf-stat "$STUB_MOUNT/sub/../note.txt"
+t saf-read 0 "$mounts" saf-read "$STUB_MOUNT/link.txt"
+t saf-read-link-out 1 "$mounts" saf-read "$STUB_MOUNT/escape/secret.txt"
+t saf-read-dotdot 1 "$mounts" saf-read "$STUB_MOUNT/../../outside/secret.txt"
+t saf-read-uri 1 "$mounts" saf-read content://com.android.externalstorage.documents/document/x
+t saf-read-folder 1 "$mounts" saf-read "$STUB_MOUNT/sub"
+STDIN=$HOME/content
+t saf-write 0 "$mounts" saf-write "$STUB_MOUNT/note.txt"
+t saf-write-missing 1 "$mounts" saf-write "$STUB_MOUNT/new.txt"
+t saf-write-out 1 "$mounts" saf-write "$STUB_MOUNT/escape/secret.txt"
+STDIN=
+t saf-create 0 "$mounts" saf-create -t text/plain "$STUB_MOUNT" new.txt
+t saf-create-again 0 "$mounts" saf-create "$STUB_MOUNT" new.txt
+t saf-create-bad-name 1 "$mounts" saf-create "$STUB_MOUNT" ../new.txt
+t saf-create-out 1 "$mounts" saf-create "$STUB_MOUNT/escape" new.txt
+t saf-mkdir 0 "$mounts" saf-mkdir "$STUB_MOUNT/sub" inner
+t saf-rm 0 "$mounts" saf-rm "$STUB_MOUNT/new (1).txt"
+t saf-rm-missing 2 "$mounts" saf-rm "$STUB_MOUNT/no-such-file"
+t saf-rm-out 2 "$mounts" saf-rm "$STUB_MOUNT/escape/secret.txt"
+t saf-rm-mount 1 "$mounts" saf-rm "$STUB_MOUNT"
+t saf-managedir 1 - saf-managedir
+unset STUB_MOUNT
+for check in "saf-read:hello" "saf-create:$HOME/mnt/Docs/new.txt" "saf-create-again:$HOME/mnt/Docs/new (1).txt" \
+        "saf-mkdir:$HOME/mnt/Docs/sub/inner"; do
+    label=${check%%:*} text=${check#*:}
+    if [ "$(cat "$OUT/json/$label.out")" = "$text" ]; then echo "PASS $label prints $text"; passed=$((passed + 1))
+    else echo "FAIL $label prints $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
+done
+if [ "$(cat "$HOME/mnt/Docs/note.txt")" = 'from stdin' ] && [ "$(cat "$HOME/outside/secret.txt")" = secret ] &&
+        [ -d "$HOME/mnt/Docs/sub/inner" ] && [ ! -e "$HOME/mnt/Docs/new (1).txt" ] && [ -f "$HOME/mnt/Docs/new.txt" ]
+then echo "PASS termux-saf-* change only what they name inside the mount"; passed=$((passed + 1))
+else echo "FAIL termux-saf-* change only what they name inside the mount"; failed=$((failed + 1)); fi
 printf 'ID3' > "$HOME/song.mp3"
 t media-info-none 0 'termios [media] [info]' media-player info
 t media-pause-none 0 'termios [media] [info]' media-player pause
 t media-play 0 "termios [media] [play] [$HOME/song.mp3]" media-player play "$HOME/song.mp3"
 t media-info 0 'termios [media] [info]' media-player info
 t media-pause 0 'termios [media] [pause]' media-player pause
+t media-play-resumes 0 'termios [media] [resume]' media-player play
+t media-pause-again 0 'termios [media] [pause]' media-player pause
 t media-resume 0 'termios [media] [resume]' media-player resume
 t media-stop 0 'termios [media] [stop]' media-player stop
 t media-play-missing 2 'termios [media] [play] [no-such.mp3]' media-player play no-such.mp3
 t media-unknown 1 'termios [media] [info]' media-player shuffle
+t media-help 0 - media-player
 t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
+
+# Every command of Termux:API's script set (termux-api-scripts.txt) has a
+# launcher, as app/GuestCommands.m lists them, and run without arguments it
+# exits 0, 1 or 2, never 127 (not found). check_json.py compares what each
+# prints with its status in docs/TERMUX_COMPAT.md.
+launchers() {  # ARRAY: the names in app/GuestCommands.m's "ARRAY[] = {...};"
+    awk -v array="$1[] = {" 'index($0, array) { on = 1; next } on && /^};/ { exit } on' "$ROOT/app/GuestCommands.m" |
+        tr ',' '\n' | sed -n 's/^ *"\([^"]*\)".*/\1/p'
+}
+compat=$(launchers termux_commands)
+clipboard=$(launchers clipboard_commands)
+mkdir -p "$OUT/all"
+printf 'copied' > "$STUB_STATE/clipboard"
+while read -r command _; do
+    case $command in ''|'#'*) continue ;; esac
+    if printf '%s\n' "$compat" | grep -qxF "${command#termux-}"; then
+        set -- sh "$COMPAT" "${command#termux-}"
+    elif printf '%s\n' "$clipboard" | grep -qxF "$command"; then
+        set -- sh "$ROOT/app/termios-clipboard.sh" "$command"
+    else
+        echo "FAIL $command: no launcher in app/GuestCommands.m"; failed=$((failed + 1))
+        continue
+    fi
+    "$@" > "$OUT/all/$command.out" 2> "$OUT/all/$command.err" < /dev/null
+    status=$?
+    echo "$status" > "$OUT/all/$command.status"
+    case $status in
+    0|1|2) echo "PASS $command answers (status $status)"; passed=$((passed + 1)) ;;
+    *) echo "FAIL $command: status $status ($(head -c 200 "$OUT/all/$command.err"))"; failed=$((failed + 1)) ;;
+    esac
+done < "$HERE/termux-api-scripts.txt"
 
 # storage-get moves the picked file into place, also to a name that starts
 # with '-', and never into a directory.
@@ -185,13 +273,16 @@ else echo "FAIL one-off job ids differ: $one"; failed=$((failed + 1)); fi
 # termux-media-player answers in Termux's words.
 for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \
         "media-play:Now Playing: song.mp3" "media-info:Status: Playing" "media-info:Current Position: 01:05 / 03:20" \
-        "media-pause:Paused playback" "media-resume:Resumed playback" "media-stop:Stopped playback"; do
+        "media-pause:Paused playback" "media-play-resumes:Resumed playback" "media-resume:Resumed playback" \
+        "media-stop:Stopped playback" \
+        "media-help:Usage: termux-media-player cmd [args]"; do
     label=${check%%:*} text=${check#*:}
     if grep -qF "$text" "$OUT/json/$label.out"; then echo "PASS $label says $text"; passed=$((passed + 1))
     else echo "FAIL $label says $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
 done
 # Impossible commands explain themselves on stderr.
-if grep -q 'not possible on iOS' "$OUT/json/sms-send.err"; then echo "PASS stubs explain"; passed=$((passed + 1))
+if grep -q 'not possible on iOS' "$OUT/json/sms-list.err" && grep -q 'not provided in Termios' "$OUT/json/sms-send.err"
+then echo "PASS stubs explain"; passed=$((passed + 1))
 else echo "FAIL stubs explain"; failed=$((failed + 1)); fi
 
 echo "$passed passed, $failed failed"

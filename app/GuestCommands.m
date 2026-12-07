@@ -366,7 +366,9 @@ NSData *guest_commands_managed_file(const char *path) {
 
 // The Termux:API compatibility commands (docs/TERMUX_COMPAT.md): one shared
 // script and a small termux-NAME launcher for each. termux-clipboard-get/-set
-// and the wake-lock commands come from elsewhere and are not listed here.
+// come with the clipboard commands below and are not listed here; the
+// wake-lock launchers hand over to termios-wake-lock and -unlock where the
+// app installs them (app/KeepAlive.m).
 static const char *const termux_commands[] = {
     "notification", "notification-remove", "toast", "open", "open-url", "share", "dialog", "battery-status",
     "brightness", "vibrate", "torch", "tts-engines", "tts-speak", "speech-to-text", "location", "sensor",
@@ -375,7 +377,9 @@ static const char *const termux_commands[] = {
     "reload-settings", "change-repo", "wifi-connectioninfo", "wifi-scaninfo", "wifi-enable", "telephony-call",
     "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
     "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",
-    "wake-unlock",
+    "wake-unlock", "api-start", "api-stop", "audio-info", "volume", "keystore", "media-scan",
+    "notification-channel", "notification-list", "wallpaper", "saf-create", "saf-dirs", "saf-ls", "saf-managedir",
+    "saf-mkdir", "saf-read", "saf-rm", "saf-stat", "saf-write",
 };
 
 static void install_launcher(const char *path, const char *command) {
