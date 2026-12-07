@@ -220,6 +220,13 @@ void sighand_release(struct sighand *sighand);
 struct task;
 struct sighand *task_sighand_retain(struct task *task);
 struct sighand *task_sighand_detach(struct task *task);
+// The sighand in task's slot, locked and with a reference (unlock and
+// release it), as Linux's lock_task_sighand; NULL once the slot is empty.
+struct sighand *task_sighand_lock(struct task *task);
+// execve: a sighand shared with another process (clone with CLONE_SIGHAND
+// but not CLONE_THREAD) is replaced by a copy of current's own, as Linux's
+// unshare_sighand, so that resetting the handlers leaves the other's alone.
+int sighand_unshare(void);
 
 dword_t sys_rt_sigaction(dword_t signum, addr_t action_addr, addr_t oldaction_addr, dword_t sigset_size);
 dword_t sys_sigaction(dword_t signum, addr_t action_addr, addr_t oldaction_addr);

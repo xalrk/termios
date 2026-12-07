@@ -173,6 +173,45 @@ struct sighand *task_sighand_retain(struct task *task) {
     return sighand;
 }
 
+struct sighand *task_sighand_lock(struct task *task) {
+    for (;;) {
+        struct sighand *sighand = task_sighand_retain(task);
+        if (sighand == NULL)
+            return NULL;
+        lock(&sighand->lock);
+        if (task->sighand == sighand)
+            return sighand;
+        // Replaced meanwhile (sighand_unshare), or emptied: look again.
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+    }
+}
+
+int sighand_unshare(void) {
+    struct sighand *old = current->sighand;
+    // Also counts senders holding it for a moment: a copy then is not
+    // needed, but is no harm.
+    if (old->refcount == 1)
+        return 0;
+    lock(&pids_lock);
+    lock(&old->lock);
+    struct sighand *new = sighand_copy(old);
+    if (new == NULL) {
+        unlock(&old->lock);
+        unlock(&pids_lock);
+        return _ENOMEM;
+    }
+    // Under the old one's lock: a sender that holds it and then finds the
+    // slot changed looks again (task_sighand_lock).
+    lock(&sighand_slot_lock);
+    current->sighand = new;
+    unlock(&sighand_slot_lock);
+    unlock(&old->lock);
+    unlock(&pids_lock);
+    sighand_release(old);
+    return 0;
+}
+
 struct sighand *task_sighand_detach(struct task *task) {
     lock(&sighand_slot_lock);
     struct sighand *sighand = task->sighand;
@@ -395,24 +434,21 @@ static int deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ i
 }
 
 void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
-    struct sighand *sighand = task_sighand_retain(task);
+    // NULL: detached, the task is past the point of taking signals.
+    struct sighand *sighand = task_sighand_lock(task);
     if (sighand == NULL)
         return;
-    lock(&sighand->lock);
-    // Detached since: the task is past the point of taking signals.
-    if (task->sighand == sighand)
-        deliver_signal_unlocked(task, sig, info, false);
+    deliver_signal_unlocked(task, sig, info, false);
     unlock(&sighand->lock);
     sighand_release(sighand);
     signalfd_wake(sig);
 }
 
 void force_signal(struct task *task, int sig, struct siginfo_ info) {
-    struct sighand *sighand = task_sighand_retain(task);
+    struct sighand *sighand = task_sighand_lock(task);
     if (sighand == NULL)
         return;
-    lock(&sighand->lock);
-    if (task->sighand == sighand) {
+    {
         // Like Linux's force_sig_fault(): a fault signal the task blocks or
         // ignores would leave it re-executing the faulting instruction for
         // ever, so take the default action instead.
@@ -569,6 +605,9 @@ static int send_process_signal_status(struct task *task, int sig, struct siginfo
     // has not emptied it: the one named, else (pids_lock held, which the
     // exit path takes to empty a slot) any other.
     struct task *holder = task;
+    bool counted = false;
+retry:
+    holder = task;
     struct sighand *sighand = task_sighand_retain(task);
     if (sighand == NULL && pids_locked) {
         struct task *thread;
@@ -585,11 +624,18 @@ static int send_process_signal_status(struct task *task, int sig, struct siginfo
 
     // Counted before the signal is queued: a stop signal queued after this
     // is applied, one queued before it is dropped when it is taken.
-    if (sig == SIGCONT_ || sig == SIGKILL_)
+    if ((sig == SIGCONT_ || sig == SIGKILL_) && !counted)
         __atomic_fetch_add(&group->cont_gen, 1, __ATOMIC_ACQ_REL);
+    counted = true;
 
     lock(&sighand->lock);
     int err = 0;
+    if (holder->sighand != sighand && holder->sighand != NULL) {
+        // An execve gave the process a sighand of its own meanwhile.
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+        goto retry;
+    }
     if (holder->sighand != sighand) {
         // That thread is exiting; without pids_lock no other is looked for.
     } else if (sig == SIGKILL_) {

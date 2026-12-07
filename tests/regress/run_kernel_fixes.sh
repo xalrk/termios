@@ -538,6 +538,11 @@ check regress_sigtimedwait_inval 'sigtimedwait-inval: 0 failure(s)'
 build regress_signal_order
 check regress_signal_order 'signal-order: 0 failure(s)'
 
+# execve of a process sharing its handlers with another (CLONE_SIGHAND
+# without CLONE_THREAD) leaves the other's handlers alone.
+build regress_exec_sighand
+check regress_exec_sighand 'exec-sighand: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

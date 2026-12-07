@@ -1078,6 +1078,7 @@ static void apply_exec_semantics(const char *guest_file) {
     // As a guest execve: the other threads end before the close-on-exec
     // descriptors close. A process exiting meanwhile ends anyway.
     (void) exec_end_other_threads();
+    (void) sighand_unshare();
     current->did_exec = true;
     vfork_notify(current);
     fdtable_do_cloexec(current->files);

@@ -215,6 +215,8 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // its close-on-exec descriptors closed.
     if ((err = exec_end_other_threads()) < 0)
         goto out_free_interp;
+    if ((err = sighand_unshare()) < 0)
+        goto out_free_interp;
 
     // free the process's memory.
     // from this point on, if any error occurs the process will have to be
