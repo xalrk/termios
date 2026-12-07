@@ -1,13 +1,14 @@
-# Runs as the first terminal session of the NEW build in the update test
-# (.github/workflows/update-tests.yml), after the build was installed over
-# the one that ran tests/sim/update-prepare.sh. Checks that everything that
-# script prepared is still there and unchanged, then starts the usual login
-# shell.
+# Runs in the NEW build in the update test (.github/workflows/update-tests.yml)
+# after the build was installed over the one that ran
+# tests/sim/update-prepare.sh; the workflow starts the app in self-test mode
+# (app/SelfTest.m) with this script. Checks that everything that script
+# prepared is still there and unchanged.
 #
-#   update-verify.sh ROUND
+#   update-verify.sh [ROUND]
 #
-# ROUND names the launch (update, relaunch, reinstall, ...). The workflow
-# writes /root/.update-expect.txt first, with the lines
+# ROUND names the launch (update, relaunch, reinstall, ...); without it the
+# script reads it from $SELFTEST_DIR/files/round. The workflow writes the
+# file $SELFTEST_DIR/files/expect.txt (or $UPDATE_EXPECT) with the lines
 #
 #   overlay-version N        the overlay version of the installed build
 #   root-id ID               the id update-prepare.sh wrote in before.txt
@@ -19,14 +20,17 @@
 #
 # Results, in /root/.update-test: verify-ROUND.txt (the CHECK lines),
 # verify-ROUND-manifest.txt (the manifest as found) and verify-ROUND.done,
-# written last with the number of failed checks.
+# written last with the number of failed checks. The exit status is 1 if a
+# check failed.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 cd /root || exit 1
 
-ROUND=${1:-verify}
+FILES=${SELFTEST_DIR:-/var/tmp/termios-selftest}/files
+ROUND=${1:-$(cat "$FILES/round" 2>/dev/null)}
+ROUND=${ROUND:-verify}
 D=/root/.update-test
 T=$D/tmp-$ROUND
-EXPECT=/root/.update-expect.txt
+EXPECT=${UPDATE_EXPECT:-$FILES/expect.txt}
 OUT=$D/verify-$ROUND.txt
 mkdir -p "$T" 2>/dev/null
 rm -f "$D/verify-$ROUND.done"
@@ -58,7 +62,8 @@ finish() {
     sync
     echo "status $fail" >"$D/verify-$ROUND.done"
     sync
-    exec /bin/login -f root
+    [ "$fail" = 0 ]
+    exit
 }
 
 before() { sed -n "s/^$1 //p" "$D/before.txt" | head -n 1; }

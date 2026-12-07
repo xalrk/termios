@@ -9,14 +9,16 @@ name: Update tests
 #    of master), the commit before the push on a push to master, and the head
 #    of master on a push to integration. When both are the same commit, the
 #    one build is installed over itself.
-# 2. Installs OLD on a fresh simulator and launches it with
-#    tests/sim/update-prepare.sh as the session's command (for that launch
-#    only, through the -Init Command launch argument, as sim-tests.yml does).
+# 2. Installs OLD on a fresh simulator and launches it in self-test mode
+#    (app/SelfTest.m, as sim-tests.yml does), which runs
+#    tests/sim/update-prepare.sh as the terminal session for that launch
+#    only. (A script passed in the -Init Command launch argument is limited
+#    to about 4 KB: the launch command is copied into a 4096-byte buffer.)
 #    It puts files into the home folder and system files into /etc and
 #    /usr/local/bin, installs a package with apk when there is a network,
 #    sets the font size, and writes a manifest of all of it.
-# 3. Installs NEW over it, without uninstalling, and launches it with
-#    tests/sim/update-verify.sh, which checks every manifest line, the
+# 3. Installs NEW over it, without uninstalling, and launches it in
+#    self-test mode with tests/sim/update-verify.sh, which checks every manifest line, the
 #    overlay version and the app's helper files, and reports what became of
 #    the edited /etc/motd and /etc/resolv.conf.
 # 4. Verifies again after a plain relaunch, after installing NEW over NEW
@@ -271,22 +273,30 @@ jobs:
           host_check() { echo "CHECK $1 host-$2/$3: $4" | tee -a "$OUT/host-checks.txt"; }
           shoot() { xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/$1.png" >/dev/null 2>&1 || echo "no screenshot $1"; }
           guest_root() { echo "$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP")/roots/default/data/root"; }
-          # launch_guest LABEL SECONDS DONE_FILE COMMAND: launches the app with
-          # COMMAND as the session's command for this launch only, waits for
-          # DONE_FILE (relative to the guest's /root) and checks that the app
-          # is still running then. Sets outcome.
+          # launch_guest LABEL SECONDS DONE_FILE SCRIPT [FILES]: launches the
+          # app in self-test mode (app/SelfTest.m), which runs SCRIPT as the
+          # terminal session for this launch only and copies the files in the
+          # folder FILES to /var/tmp/termios-selftest/files in the guest. Waits
+          # for the script to end, checks that it left DONE_FILE (relative to
+          # the guest's /root) and that the app is still running. Sets outcome.
           launch_guest() {
-            label=$1 limit=$2 done_file=$3 command=$4
+            label=$1 limit=$2 done_file=$3
+            data=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data)
+            selftest="$data/Library/SelfTest"
+            rm -rf "$selftest"
+            mkdir -p "$selftest/files"
+            cp "$4" "$selftest/script.sh"
+            if [ -n "${5:-}" ]; then cp "$5"/* "$selftest/files/"; fi
             xcrun simctl launch --terminate-running-process \
               --stdout="$OUT/launch/$label-stdout.txt" --stderr="$OUT/launch/$label-stderr.txt" \
-              "$SIM_UDID" "$BUNDLE_ID" "-Init Command" "(\"/bin/sh\", \"-c\", \"$command\")" || {
-              outcome=launch-failed; return 1; }
+              "$SIM_UDID" "$BUNDLE_ID" --termios-self-test || {
+              outcome=launch-failed; host_check FAIL "$label" launch "simctl launch failed"; return 1; }
             root=$(guest_root)
             echo "guest /root: $root"
             start=$SECONDS gone=0 outcome=timeout next_shot=$((SECONDS + 120))
             while [ $((SECONDS - start)) -lt "$limit" ]; do
               sleep 5
-              if [ -f "$root/$done_file" ]; then outcome=done; break; fi
+              if [ -f "$selftest/done" ]; then outcome=done; break; fi
               if running; then gone=0; else gone=$((gone + 1)); fi
               if [ $gone -ge 3 ]; then outcome=app-not-running; break; fi
               if [ $SECONDS -ge $next_shot ]; then
@@ -294,7 +304,9 @@ jobs:
                 next_shot=$((SECONDS + 300))
               fi
             done
-            echo "$label: $outcome after $((SECONDS - start)) s"
+            echo "$label: $outcome after $((SECONDS - start)) s; self-test: $(cat "$selftest/done" 2>/dev/null || echo 'no done file')"
+            cp "$selftest/output.txt" "$OUT/launch/$label-output.txt" 2>/dev/null || true
+            if [ "$outcome" = done ] && [ ! -f "$root/$done_file" ]; then outcome="script ended without $done_file"; fi
             if [ "$outcome" = done ]; then
               sleep 10
               if running; then
@@ -303,7 +315,8 @@ jobs:
                 host_check FAIL "$label" app-running "the app is not running 10 s after the guest script finished"
               fi
             else
-              host_check FAIL "$label" guest-script "$outcome: no $done_file"
+              host_check FAIL "$label" guest-script "$outcome"
+              tail -n 20 "$OUT/launch/$label-output.txt" 2>/dev/null || true
             fi
             shoot "$label"
             [ "$outcome" = done ]
@@ -392,11 +405,12 @@ jobs:
           # verify ROUND APP: launches with update-verify.sh and compares the
           # host state.
           verify() {
-            expect_file "$2" > "$OUT/guest/expect-$1.txt"
-            script=$(base64 < tests/sim/update-verify.sh | tr -d '\n')
-            expect=$(base64 < "$OUT/guest/expect-$1.txt" | tr -d '\n')
-            launch_guest "$1" "$VERIFY_TIMEOUT" ".update-test/verify-$1.done" \
-              "echo $script | base64 -d > /root/.update-verify.sh; echo $expect | base64 -d > /root/.update-expect.txt; exec /bin/sh /root/.update-verify.sh $1" || true
+            files="$GITHUB_WORKSPACE/build/files-$1"
+            mkdir -p "$files"
+            expect_file "$2" > "$files/expect.txt"
+            echo "$1" > "$files/round"
+            cp "$files/expect.txt" "$OUT/guest/expect-$1.txt"
+            launch_guest "$1" "$VERIFY_TIMEOUT" ".update-test/verify-$1.done" tests/sim/update-verify.sh "$files" || true
             root=$(guest_root)
             cp "$root/.update-test/verify-$1.txt" "$root/.update-test/verify-$1.done" \
               "$root/.update-test/verify-$1-manifest.txt" "$OUT/guest/" 2>/dev/null || true
@@ -414,9 +428,7 @@ jobs:
           . build/functions.sh
           xcrun simctl install "$SIM_UDID" "$OLD_APP"
           echo "app group container: $(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP")"
-          payload=$(base64 < tests/sim/update-prepare.sh | tr -d '\n')
-          launch_guest prepared "$PREPARE_TIMEOUT" .update-test/prepared \
-            "echo $payload | base64 -d > /root/.update-prepare.sh; exec /bin/sh /root/.update-prepare.sh" || true
+          launch_guest prepared "$PREPARE_TIMEOUT" .update-test/prepared tests/sim/update-prepare.sh || true
           root=$(guest_root)
           ls -la "$(dirname "$(dirname "$root")")" || true
           for f in prepare.txt before.txt manifest.txt prepared apk-files.txt; do

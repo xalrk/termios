@@ -1,8 +1,7 @@
-# Runs as the first terminal session of the OLD build in the update test
-# (.github/workflows/update-tests.yml), which passes it in the launch command
-# for that launch only. Puts files and settings into the Linux system that an
-# update of the app must keep, writes a manifest of them for
-# tests/sim/update-verify.sh, then starts the usual login shell.
+# Runs in the OLD build in the update test (.github/workflows/update-tests.yml),
+# which starts the app in self-test mode (app/SelfTest.m) with this script.
+# Puts files and settings into the Linux system that an update of the app
+# must keep and writes a manifest of them for tests/sim/update-verify.sh.
 #
 # Every step prints one line in the format of tests/sim/selftest.sh:
 #
@@ -13,7 +12,7 @@
 #   manifest.txt   GROUP|PATH|TYPE|MODE|UID|GID|SIZE|MTIME|INODE|LINKS|SHA256|TARGET
 #   before.txt     KEY VALUE lines: versions, /etc/motd, settings
 #   prepare.txt    the CHECK lines
-#   prepared       written last; the workflow waits for it
+#   prepared       written last, with the number of failed steps
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 cd /root || exit 1
 
@@ -226,4 +225,4 @@ echo "SUMMARY prepare $pass passed, $fail failed, $skip skipped" | tee -a "$OUT"
 sync
 echo "status $fail" >"$D/prepared"
 sync
-exec /bin/login -f root
+[ "$fail" = 0 ]
