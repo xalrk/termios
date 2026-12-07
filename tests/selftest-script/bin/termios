@@ -69,6 +69,12 @@ notify)
         while [ $# -gt 0 ]; do [ "$1" = --option ] && { echo "$2"; exit 0; }; shift; done
     fi
     exit 0 ;;
+mounts)
+    # list: one folder mounted at STUB_MOUNT and one that is not mounted.
+    [ "${1:-}" = list ] || exit 2
+    point=${STUB_MOUNT:-$STUB/mnt/Docs}
+    mkdir -p "$point"
+    echo '{"mounts":[{"builtin":true,"display_name":"Termios","error":null,"host_path":"/private/var/mobile/Documents","kind":"folder","mounted":true,"name":"Docs","path":"'"$point"'","read_only":false,"stale":false},{"builtin":false,"display_name":"USB","error":"the drive is not connected","host_path":"/private/var/mobile/USB","kind":"folder","mounted":false,"name":"USB","path":"/mnt/USB","read_only":false,"stale":false}]}' ;;
 network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
 media)
     # One track kept in the stub state: play FILE, pause, resume, stop, info.

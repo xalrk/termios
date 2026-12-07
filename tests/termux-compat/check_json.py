@@ -103,6 +103,28 @@ volume = load("volume")
 if volume != [{"stream": "music", "volume": 50, "max_volume": 100}]:
     problems.append("volume: %r" % volume)
 
+# termux-saf-*: Termux's entries (name, type, uri, last_modified, length for
+# files) for paths under the mounted folder; a link leading outside it is
+# left out of the listing.
+FOLDER = "vnd.android.document/directory"
+dirs = load("saf-dirs")
+if not (isinstance(dirs, list) and len(dirs) == 1 and dirs[0].get("name") == "Docs"
+        and dirs[0].get("type") == FOLDER and dirs[0].get("uri", "").endswith("/mnt/Docs")):
+    problems.append("saf-dirs: the one mounted folder: %r" % dirs)
+listing = load("saf-ls")
+if isinstance(listing, list):
+    names = {e.get("name"): e for e in listing}
+    if set(names) != {"link.txt", "note.txt", "sub"}:
+        problems.append("saf-ls: %r" % sorted(names))
+    for entry in listing:
+        keys("saf-ls " + str(entry.get("name")), entry, ["name", "type", "uri", "last_modified"])
+    if names.get("sub", {}).get("type") != FOLDER or "length" in names.get("sub", {}):
+        problems.append("saf-ls: a folder: %r" % names.get("sub"))
+note = load("saf-stat")
+if not (isinstance(note, dict) and note.get("name") == "note.txt" and note.get("type") == "text/plain"
+        and note.get("length") == 5 and note.get("uri", "").endswith("/mnt/Docs/note.txt")):
+    problems.append("saf-stat: %r" % note)
+
 fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
 if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":

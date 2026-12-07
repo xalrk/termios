@@ -932,6 +932,169 @@ infrared-frequencies|infrared-transmit|nfc|usb)
     impossible "there is no API for this hardware" ;;
 wallpaper)
     impossible "apps cannot set the wallpaper" ;;
+
+saf-managedir)
+    not_provided "folders are mounted from the Files app instead: termios files -d mounts one and prints its path, which the other termux-saf-* commands take" ;;
+
+saf-*)
+    # Termux's storage access framework commands over the folders mounted
+    # from the Files app (termios mounts list): a document is named by its
+    # path in place of a content:// URI. A path is resolved ('..' and
+    # symbolic links included) and has to stay inside a mounted folder.
+    # termux-saf-rm exits 2 where Termux does (no such document).
+    missing=1
+    [ "$name" = saf-rm ] && missing=2
+    case $name in
+    saf-dirs) [ $# -eq 0 ] || usage "" ;;
+    saf-ls|saf-stat|saf-read|saf-write|saf-rm) [ $# -eq 1 ] || usage "PATH" ;;
+    saf-mkdir) [ $# -eq 2 ] || usage "FOLDER NAME" ;;
+    saf-create)
+        if [ "$1" = -t ]; then
+            [ $# -ge 2 ] || usage "[-t TYPE] FOLDER NAME"
+            ignored -t
+            shift 2
+        fi
+        [ $# -eq 2 ] || usage "[-t TYPE] FOLDER NAME" ;;
+    *) echo "termux-compat: unknown command $name" >&2; exit 127 ;;
+    esac
+    mounts=$(termios mounts list) || die "cannot list the folders mounted from Files (termios mounts list)"
+    mounts=$(printf '%s\n' "$mounts" | tr '{' '\n' | sed -n 's/.*"mounted":true.*"path":"\([^"]*\)".*/\1/p')
+    # saf_inside PATH: when the resolved PATH is a mounted folder or inside
+    # one, sets saf_real (the resolved path), saf_root (that folder,
+    # resolved) and saf_uri (the path under the mount point as listed).
+    saf_inside() {
+        saf_real=$(realpath "$1" 2> /dev/null) || return 1
+        while IFS= read -r point; do
+            [ -n "$point" ] || continue
+            saf_root=$(realpath "$point" 2> /dev/null) || continue
+            [ "$saf_root" != / ] || continue
+            case $saf_real in
+            "$saf_root") saf_uri=$point; return 0 ;;
+            "$saf_root"/*) saf_uri=$point${saf_real#"$saf_root"}; return 0 ;;
+            esac
+        done <<EOF
+$mounts
+EOF
+        return 1
+    }
+    # saf_path PATH: as saf_inside, or exits with a message.
+    saf_path() {
+        case $1 in
+        *://*) echo "$me: $1: give the path of a file or folder under a mounted folder in place of a URI" >&2
+            exit "$missing" ;;
+        /*) set -- "$1" "$1" ;;
+        *) set -- "$1" "./$1" ;;
+        esac
+        if [ ! -e "$2" ]; then echo "$me: $1: no such file or folder" >&2; exit "$missing"; fi
+        if ! saf_inside "$2"; then
+            echo "$me: $1: not under a folder mounted from Files (termios mounts list)" >&2
+            exit "$missing"
+        fi
+    }
+    # The type Android would give: from the name, as its MimeTypeMap does.
+    saf_type() {
+        case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in
+        *.txt|*.log|*.conf|*.ini|*.sh|*.py|*.c|*.h) echo text/plain ;;
+        *.md) echo text/markdown ;;
+        *.html|*.htm) echo text/html ;;
+        *.css) echo text/css ;;
+        *.csv) echo text/csv ;;
+        *.js) echo text/javascript ;;
+        *.json) echo application/json ;;
+        *.xml) echo text/xml ;;
+        *.pdf) echo application/pdf ;;
+        *.zip) echo application/zip ;;
+        *.gz|*.tgz) echo application/gzip ;;
+        *.tar) echo application/x-tar ;;
+        *.jpg|*.jpeg) echo image/jpeg ;;
+        *.png) echo image/png ;;
+        *.gif) echo image/gif ;;
+        *.heic) echo image/heic ;;
+        *.webp) echo image/webp ;;
+        *.svg) echo image/svg+xml ;;
+        *.mp3) echo audio/mpeg ;;
+        *.m4a|*.aac) echo audio/mp4 ;;
+        *.wav) echo audio/x-wav ;;
+        *.ogg) echo audio/ogg ;;
+        *.flac) echo audio/flac ;;
+        *.mp4|*.m4v) echo video/mp4 ;;
+        *.mov) echo video/quicktime ;;
+        *.webm) echo video/webm ;;
+        *) echo application/octet-stream ;;
+        esac
+    }
+    # saf_stat REAL URI NAME: one entry as termux-saf-stat and -ls print it.
+    saf_stat() {
+        modified=$(stat -c %Y "$1" 2> /dev/null) && modified=,\"last_modified\":${modified}000
+        if [ -d "$1" ]; then
+            printf '{"name":%s,"type":"vnd.android.document/directory","uri":%s%s}' \
+                "$(json "$3")" "$(json "$2")" "$modified"
+        else
+            printf '{"name":%s,"type":"%s","uri":%s%s,"length":%s}' "$(json "$3")" "$(saf_type "$3")" \
+                "$(json "$2")" "$modified" "$(stat -c %s "$1" 2> /dev/null || echo null)"
+        fi
+    }
+    case $name in
+    saf-dirs)
+        out=''
+        while IFS= read -r point; do
+            [ -n "$point" ] && [ -d "$point" ] && saf_inside "$point" || continue
+            out="$out${out:+,}$(saf_stat "$saf_real" "$saf_uri" "${saf_uri##*/}")"
+        done <<EOF
+$mounts
+EOF
+        printf '[%s]\n' "$out" ;;
+    saf-stat)
+        saf_path "$1"
+        printf '%s\n' "$(saf_stat "$saf_real" "$saf_uri" "${saf_uri##*/}")" ;;
+    saf-ls)
+        saf_path "$1"
+        [ -d "$saf_real" ] || die "$1: not a folder"
+        folder=$saf_real folder_uri=$saf_uri out=''
+        # Every entry, dot files included; links that lead outside the
+        # mounted folders are left out.
+        for entry in "$folder"/* "$folder"/.[!.]* "$folder"/..?*; do
+            [ -e "$entry" ] && saf_inside "$entry" || continue
+            out="$out${out:+,}$(saf_stat "$saf_real" "$folder_uri/${entry##*/}" "${entry##*/}")"
+        done
+        printf '[%s]\n' "$out" ;;
+    saf-read)
+        saf_path "$1"
+        [ -f "$saf_real" ] || die "$1: not a file"
+        exec cat "$saf_real" ;;
+    saf-write)
+        # Replaces the contents of an existing file with stdin.
+        saf_path "$1"
+        [ -f "$saf_real" ] || die "$1: not a file (termux-saf-create makes one)"
+        cat > "$saf_real" || exit 1 ;;
+    saf-rm)
+        saf_path "$1"
+        [ "$saf_real" != "$saf_root" ] || die "$1 is a mounted folder itself (termios mounts remove NAME unmounts it)"
+        rm -rf "$saf_real" || exit 1 ;;
+    saf-create|saf-mkdir)
+        case $2 in
+        ''|.|..|*/*) die "$2: not a valid name" ;;
+        esac
+        saf_path "$1"
+        [ -d "$saf_real" ] || die "$1: not a folder"
+        # As on Android, a name already in use gets a number: "notes (1).txt".
+        stem=${2%.*} extension=''
+        if [ -n "$stem" ] && [ "$stem" != "$2" ]; then extension=.${2##*.}; else stem=$2; fi
+        candidate=$2 number=0
+        while :; do
+            target=$saf_real/$candidate
+            if [ "$name" = saf-mkdir ]; then
+                mkdir "$target" 2> /dev/null && break
+            else
+                (set -C; : > "$target") 2> /dev/null && break
+            fi
+            [ -e "$target" ] || [ -L "$target" ] || die "cannot create $saf_uri/$candidate"
+            number=$((number + 1))
+            [ "$number" -le 99 ] || die "cannot find a free name for $2 in $saf_uri"
+            candidate="$stem ($number)$extension"
+        done
+        printf '%s\n' "$saf_uri/$candidate" ;;
+    esac ;;
 notification-channel)
     impossible "iOS has no notification channels (termux-notification --group groups notifications, --priority low delivers them quietly)" ;;
 notification-list)

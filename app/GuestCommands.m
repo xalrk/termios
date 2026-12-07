@@ -378,7 +378,8 @@ static const char *const termux_commands[] = {
     "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
     "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",
     "wake-unlock", "api-start", "api-stop", "audio-info", "volume", "keystore", "media-scan",
-    "notification-channel", "notification-list", "wallpaper",
+    "notification-channel", "notification-list", "wallpaper", "saf-create", "saf-dirs", "saf-ls", "saf-managedir",
+    "saf-mkdir", "saf-read", "saf-rm", "saf-stat", "saf-write",
 };
 
 static void install_launcher(const char *path, const char *command) {

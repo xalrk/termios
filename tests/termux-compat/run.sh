@@ -167,6 +167,49 @@ t telephony-call-text 1 - telephony-call '555; reboot'
 t telephony-call-inner-plus 1 - telephony-call '12+3'
 t telephony-call-no-digits 1 - telephony-call '+ -'
 t telephony-call-long 1 - telephony-call 123456789012345678901234567890123
+# termux-saf-*: paths under the folder the stub reports as mounted, never
+# outside it through a symbolic link or '..'.
+export STUB_MOUNT="$HOME/mnt/Docs"
+mkdir -p "$STUB_MOUNT/sub" "$HOME/outside"
+printf 'hello' > "$STUB_MOUNT/note.txt"
+printf 'secret' > "$HOME/outside/secret.txt"
+ln -s "$HOME/outside" "$STUB_MOUNT/escape"
+ln -s note.txt "$STUB_MOUNT/link.txt"
+mounts='termios [mounts] [list]'
+t saf-dirs 0 "$mounts" saf-dirs
+t saf-ls 0 "$mounts" saf-ls "$STUB_MOUNT"
+t saf-stat 0 "$mounts" saf-stat "$STUB_MOUNT/sub/../note.txt"
+t saf-read 0 "$mounts" saf-read "$STUB_MOUNT/link.txt"
+t saf-read-link-out 1 "$mounts" saf-read "$STUB_MOUNT/escape/secret.txt"
+t saf-read-dotdot 1 "$mounts" saf-read "$STUB_MOUNT/../../outside/secret.txt"
+t saf-read-uri 1 "$mounts" saf-read content://com.android.externalstorage.documents/document/x
+t saf-read-folder 1 "$mounts" saf-read "$STUB_MOUNT/sub"
+STDIN=$HOME/content
+t saf-write 0 "$mounts" saf-write "$STUB_MOUNT/note.txt"
+t saf-write-missing 1 "$mounts" saf-write "$STUB_MOUNT/new.txt"
+t saf-write-out 1 "$mounts" saf-write "$STUB_MOUNT/escape/secret.txt"
+STDIN=
+t saf-create 0 "$mounts" saf-create -t text/plain "$STUB_MOUNT" new.txt
+t saf-create-again 0 "$mounts" saf-create "$STUB_MOUNT" new.txt
+t saf-create-bad-name 1 "$mounts" saf-create "$STUB_MOUNT" ../new.txt
+t saf-create-out 1 "$mounts" saf-create "$STUB_MOUNT/escape" new.txt
+t saf-mkdir 0 "$mounts" saf-mkdir "$STUB_MOUNT/sub" inner
+t saf-rm 0 "$mounts" saf-rm "$STUB_MOUNT/new (1).txt"
+t saf-rm-missing 2 "$mounts" saf-rm "$STUB_MOUNT/no-such-file"
+t saf-rm-out 2 "$mounts" saf-rm "$STUB_MOUNT/escape/secret.txt"
+t saf-rm-mount 1 "$mounts" saf-rm "$STUB_MOUNT"
+t saf-managedir 1 - saf-managedir
+unset STUB_MOUNT
+for check in "saf-read:hello" "saf-create:$HOME/mnt/Docs/new.txt" "saf-create-again:$HOME/mnt/Docs/new (1).txt" \
+        "saf-mkdir:$HOME/mnt/Docs/sub/inner"; do
+    label=${check%%:*} text=${check#*:}
+    if [ "$(cat "$OUT/json/$label.out")" = "$text" ]; then echo "PASS $label prints $text"; passed=$((passed + 1))
+    else echo "FAIL $label prints $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
+done
+if [ "$(cat "$HOME/mnt/Docs/note.txt")" = 'from stdin' ] && [ "$(cat "$HOME/outside/secret.txt")" = secret ] &&
+        [ -d "$HOME/mnt/Docs/sub/inner" ] && [ ! -e "$HOME/mnt/Docs/new (1).txt" ] && [ -f "$HOME/mnt/Docs/new.txt" ]
+then echo "PASS termux-saf-* change only what they name inside the mount"; passed=$((passed + 1))
+else echo "FAIL termux-saf-* change only what they name inside the mount"; failed=$((failed + 1)); fi
 printf 'ID3' > "$HOME/song.mp3"
 t media-info-none 0 'termios [media] [info]' media-player info
 t media-pause-none 0 'termios [media] [info]' media-player pause
