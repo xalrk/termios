@@ -31,6 +31,7 @@ on:
       - tools/staticdefine*
       - tools/native/**
       - tools/native-probe/**
+      - tools/widgets/**
       - .gitmodules
       - .github/workflows/unsigned-ipa.yml
 
@@ -138,6 +139,12 @@ jobs:
               plistlib.dump(ents, f)
           EOF
           cat build/app.entitlements
+          # The widget extension (docs/WIDGETS.md): the app group only.
+          python3 - build/widgets.entitlements <<'EOF'
+          import os, plistlib, sys
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump({"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}, f)
+          EOF
 
       - name: Build probe framework
         run: |
@@ -221,6 +228,9 @@ jobs:
           rustup run "$RUST_TOOLCHAIN" rustc --version || echo "rustc $RUST_TOOLCHAIN not installed"
           rustup run "$RUST_TOOLCHAIN" cargo --version || echo "cargo $RUST_TOOLCHAIN not installed"
 
+      # Termios.ipa and Termios-probe.ipa leave the widget extension out (each
+      # extension costs a sideloading account one App ID); Termios-widgets.ipa
+      # keeps it (docs/WIDGETS.md).
       - name: Package IPAs
         run: |
           package() {
@@ -230,6 +240,9 @@ jobs:
             rm -rf "$stage"
             mkdir -p "$stage/Payload"
             cp -R "$APP_PATH" "$stage/Payload/"
+            if [ "$variant" != widgets ]; then
+              rm -rf "$app/PlugIns"
+            fi
             if [ -d build/rg/Rg.framework ]; then
               mkdir -p "$app/Frameworks"
               cp -R build/rg/Rg.framework "$app/Frameworks/"
@@ -240,6 +253,12 @@ jobs:
             fi
             find "$app" -depth -mindepth 1 \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) \
               -exec codesign --force --sign - --timestamp=none {} \;
+            if [ "$variant" = widgets ]; then
+              codesign --force --sign - --timestamp=none --entitlements build/widgets.entitlements \
+                "$app/PlugIns/TermiosWidgets.appex"
+              codesign -d --entitlements - --xml "$app/PlugIns/TermiosWidgets.appex"
+              echo
+            fi
             codesign --force --sign - --timestamp=none --entitlements build/app.entitlements "$app"
             codesign --verify --deep --strict --verbose=2 "$app"
             codesign -d --entitlements - --xml "$app"
@@ -250,6 +269,20 @@ jobs:
           }
           package plain Termios.ipa
           package probe Termios-probe.ipa
+          package widgets Termios-widgets.ipa
+
+      - name: Check widget extension
+        run: |
+          python3 tools/widgets/check_appex.py "build/stage/widgets/Payload/$APP_NAME" "build/stage/plain/Payload/$APP_NAME" "build/stage/probe/Payload/$APP_NAME"
+          for bin in "build/stage/widgets/Payload/$APP_NAME/$APP_EXECUTABLE" "build/stage/widgets/Payload/$APP_NAME/PlugIns/TermiosWidgets.appex/TermiosWidgets"; do
+            echo "--- $bin"
+            otool -L "$bin" | grep -E 'WidgetKit|ActivityKit|AppIntents|SwiftUI' || true
+            # On iOS 15 ActivityKit and AppIntents do not exist: they must be weak.
+            if otool -l "$bin" | grep -A2 -E 'cmd LC_LOAD_DYLIB$' | grep -E 'ActivityKit|AppIntents'; then
+              echo "::error::$bin links ActivityKit or AppIntents strongly"
+              exit 1
+            fi
+          done
 
       - name: Inspect app
         run: |
@@ -277,5 +310,12 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: build/Termios-probe.ipa
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload widgets IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Termios-widgets.ipa
           archive: false
           if-no-files-found: error

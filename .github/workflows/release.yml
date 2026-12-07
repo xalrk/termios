@@ -182,6 +182,8 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage/Payload" build/release
           cp -R "$APP_PATH" "$stage/Payload/"
+          # The release IPA leaves the widget extension out (docs/WIDGETS.md).
+          rm -rf "$app/PlugIns"
           find "$app" -depth -mindepth 1 \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) \
             -exec codesign --force --sign - --timestamp=none {} \;
           codesign --force --sign - --timestamp=none --entitlements build/app.entitlements "$app"
