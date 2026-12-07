@@ -354,6 +354,17 @@ noreturn void do_exit(int status) {
     pthread_exit(NULL);
 }
 
+// pids_lock held: the threads of group other than the caller.
+static int other_threads_locked(struct tgroup *group) {
+    int count = 0;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task != current)
+            count++;
+    }
+    return count;
+}
+
 noreturn void do_exit_group(int status) {
     // Leaked thread woke up after group already exited — bail silently.
     if (current->exiting) {
@@ -396,44 +407,38 @@ noreturn void do_exit_group(int status) {
     // Other threads exit immediately to avoid deadlock
     if (is_group_leader && thread_count > 1) {
         unlock(&group->lock);
-        unlock(&pids_lock);
 
-        // Wait for threads to exit (they're DETACHED so we can't join)
-        // Poll the thread count until only current thread remains
+        // Wait for threads to exit (they're DETACHED so we can't join).
+        // Each one notifies thread_left under pids_lock as it leaves the
+        // group (exit_tgroup), so this wakes as the last one goes. (It looked
+        // every 10ms, and every program with threads took 10ms more to end.)
         int max_wait_ms = 5000 + thread_count * 10;  // Scale with thread count
         if (max_wait_ms > 10000) max_wait_ms = 10000;  // Cap at 10s
-        int wait_interval_ms = 10;  // Check every 10ms
-        int waited_ms = 0;
-        int last_remaining = -1;
-
-        while (waited_ms < max_wait_ms) {
-            lock(&pids_lock);
-            lock(&group->lock);
-
-            // Count threads still in the group (excluding current)
-            int remaining = 0;
-            list_for_each_entry(&group->threads, task, group_links) {
-                if (task != current) {
-                    remaining++;
-                }
-            }
-
-            unlock(&group->lock);
-            unlock(&pids_lock);
-
-            last_remaining = remaining;
-
-            if (remaining == 0) {
-                break;
-            }
-
-            // Sleep a bit to let threads exit
-            struct timespec ts = {0, wait_interval_ms * 1000000L};
-            nanosleep(&ts, NULL);
-            waited_ms += wait_interval_ms;
+        struct timespec start_time, deadline;
+        clock_gettime(CLOCK_MONOTONIC, &start_time);
+        deadline = start_time;
+        deadline.tv_sec += max_wait_ms / 1000;
+        deadline.tv_nsec += (max_wait_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000;
         }
+        int last_remaining;
+        while ((last_remaining = other_threads_locked(group)) > 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            struct timespec left = timespec_subtract(deadline, now);
+            if (!timespec_positive(left))
+                break;
+            wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+        }
+        unlock(&pids_lock);
+        struct timespec end_time;
+        clock_gettime(CLOCK_MONOTONIC, &end_time);
+        struct timespec waited = timespec_subtract(end_time, start_time);
+        int waited_ms = (int) (waited.tv_sec * 1000 + waited.tv_nsec / 1000000);
 
-        if (waited_ms >= max_wait_ms) {
+        if (last_remaining > 0) {
             // Threads are stuck in blocking syscalls and won't exit.
             printk("SAFETY-VALVE[exit]: pid=%d do_exit_group waited %dms, %d threads still stuck → force kill\n",
                    current->pid, waited_ms, last_remaining);
@@ -516,16 +521,17 @@ noreturn void do_exit_group(int status) {
                 printk("SAFETY-VALVE[exit]: pid=%d leaked %d stuck host threads\n",
                        current->pid, leaked);
         } else {
-
-            // Give extra time for pthread cleanup on host system
-            // This ensures:
-            // 1. pthread_exit() completes for all threads
-            // 2. TLS destructors run
-            // 3. Host malloc/arena cleanup happens
-            // 4. Stack unwinding completes (glibc on ARM64)
+#if __APPLE__
+            // The threads have left the group, and touch nothing of it or of
+            // the process any more (their remaining host teardown is their
+            // TLB, their JIT scratch and their pthread). They are given time
+            // to finish that teardown before Darwin's malloc zones are asked
+            // to drop thread caches, so that their memory is returned too.
+            // Elsewhere nothing needs it, and every program with threads
+            // took 50ms more to end.
             struct timespec extra_delay = {0, 50 * 1000000L};  // 50ms for pthread cleanup
             nanosleep(&extra_delay, NULL);
-
+#endif
             platform_release_thread_memory_pressure();
         }
 
@@ -537,17 +543,6 @@ noreturn void do_exit_group(int status) {
     unlock(&pids_lock);
 
     do_exit(status);
-}
-
-// pids_lock held: the threads of group other than the caller.
-static int other_threads_locked(struct tgroup *group) {
-    int count = 0;
-    struct task *task;
-    list_for_each_entry(&group->threads, task, group_links) {
-        if (task != current)
-            count++;
-    }
-    return count;
 }
 
 // How long an execve waits for the threads it ends: as long as a group exit

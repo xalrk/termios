@@ -543,6 +543,11 @@ check regress_signal_order 'signal-order: 0 failure(s)'
 build regress_exec_sighand
 check regress_exec_sighand 'exec-sighand: 0 failure(s)'
 
+# A process with threads ends as soon as its threads have (no fixed polls
+# and sleeps in exit_group).
+build regress_exit_threads_fast
+LANES='native guest guest-fakefs' check regress_exit_threads_fast 'exit-threads-fast: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
