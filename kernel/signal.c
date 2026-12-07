@@ -373,8 +373,11 @@ static void signal_wake_locked(struct task *task, int sig) {
     }
     if (task != current) {
         pthread_kill(task->thread, SIGUSR1);
-        // pthread_cond_broadcast without the waiting thread's mutex: at
-        // worst a spurious wakeup, which wait_for's callers check for.
+        // Broadcast without the waiting thread's mutex (it may hold locks
+        // taken before this one), so it can come between the sleeper's look
+        // for signals and the start of its pthread wait, and be missed:
+        // wait_for then counts it when the current slice of its wait ends
+        // (cond_t's notify count), within a second.
         lock(&task->waiting_cond_lock);
         if (task->waiting_cond != NULL)
             notify(task->waiting_cond);
