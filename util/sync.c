@@ -7,6 +7,7 @@
 #include "kernel/errno.h"
 
 void cond_init(cond_t *cond) {
+    cond->notified = 0;
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
 #if __linux__
@@ -86,6 +87,7 @@ int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
     // gap in which a signal found neither: the thread slept with it
     // pending.)
     set_waiting(cond, lock);
+    unsigned long notified = __atomic_load_n(&cond->notified, __ATOMIC_ACQUIRE);
     int err = 0;
     struct timespec deadline = {0, 0};
     if (timeout) {
@@ -114,6 +116,11 @@ int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
         }
         if (cond_wait_once(cond, lock, &chunk) == 0)
             break;
+        // A notify as the slice timed out: pthread may report the timeout
+        // and the notify is gone, so it counts as the wakeup. (Waiting on
+        // left the caller asleep for good when nothing else came.)
+        if (__atomic_load_n(&cond->notified, __ATOMIC_ACQUIRE) != notified)
+            break;
         if (last) {
             err = _ETIMEDOUT;
             break;
@@ -134,9 +141,11 @@ int wait_for_ignore_signals(cond_t *cond, lock_t *lock, struct timespec *timeout
 }
 
 void notify(cond_t *cond) {
+    __atomic_fetch_add(&cond->notified, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&cond->cond);
 }
 void notify_once(cond_t *cond) {
+    __atomic_fetch_add(&cond->notified, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&cond->cond);
 }
 
