@@ -169,6 +169,12 @@ one space (none at the start or end), and each byte that is not part of
 valid UTF-8 becomes `?`. What is left may be at most 8,000 bytes; longer
 text is a usage error (exit 2), never cut. Empty text presses Enter only.
 
+The text goes to the pane that runs the kept program, whichever window or
+pane is current in its session: another window opened there, by hand or by
+the program itself (`tmux new-window`), never receives it. When that pane
+is gone while the session stays, `send` exits 1, as for a program that is
+not running.
+
 The text goes through a tmux buffer of the command's own, pasted with
 bracketed paste when the program has turned it on (as most line editors and
 coding agents do) and deleted at once; Enter follows as a key of its own

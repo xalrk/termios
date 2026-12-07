@@ -105,6 +105,23 @@ has_session() { t has-session -t "=$1" 2>/dev/null; }
 # alive NAME: the session exists and the program in it has not ended.
 alive() { [ ! -e "$STATE/$1.exit" ] && has_session "$1"; }
 
+# program_pane NAME: print the tmux pane that runs NAME's program, while it
+# is in the session NAME, whichever window or pane is current there. For a
+# session started before NAME.pane was kept: the pane whose command is _run.
+program_pane() {
+    local p='' s
+    { read -r p < "$STATE/$1.pane"; } 2>/dev/null
+    case $p in
+        %[0-9]*) ;;
+        *) p=$(t list-panes -s -t "=$1" -F '#{pane_id} #{pane_start_command}' 2>/dev/null |
+               awk '/ _run / { print $1; exit }') ;;
+    esac
+    case $p in %[0-9]*) ;; *) return 1 ;; esac
+    case ${p#%} in *[!0-9]*) return 1 ;; esac
+    s=$(t display-message -p -t "$p" '#{session_name}' 2>/dev/null) && [ "$s" = "$1" ] || return 1
+    printf '%s\n' "$p"
+}
+
 ensure_state() {
     [ -d "$STATE" ] && return 0
     (umask 077 && mkdir -p "$STATE") 2>/dev/null || return 1
@@ -407,10 +424,11 @@ END { if (long) exit 3; printf "%s", out }'
 }
 
 # send NAME [--no-enter] [--] TEXT... | -: type a line into the running
-# program as a paste, through a tmux buffer of this command's own, then press
-# Enter separately. Starts nothing, attaches nothing, and leaves last seen.
+# program, in its own pane, as a paste through a tmux buffer of this
+# command's own, then press Enter separately. Starts nothing, attaches
+# nothing, and leaves last seen.
 cmd_send() {
-    local name='' enter=1 stdin=0 have_text=0 text buf st
+    local name='' enter=1 stdin=0 have_text=0 text buf st pane
     while [ $# -gt 0 ]; do
         case $1 in
             --no-enter) enter=0 ;;
@@ -447,13 +465,15 @@ cmd_send() {
         warn "nothing is kept as $name"
         exit 2
     fi
+    pane=$(program_pane "$name") ||
+        die "the program of $name no longer runs in its session; nothing was sent"
     if [ -n "$text" ]; then
         buf="termios-keep-send-$$"
         printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
             die "could not send to $name"
         # -p: a bracketed paste when the program asked for them; -d: the
         # buffer goes with the paste.
-        if ! t paste-buffer -d -p -b "$buf" -t "=$name:" 2>/dev/null; then
+        if ! t paste-buffer -d -p -b "$buf" -t "$pane" 2>/dev/null; then
             t delete-buffer -b "$buf" 2>/dev/null
             alive "$name" || die "$name is not running; nothing was sent"
             die "could not send to $name"
@@ -463,7 +483,7 @@ cmd_send() {
     # A program that has just read a paste can take a key that follows at
     # once as part of it.
     [ -z "$text" ] || sleep 0.3 2>/dev/null || sleep 1
-    t send-keys -t "=$name:" Enter 2>/dev/null || die "could not press Enter in $name"
+    t send-keys -t "$pane" Enter 2>/dev/null || die "could not press Enter in $name"
 }
 
 # _run NAME SHELL-COMMAND: inside the session. Runs the program and records

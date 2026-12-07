@@ -50,12 +50,22 @@ case $1 in
         case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
+    list-panes)
+        for a; do [ "$prev" = -t ] && name=${a#=}; prev=$a; done
+        [ -e "$STUB_SESS/$name" ] || exit 1
+        printf '%s "%s" _run %s "%s"\n' "$(cat "$STUB_SESS/$name")" /usr/local/bin/termios-keep "$name" "'prog' " ;;
+    display-message)
+        for a; do [ "$prev" = -t ] && target=$a; prev=$a; done
+        for f in "$STUB_SESS"/*; do
+            [ "$(cat "$f" 2>/dev/null)" = "$target" ] && { echo "${f##*/}"; exit 0; }
+        done
+        echo ;;
     load-buffer) cat > "$STUB_BUF" ;;
     paste-buffer|send-keys)
         [ -n "${STUB_NO_PASTE:-}" ] && [ "$1" = paste-buffer ] && exit 1
         target=
-        while [ $# -gt 0 ]; do [ "$1" = -t ] && target=${2#=}; shift; done
-        [ -e "$STUB_SESS/${target%:}" ] ;;
+        while [ $# -gt 0 ]; do [ "$1" = -t ] && target=$2; shift; done
+        grep -qx -- "$target" "$STUB_SESS"/* 2>/dev/null ;;
     *) exit 0 ;;
 esac
 EOF
@@ -222,7 +232,7 @@ case_ 'another command replaces the record'; run demo -- other
 expect_rc 0; expect_file "$STATE/demo.conf" "command='other'"; expect_file "$STUB_LOG" "[_run] [demo] ['other' ]"
 reset
 record demo "$TMP/home/proj" "'prog'" 'prog --continue'
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 printf '1 1700000000\n' > "$STATE/demo.exit"
 case_ 'a session left by an ended program is replaced'; run demo
 expect_rc 0; expect_file "$STUB_LOG" 'kill-session'; expect_file "$STUB_LOG" 'new-session'
@@ -231,7 +241,7 @@ expect_rc 0; expect_file "$STUB_LOG" 'kill-session'; expect_file "$STUB_LOG" 'ne
 # Damaged state: the running program is never lost.
 
 reset
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 mkdir -p "$STATE"
 printf 'garbage\0\n$(touch %s/pwned)\n' "$TMP" > "$STATE/demo.conf"
 case_ 'corrupt record, program running: status'; run status demo; expect_rc 0
@@ -256,7 +266,7 @@ fi
 
 reset
 record demo "$TMP/home/proj" "'prog'" ''
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 case_ 'forget a running program'; run forget demo; expect_rc 1; expect_err 'stop it first'
 case_ 'stop'; run stop demo; expect_rc 0; expect_exists "$STATE/demo.stopping"; expect_file "$STUB_LOG" '[kill-session] [-t] [=demo]'
 case_ 'stop again'; run stop demo; expect_rc 1
@@ -277,7 +287,7 @@ case_ 'list --json with nothing kept'; run list --json; expect_rc 0
 [ "$(printf '%s' "$OUT" | tr -d '\n')" = '[]' ] && ok || no
 record demo "$TMP/home/pro\"j" "'prog' \"q\" \\x" 'prog --continue'
 mkdir -p "$TMP/home/pro\"j"
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 printf 'version=1\ndir=%s\ncommand=a\tb\033[2Jc\nresume=\nwarm=1\n' "$TMP" > "$STATE/odd.conf"
 printf 'garbage\n' > "$STATE/bad.conf"
 # Valid UTF-8 (e acute, a euro sign), then bytes that are not: a lone 0xff,
@@ -425,7 +435,7 @@ record demo "$TMP/home/proj" "'prog'" 'prog --continue'
 record two "$TMP/home/proj" "'prog2'" ''
 record done "$TMP" "'prog3'" ''
 printf '0 1700000000\n' > "$STATE/done.exit"
-: > "$STUB_SESS/two"
+echo %91 > "$STUB_SESS/two"
 case_ 'brief: one line per stopped program'; run status --brief; expect_rc 0
 expect_out "kept: demo was stopped ($TMP/home/proj). Resume with: termios keep demo"
 expect_no 'two'; expect_no 'done'
@@ -478,7 +488,7 @@ expect_out "kept: demo was stopped ($TMP/home/p]0;x)"; expect_no "$esc"
 # it found, and a stopped program is named again at every launch.
 reset
 record demo "$TMP/home/proj" "'prog'" ''
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 echo 1700000000-41 > "$TMP/launch-id"
 case_ '_login, all running: nothing, tmux once, launch marked'; run _login; expect_rc 0; expect_quiet
 [ "$(grep -c '^tmux' "$STUB_LOG")" = 1 ] && ok || no; expect_file "$STATE/.hinted" '1700000000-41'
@@ -620,7 +630,7 @@ expect_file "$STATE/fresh1.conf" "command='prog' 'A'"
 # An ended program's session is replaced; a running program's never is.
 reset
 record demo "$TMP/home/proj" "'prog'" ''
-: > "$STUB_SESS/demo"
+echo %90 > "$STUB_SESS/demo"
 case_ 'a running program is left by a start'; run demo --detached -- prog; expect_rc 3
 expect_nofile "$STUB_LOG" 'kill-session'
 # Locks left behind are broken: a holder that exited, one from an earlier
@@ -671,7 +681,7 @@ case_ 'send: "send" is not a name'; run send -- prog; expect_rc 2
 record demo "$TMP/home/proj" "'prog'" ''
 case_ 'send: recorded, not running'; run send demo hi; expect_rc 1; expect_err 'demo is not running'
 expect_nofile "$STUB_LOG" 'load-buffer'
-: > "$TMP/sessions/demo"
+echo %90 > "$TMP/sessions/demo"
 printf '0 1700000000\n' > "$STATE/demo.exit"
 case_ 'send: ended, waiting for Enter'; run send demo hi; expect_rc 1; expect_err 'demo has ended'
 expect_nofile "$STUB_LOG" 'send-keys'
@@ -681,8 +691,9 @@ case_ 'send: words joined by spaces, pasted, then Enter'; rm -f "$TMP/buffer"; r
 expect_rc 0; expect_quiet; buffer_is 'hello -n two  words;'
 expect_file "$STUB_LOG" 'tmux [load-buffer] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
-expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [=demo:] [Enter]'
-[ "$(calls)" = 'has-session load-buffer paste-buffer send-keys ' ] && ok || no
+expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
+expect_file "$STUB_LOG" '[-t] [%90]'; expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [%90] [Enter]'
+[ "$(calls)" = 'has-session list-panes display-message load-buffer paste-buffer send-keys ' ] && ok || no
 case_ 'send: last seen unchanged'; [ "$(date -r "$STATE/demo.seen" +%Y)" = 2000 ] && ok || no
 case_ 'send: no attach, no start'; expect_nofile "$STUB_LOG" 'attach-session'; expect_nofile "$STUB_LOG" 'new-session'
 case_ 'send: --no-enter'; run send demo --no-enter -- partial; expect_rc 0; buffer_is 'partial'
@@ -698,7 +709,7 @@ RUN_STDIN="$TMP/input" run send demo; expect_rc 0; buffer_is "$CLEANED"
 case_ 'send: the same cleaning for arguments'; rm -f "$TMP/buffer"
 run send demo -- "$(printf 'a\tb\033c\302\233d')" "$(printf 'e\nf')"; expect_rc 0; buffer_is 'a bcd e f'
 case_ 'send: empty text presses Enter only'; rm -f "$TMP/buffer"; run send demo
-expect_rc 0; expect_nofile "$STUB_LOG" 'load-buffer'; expect_file "$STUB_LOG" '[send-keys] [-t] [=demo:] [Enter]'
+expect_rc 0; expect_nofile "$STUB_LOG" 'load-buffer'; expect_file "$STUB_LOG" '[send-keys] [-t] [%90] [Enter]'
 case_ 'send: "-" comes last'; run send demo - more; expect_rc 2
 case_ 'send: no text after --'; run send demo --; expect_rc 2
 case_ 'send: 8000 bytes'; head -c 8000 /dev/zero | tr '\0' x > "$TMP/input"
@@ -713,6 +724,12 @@ RUN_STDIN="$TMP/input2" run send demo -; expect_rc 0
 case_ 'send: a paste that fails'; STUB_NO_PASTE=1 run send demo hi
 expect_rc 1; expect_err 'could not send to demo'; expect_file "$STUB_LOG" '[delete-buffer] [-b] [termios-keep-send-'
 expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: to the pane named in NAME.pane'; echo %90 > "$STATE/demo.pane"; run send demo hi
+expect_rc 0; expect_nofile "$STUB_LOG" 'list-panes'; expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [%90] [Enter]'
+case_ 'send: the program'\''s pane is gone'; echo %77 > "$STATE/demo.pane"; run send demo hi
+expect_rc 1; expect_err 'no longer runs in its session'; expect_nofile "$STUB_LOG" 'load-buffer'
+expect_nofile "$STUB_LOG" 'send-keys'
+rm -f "$STATE/demo.pane"
 case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send demo hi; expect_rc 1
 case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
 
@@ -763,6 +780,20 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     [ "$(od -An -c "$TMP/raw" | tr -s ' \n' '  ')" = ' 033 [ 2 0 0 ~ h i t h e r e 033 [ 2 0 1 ~ \r ' ] && ok || no
     case_ 'real tmux: no buffer left'
     [ -z "$("$REAL_TMUX" -L "$SOCK" list-buffers 2>/dev/null)" ] && ok || no
+    # Another window and a split pane, each now current in the session: the
+    # line still reaches the kept program, and nothing else.
+    case_ 'real tmux: the line reaches the program, not the current pane'
+    "$REAL_TMUX" -L "$SOCK" new-window -t =reader: "cat > '$TMP/other1'"
+    "$REAL_TMUX" -L "$SOCK" split-window -t =reader: "cat > '$TMP/other2'"
+    real send reader -- 'to the program'
+    expect_rc 0; wait_for "$TMP/lines" '<to the program>' && ok || no
+    sleep 0.3
+    [ ! -s "$TMP/other1" ] && [ ! -s "$TMP/other2" ] && ok || no
+    case_ 'real tmux: the program'\''s pane gone, its session left: not running'
+    "$REAL_TMUX" -L "$SOCK" kill-pane -t "$(cat "$STATE/reader.pane")"
+    real send reader -- 'lost'; expect_rc 1; expect_err 'no longer runs'
+    sleep 0.3
+    [ ! -s "$TMP/other1" ] && [ ! -s "$TMP/other2" ] && ok || no
     case_ 'real tmux: stopped program'; real stop reader; real send reader hi; expect_rc 1
     # Two detached starts of one NAME at once, each with its own command:
     # one runs, the other exits 3, and the record is the running one's.
