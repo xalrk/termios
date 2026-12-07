@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include "debug.h"
@@ -397,6 +398,8 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_SETFD_ 2
 #define F_GETFL_ 3
 #define F_SETFL_ 4
+#define F_SETOWN_ 8
+#define F_GETOWN_ 9
 
 #define F_GETLK_ 5
 #define F_SETLK_ 6
@@ -555,6 +558,28 @@ dup_out:
         case F_SETFL_:
             STRACE("fcntl(%d, F_SETFL, %#x)", f, arg);
             return fd_setflags(fd, arg);
+
+        // The owner that SIGIO and SIGURG would go to. It is kept and
+        // reported, and those signals are not sent for it (O_ASYNC is not
+        // kept either), as nginx needs for the channel to its workers.
+        case F_GETOWN_:
+            STRACE("fcntl(%d, F_GETOWN)", f);
+            return atomic_load(&fd->owner);
+        case F_SETOWN_: {
+            STRACE("fcntl(%d, F_SETOWN, %d)", f, (int) arg);
+            int who = (int) arg;
+            if (who == INT_MIN)
+                return _EINVAL;
+            if (who != 0) {
+                lock(&pids_lock);
+                bool found = pid_get(who < 0 ? -who : who) != NULL;
+                unlock(&pids_lock);
+                if (!found)
+                    return _ESRCH;
+            }
+            atomic_store(&fd->owner, who);
+            return 0;
+        }
 
 #ifdef GUEST_ARM64
         case F_GETLK_:

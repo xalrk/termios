@@ -20,6 +20,8 @@ struct fd {
     atomic_uint scm_refs;
     bool scm_gc_candidate;
     unsigned flags;
+    // fcntl F_SETOWN: a process ID, or minus a process group ID; 0 for none.
+    atomic_int owner;
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
     struct list poll_fds;
