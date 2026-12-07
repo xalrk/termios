@@ -10,6 +10,11 @@ name: Service tests
 
 on:
   workflow_dispatch:
+    inputs:
+      trace:
+        description: Also trace the system calls of nginx and PostgreSQL in the guest
+        type: boolean
+        default: false
   push:
     branches:
       - work/termux-gaps
@@ -55,7 +60,9 @@ jobs:
             libsqlite3-dev libarchive-dev python3
 
       - name: Build the command-line runtime
-        run: bash tools/setup/ci/build-emulator.sh
+        env:
+          TRACE: ${{ inputs.trace && '--strace' || '' }}
+        run: bash tools/setup/ci/build-emulator.sh $TRACE
 
       - name: Prepare the guest and the native chroot
         run: sudo python3 -I tools/setup/ci/compat.py prepare --ish "$ISH" --work "$WORK"
@@ -91,6 +98,31 @@ jobs:
           if bad:
               sys.exit('failed: ' + ', '.join(bad))
           PY
+
+      # With the trace input: nginx and PostgreSQL, as the checks left them
+      # installed in the guest, under the build that logs system calls.
+      - name: Trace nginx and PostgreSQL
+        if: always() && inputs.trace
+        run: |
+          mkdir -p compat-results/trace
+          trace() {
+            sudo timeout -k 5 180 "$ISH_STRACE" -f "$WORK/fakefs" /bin/sh -c \
+              "export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; $2" \
+              > "compat-results/trace/$1.stdout" 2> "compat-results/trace/$1.strace"
+            echo "=== $1"
+            cat "compat-results/trace/$1.stdout"
+            echo "--- failed calls in the last 3000 trace lines"
+            tail -n 3000 "compat-results/trace/$1.strace" | grep -E '= -[0-9]|stub|missing' | tail -n 60
+            echo "--- last trace lines"
+            tail -n 40 "compat-results/trace/$1.strace"
+            sudo gzip -f "compat-results/trace/$1.strace"
+          }
+          trace nginx 'nginx -g "daemon off;" & sleep 20; timeout 15 wget -q -T 5 -O - http://127.0.0.1:8080/check.html;
+            echo "wget exit=$?"; kill $!; sleep 2; echo "--- error.log"; tail -n 20 /var/log/nginx/error.log'
+          trace postgres 'rm -f /var/lib/postgresql/data/postmaster.pid;
+            su postgres -s /bin/sh -c "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p 5432 -k /tmp" &
+            sleep 30; PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -U postgres -Atc "select 1"; echo "psql exit=$?";
+            kill $!; sleep 5'
 
       - name: Upload results
         if: always()

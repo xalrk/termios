@@ -73,7 +73,7 @@ archive-install|base|300|60|install.sh from a source copy into ~/.local, then th
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1, stop
 nginx-service|base|600|60|nginx as a termios service: start, GET on 127.0.0.1, stop
-postgres-service|base|1800|300|PostgreSQL as a termios service: initdb, start, select 1 on 127.0.0.1, stop
+postgres-service|base|900|300|PostgreSQL as a termios service: initdb, start, select 1 on 127.0.0.1, stop
 EOF
 }
 
@@ -126,11 +126,11 @@ redis_answers() {
 }
 
 nginx_answers() {
-    [ "$(wget -q -T 10 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+    [ "$(timeout 20 wget -q -T 10 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
 }
 
 postgres_answers() {
-    [ "$(psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ]
+    [ "$(PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ]
 }
 
 prepare() {
