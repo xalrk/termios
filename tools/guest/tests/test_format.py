@@ -421,6 +421,16 @@ class SparseSchedules(unittest.TestCase):
         # Changes at midnight: Sunday 00:00 does not exist on 6 September 2026.
         self.sweep("America/Santiago", ((2026, 9, 7, 0, 30, 0), (2026, 9, 8, 12, 0, 0), (2026, 4, 6, 23, 30, 0)))
 
+    def test_absence_ending_on_a_long_day(self):
+        # The last slot in the first hour of a 25-hour day (clocks went back
+        # on 25 October 2026), the next look three days and a few minutes
+        # later: two days before then is still that day.
+        with in_zone(self, "Europe/Berlin"):
+            last = time.mktime((2026, 10, 25, 0, 30, 0, 0, 0, -1))
+            for expr in ("30 0 * * *", "*/7 * * * *", "0,59 0-3 * * *"):
+                for limit in self.LIMITS:
+                    self.compare(expr, False, last, last + 3 * self.DAY + 600, limit)
+
     def test_seeded_random_spans(self):
         import random
         rng = random.Random(20261206)

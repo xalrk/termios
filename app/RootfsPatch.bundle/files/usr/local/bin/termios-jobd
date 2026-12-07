@@ -1024,7 +1024,8 @@ def schedule_due(sched, state, now, limit):
         # slots among them are walked: the last two days may hold fewer.
         one = datetime.timedelta(days=1)
         first_day = cron.day_of(last) + one
-        cut_day = cron.day_of(now - 2 * 86400)
+        # On a 25-hour day, two days before now can still be the day of last.
+        cut_day = max(cron.day_of(now - 2 * 86400), first_day)
         midnight = cron._timestamp(first_day, 0, 0)
         for ts in cron.times_after(last):
             if ts >= midnight:
