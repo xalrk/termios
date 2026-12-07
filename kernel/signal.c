@@ -179,6 +179,19 @@ struct sighand *task_sighand_detach(struct task *task) {
     return sighand;
 }
 
+// Called with the sighand lock held, after an entry for sig was taken off
+// task's queue. The pending bit says that an entry for sig is still queued:
+// it stays set while another instance of a real-time signal waits, and is
+// cleared with the last one, so sigwait and a signalfd see what is left.
+static void sigpending_recalc(struct task *task, int sig) {
+    struct sigqueue *sigqueue;
+    list_for_each_entry(&task->queue, sigqueue, queue) {
+        if (sigqueue->info.sig == sig)
+            return;
+    }
+    sigset_del(&task->pending, sig);
+}
+
 // `sighand` is the caller's locked, referenced task->sighand. The task's slot
 // may be cleared while the lock is dropped below, so it is never read again.
 static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, int sig, struct siginfo_ info) {
@@ -1163,7 +1176,7 @@ static bool signalfd_dequeue_locked(sigset_t_ mask, struct siginfo_ *info) {
     list_for_each_entry_safe(&current->queue, sigqueue, tmp, queue) {
         if (sigset_has(mask, sigqueue->info.sig)) {
             list_remove(&sigqueue->queue);
-            sigset_del(&current->pending, sigqueue->info.sig);
+            sigpending_recalc(current, sigqueue->info.sig);
             *info = sigqueue->info;
             free(sigqueue);
             return true;
@@ -1388,6 +1401,7 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
         if (sigset_has(set, sigqueue->info.sig)) {
             found = true;
             list_remove(&sigqueue->queue);
+            sigpending_recalc(current, sigqueue->info.sig);
             break;
         }
     }
