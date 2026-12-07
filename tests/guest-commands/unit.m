@@ -1327,7 +1327,7 @@ static void test_ble(void) {
     NSString *detail = guest_ble_device_detail(long_name.UTF8String, true);
     check([guest_ble_device_detail("Strap (read only, nothing is sent)", true)
                     isEqualToString:@"the device named \"Strap (read only, nothing is sent)\""] &&
-            [guest_ble_device_detail("Lamp\n\x1b[2J\xe2\x80\xae1", true) isEqualToString:@"the device named \"Lamp [2J1\""] &&
+            [guest_ble_device_detail("Lamp\n\x1b[2J\xe2\x80\xae" "1", true) isEqualToString:@"the device named \"Lamp [2J1\""] &&
             [detail hasPrefix:@"the device named \"aaa"] && [detail hasSuffix:@"…\""] &&
             detail.length == strlen("the device named \"\"") + GUEST_BLE_DETAIL_MAX + 1 &&
             [guest_ble_device_detail("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", false)
