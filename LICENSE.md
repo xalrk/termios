@@ -1,3 +1,20 @@
+Termios is licensed under the [GPLv3][]. It is derived from
+[ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is derived from
+[iSH](https://github.com/ish-app/ish), and carries their terms.
+
+The changes made for Termios, which are the commits in this repository that are
+in neither of those projects, are additionally licensed under the [GPLv2][], as
+iSH's later contributions are. This lets iSH, ios-linuxkit and GPLv2 projects
+use them.
+
+The full licence texts are in [COPYING](COPYING) (version 3) and
+[COPYING.GPLv2](COPYING.GPLv2) (version 2). LICENSE.IOS is a statement by the
+iSH developers about their code.
+
+The notice below is iSH's own, unchanged.
+
+---
+
 iSH is licensed under the [GPLv3][]. The additional terms in LICENSE.IOS also apply.
 
 Contributions made after commit 0e3a4144f93135c4fd618c8397d2cfd87194f69f are
