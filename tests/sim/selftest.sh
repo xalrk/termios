@@ -1860,6 +1860,73 @@ termios keep stop selftest-kept >/dev/null 2>&1
 unset TERMIOS_KEEP_DIR TERMIOS_KEEP_SOCKET TERMIOS_SPOOL TERMIOS_KEEP_TMUX
 
 # ---------------------------------------------------------------------------
+stage app-extras "the Inbox hook, Home Screen quick actions and font import, through the app"
+
+# app_ask NAME: one request to the app's side (app/SelfTest.m), answered in
+# $D/app/NAME.result within SECONDS (default 30). Copies the answer to the
+# check's log.
+app_ask() {
+    mkdir -p "$D/app"
+    rm -f "$D/app/$1.result"
+    : >"$D/app/.$1" && mv "$D/app/.$1" "$D/app/$1"
+    _deadline=$(( $(date +%s) + ${2:-30} ))
+    while [ ! -e "$D/app/$1.result" ] && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    cp "$D/app/$1.result" "$LOGS/$1.out" 2>/dev/null || echo "no answer from the app" >"$LOGS/$1.out"
+}
+# wait_for SECONDS COMMAND...: until COMMAND succeeds or the time is up.
+wait_for() {
+    _deadline=$(( $(date +%s) + $1 ))
+    shift
+    until "$@" || [ "$(date +%s)" -ge "$_deadline" ]; do sleep 1; done
+    "$@"
+}
+
+_hook=/root/bin/termios-inbox-hook
+_calls=$WORK/inbox-hook.calls
+[ -e "$_hook" ] && mv "$_hook" "$WORK/saved-inbox-hook"
+mkdir -p /root/bin
+cat >"$_hook" <<HOOK
+#!/bin/sh
+printf '%s:%s\n' "\$#" "\$1" >>"$_calls"
+echo "hook ran for \$1"
+HOOK
+chmod 755 "$_hook"
+rm -f "$_calls" /root/Inbox/selftest-inbox-hook-*
+
+app_ask inbox-hook-off
+expect inbox-hook-off-imported inbox-hook-off '^importing selftest-inbox-hook-off.txt hook off$' "the app imports with the hook off"
+if wait_for 30 test -e /root/Inbox/selftest-inbox-hook-off.txt; then
+    sleep 3
+    assert inbox-hook-off-runs-nothing "the file landed and no hook ran" test ! -e "$_calls"
+else
+    result FAIL inbox-hook-off-runs-nothing "the file did not land in /root/Inbox within 30 s"
+fi
+
+app_ask inbox-hook-on
+expect inbox-hook-on-imported inbox-hook-on '^importing selftest-inbox-hook-on.txt hook on$' "the app imports with the hook on"
+if wait_for 30 test -s "$_calls"; then
+    sleep 2
+    cp "$_calls" "$LOGS/inbox-hook-calls.out"
+    expect inbox-hook-on-argument inbox-hook-calls '^1:/root/Inbox/selftest-inbox-hook-on\.txt$' \
+        "one argument, the guest path"
+    assert inbox-hook-on-once "the hook ran once" test "$(wc -l <"$_calls" | tr -d ' ')" = 1
+    run inbox-hook-event 30 sh -c 'sleep 1; grep " inbox-hook termios-inbox-hook /root/Inbox/selftest-inbox-hook-on.txt: exit 0" /run/termios/events.log'
+    if [ $rc = 0 ]; then result PASS inbox-hook-event "events.log has the run"
+    else result WARN inbox-hook-event "no inbox-hook line in /run/termios/events.log"; fi
+else
+    result FAIL inbox-hook-on-argument "the hook did not run within 30 s"
+fi
+rm -f "$_hook" /root/Inbox/selftest-inbox-hook-*
+[ -e "$WORK/saved-inbox-hook" ] && mv "$WORK/saved-inbox-hook" "$_hook"
+
+app_ask quick-actions
+expect quick-action-new-session quick-actions 'app\.termios\.quick-action\.new-session' "New Session is set"
+expect quick-action-sessions quick-actions 'app\.termios\.quick-action\.sessions' "Sessions is set"
+
+app_ask font-broken
+expect font-broken-refused font-broken '^refused deleted unlisted: ' "refused, deleted and not listed"
+
+# ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
 # A command with 60,000 arguments is refused with exit 2. If the app ends
