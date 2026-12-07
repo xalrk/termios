@@ -368,8 +368,8 @@ struct SessionView: View {
                     Text(session.name).font(.headline).lineLimit(1).privacySensitive()
                     Text(keptStateText(session)).lineLimit(1)
                 } else {
-                    Text(entry.chosen ?? "Kept").font(.headline).lineLimit(1)
-                    Text(missing).lineLimit(2)
+                    Text(entry.chosen ?? "Kept").font(.headline).lineLimit(1).privacySensitive()
+                    Text(missing).lineLimit(2).privacySensitive()
                 }
                 KeptAge(entry: entry)
             }
@@ -394,6 +394,7 @@ struct SessionView: View {
                             .font(.system(.caption, design: .monospaced).weight(.bold))
                             .foregroundColor(KeptPalette.foreground)
                             .lineLimit(1)
+                            .privacySensitive()
                     }
                     Spacer(minLength: 4)
                     KeptAge(entry: entry)
@@ -406,6 +407,7 @@ struct SessionView: View {
                     Text(missing)
                         .font(.caption)
                         .foregroundColor(KeptPalette.secondary)
+                        .privacySensitive()
                 }
                 Spacer(minLength: 0)
             }
