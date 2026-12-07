@@ -528,6 +528,8 @@ host_check host_vdso_private vdso-private-ok
 # A reader behind a retrying writer waits about a millisecond of time, not a
 # number of pauses that timer coalescing stretches.
 host_check host_reader_pause reader-pause-ok
+# getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
+host_check host_sock_so_error sock-so-error-ok getsockopt
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then
