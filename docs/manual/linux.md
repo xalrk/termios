@@ -113,8 +113,10 @@ Data Protection.
 
 When an update of the app brings new versions of a few files it manages,
 they replace the old ones at the next start: `/etc/motd`, `/etc/resolv.conf`,
-`/etc/profile.d/termios-terminal.sh` and two JavaScript helper files in
-`/lib`. Changes made to those files are lost at such an update. The
+`/etc/profile.d/termios-terminal.sh`, two JavaScript helper files in
+`/lib` and the `termios-*` helper programs and their files
+([the full list](../FILES.md#updating-termios)). Changes made to those files
+are lost at such an update. The
 clipboard helpers `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,
 `wl-paste`, `termux-clipboard-get` and `termux-clipboard-set` in
 `/usr/local/bin` and their script `/usr/local/share/termios/clipboard.sh`
