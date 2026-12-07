@@ -13,35 +13,18 @@ Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), whi
 
 Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
-What this fork adds to ios-linuxkit:
+What this fork adds to ios-linuxkit, in short:
 
-- an [IPA build workflow](#on-github-actions) that builds and packages the app on a hosted macOS runner, so a Mac is not required;
-- [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, their file access held inside the guest's files; every build carries a native `rg` (ripgrep);
-- [guest commands](docs/GUEST_COMMANDS.md): one command, `termios`, gives Linux programs links, notifications, sharing, dialogs, Shortcuts, media, text recognition, MIDI, device information, a web view and more;
-- a [guest permission policy](docs/GUEST_POLICY.md): a native broker decides what Linux programs may do on the phone and asks in native consent prompts; grants for a session end when the app goes to the background, and listening on the network is off until allowed;
-- [files in and out](docs/FILES.md): the app's own folder in the Files app (On My iPhone > Termios), mounted at `/mnt/Termios`; folders mounted from the Files app, import, export and the Inbox;
-- [Shortcuts](docs/SHORTCUTS.md) in both directions: `termios shortcut` runs a shortcut from Linux, and the Run Command, Run Script File and Open Terminal with Command actions let shortcuts and automations run Linux commands (off until allowed in Settings);
-- [background work](docs/BACKGROUND.md): keep-alive, busy jobs and notifications that ask;
-- [kept programs](docs/KEEP.md): `termios keep` keeps a long-lived terminal program running between visits and starts it again where it left off after the app was stopped;
-- a [sessions dashboard](docs/SESSIONS.md): one screen with the terminal sessions, kept programs, jobs, busy work and questions from programs, with actions on each, and `termios sessions` for programs;
-- [widgets and a Live Activity](docs/WIDGETS.md) for kept programs, in a separate widget build (`Termios-widgets.ipa`);
-- [logging in from another computer](docs/INBOUND_ACCESS.md): `termios sshd` sets up an SSH server with keys only, on the phone alone until allowed further, and `termios session` shares terminal sessions;
-- [FUSE](docs/FUSE.md) in the emulated kernel, for `sshfs`, `rclone mount` and other unmodified FUSE daemons;
-- a [job spool](docs/JOB_SPOOL.md): `termios job` queues commands for the `termios jobd` daemon to run later, and `termios service` keeps it running and, once enabled, starts it with Linux; installed with the app, and the Shortcuts action Queue Job lets an automation queue a job that runs a template defined in Linux (off until allowed in Settings > Permissions);
-- [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
-- [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
-- [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
-- [guest setup](docs/GUEST_SETUP.md): `termios setup`, installed with the app, and its profiles for language toolchains, tools and agent programs;
-- [remote execution](docs/REMOTE_EXECUTION.md): `termios remote` runs selected commands on a faster machine over SSH;
-- [snapshots](docs/SNAPSHOTS.md) and a [session journal](docs/SESSION_JOURNAL.md): guest tools, installed by hand, that keep deduplicated snapshots of directory trees (`termios snapshot`) and record what each shell was running when the app was ended (`termios journal`);
-- [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
-- the [host bus](docs/HOST_BUS.md): a message channel between guest programs and services in the app, with an SSH key agent whose keys stay in the Secure Enclave and a clipboard service;
-- the [JIT lane](docs/JIT_LANE.md): `termios jit` runs `tsc` and esbuild in a web view with a JIT, off until allowed;
-- [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources, and wrapping static web apps as iOS apps;
-- a [self-test](docs/SELFTEST.md), `termios selftest`, that checks what works on a device;
-- [developer mode](docs/DEVELOPER_MODE.md): change and test the app's own guest scripts and its terminal page on the phone, with no rebuild, and export the changes for a commit (off by default; turning it on needs Face ID, Touch ID or the passcode);
-- runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
-- [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
+- **Linux programs can use the phone.** One command, [`termios`](docs/GUEST_COMMANDS.md), gives programs in the terminal notifications, the share sheet, dialogs, speech and dictation, the camera and photo library, text recognition, the clipboard, location, Bluetooth LE devices, MIDI and a web view. [Shortcuts](docs/SHORTCUTS.md) work in both directions: a Linux program runs a shortcut, and a shortcut or automation runs a Linux command. An [MCP server](tools/termios-mcp/README.md) offers the same commands to agent programs, the [host bus](docs/HOST_BUS.md) gives programs an SSH key agent whose keys stay in the Secure Enclave, and [widgets and a Live Activity](docs/WIDGETS.md) show what kept programs are doing.
+- **The phone decides what they may do.** A [permission policy](docs/GUEST_POLICY.md) in the app, outside Linux, checks every request. Sensitive ones ask in a native prompt, the risky ones are off until you turn them on, and a grant for a session ends when the app goes to the background.
+- **Files move both ways.** The app has its [own folder in the Files app](docs/FILES.md), mounted in Linux at `/mnt/Termios`. Other folders from Files can be mounted, files can be imported and exported, and files sent from other apps arrive in an Inbox. The emulated kernel has [FUSE](docs/FUSE.md), for `sshfs` and `rclone mount`, and [inotify](docs/FSNOTIFY.md).
+- **Work continues when you look away.** [Background keep-alive and busy jobs](docs/BACKGROUND.md) keep programs running, [kept programs](docs/KEEP.md) start again where they left off after iOS stopped the app, and a [sessions dashboard](docs/SESSIONS.md) shows everything that runs on one screen. A [job spool and services](docs/JOB_SPOOL.md) run commands later or keep servers up, with ready-made definitions for Redis, nginx and PostgreSQL. You can [log in from another computer](docs/INBOUND_ACCESS.md) over SSH and share a terminal session. [Snapshots](docs/SNAPSHOTS.md) and a [session journal](docs/SESSION_JOURNAL.md) record directory trees and what each shell was doing.
+- **Faster where iOS allows it.** iOS does not let an app generate machine code, so Linux programs are interpreted. Termios works around that in three ways. [Native programs](docs/NATIVE_PROGRAMS.md) bundled with the app run as ordinary commands at full speed, and every build carries a native `rg` (ripgrep). The [JIT lane](docs/JIT_LANE.md) runs `tsc` and esbuild in a web view, which has a JIT. [Remote execution](docs/REMOTE_EXECUTION.md) sends chosen commands to a faster machine over SSH.
+- **More Linux software runs.** Fixes in the interpreter and the kernel let more programs run unmodified; [Tool compatibility](docs/TOOL_COMPATIBILITY.md) has the results per tool. [`termios setup`](docs/GUEST_SETUP.md) installs toolchains and tools from profiles, and scripts written for Termux find [`pkg` and the `termux-*` commands](docs/TERMUX_COMPAT.md).
+- **A terminal made for a touch screen.** A [key bar, a compose box, sessions and tabs, search](docs/manual/getting-started.md#the-terminal) and hardware keyboard support.
+- **No Mac needed to build or check it.** An [IPA build workflow](#on-github-actions) packages the app on a hosted runner, the app runs its [self-test](docs/SELFTEST.md) in the iOS simulator in CI and on a device with `termios selftest`, and [developer mode](docs/DEVELOPER_MODE.md) changes the app's own scripts on the phone without a rebuild. There is also [release tooling](docs/RELEASES.md) for an AltStore and SideStore source, and the guest can [build iOS apps](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources.
+
+[What changed since the fork](docs/manual/since-the-fork.md) in the manual lists the features one by one, with how far each has been tested.
 
 The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
 
@@ -57,12 +40,13 @@ The interpreter works within iOS's restrictions on executable memory, which make
 
 ### On GitHub Actions
 
-The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device. It runs on pushes to `integration` and `master` that change the app, the Xcode project, the kernel and emulator sources, `tools/native/` or the workflow, or from the Actions tab with **Run workflow**, and uploads two artifacts:
+The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device. It runs on pushes to `integration` and `master` that change the app, the Xcode project, the kernel and emulator sources, `tools/native/` or the workflow, or from the Actions tab with **Run workflow**, and uploads three artifacts:
 
 | Artifact | Contents |
 |---|---|
 | `Termios.ipa` | The app. |
 | `Termios-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
+| `Termios-widgets.ipa` | The app with the [widget extension](docs/WIDGETS.md) (`dev.termios.app.Widgets`). |
 
 The `Simulator tests` workflow in `.github/workflows/sim-tests.yml` builds the same scheme for the arm64 iOS simulator on one macOS runner, launches the app, checks that the shell starts and that the app is still running 15 seconds later, and then runs [`tests/sim/selftest.sh`](tests/sim/selftest.sh) in the guest through the app's [self-test mode](docs/SELFTEST.md#in-the-ios-simulator), including `termios selftest --quick`. A failed self-test check fails the job, as do a failed launch or relaunch. It runs on pushes to `integration` that change the app, the Xcode project, the kernel and emulator sources or the workflow, or from the Actions tab with **Run workflow**, where the `ref` input builds another branch or commit with the workflow's test scripts.
 
@@ -102,7 +86,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Manual](docs/manual/README.md) | Using Termios, from installing to troubleshooting. |
 | [First session on a device](docs/DEVICE_DAY.md) | Checking a new device or build, with the self-test and a results table. |
 | [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
-| [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, text recognition, MIDI, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
+| [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, text recognition, MIDI, Bluetooth LE, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
 | [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
 | [Kept programs](docs/KEEP.md) | Returning to a running program at once, and resuming it after the app was stopped. |
@@ -112,7 +96,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
 | [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
-| [Termux compatibility](docs/TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux. |
+| [Termux compatibility](docs/TERMUX_COMPAT.md) | `pkg` and the `termux-*` commands for scripts written for Termux, with what each command does here. |
 | [Guest setup](docs/GUEST_SETUP.md) | Turning the minimal Alpine system into a development machine with `termios setup`. |
 | [Tool compatibility](docs/TOOL_COMPATIBILITY.md) | Which tools work under the emulator, as measured in CI. |
 | [MCP server](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
