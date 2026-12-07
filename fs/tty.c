@@ -476,10 +476,15 @@ static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, int si
     if (tty->fg_group == 0 || current_pgid == tty->fg_group)
         return 0;
 
-    if (!try_self_signal(sig))
+    if (!background_signal_taken(sig))
         return _EIO;
-    else
-        return _EINTR;
+    // To the whole process group, as Linux's tty_check_change: the rest of
+    // a background pipeline stops with it (it went to the caller's process
+    // alone). pids_lock comes before tty->lock.
+    unlock(&tty->lock);
+    send_group_signal(current_pgid, sig, SIGINFO_NIL);
+    lock(&tty->lock);
+    return _EINTR;
 }
 
 static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {

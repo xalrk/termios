@@ -519,6 +519,11 @@ LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 fa
 build regress_sigchld_info
 check regress_sigchld_info 'sigchld-info: 0 failure(s)'
 
+# A background read of the terminal stops the reader's whole process group.
+# It needs a pty, which the bare root of the guest lane has not.
+build regress_ttin_group
+LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

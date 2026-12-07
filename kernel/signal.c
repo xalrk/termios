@@ -609,19 +609,14 @@ void send_process_signal(struct task *task, int sig, struct siginfo_ info) {
     send_process_signal_status(task, sig, info, false, false);
 }
 
-bool try_self_signal(int sig) {
+bool background_signal_taken(int sig) {
     assert(sig == SIGTTIN_ || sig == SIGTTOU_);
-
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
-    bool can_send = signal_action(sighand, sig) != SIGNAL_IGNORE &&
+    bool taken = signal_action(sighand, sig) != SIGNAL_IGNORE &&
         !sigset_has(current->blocked, sig);
-    if (can_send)
-        queue_process_signal_locked(current, sighand, sig, SIGINFO_NIL, false);
     unlock(&sighand->lock);
-    if (can_send)
-        signalfd_wake(sig);
-    return can_send;
+    return taken;
 }
 
 int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info) {

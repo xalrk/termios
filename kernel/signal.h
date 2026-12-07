@@ -177,9 +177,10 @@ void deliver_signal(struct task *task, int sig, struct siginfo_ info);
 // Deliver a fault signal; if the task blocks or ignores it, unblock it and
 // reset it to the default action first (Linux force_sig_fault).
 void force_signal(struct task *task, int sig, struct siginfo_ info);
-// send a signal to current if it's not blocked or ignored, return whether that worked
-// exists specifically for sending SIGTTIN/SIGTTOU
-bool try_self_signal(int sig);
+// Whether current takes sig, SIGTTIN or SIGTTOU from its terminal: neither
+// ignored nor blocked. Linux then sends it to the caller's whole process
+// group (and fails the call with EIO when it would not be taken).
+bool background_signal_taken(int sig);
 // send a signal to all processes in a group, could return ESRCH
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info);
 // The same, with pids_lock held.
