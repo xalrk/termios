@@ -1,5 +1,7 @@
 # Contributing
 
+Please open an issue before you open a pull request, and wait for a reply there. The issue is where a change is discussed and agreed; a pull request without one may be closed with a request to open it. Small fixes to typing mistakes are the only exception.
+
 Changes must preserve ARM64 guest correctness and leave a repeatable test. Read [ARCHITECTURE.md](ARCHITECTURE.md), [VALIDATION.md](VALIDATION.md) and [LIMITATIONS.md](LIMITATIONS.md) before changing translated execution, memory, signals or host integration.
 
 ## Prepare the checkout

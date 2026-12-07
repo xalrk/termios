@@ -354,4 +354,4 @@ iSH/
 
 ## 许可
 
-与上游 iSH 相同。见 [LICENSE](../../LICENSE.md)。
+与上游 iSH 相同。见 [LICENSE](../../LICENSE)。

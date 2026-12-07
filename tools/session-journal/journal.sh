@@ -17,8 +17,8 @@
 # TERMIOS_JOURNAL_ASH_TEXT=tail makes ash read the last line of its history
 # file at each prompt (off by default: one more process per prompt).
 #
-# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
-# terms in LICENSE.IOS; see LICENSE.md.
+# Copyright (C) 2026 the Termios contributors. GPLv3; see LICENSE and
+# NOTICE.md.
 # shellcheck shell=sh disable=SC3043,SC3044,SC3045,SC3054,SC3028,SC2034,SC3060,SC3047,SC2154
 
 case $- in
