@@ -202,9 +202,8 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
         watch_exits();
         struct task *saved = current;
         // Linux may have stopped since the run was checked (a poweroff),
-        // and a new task needs init. This narrows the window; it does not
-        // close it, which needs become_new_init_child to fail instead of
-        // asserting when init is gone.
+        // and a new task needs init: become_new_init_child refuses with
+        // ESRCH once init is gone or exiting.
         int err = linux_running() ? become_new_init_child() : _ESRCH;
         if (err < 0) {
             current = saved;
