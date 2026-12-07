@@ -182,8 +182,13 @@ add local-bin /usr/local/bin/update-test-local
 # --- A package from the network, when the simulator has it.
 PKG=tree
 if timeout 300 apk add "$PKG" >"$T/apk.out" 2>&1 && apk info -e "$PKG" >/dev/null 2>&1; then
-    result PASS apk-add "apk add $PKG: $(apk info -v "$PKG" 2>/dev/null | head -n 1)"
-    before apk-package "$(apk info -v "$PKG" 2>/dev/null | head -n 1)"
+    # NAME-VERSION from the installed database (apk info -v differs between
+    # apk-tools versions).
+    pkgver=$(awk -v p="$PKG" '$0 == "P:" p { f = 1 } f && /^V:/ { print p "-" substr($0, 3); exit }' \
+        /lib/apk/db/installed 2>/dev/null)
+    result PASS apk-add "apk add $PKG: ${pkgver:-version not found}"
+    before apk-name "$PKG"
+    before apk-package "${pkgver:-$PKG}"
     apk info -qL "$PKG" 2>/dev/null | grep -v 'contains:' | grep . | sed 's|^/*|/|' >"$D/apk-files.txt"
     while IFS= read -r _f; do add apk-files "$_f"; done <"$D/apk-files.txt"
     [ -f /lib/apk/db/installed ] && add apk-db /lib/apk/db/installed

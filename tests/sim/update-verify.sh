@@ -201,10 +201,12 @@ else
 fi
 
 # --- The package installed with apk.
-pkg=$(before apk-package)
-if [ -n "$pkg" ]; then
-    name=${pkg%%-[0-9]*}
-    check apk-db "apk still lists $pkg" sh -c "apk info -e '$name' && [ \"\$(apk info -v '$name' 2>/dev/null | head -n 1)\" = '$pkg' ]"
+name=$(before apk-name)
+if [ -n "$name" ]; then
+    pkg=$(before apk-package)
+    now=$(awk -v p="$name" '$0 == "P:" p { f = 1 } f && /^V:/ { print p "-" substr($0, 3); exit }' \
+        /lib/apk/db/installed 2>/dev/null)
+    check apk-db "apk still lists $pkg (now ${now:-none})" sh -c "apk info -e '$name' && [ '$now' = '$pkg' ]"
     check apk-program "the package's program runs" sh -c "$name /root/update-test-home >/dev/null"
 else
     result SKIP apk "update-prepare.sh installed no package (no network)"

@@ -406,6 +406,48 @@ deleted. iOS may still refuse to let other apps write into it. Tapping a file
 in the shared folder in the Files app and choosing Termios copies it into
 `~/Inbox` as well; in the guest it is already in `/mnt/Termios`.
 
+## Updating Termios
+
+The Linux systems are stored in the app group container, in the folder
+`roots`, one folder per system (`roots/default` for the built-in one). The
+app's settings and the shared folder are in the app's own container.
+Installing a newer build over the app keeps both containers, so an update
+keeps every Linux system as it was, and the settings. At launch the app
+unpacks the built-in system only when `roots` is empty.
+
+An update writes Termios's own helper files (the overlay,
+`app/RootfsPatch.bundle`) at the next launch when its overlay version is
+higher than the one recorded in `/ish/overlay-version`:
+
+- in `/usr/local/bin`: `termios-bus`, `termios-bus-build`, `termios-jit`,
+  `termios-job`, `termios-jobd`, `termios-keep`, `termios-service`,
+  `termios-session`, `termios-setup`, `termios-ssh-agent` and `termios-sshd`;
+- the folders `/usr/local/share/termios/setup`, `/usr/local/share/termios-bus`,
+  `/usr/local/lib/termios-jit` and `/usr/local/src/termios-bus`, and
+  `/usr/local/include/termios_bus.h`;
+- `/etc/profile.d/termios-setup.sh` and `/etc/profile.d/termios-terminal.sh`;
+- `/lib/fetch-polyfill.js` and `/lib/wasm-polyfill.js`;
+- `/etc/motd` and `/etc/resolv.conf`.
+
+Edits to these files are replaced at such an update; an update with the
+same overlay version keeps them. `/etc/resolv.conf` is also written again
+at every launch from the device's DNS servers, so an edit to it lasts until
+the next launch. The `termios` command files and the clipboard helpers in
+`/usr/local/bin` are written at every launch, as
+[The Linux system](manual/linux.md#device-backups) describes. Nothing else
+in the Linux systems is written by an update.
+
+The Linux systems are lost when the app is deleted, which deletes both
+containers, and when a build is installed under another signing identity:
+another Apple ID or developer account, or a tool that gives the app another
+bundle identifier or app group. iOS then installs a second app with empty
+containers next to the first. An expired signature keeps the files.
+
+The `Update tests` workflow (`.github/workflows/update-tests.yml`) checks
+this in the iOS simulator: it installs the tested build over an older one,
+then over itself, then a copy with a higher overlay version, and each time
+compares the files prepared in the guest with a manifest written before.
+
 ## Not yet available: the whole guest filesystem in the Files app
 
 The Files app shows the shared folder, not the guest's own filesystem (`/`,
