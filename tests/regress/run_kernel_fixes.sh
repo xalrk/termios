@@ -490,6 +490,11 @@ LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 
 build regress_mmap_hint
 check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 
+# A pipe read gets data written before a signal; flock waits on through
+# signals other threads take; copy_file_range from a pipe ends by SIGKILL.
+build regress_eintr_retry
+LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retry 'eintr-retry: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

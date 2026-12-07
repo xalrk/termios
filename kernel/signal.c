@@ -1100,13 +1100,11 @@ void receive_signals() {
     // looked up again: the lock is dropped in a ptrace stop, and another
     // thread may take a shared signal meanwhile. A handler's mask holds off
     // the signals after it, as on Linux, until it returns.
-    bool received = false;
     struct sigqueue *sigqueue;
     while ((sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
         struct siginfo_ info = sigqueue->info;
         unsigned cont_gen = sigqueue->cont_gen;
         sigqueue_free(current, sigqueue);
-        received = true;
 
         if (current->ptrace.traced && info.sig != SIGKILL_) {
             // This notifies the parent, goes to sleep, and waits for the
@@ -1125,10 +1123,13 @@ void receive_signals() {
 
 #if defined(GUEST_ARM64)
     // The signals that interrupted a restartable syscall ran no handler (they
-    // were ignored, or stopped and continued us): Linux restarts the syscall
+    // were ignored, or stopped and continued us), or there were none left
+    // (another thread took the process's signal that woke this one, or the
+    // host call ended for no guest signal at all): Linux restarts the syscall
     // transparently, so the caller never sees this EINTR. A handler, if one
-    // ran, has already settled it and cleared the flag.
-    if (received && current->syscall_restartable &&
+    // ran, has already settled it and cleared the flag. In a group exit the
+    // EINTR stands: the SIGKILL that ends the thread is on its way.
+    if (current->syscall_restartable && !current->group->doing_group_exit &&
             current->cpu.pc == current->syscall_restart_pc &&
             current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR) {
         current->cpu.pc -= 4;
