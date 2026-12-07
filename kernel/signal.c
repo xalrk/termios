@@ -1710,6 +1710,11 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
         struct timespec_ fake_timeout;
         if (user_get(timeout_addr, fake_timeout))
             return _EFAULT;
+        // As Linux: a timespec out of range is EINVAL (it was taken as is,
+        // and a negative time made the wait return at once).
+        if ((int64_t) fake_timeout.sec < 0 || (int64_t) fake_timeout.nsec < 0 ||
+                (int64_t) fake_timeout.nsec >= 1000000000)
+            return _EINVAL;
         timeout.tv_sec = fake_timeout.sec;
         timeout.tv_nsec = fake_timeout.nsec;
     }
