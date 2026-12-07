@@ -859,8 +859,20 @@ EOF
 
 wifi-connectioninfo|wifi-scaninfo|wifi-enable)
     impossible "apps cannot read or change Wi-Fi details without an entitlement free accounts lack (termios network shows interfaces and addresses)" ;;
-telephony-call|telephony-cellinfo|telephony-deviceinfo)
-    impossible "apps cannot place calls or read the cellular network or device identity" ;;
+telephony-call)
+    # As termux-open tel:NUMBER: iOS shows the number and asks before it
+    # calls. Spaces and hyphens are only separators; '+' may only lead.
+    [ $# -eq 1 ] || usage "NUMBER"
+    number=$(printf '%s' "$1" | tr -d ' -')
+    case $number in
+    ''|*[!0-9+*#]*|?*+*) die "not a phone number: digits, a leading +, *, #, spaces and hyphens" ;;
+    *[0-9]*) ;;
+    *) die "not a phone number: no digits" ;;
+    esac
+    [ "${#1}" -le 48 ] && [ "${#number}" -le 32 ] || die "not a phone number: too long"
+    exec termios open -a -- "tel:$(printf '%s' "$number" | sed 's/#/%23/g')" ;;
+telephony-cellinfo|telephony-deviceinfo)
+    impossible "apps cannot read the cellular network or device identity" ;;
 sms-list|sms-send|sms-inbox)
     impossible "apps cannot read or send text messages" ;;
 contact-list)

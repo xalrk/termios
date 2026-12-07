@@ -161,6 +161,12 @@ for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo 
         sms-send contact-list call-log nfc usb wallpaper notification-channel notification-list keystore media-scan; do
     t "$stub" 1 - "$stub"
 done
+t telephony-call-number 0 'termios [open] [-a] [--] [tel:+15551234567]' telephony-call '+1 555-123-4567'
+t telephony-call-codes 0 'termios [open] [-a] [--] [tel:*21%23]' telephony-call '*21#'
+t telephony-call-text 1 - telephony-call '555; reboot'
+t telephony-call-inner-plus 1 - telephony-call '12+3'
+t telephony-call-no-digits 1 - telephony-call '+ -'
+t telephony-call-long 1 - telephony-call 123456789012345678901234567890123
 printf 'ID3' > "$HOME/song.mp3"
 t media-info-none 0 'termios [media] [info]' media-player info
 t media-pause-none 0 'termios [media] [info]' media-player pause
