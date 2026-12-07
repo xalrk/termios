@@ -181,8 +181,10 @@ signature and every key change shows the prompt, and `ssh.key` also needs
 device owner authentication. Safe mode turns both off. `bluetooth` is off until the user turns it on,
 which needs authentication like every raise; like `location` it has no
 `ask`, a session grant never opens it while it is off, and safe mode turns it
-off. A running `termios ble notify` or `uart` allowed by a session grant ends
-with status 5 when the grant does. `jit` is off until the user turns it on, which
+off. A running `termios ble` command ends with status 5 as soon as the
+permission no longer allows it: one allowed without asking (at `always`, or by
+a session grant) once that no longer holds, one allowed once at the prompt
+when the permission is turned off or safe mode is on. `jit` is off until the user turns it on, which
 needs authentication like every raise, and safe mode turns it off; a denied
 job runs the guest's own tool instead. An approved `ssh.sign`
 prompt allows exactly what its "Allows" row says, once: "this program may log

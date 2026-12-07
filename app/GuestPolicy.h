@@ -102,6 +102,13 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
 // Whether the capability is allowed for target at "always" (by its level or
 // an allow-list entry), not merely by a session grant. Asks nothing.
 bool guest_policy_allowed_always(enum guest_capability capability, const char *target);
+// For a command that goes on using a capability after it was allowed (a
+// watch, a monitor, a connection): whether it may go on now. without_asking
+// is guest_policy_allowed_now(capability, "") taken just after the command
+// was allowed. Such a command goes on while that still holds (by the level or
+// a session grant); one approved at a prompt goes on until the capability is
+// turned off, safe mode included. Asks nothing, records nothing.
+bool guest_policy_still_allowed(enum guest_capability capability, bool without_asking);
 
 // Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
 int guest_policy_device_open(enum guest_capability capability);

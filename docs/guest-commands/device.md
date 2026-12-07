@@ -205,8 +205,11 @@ within `-T`. Names and services come from the devices themselves: names are
 cleaned of control and bidirectional characters and cut to 64 characters,
 and values print as hex unless `--raw`. When the reader of `notify` or
 `uart` falls behind, the oldest values wait no longer (at most 1024 wait),
-and stderr says so once. `notify` and `uart` stop with status 5 as soon as
-a session grant they ran under ends.
+and stderr says so once. A running command, `notify` and `uart` included,
+stops with status 5 as soon as the permission no longer allows it: when it
+was allowed without asking (at **Always**, or by a session grant), once that
+no longer holds; when it was allowed once at the prompt, once the permission
+is turned off or safe mode is on.
 
 ## termios auth
 

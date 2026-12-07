@@ -9,8 +9,9 @@
 //
 // A connection lives as long as the command that made it: everything is let
 // go when the command ends, is interrupted or killed (a guest signal cancels
-// it), when Termios goes to the background, or when the reader of its output
-// is gone. There is no background mode and no state restoration.
+// it), when Termios goes to the background, when the bluetooth permission no
+// longer allows it, or when the reader of its output is gone. There is no
+// background mode and no state restoration.
 // CoreBluetooth is called, and calls back, on one serial queue only; the
 // guest thread waits for it and alone writes to the guest's descriptors, so
 // a callback that comes after the command ended finds nothing to write to.
@@ -100,6 +101,9 @@ static bool write_all(int fd, NSData *data) {
 @interface TermiosBleSession : NSObject <CBPeripheralDelegate>
 // Signalled on every event; the guest thread waits on it.
 @property (readonly) dispatch_semaphore_t signal;
+// Guest thread only: whether the command was allowed without asking (see
+// guest_policy_still_allowed).
+@property BOOL withoutAsking;
 // Only on the Bluetooth queue from here on.
 @property BOOL ended;
 @property NSUUID *device;              // the device this command holds
@@ -338,12 +342,13 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 // --- Waiting ---
 
-enum ble_end { BLE_DONE, BLE_TIMEOUT, BLE_CANCELLED, BLE_BACKGROUND, BLE_OFF, BLE_DISCONNECTED };
+enum ble_end { BLE_DONE, BLE_TIMEOUT, BLE_CANCELLED, BLE_BACKGROUND, BLE_OFF, BLE_DISCONNECTED, BLE_WITHDRAWN };
 
 // Waits up to seconds for done, which is asked on the Bluetooth queue. Ends
 // sooner when the command is cancelled, when Termios goes to the
-// background, when Bluetooth stops being on (with watch_power), or when the
-// session's device disconnects.
+// background, when the permission no longer allows the command, when
+// Bluetooth stops being on (with watch_power), or when the session's device
+// disconnects.
 static enum ble_end wait_for(TermiosBleSession *session, double seconds, bool watch_power, BOOL (^done)(void)) {
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     for (;;) {
@@ -363,6 +368,11 @@ static enum ble_end wait_for(TermiosBleSession *session, double seconds, bool wa
             return BLE_BACKGROUND;
         if (guest_cancelled())
             return BLE_CANCELLED;
+        // As termios location --watch: turning the permission off or safe
+        // mode on ends every command, a lowered level or an ended session
+        // grant the commands it no longer allows without asking.
+        if (!guest_policy_still_allowed(GUEST_CAP_BLUETOOTH, session.withoutAsking))
+            return BLE_WITHDRAWN;
         double left = seconds - (CFAbsoluteTimeGetCurrent() - start);
         if (left <= 0)
             return BLE_TIMEOUT;
@@ -390,6 +400,9 @@ static int ended_status(enum ble_end end, int stderr_fd, const char *name, const
         case BLE_DISCONNECTED:
             dprintf(stderr_fd, "%s: the device disconnected\n", name);
             return GUEST_BLE_EXIT_NOT_FOUND;
+        case BLE_WITHDRAWN:
+            dprintf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
+            return GUEST_EXIT_DENIED;
     }
     return 1;
 }
@@ -408,8 +421,10 @@ static int allow(int stderr_fd, const char *name, NSString *detail) {
     return 0;
 }
 
+// Right after allow.
 static TermiosBleSession *start_session(void) {
     TermiosBleSession *session = [TermiosBleSession new];
+    session.withoutAsking = guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, "");
     on_ble(^{
         if (hub == nil)
             hub = [TermiosBleHub new];
@@ -1189,19 +1204,6 @@ static void finish_output(GuestPendingOutput *output, bool following, int status
         [output flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
 }
 
-static bool permission_ended(bool for_now, int stderr_fd, const char *name) {
-    if (!for_now || guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""))
-        return false;
-    dprintf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
-    return true;
-}
-
-// Allowed by a session grant, a running command ends when the grant does;
-// allowed once or always, an Allow covers the whole run.
-static bool allowed_for_now(void) {
-    return !guest_policy_allowed_always(GUEST_CAP_BLUETOOTH, "") && guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, "");
-}
-
 static bool parse_count(const char *text, unsigned long *count) {
     char *end = NULL;
     errno = 0;
@@ -1242,7 +1244,6 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
             ble_uuid_text(&target.characteristic), device_detail(&target.device)]);
     if (status != 0)
         return status;
-    bool for_now = allowed_for_now();
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
     status = open_target(&target, stderr_fd, name, session, &characteristic);
@@ -1274,8 +1275,6 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
         if (seconds > 0 && CFAbsoluteTimeGetCurrent() - begin >= seconds)
             break;
-        if (permission_ended(for_now, stderr_fd, name))
-            status = GUEST_EXIT_DENIED;
     }
     GuestPendingOutput *output = session.output;
     end_session(session);
@@ -1321,7 +1320,6 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             device_detail(&spec), ble_uuid_text(&service)]);
     if (status != 0)
         return status;
-    bool for_now = allowed_for_now();
     NSString *service_text = ble_uuid_text(&service), *rx_text = ble_uuid_text(&rx), *tx_text = ble_uuid_text(&tx);
     TermiosBleSession *session = start_session();
     status = open_device(&spec, uuid_object(service.bytes, service.length),
@@ -1437,8 +1435,6 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             status = ended_status(end, stderr_fd, name, "", 0);
             break;
         }
-        if (permission_ended(for_now, stderr_fd, name))
-            status = GUEST_EXIT_DENIED;
     }
     GuestPendingOutput *output = session.output;
     end_session(session);
