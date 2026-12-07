@@ -152,6 +152,9 @@ struct sigevent_ {
 // send a signal
 // you better make sure the task isn't gonna get freed under me (pids_lock or current)
 void send_signal(struct task *task, int sig, struct siginfo_ info);
+// Frees an entry taken off task's queue (with task's sighand lock held, or
+// by the exiting task itself).
+void sigqueue_free(struct task *task, struct sigqueue *sigqueue);
 // send a signal without regard for whether the signal is blocked or ignored
 void deliver_signal(struct task *task, int sig, struct siginfo_ info);
 // Deliver a fault signal; if the task blocks or ignores it, unblock it and

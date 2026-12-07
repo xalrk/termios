@@ -309,7 +309,7 @@ void task_discard_unstarted(struct task *task) {
     struct sigqueue *entry, *tmp;
     list_for_each_entry_safe(&task->queue, entry, tmp, queue) {
         list_remove(&entry->queue);
-        free(entry);
+        sigqueue_free(task, entry);
     }
     struct tgroup *group = task->group;
     list_remove(&task->group_links);

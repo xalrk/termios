@@ -62,6 +62,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     }
     group->doing_group_exit = false;
     group->child_subreaper = false;
+    group->rt_queued = 0;
     group->children_rusage = (struct rusage_) {};
     {
         struct timespec _ts;

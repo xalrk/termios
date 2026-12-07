@@ -218,7 +218,7 @@ noreturn void do_exit(int status) {
     struct sigqueue *sigqueue, *sigqueue_tmp;
     list_for_each_entry_safe(&current->queue, sigqueue, sigqueue_tmp, queue) {
         list_remove(&sigqueue->queue);
-        free(sigqueue);
+        sigqueue_free(current, sigqueue);
     }
     if (exit_sighand_locked)
         unlock(&exit_sighand->lock);
