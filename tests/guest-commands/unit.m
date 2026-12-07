@@ -1710,8 +1710,10 @@ static void test_camera_entry(void) {
 }
 
 static void test_camera_sizes(void) {
-    NSArray *sizes = guest_camera_sizes(@[@[@4032, @3024], @[@1920, @1080], @[@4032, @3024], @[@8064, @6048],
-            @[@0, @10], @[@12.5, @10], @[@3024, @4032], @"x", @[@1]]);
+    // Entries that are not size pairs, as a caller could pass them.
+    NSArray *odd = @[@"x", @[@1]];
+    NSArray *sizes = guest_camera_sizes([@[@[@4032, @3024], @[@1920, @1080], @[@4032, @3024], @[@8064, @6048],
+            @[@0, @10], @[@12.5, @10], @[@3024, @4032]] arrayByAddingObjectsFromArray:odd]);
     check([sizes isEqual:(@[@{@"width": @8064, @"height": @6048}, @{@"width": @4032, @"height": @3024},
             @{@"width": @3024, @"height": @4032}, @{@"width": @1920, @"height": @1080}])],
             "camera sizes: each once, largest first, wider first at equal area, bad ones left out");
@@ -1757,13 +1759,12 @@ static void test_sms(void) {
 }
 
 static void test_contact_list(void) {
-    NSArray *list = guest_contact_list(@[
+    NSArray *list = guest_contact_list([@[
         @{@"name": @"Zoë Example", @"numbers": @[@"+44 20 7946 0000", @"0161 496 0000"]},
         @{@"name": @"No Number", @"numbers": @[]},
         @{@"name": @"émile", @"numbers": @[@"", @"555 0100"]},
         @{@"name": @"adam\x1b[2J", @"numbers": @[@"555\n0199"]},
-        @"junk",
-    ]);
+    ] arrayByAddingObject:(id) @"junk"]);
     check([list isEqual:(@[@{@"name": @"adam[2J", @"number": @"555 0199"}, @{@"name": @"émile", @"number": @"555 0100"},
             @{@"name": @"Zoë Example", @"number": @"+44 20 7946 0000"}])],
             "contact list: name and first number, sorted ignoring case and accents, contacts without a number left out");
