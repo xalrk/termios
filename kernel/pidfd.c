@@ -96,10 +96,11 @@ void pidfd_notify_exit(pid_t_ pid) {
 }
 
 // pidfd_send_signal(2): kill() of the process the pidfd names, or with a
-// siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The pidfd holds the pid number, not the process, so the process
-// is taken as gone once its exit was seen (exited): a zombie still takes
-// the call, as on Linux, and a later process with the same number is never
-// signalled through it.
+// siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The pidfd
+// holds the pid number, not the process, so the process is taken as gone
+// once its exit was seen (exited): a zombie still takes the call, as on
+// Linux, and a later process with the same number is never signalled
+// through it.
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags) {
     STRACE("pidfd_send_signal(%d, %d, %#llx, %#x)", pidfd, sig, (unsigned long long) info_addr, flags);
     // PIDFD_SIGNAL_THREAD_GROUP is what no flag means; the thread and
