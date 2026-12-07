@@ -318,7 +318,7 @@ exits 5.
 
 ```sh
 termios record [-d SECONDS] FILE.m4a | FILE.wav
-termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]
+termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]
 termios voices [-l LANGUAGE]
 ```
 
@@ -334,7 +334,14 @@ prints the text, its timed segments, `on_device` and `language`. Recognition
 runs on the device whenever the language supports that, so no audio leaves
 the phone; for a language that does not, the command fails unless `-n` allows
 sending the audio to Apple's servers. `-o` insists on the device (the
-default, stated explicitly).
+default, stated explicitly). With `--partial`, each partial transcription is
+printed as it arrives, as one line `{"partial":true,"text":"..."}` (the whole
+text so far; the same text is not repeated), and the final object, which has
+no `partial` field, follows as before:
+
+```sh
+termios listen --partial -d 20 | while read -r line; do echo "$line" | jq -r .text; done
+```
 
 While the microphone is open, both commands show an alert titled "A Linux
 program is recording" with a Stop button, which ends the recording early and

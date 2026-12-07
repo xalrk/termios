@@ -30,6 +30,14 @@ value() {
     sed -n -E "s/.*\"$1\":(\"[^\"]*\"|\\[[^]]*\\]|\\{[^}]*\\}|[^,}]*).*/\\1/p" | head -n 1 | sed 's/^"\(.*\)"$/\1/'
 }
 
+# The string value of the last "text" key in a one-line JSON object on stdin,
+# with the common escapes undone; termios listen puts the whole transcript
+# last, after its segments.
+json_text() {
+    sed -n -E 's/.*"text":"(([^"\\]|\\.)*)".*/\1/p' |
+        sed -e 's/\\"/"/g' -e 's/\\\//\//g' -e 's/\\n/ /g' -e 's/\\t/ /g' -e 's/\\\\/\\/g' | head -n 1
+}
+
 # Text from the arguments, or from stdin when there are none.
 text_or_stdin() {
     if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi
@@ -248,10 +256,10 @@ counter - Pick a number in specified range
 date - Pick a date
 radio - Pick a single value from radio buttons
 sheet - Pick a value from sliding bottom sheet
+speech - Obtain speech using device microphone
 spinner - Pick a single value from a dropdown spinner
 text - Input text (default)
 time - Pick a time value
-Not available in Termios: speech
 EOF
         exit 0 ;;
     confirm|checkbox|counter|date|radio|sheet|spinner|speech|text|time) widget=$1; shift ;;
@@ -367,6 +375,13 @@ EOF
         else
             cancelled $?
         fi ;;
+    speech)
+        # termios listen, with its own "recording" alert and Stop button.
+        if answer=$(termios listen); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$(printf '%s\n' "$answer" | json_text)")"
+        else
+            cancelled $?
+        fi ;;
     *)
         echo "$me: the $widget widget is not available in Termios" >&2
         exit 1 ;;
@@ -448,8 +463,15 @@ tts-speak)
 
 speech-to-text)
     [ $# -eq 0 ] || usage ""
-    result=$(termios listen) || exit $?
-    printf '%s\n' "$(echo "$result" | value text)" ;;
+    # As Termux prints them: each partial result, then the final text, one
+    # per line.
+    status_file=$(mktemp "${TMPDIR:-/tmp}/termux-speech.XXXXXX") || exit 1
+    { termios listen --partial; echo $? > "$status_file"; } | while IFS= read -r line; do
+        printf '%s\n' "$line" | json_text
+    done
+    status=$(cat "$status_file")
+    rm -f "$status_file"
+    exit "${status:-1}" ;;
 
 location)
     request=once

@@ -83,7 +83,12 @@ location)
     --watch) printf '%s\n%s\n' "$fix" "$fix" ;;
     *) exit 2 ;;
     esac ;;
-listen) echo '{"language":"en-US","on_device":true,"segments":[],"text":"hello world"}' ;;
+listen)
+    # --partial: the partial results as JSON lines first.
+    if [ "$1" = --partial ]; then
+        printf '%s\n' '{"partial":true,"text":"hello"}' '{"partial":true,"text":"hello \"wor"}'
+    fi
+    printf '%s\n' '{"language":"en-US","on_device":true,"segments":[{"text":"hello"}],"text":"hello \"world\""}' ;;
 pick) for last in "$@"; do :; done; printf 'photo' > "$last/IMG_0001.jpg" ;;
 files)
     # files --to DIR: one picked file copied into DIR.

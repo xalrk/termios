@@ -95,7 +95,7 @@ t dialog-counter-bad 1 - dialog counter -r 1,2
 STUB_ANSWER="$(printf 'a\nc')" t dialog-checkbox 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b] [c]' \
     dialog checkbox -t Pick -v a,b,c
 STUB_ANSWER='' t dialog-checkbox-none 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b]' dialog checkbox -t Pick -v a,b
-t dialog-speech 1 - dialog speech
+t dialog-speech 0 'termios [listen]' dialog speech
 t battery-status 0 'termios [info]' battery-status
 t brightness 0 'termios [brightness] [0.502]' brightness 128
 t brightness-auto 1 - brightness auto
@@ -104,7 +104,7 @@ t torch 0 'termios [torch] [on]' torch on
 t torch-bad 1 - torch maybe
 t tts-engines 0 - tts-engines
 t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
-t speech-to-text 0 'termios [listen]' speech-to-text
+t speech-to-text 0 'termios [listen] [--partial]' speech-to-text
 t location 0 'termios [location]' location -p gps
 t location-last 0 'termios [location] [--last]' location -r last
 t location-updates 0 'termios [location] [--watch]' location -r updates

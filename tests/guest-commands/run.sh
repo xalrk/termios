@@ -84,6 +84,8 @@ check "media play of a missing file exits 2" 2 termios media play no-such-file.m
 check "media info" 0 termios media info
 contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
+check "listen help names --partial" 0 termios listen -h
+contains "listen help has --partial" "--partial"
 check "location help" 0 termios location -h
 contains "location help names the fields" 'altitude'
 # The location permission is off by default: refused (5) before the

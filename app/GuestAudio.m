@@ -252,27 +252,33 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]\n"
+        dprintf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n"
                 "Transcribes speech from the microphone (default %d s) or an audio file.\n"
                 "Recognition runs on the device when the language supports it; -o requires\n"
-                "that, and -n allows sending the audio to Apple's servers.\n", name, AUDIO_DEFAULT_SECONDS);
+                "that, and -n allows sending the audio to Apple's servers. --partial prints\n"
+                "each partial transcription as a JSON line {\"partial\":true,\"text\":...}\n"
+                "while the speech goes on, before the final object.\n", name, AUDIO_DEFAULT_SECONDS);
         return 0;
     }
+    static const struct guest_long_option long_options[] = {{"partial", "-p", false}, {NULL, NULL, false}};
+    char *mapped[2 * argc + 1];
+    argc = guest_map_long_options(argc, argv, "d:l:", long_options, mapped);
     __block double seconds = AUDIO_DEFAULT_SECONDS;
     __block NSString *language = nil;
-    __block bool require_device = false, allow_network = false;
+    __block bool require_device = false, allow_network = false, partial = false;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "d:l:on", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "d:l:onp", ^bool(char option, const char *value) {
         switch (option) {
             case 'd': return parse_duration(value, LISTEN_MAX_SECONDS, &seconds);
             case 'l': language = guest_string(value); return true;
             case 'o': require_device = true; return true;
             case 'n': allow_network = true; return true;
+            case 'p': partial = true; return true;
         }
         return false;
     }, positional);
     if (count < 0 || count > 1 || (require_device && allow_network)) {
-        dprintf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]\n", name);
+        dprintf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n", name);
         return GUEST_EXIT_USAGE;
     }
     bool from_file = count == 1;
@@ -373,14 +379,37 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         }
         request = buffers;
     }
-    request.shouldReportPartialResults = NO;
+    request.shouldReportPartialResults = partial;
     request.requiresOnDeviceRecognition = on_device;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block SFSpeechRecognitionResult *final = nil;
     __block NSString *failure = nil;
     __block bool answered = false;
+    // With --partial, the texts reported so far, printed by this thread.
+    NSMutableArray<NSString *> *partials = [NSMutableArray array];
+    __block NSString *last_partial = nil;
+    void (^print_partials)(void) = ^{
+        NSArray<NSString *> *texts;
+        @synchronized (partials) {
+            texts = [partials copy];
+            [partials removeAllObjects];
+        }
+        for (NSString *text in texts)
+            guest_print_json(stdout_fd, @{@"partial": @YES, @"text": text});
+    };
     SFSpeechRecognitionTask *task = [recognizer recognitionTaskWithRequest:request
             resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
+        if (partial && result != nil && !result.isFinal && error == nil) {
+            NSString *text = result.bestTranscription.formattedString ?: @"";
+            @synchronized (partials) {
+                // The same text again (a new timing, a changed confidence) is
+                // not printed twice.
+                if (![text isEqualToString:last_partial] && partials.count < 1000) {
+                    last_partial = text;
+                    [partials addObject:text];
+                }
+            }
+        }
         if (result.isFinal || error != nil) {
             if (final == nil && failure == nil) {
                 final = result;
@@ -390,7 +419,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             }
         }
     }];
-    bool finished;
+    bool finished = false;
     int ui_status = 0;
     if (engine != nil) {
         // Listen for the given time, or until Stop, then let the recogniser
@@ -400,7 +429,10 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         ui_status = show_recording(seconds, stderr_fd, name,
                 [NSString stringWithFormat:@"Speech from the microphone, for up to %g s%@. Stop ends listening.",
                         seconds, on_device ? @", recognised on this device" : @", sent to Apple for recognition"],
-                ^bool { return answered || CFAbsoluteTimeGetCurrent() - begin >= seconds; }, &stopped);
+                ^bool {
+                    print_partials();
+                    return answered || CFAbsoluteTimeGetCurrent() - begin >= seconds;
+                }, &stopped);
         finished = answered;
         [engine stop];
         [engine.inputNode removeTapOnBus:0];
@@ -411,11 +443,19 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             [task cancel];
             return ui_status;
         }
-        if (!finished && !guest_cancelled())
-            finished = guest_wait(done, 15);
+        CFAbsoluteTime ending = CFAbsoluteTimeGetCurrent();
+        while (!finished && !guest_cancelled() && CFAbsoluteTimeGetCurrent() - ending < 15) {
+            finished = guest_wait(done, 0.2);
+            print_partials();
+        }
     } else {
-        finished = guest_wait(done, 120);
+        CFAbsoluteTime reading = CFAbsoluteTimeGetCurrent();
+        while (!finished && !guest_cancelled() && CFAbsoluteTimeGetCurrent() - reading < 120) {
+            finished = guest_wait(done, 0.2);
+            print_partials();
+        }
     }
+    print_partials();
     if (!finished)
         [task cancel];
     if (temporary != nil)

@@ -129,7 +129,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"ocr": @[@"-f", @"-l", @"--fast", @"--lang", @"--json", @"stdin", @"--"],
         @"barcode": @[@"stdin", @"--"],
         @"record": @[@"-d", @"--"],
-        @"listen": @[@"-d", @"-l", @"-o", @"-n", @"--"],
+        @"listen": @[@"-d", @"-l", @"-o", @"-n", @"--partial", @"--"],
         @"voices": @[@"-l", @"--"],
         @"media": @[@"play", @"pause", @"resume", @"stop", @"info"],
         @"midi": @[@"list", @"monitor", @"send", @"--json", @"--note", @"--velocity", @"--channel", @"--ms", @"--"],

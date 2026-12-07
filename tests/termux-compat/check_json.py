@@ -56,6 +56,13 @@ with open(out + "dialog-list.out", encoding="utf-8") as f:
     if not f.read().startswith("confirm - "):
         problems.append("dialog -l lists the widgets as Termux does")
 
+if load("dialog-speech") != {"code": -1, "text": 'hello "world"'}:
+    problems.append("dialog speech: %r" % load("dialog-speech"))
+with open(out + "speech-to-text.out", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+    if lines != ["hello", 'hello "wor', 'hello "world"']:
+        problems.append("speech-to-text: the partial results, then the final text: %r" % lines)
+
 engines = load("tts-engines")
 if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "label", "default"}):
     problems.append("tts-engines: %r" % engines)
@@ -86,10 +93,6 @@ fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
 if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":
     problems.append("fingerprint: %r" % fingerprint)
-
-with open(out + "speech-to-text.out", encoding="utf-8") as f:
-    if f.read() != "hello world\n":
-        problems.append("speech-to-text prints the text")
 
 if problems:
     print("\n".join("FAIL " + p for p in problems))
