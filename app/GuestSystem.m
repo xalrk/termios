@@ -175,16 +175,25 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-p]\nPrints one reading of motion, attitude, magnetic field and proximity;\n"
-                "-p adds barometric pressure (asks for motion access the first time).\n", name);
+        dprintf(stdout_fd, "usage: %s [-p] [-s]\nPrints one reading of motion, attitude (angles and a quaternion),\n"
+                "magnetic field and proximity; -p adds barometric pressure and -s (--steps) the steps\n"
+                "counted since midnight (each asks for motion access the first time).\n", name);
         return 0;
     }
-    __block bool pressure = false;
+    static const struct guest_long_option long_options[] = {{"steps", "-s", false}, {NULL, NULL, false}};
+    char *mapped[2 * (argc > 0 ? argc : 1) + 1];
+    argc = guest_map_long_options(argc, argv, "", long_options, mapped);
+    __block bool pressure = false, steps = false;
     char *positional[argc > 0 ? argc : 1];
     int count;
-    if (!only_options(argc, argv, "p", ^bool(char option, const char *value) { pressure = true; return true; },
-            positional, &count) || count != 0) {
-        dprintf(stderr_fd, "usage: %s [-p]\n", name);
+    if (!only_options(argc, mapped, "ps", ^bool(char option, const char *value) {
+                if (option == 'p')
+                    pressure = true;
+                else
+                    steps = true;
+                return true;
+            }, positional, &count) || count != 0) {
+        dprintf(stderr_fd, "usage: %s [-p] [-s]\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableDictionary *output = [NSMutableDictionary dictionary];
@@ -219,8 +228,13 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             sample = latest;
         bool got = sample != nil;
         if (got && sample != nil) {
+            CMQuaternion q = sample.attitude.quaternion;
             output[@"attitude"] = @{@"roll": @(sample.attitude.roll), @"pitch": @(sample.attitude.pitch),
-                    @"yaw": @(sample.attitude.yaw)};
+                    @"yaw": @(sample.attitude.yaw),
+                    @"quaternion": @{@"w": @(q.w), @"x": @(q.x), @"y": @(q.y), @"z": @(q.z)},
+                    // The reference frame: x towards magnetic north and z up,
+                    // or x in an arbitrary horizontal direction.
+                    @"frame": north ? @"magnetic_north" : @"arbitrary"};
             output[@"gravity"] = vector(sample.gravity.x, sample.gravity.y, sample.gravity.z);
             output[@"user_acceleration"] = vector(sample.userAcceleration.x, sample.userAcceleration.y,
                     sample.userAcceleration.z);
@@ -252,6 +266,28 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 output[@"pressure_kpa"] = sample.pressure;
             else
                 output[@"pressure_error"] = failure ?: @"no reading";
+        }
+    }
+    if (steps) {
+        output[@"steps_available"] = @(CMPedometer.isStepCountingAvailable);
+        if (CMPedometer.isStepCountingAvailable) {
+            CMPedometer *pedometer = [CMPedometer new];
+            NSDate *now = [NSDate date];
+            NSDate *midnight = [NSCalendar.currentCalendar startOfDayForDate:now];
+            dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+            __block NSNumber *counted = nil;
+            __block NSString *failure = nil;
+            [pedometer queryPedometerDataFromDate:midnight toDate:now
+                    withHandler:^(CMPedometerData *data, NSError *error) {
+                counted = data.numberOfSteps;
+                failure = error.localizedDescription;
+                dispatch_semaphore_signal(answered);
+            }];
+            // The answer can wait for the motion permission prompt.
+            if (guest_wait(answered, 30) && counted != nil)
+                output[@"steps"] = counted;
+            else
+                output[@"steps_error"] = failure ?: @"no reading";
         }
     }
     // The proximity state is only meaningful a moment after monitoring
