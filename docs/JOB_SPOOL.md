@@ -652,6 +652,32 @@ service is 4 and a usage error 2. The log is rotated to `log.1` at
 once a minute while it runs: a larger log is then copied to `log.1` and
 emptied in place, so the program keeps writing to it.
 
+### Server services
+
+Ready-made definitions for servers from Alpine's packages. Nothing is
+installed or started until these commands run, and each server listens on
+the loopback address only. The workflow
+`.github/workflows/service-tests.yml` runs each definition in the guest
+under the interpreter and checks that the server answers.
+
+#### Redis
+
+```sh
+apk add redis
+termios service add redis -- redis-server --bind 127.0.0.1 --port 6379 \
+  --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG
+termios service start redis
+redis-cli ping                      # PONG
+termios service stop redis
+```
+
+Redis runs as the default user, `root`. On AArch64 it refuses to start when
+it cannot test the kernel for a copy-on-write bug of some Linux versions, and
+that test does not run in the guest; `--ignore-warnings ARM64-COW-BUG` lets
+it start. The data, `dump.rdb`, is in `/var/lib/redis`, and the server's log
+is the service's log, `~/.termios/services/redis/log` (`termios service logs
+redis`). `termios service enable redis` also starts it whenever Linux starts.
+
 ## In the Termios guest
 
 The workflow `.github/workflows/job-spool-tests.yml` runs the tests natively
