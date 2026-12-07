@@ -117,9 +117,9 @@ static NSString *play_continuous_haptic(double seconds, float intensity) {
         return @"this device cannot play a haptic of a chosen length";
     NSError *error = nil;
     CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+    engine.playsHapticsOnly = YES;
     if (engine == nil || ![engine startAndReturnError:&error])
         return error.localizedDescription ?: @"the haptic engine did not start";
-    engine.playsHapticsOnly = YES;
     CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity],
         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.5],
