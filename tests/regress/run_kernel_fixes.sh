@@ -389,6 +389,10 @@ check regress_pidfd_signal 'pidfd-signal: 0 failure(s)'
 build regress_fioasync
 LANES='native guest guest-fakefs' check regress_fioasync 'fioasync: 0 failure(s)'
 
+# fcntl F_SETOWN and F_GETOWN keep and report the owner (nginx's channels).
+build regress_fcntl_owner
+LANES='native guest guest-fakefs' check regress_fcntl_owner 'fcntl-owner: 0 failure(s)'
+
 # A signalfd wakes poll, select and epoll when its signal, blocked, becomes
 # pending, also a signal whose action ignores it (PostgreSQL's SIGURG).
 build regress_signalfd_wake
