@@ -888,6 +888,16 @@ media-player)
     # Termux's messages, from termios media and its JSON state.
     action=$1
     [ $# -gt 0 ] && shift
+    case $action in
+    ''|help)
+        # As Termux: the commands, with status 0.
+        printf 'Usage: termux-media-player cmd [args]\n\n'
+        printf '%-11s %s\n' help 'Shows this help' info 'Displays current playback information' \
+            play 'Resumes playback if paused' 'play <file>' 'Plays specified media file' pause 'Pauses playback' \
+            stop 'Quits playback'
+        exit 0 ;;
+    play) [ $# -gt 0 ] || action=resume ;;
+    esac
     media_time() {
         awk -v t="$1" 'BEGIN { t = int(t); h = int(t / 3600); m = int(t % 3600 / 60); s = t % 60
             if (h > 0) printf "%02d:", h; printf "%02d:%02d", m, s }'
@@ -905,7 +915,6 @@ media-player)
         *) echo "No track currently!" ;;
         esac ;;
     play)
-        [ $# -ge 1 ] || { echo "No file was specified"; exit 1; }
         termios media play "$1" > /dev/null || exit $?
         echo "Now Playing: ${1##*/}" ;;
     pause)

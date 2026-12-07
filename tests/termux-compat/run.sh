@@ -216,10 +216,13 @@ t media-pause-none 0 'termios [media] [info]' media-player pause
 t media-play 0 "termios [media] [play] [$HOME/song.mp3]" media-player play "$HOME/song.mp3"
 t media-info 0 'termios [media] [info]' media-player info
 t media-pause 0 'termios [media] [pause]' media-player pause
+t media-play-resumes 0 'termios [media] [resume]' media-player play
+t media-pause-again 0 'termios [media] [pause]' media-player pause
 t media-resume 0 'termios [media] [resume]' media-player resume
 t media-stop 0 'termios [media] [stop]' media-player stop
 t media-play-missing 2 'termios [media] [play] [no-such.mp3]' media-player play no-such.mp3
 t media-unknown 1 'termios [media] [info]' media-player shuffle
+t media-help 0 - media-player
 t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
@@ -239,7 +242,9 @@ else echo "FAIL one-off job ids differ: $one"; failed=$((failed + 1)); fi
 # termux-media-player answers in Termux's words.
 for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \
         "media-play:Now Playing: song.mp3" "media-info:Status: Playing" "media-info:Current Position: 01:05 / 03:20" \
-        "media-pause:Paused playback" "media-resume:Resumed playback" "media-stop:Stopped playback"; do
+        "media-pause:Paused playback" "media-play-resumes:Resumed playback" "media-resume:Resumed playback" \
+        "media-stop:Stopped playback" \
+        "media-help:Usage: termux-media-player cmd [args]"; do
     label=${check%%:*} text=${check#*:}
     if grep -qF "$text" "$OUT/json/$label.out"; then echo "PASS $label says $text"; passed=$((passed + 1))
     else echo "FAIL $label says $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
