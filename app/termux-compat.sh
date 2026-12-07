@@ -19,11 +19,27 @@ impossible() { echo "$me: not possible on iOS: $*" >&2; exit 1; }
 # Possible on iOS, but Termios does not offer it.
 not_provided() { echo "$me: not provided in Termios: $*" >&2; exit 1; }
 
-# A JSON string literal: control characters dropped, tabs as spaces.
+# A JSON string literal. Control characters (ESC among them) are written as
+# \uXXXX escapes, so they never reach a terminal raw and a name read back from
+# the JSON is the same name.
 json() {
     printf '"'
-    printf '%s' "$1" | tr -d '\000-\010\013-\037' | tr '\t' ' ' |
-        sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+    printf '%s\n' "$1" | awk '
+    BEGIN {
+        for (i = 1; i < 32; i++) code[sprintf("%c", i)] = sprintf("\\u%04x", i)
+        code[sprintf("%c", 127)] = "\\u007f"
+        code["\t"] = "\\t"; code["\\"] = "\\\\"; code["\""] = "\\\""
+    }
+    NR > 1 { printf "%s", "\\n" }
+    {
+        out = ""
+        for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (c in code) c = code[c]
+            out = out c
+        }
+        printf "%s", out
+    }'
     printf '"'
 }
 
@@ -861,16 +877,18 @@ wifi-connectioninfo|wifi-scaninfo|wifi-enable)
     impossible "apps cannot read or change Wi-Fi details without an entitlement free accounts lack (termios network shows interfaces and addresses)" ;;
 telephony-call)
     # As termux-open tel:NUMBER: iOS shows the number and asks before it
-    # calls. Spaces and hyphens are only separators; '+' may only lead.
+    # calls. Spaces and hyphens are only separators; '+' may only lead. The
+    # Phone app does not dial a tel: link that holds '*' or '#'.
     [ $# -eq 1 ] || usage "NUMBER"
     number=$(printf '%s' "$1" | tr -d ' -')
     case $number in
-    ''|*[!0-9+*#]*|?*+*) die "not a phone number: digits, a leading +, *, #, spaces and hyphens" ;;
+    *[*#]*) die "iOS does not dial service codes from a link" ;;
+    ''|*[!0-9+]*|?*+*) die "not a phone number: digits, a leading +, spaces and hyphens" ;;
     *[0-9]*) ;;
     *) die "not a phone number: no digits" ;;
     esac
     [ "${#1}" -le 48 ] && [ "${#number}" -le 32 ] || die "not a phone number: too long"
-    exec termios open -a -- "tel:$(printf '%s' "$number" | sed 's/#/%23/g')" ;;
+    exec termios open -a -- "tel:$number" ;;
 telephony-cellinfo|telephony-deviceinfo)
     impossible "apps cannot read the cellular network or device identity" ;;
 sms-list|sms-inbox)
@@ -949,7 +967,8 @@ saf-*)
     # Termux's storage access framework commands over the folders mounted
     # from the Files app (termios mounts list): a document is named by its
     # path in place of a content:// URI. A path is resolved ('..' and
-    # symbolic links included) and has to stay inside a mounted folder.
+    # symbolic links included) and has to stay inside a mounted folder;
+    # termux-saf-rm resolves only the folder that holds the last name.
     # termux-saf-rm exits 2 where Termux does (no such document).
     missing=1
     [ "$name" = saf-rm ] && missing=2
@@ -1077,9 +1096,30 @@ EOF
         [ -f "$saf_real" ] || die "$1: not a file (termux-saf-create makes one)"
         cat > "$saf_real" || exit 1 ;;
     saf-rm)
-        saf_path "$1"
-        [ "$saf_real" != "$saf_root" ] || die "$1 is a mounted folder itself (termios mounts remove NAME unmounts it)"
-        rm -rf "$saf_real" || exit 1 ;;
+        # The last name is removed as it is given: a symbolic link is
+        # removed as a link, never what it points to. Only the folder that
+        # holds it is resolved, and it has to be inside a mounted folder.
+        path=$1
+        while :; do case $path in ?*/) path=${path%/} ;; *) break ;; esac; done
+        base=${path##*/}
+        case $path in
+        */*) dir=${path%/*}; [ -n "$dir" ] || dir=/ ;;
+        *) dir=. ;;
+        esac
+        case $base in ''|.|..) die "$1: not the name of a file or folder" ;; esac
+        # No mounted folder is removed, also one mounted inside another.
+        if [ ! -L "$path" ] && [ -e "$path" ] && real=$(realpath "$path" 2> /dev/null); then
+            while IFS= read -r point; do
+                [ -n "$point" ] && [ "$(realpath "$point" 2> /dev/null)" = "$real" ] &&
+                    die "$1 is a mounted folder itself (termios mounts remove NAME unmounts it)"
+            done <<EOF
+$mounts
+EOF
+        fi
+        saf_path "$dir"
+        target=$saf_real/$base
+        if [ ! -e "$target" ] && [ ! -L "$target" ]; then echo "$me: $1: no such file or folder" >&2; exit 2; fi
+        rm -rf -- "$target" || exit 1 ;;
     saf-create|saf-mkdir)
         case $2 in
         ''|.|..|*/*) die "$2: not a valid name" ;;
@@ -1092,7 +1132,11 @@ EOF
         candidate=$2 number=0
         while :; do
             target=$saf_real/$candidate
-            if [ "$name" = saf-mkdir ]; then
+            # A name in use, by anything (a link, a FIFO, a device), is never
+            # opened: the shell's noclobber opens what is not a regular file.
+            if [ -e "$target" ] || [ -L "$target" ]; then
+                :
+            elif [ "$name" = saf-mkdir ]; then
                 mkdir "$target" 2> /dev/null && break
             else
                 (set -C; : > "$target") 2> /dev/null && break

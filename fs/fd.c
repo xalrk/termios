@@ -400,6 +400,8 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_SETFL_ 4
 #define F_SETOWN_ 8
 #define F_GETOWN_ 9
+#define F_SETOWN_EX_ 15
+#define F_GETOWN_EX_ 16
 
 #define F_GETLK_ 5
 #define F_SETLK_ 6
@@ -561,12 +563,17 @@ dup_out:
 
         // The owner that SIGIO and SIGURG would go to. It is kept and
         // reported, and those signals are not sent for it (O_ASYNC is not
-        // kept either), as nginx needs for the channel to its workers.
+        // kept either), as nginx needs for the channel to its workers. An
+        // O_PATH descriptor has no owner: EBADF, as on Linux.
         case F_GETOWN_:
             STRACE("fcntl(%d, F_GETOWN)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
             return atomic_load(&fd->owner);
         case F_SETOWN_: {
             STRACE("fcntl(%d, F_SETOWN, %d)", f, (int) arg);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
             int who = (int) arg;
             if (who == INT_MIN)
                 return _EINVAL;
@@ -580,6 +587,13 @@ dup_out:
             atomic_store(&fd->owner, who);
             return 0;
         }
+        // Not implemented (EINVAL), except on an O_PATH descriptor: musl's
+        // F_GETOWN asks for F_GETOWN_EX first and returns any error other
+        // than EINVAL, so this one has to be EBADF too, as on Linux.
+        case F_SETOWN_EX_:
+        case F_GETOWN_EX_:
+            STRACE("fcntl(%d, %s)", f, cmd == F_GETOWN_EX_ ? "F_GETOWN_EX" : "F_SETOWN_EX");
+            return fd->flags & O_PATH_ ? _EBADF : _EINVAL;
 
 #ifdef GUEST_ARM64
         case F_GETLK_:

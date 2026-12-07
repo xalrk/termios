@@ -125,15 +125,7 @@ static int signal_is_blockable(int sig) {
 #define SIGNAL_CALL_HANDLER 2
 #define SIGNAL_STOP 3
 
-static int signal_action(struct sighand *sighand, int sig) {
-    if (signal_is_blockable(sig)) {
-        struct sigaction_ *action = &sighand->action[sig];
-        if (action->handler == SIG_IGN_)
-            return SIGNAL_IGNORE;
-        if (action->handler != SIG_DFL_)
-            return SIGNAL_CALL_HANDLER;
-    }
-
+static int signal_default_action(int sig) {
     switch (sig) {
         case SIGURG_: case SIGCONT_: case SIGCHLD_:
         case SIGIO_: case SIGWINCH_:
@@ -145,6 +137,17 @@ static int signal_action(struct sighand *sighand, int sig) {
         default:
             return SIGNAL_KILL;
     }
+}
+
+static int signal_action(struct sighand *sighand, int sig) {
+    if (signal_is_blockable(sig)) {
+        struct sigaction_ *action = &sighand->action[sig];
+        if (action->handler == SIG_IGN_)
+            return SIGNAL_IGNORE;
+        if (action->handler != SIG_DFL_)
+            return SIGNAL_CALL_HANDLER;
+    }
+    return signal_default_action(sig);
 }
 
 // Real-time signals (>= SIGRTMIN) queue: each delivery is a distinct instance
@@ -179,16 +182,61 @@ struct sighand *task_sighand_detach(struct task *task) {
     return sighand;
 }
 
+// Called with the sighand lock held, after an entry for sig was taken off
+// task's queue. The pending bit says that an entry for sig is still queued:
+// it stays set while another instance of a real-time signal waits, and is
+// cleared with the last one, so sigwait and a signalfd see what is left.
+static void sigpending_recalc(struct task *task, int sig) {
+    struct sigqueue *sigqueue;
+    list_for_each_entry(&task->queue, sigqueue, queue) {
+        if (sigqueue->info.sig == sig)
+            return;
+    }
+    sigset_del(&task->pending, sig);
+}
+
+void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
+    if (sigqueue->info.sig >= SIGRTMIN_)
+        __atomic_fetch_sub(&task->group->rt_queued, 1, __ATOMIC_RELAXED);
+    free(sigqueue);
+}
+
 // `sighand` is the caller's locked, referenced task->sighand. The task's slot
 // may be cleared while the lock is dropped below, so it is never read again.
-static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, int sig, struct siginfo_ info) {
+// Returns _EAGAIN when a real-time signal sent by tkill or tgkill is not
+// queued, else 0.
+static int deliver_signal_unlocked(struct task *task, struct sighand *sighand, int sig, struct siginfo_ info) {
     // Same lock as token publication: closes early-miss/late-queue race.
-    if (native_cancel_request_locked(task, sig)) return;
+    if (native_cancel_request_locked(task, sig)) return 0;
     if (sig < SIGRTMIN_ && sigset_has(task->pending, sig))
-        return;
+        return 0;
 
-    sigset_add(&task->pending, sig);
+    // Real-time signals queue one entry each, so a process may queue at
+    // most RLIMIT_SIGPENDING of them (Linux counts them per user). Past
+    // that, tkill and tgkill fail with EAGAIN as on Linux (which also fails
+    // sigqueue, not implemented here). kill() and the kernel's own signals
+    // are not refused: Linux then makes the signal pending without its
+    // details, so it arrives once however often it is sent. Here that is
+    // one entry beyond the limit for a signal with none queued (at most
+    // one per real-time signal number), and nothing when one is queued.
+    // Standard signals coalesce and are never refused.
+    bool refusable = sig >= SIGRTMIN_ && info.code == SI_TKILL_;
+    if (sig >= SIGRTMIN_) {
+        rlim_t_ limit = __atomic_load_n(&task->group->limits[RLIMIT_SIGPENDING_].cur, __ATOMIC_RELAXED);
+        int queued = __atomic_load_n(&task->group->rt_queued, __ATOMIC_RELAXED);
+        if (queued >= 0 && (rlim_t_) queued >= limit) {
+            if (refusable)
+                return _EAGAIN;
+            if (sigset_has(task->pending, sig))
+                return 0;
+        }
+    }
     struct sigqueue *sigqueue = malloc(sizeof(struct sigqueue));
+    if (sigqueue == NULL)
+        return refusable ? _EAGAIN : 0;
+    if (sig >= SIGRTMIN_)
+        __atomic_fetch_add(&task->group->rt_queued, 1, __ATOMIC_RELAXED);
+    sigset_add(&task->pending, sig);
     sigqueue->info = info;
     sigqueue->info.sig = sig;
     sigqueue->cont_gen = __atomic_load_n(&task->group->cont_gen, __ATOMIC_ACQUIRE);
@@ -196,7 +244,7 @@ static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, 
 
     if (sigset_has(task->blocked & ~task->waiting, sig) && signal_is_blockable(sig)) {
         notify(&task->pause);
-        return;
+        return 0;
     }
 
     if (task != current) {
@@ -218,6 +266,7 @@ static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, 
         unlock(&task->waiting_cond_lock);
         lock(&sighand->lock);
     }
+    return 0;
 }
 
 void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
@@ -258,12 +307,14 @@ void force_signal(struct task *task, int sig, struct siginfo_ info) {
     signalfd_wake(sig);
 }
 
-void send_signal(struct task *task, int sig, struct siginfo_ info) {
+// As send_signal; returns _EAGAIN when a real-time signal sent by tkill or
+// tgkill is over the queue limit, else 0.
+static int send_signal_status(struct task *task, int sig, struct siginfo_ info) {
     // signal zero is for testing whether a process exists
     if (sig == 0)
-        return;
+        return 0;
     if (task->zombie || task->exiting)
-        return;
+        return 0;
 #ifdef GUEST_ARM64
     extern volatile bool g_trace_faults;
     if (g_trace_faults &&
@@ -274,10 +325,10 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
 
     // Eligible cooperative cancellation is a token request, not host kill or
     // asynchronous pthread cancellation. Cleanup precedes guest termination.
-    if (native_cancel_request(task, sig)) return;
+    if (native_cancel_request(task, sig)) return 0;
     // Native offload: forward signal to the host native process
     if (native_offload_forward_signal(task, sig))
-        return;
+        return 0;
 
     // Counted before the signal is queued: a stop signal queued after this
     // is applied, one queued before it is dropped when it is taken.
@@ -286,22 +337,23 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
 
     struct sighand *sighand = task_sighand_retain(task);
     if (sighand == NULL)
-        return;
+        return 0;
     lock(&sighand->lock);
     // Detached since the reference was taken: the task is in do_exit and its
     // signal queue is being, or has been, emptied.
     if (task->sighand != sighand) {
         unlock(&sighand->lock);
         sighand_release(sighand);
-        return;
+        return 0;
     }
     // A blocked signal is queued whatever its action, as on Linux: the
     // action may change before it is unblocked, and a signalfd, sigwait or
     // sigpending sees it meanwhile (PostgreSQL's latch waits in epoll for a
     // SIGURG, ignored by default, through a signalfd).
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
+    int err = 0;
     if (blocked || signal_action(sighand, sig) != SIGNAL_IGNORE) {
-        deliver_signal_unlocked(task, sighand, sig, info);
+        err = deliver_signal_unlocked(task, sighand, sig, info);
         // Poke the target CPU so it exits the JIT loop at the next gadget
         // boundary instead of waiting for INT_TIMER (up to 1024 cycles).
         // This reduces signal delivery latency from ~1024 to ~1 gadget.
@@ -317,6 +369,11 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
         notify(&task->group->stopped_cond);
         unlock(&task->group->lock);
     }
+    return err;
+}
+
+void send_signal(struct task *task, int sig, struct siginfo_ info) {
+    send_signal_status(task, sig, info);
 }
 
 bool try_self_signal(int sig) {
@@ -813,7 +870,7 @@ void receive_signals() {
         } else {
             receive_signal(sighand, &sigqueue->info, sigqueue->cont_gen);
         }
-        free(sigqueue);
+        sigqueue_free(current, sigqueue);
     }
 
 #if defined(GUEST_ARM64)
@@ -1003,13 +1060,40 @@ static int do_sigaction(int sig, const struct sigaction_ *action, struct sigacti
     if (!signal_is_blockable(sig))
         return _EINVAL;
 
+    // An action that ignores the signal discards it where it is pending, in
+    // every thread of the process, also while blocked, as Linux does.
+    bool ignores = action != NULL && (action->handler == SIG_IGN_ ||
+            (action->handler == SIG_DFL_ && signal_default_action(sig) == SIGNAL_IGNORE));
+    // pids_lock keeps the list of the group's threads; it comes before
+    // the sighand lock, as in kill.
+    if (ignores)
+        lock(&pids_lock);
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
     if (oldaction)
         *oldaction = sighand->action[sig];
     if (action)
         sighand->action[sig] = *action;
+    if (ignores) {
+        struct task *task;
+        list_for_each_entry(&current->group->threads, task, group_links) {
+            // A thread whose slot is cleared is exiting and empties its
+            // own queue under this lock.
+            if (task->sighand != sighand)
+                continue;
+            struct sigqueue *sigqueue, *tmp;
+            list_for_each_entry_safe(&task->queue, sigqueue, tmp, queue) {
+                if (sigqueue->info.sig == sig) {
+                    list_remove(&sigqueue->queue);
+                    sigqueue_free(task, sigqueue);
+                }
+            }
+            sigset_del(&task->pending, sig);
+        }
+    }
     unlock(&sighand->lock);
+    if (ignores)
+        unlock(&pids_lock);
     return 0;
 }
 
@@ -1070,7 +1154,7 @@ static void sigmask_set(sigset_t_ set) {
         if (sigset_has(unblocked, sig) && signal_action(current->sighand, sig) == SIGNAL_IGNORE) {
             list_remove(&sigqueue->queue);
             sigset_del(&current->pending, sig);
-            free(sigqueue);
+            sigqueue_free(current, sigqueue);
         }
     }
 }
@@ -1163,9 +1247,9 @@ static bool signalfd_dequeue_locked(sigset_t_ mask, struct siginfo_ *info) {
     list_for_each_entry_safe(&current->queue, sigqueue, tmp, queue) {
         if (sigset_has(mask, sigqueue->info.sig)) {
             list_remove(&sigqueue->queue);
-            sigset_del(&current->pending, sigqueue->info.sig);
+            sigpending_recalc(current, sigqueue->info.sig);
             *info = sigqueue->info;
-            free(sigqueue);
+            sigqueue_free(current, sigqueue);
             return true;
         }
     }
@@ -1388,6 +1472,7 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
         if (sigset_has(set, sigqueue->info.sig)) {
             found = true;
             list_remove(&sigqueue->queue);
+            sigpending_recalc(current, sigqueue->info.sig);
             break;
         }
     }
@@ -1395,7 +1480,7 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     if (!found)
         return _EINTR;
     struct siginfo_ info = sigqueue->info;
-    free(sigqueue);
+    sigqueue_free(current, sigqueue);
     if (info_addr != 0)
         if (user_put(info_addr, info))
             return _EFAULT;
@@ -1445,8 +1530,7 @@ static int kill_task(struct task *task, dword_t sig, int code) {
         .kill.pid = current->pid,
         .kill.uid = current->uid,
     };
-    send_signal(task, sig, info);
-    return 0;
+    return send_signal_status(task, sig, info);
 }
 
 // kill() and friends address the process the task belongs to.

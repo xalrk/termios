@@ -1967,10 +1967,25 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     if (level == IPPROTO_ICMPV6 && option == ICMP6_FILTER_)
         goto out;
 #if defined(__APPLE__)
-    // Linux's answers for TCP_CORK on a socket other than TCP; Darwin has
-    // its own for TCP_NOPUSH. (A Linux host gives Linux's.)
-    if (level == IPPROTO_TCP && option == TCP_CORK_ && !sock_is_tcp(sock)) {
-        ret = sock->socket.domain == AF_LOCAL_ ? _EOPNOTSUPP : _ENOPROTOOPT;
+    // TCP_CORK on a Darwin host is kept in the socket and not given to the
+    // host. Cork is a hint to batch partial segments: sending at once, as
+    // the host then does, is correct, only less batched. Darwin's
+    // TCP_NOPUSH is not used, because clearing it need not send what it
+    // held, where removing the cork on Linux sends it at once (nginx
+    // uncorks a keep-alive response and waits for the next request).
+    // The checks and errors are Linux's. (A Linux host is given TCP_CORK.)
+    if (level == IPPROTO_TCP && option == TCP_CORK_) {
+        if (!sock_is_tcp(sock)) {
+            ret = sock->socket.domain == AF_LOCAL_ ? _EOPNOTSUPP : _ENOPROTOOPT;
+            goto out;
+        }
+        if (value_len < sizeof(int)) {
+            ret = _EINVAL;
+            goto out;
+        }
+        int on;
+        memcpy(&on, value, sizeof(on));
+        sock->socket.corked = on != 0;
         goto out;
     }
 #endif
@@ -2093,20 +2108,22 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         *(dword_t *) value = real_error == 0 ? 0 : -err_map(real_error);
         value_len = sizeof(dword_t);
     } else if (level == IPPROTO_TCP && option == TCP_CORK_) {
-        // Linux reports 0 or 1, in up to an int's bytes; Darwin's TCP_NOPUSH
-        // reports its flag bit.
+        // Linux reports 0 or 1, in up to an int's bytes. On a Darwin host
+        // the value is the one kept in the socket (sys_setsockopt).
 #if defined(__APPLE__)
         if (!sock_is_tcp(sock)) {
             ret = _EOPNOTSUPP;
             goto out;
         }
-#endif
+        int on = sock->socket.corked;
+#else
         int on = 0;
         socklen_t on_len = sizeof(on);
         if (getsockopt(sock->real_fd, IPPROTO_TCP, sock_opt_to_real(TCP_CORK_, IPPROTO_TCP), &on, &on_len) < 0) {
             ret = errno_map();
             goto out;
         }
+#endif
         dword_t corked = on != 0;
         value_len = buffer_len < sizeof(corked) ? buffer_len : sizeof(corked);
         if (value_len != 0)

@@ -124,8 +124,8 @@ login shell starts it too; `termios service disable` for the last enabled
 service removes the line. Jobs run only while Termios runs: a suspension
 pauses them without counting against their time limits, and a job cut off by
 the app ending runs again when the daemon next starts (by default at most
-three times). [Server services](../JOB_SPOOL.md#server-services) has a
-ready-made definition for Redis.
+three times). [Server services](../JOB_SPOOL.md#server-services) has
+ready-made definitions for Redis, nginx and PostgreSQL.
 
 ## Knowing what happened
 

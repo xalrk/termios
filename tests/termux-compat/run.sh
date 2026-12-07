@@ -162,7 +162,10 @@ for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo 
     t "$stub" 1 - "$stub"
 done
 t telephony-call-number 0 'termios [open] [-a] [--] [tel:+15551234567]' telephony-call '+1 555-123-4567'
-t telephony-call-codes 0 'termios [open] [-a] [--] [tel:*21%23]' telephony-call '*21#'
+t telephony-call-codes 1 - telephony-call '*21#'
+if [ "$(cat "$OUT/json/telephony-call-codes.err")" = 'termux-telephony-call: iOS does not dial service codes from a link' ]
+then echo "PASS telephony-call-codes says why"; passed=$((passed + 1))
+else echo "FAIL telephony-call-codes says why: $(head -c 200 "$OUT/json/telephony-call-codes.err")"; failed=$((failed + 1)); fi
 t telephony-call-text 1 - telephony-call '555; reboot'
 t telephony-call-inner-plus 1 - telephony-call '12+3'
 t telephony-call-no-digits 1 - telephony-call '+ -'
@@ -199,6 +202,61 @@ t saf-rm-missing 2 "$mounts" saf-rm "$STUB_MOUNT/no-such-file"
 t saf-rm-out 2 "$mounts" saf-rm "$STUB_MOUNT/escape/secret.txt"
 t saf-rm-mount 1 "$mounts" saf-rm "$STUB_MOUNT"
 t saf-managedir 1 - saf-managedir
+# termux-saf-rm removes a symbolic link as a link, never what it points to,
+# and no mounted folder, also one mounted inside another.
+mkdir -p "$STUB_MOUNT/keep/inside" "$STUB_MOUNT/keep/inner"
+printf 'kept' > "$STUB_MOUNT/keep/inside/file.txt"
+printf 'inner' > "$STUB_MOUNT/keep/inner/file.txt"
+ln -s note.txt "$STUB_MOUNT/file-link"
+ln -s keep "$STUB_MOUNT/folder-link"
+ln -s "$STUB_MOUNT" "$STUB_MOUNT/sub/root-link"
+t saf-rm-file-link 0 "$mounts" saf-rm "$STUB_MOUNT/file-link"
+t saf-rm-folder-link 0 "$mounts" saf-rm "$STUB_MOUNT/folder-link"
+t saf-rm-root-link 0 "$mounts" saf-rm "$STUB_MOUNT/sub/root-link/"
+t saf-rm-dot 1 "$mounts" saf-rm "$STUB_MOUNT/sub/."
+t saf-rm-dotdot 1 "$mounts" saf-rm "$STUB_MOUNT/sub/.."
+export STUB_INNER_MOUNT="$STUB_MOUNT/keep/inner"
+t saf-rm-inner-mount 1 "$mounts" saf-rm "$STUB_INNER_MOUNT"
+t saf-rm-inner-mount-dotted 1 "$mounts" saf-rm "$STUB_MOUNT/sub/../keep/inner"
+unset STUB_INNER_MOUNT
+if [ ! -e "$STUB_MOUNT/file-link" ] && [ ! -L "$STUB_MOUNT/file-link" ] && [ -f "$STUB_MOUNT/note.txt" ]
+then echo "PASS saf-rm on a link to a file leaves the file"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a file leaves the file"; failed=$((failed + 1)); fi
+if [ ! -L "$STUB_MOUNT/folder-link" ] && [ "$(cat "$STUB_MOUNT/keep/inside/file.txt")" = kept ]
+then echo "PASS saf-rm on a link to a folder leaves the folder and its contents"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a folder leaves the folder and its contents"; failed=$((failed + 1)); fi
+if [ ! -L "$STUB_MOUNT/sub/root-link" ] && [ -d "$STUB_MOUNT/sub" ] && [ -f "$STUB_MOUNT/note.txt" ]
+then echo "PASS saf-rm on a link to a mounted folder removes the link"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a mounted folder removes the link"; failed=$((failed + 1)); fi
+if [ "$(cat "$STUB_MOUNT/keep/inner/file.txt")" = inner ]
+then echo "PASS saf-rm leaves a folder mounted inside another"; passed=$((passed + 1))
+else echo "FAIL saf-rm leaves a folder mounted inside another"; failed=$((failed + 1)); fi
+# Names with control characters are listed with \u escapes, never raw; a name
+# taken by a FIFO or a link is never opened by termux-saf-create.
+mkdir -p "$STUB_MOUNT/odd" "$STUB_MOUNT/made"
+printf 'x' > "$STUB_MOUNT/odd/$(printf 'a\033[31mb\001c')"
+t saf-ls-control 0 "$mounts" saf-ls "$STUB_MOUNT/odd"
+if grep -qF '\u001b[31mb\u0001c' "$OUT/json/saf-ls-control.out" && ! grep -q "$(printf '\033')" "$OUT/json/saf-ls-control.out"
+then echo "PASS saf-ls escapes control characters"; passed=$((passed + 1))
+else echo "FAIL saf-ls escapes control characters: $(head -c 200 "$OUT/json/saf-ls-control.out")"; failed=$((failed + 1)); fi
+ln -s "$HOME/outside/made.txt" "$STUB_MOUNT/made/link.txt"
+t saf-create-link 0 "$mounts" saf-create "$STUB_MOUNT/made" link.txt
+mkfifo "$STUB_MOUNT/made/pipe.txt"
+rm -f "$HOME/fifo-status"
+{ sh "$COMPAT" saf-create "$STUB_MOUNT/made" pipe.txt > "$OUT/json/saf-create-fifo.out" 2>&1 < /dev/null
+  echo $? > "$HOME/fifo-status"; } &
+waited=0
+while [ ! -s "$HOME/fifo-status" ] && [ "$waited" -lt 10 ]; do sleep 1; waited=$((waited + 1)); done
+# A writer blocked on the FIFO goes on once it is opened for reading.
+[ -s "$HOME/fifo-status" ] || : <> "$STUB_MOUNT/made/pipe.txt"
+wait $!
+if [ "$(cat "$HOME/fifo-status")" = 0 ] && [ "$(cat "$OUT/json/saf-create-fifo.out")" = "$STUB_MOUNT/made/pipe (1).txt" ] &&
+        [ "$waited" -lt 10 ] && [ -p "$STUB_MOUNT/made/pipe.txt" ] && [ -f "$STUB_MOUNT/made/pipe (1).txt" ]
+then echo "PASS saf-create on a name taken by a FIFO"; passed=$((passed + 1))
+else echo "FAIL saf-create on a name taken by a FIFO: $(head -c 200 "$OUT/json/saf-create-fifo.out")"; failed=$((failed + 1)); fi
+if [ "$(cat "$OUT/json/saf-create-link.out")" = "$STUB_MOUNT/made/link (1).txt" ] && [ ! -e "$HOME/outside/made.txt" ]
+then echo "PASS saf-create on a name taken by a link"; passed=$((passed + 1))
+else echo "FAIL saf-create on a name taken by a link: $(head -c 200 "$OUT/json/saf-create-link.out")"; failed=$((failed + 1)); fi
 unset STUB_MOUNT
 for check in "saf-read:hello" "saf-create:$HOME/mnt/Docs/new.txt" "saf-create-again:$HOME/mnt/Docs/new (1).txt" \
         "saf-mkdir:$HOME/mnt/Docs/sub/inner"; do

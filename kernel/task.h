@@ -211,6 +211,9 @@ struct tgroup {
     // taken after a later continue was sent is dropped, as Linux discards a
     // pending stop when SIGCONT is sent (kernel/signal.c).
     unsigned cont_gen;
+    // Real-time signals queued on the group's threads (atomic): at
+    // RLIMIT_SIGPENDING more are not queued (kernel/signal.c).
+    int rt_queued;
 
     struct tty *tty;
     // itimer and posix_timers[] are guarded by timers_lock. Lock order:

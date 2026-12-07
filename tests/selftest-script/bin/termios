@@ -70,11 +70,17 @@ notify)
     fi
     exit 0 ;;
 mounts)
-    # list: one folder mounted at STUB_MOUNT and one that is not mounted.
+    # list: one folder mounted at STUB_MOUNT and one that is not mounted;
+    # with STUB_INNER_MOUNT, also a folder mounted there, listed last.
     [ "${1:-}" = list ] || exit 2
     point=${STUB_MOUNT:-$STUB/mnt/Docs}
     mkdir -p "$point"
-    echo '{"mounts":[{"builtin":true,"display_name":"Termios","error":null,"host_path":"/private/var/mobile/Documents","kind":"folder","mounted":true,"name":"Docs","path":"'"$point"'","read_only":false,"stale":false},{"builtin":false,"display_name":"USB","error":"the drive is not connected","host_path":"/private/var/mobile/USB","kind":"folder","mounted":false,"name":"USB","path":"/mnt/USB","read_only":false,"stale":false}]}' ;;
+    inner=''
+    if [ -n "${STUB_INNER_MOUNT:-}" ]; then
+        mkdir -p "$STUB_INNER_MOUNT"
+        inner=',{"builtin":false,"display_name":"Inner","error":null,"host_path":"/private/var/mobile/Inner","kind":"folder","mounted":true,"name":"Inner","path":"'"$STUB_INNER_MOUNT"'","read_only":false,"stale":false}'
+    fi
+    echo '{"mounts":[{"builtin":true,"display_name":"Termios","error":null,"host_path":"/private/var/mobile/Documents","kind":"folder","mounted":true,"name":"Docs","path":"'"$point"'","read_only":false,"stale":false},{"builtin":false,"display_name":"USB","error":"the drive is not connected","host_path":"/private/var/mobile/USB","kind":"folder","mounted":false,"name":"USB","path":"/mnt/USB","read_only":false,"stale":false}'"$inner"']}' ;;
 network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
 media)
     # One track kept in the stub state: play FILE, pause, resume, stop, info.

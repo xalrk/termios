@@ -1,7 +1,7 @@
 // fcntl F_SETOWN and F_GETOWN, as on Linux: the owner of an open file
 // description is a process (a positive ID) or a process group (negative),
 // shared by dup and fork, 0 for none; an ID nobody uses fails with ESRCH and
-// INT_MIN with EINVAL. nginx sets its own process as the owner of each
+// INT_MIN with EINVAL; an O_PATH descriptor fails with EBADF. nginx sets its own process as the owner of each
 // socketpair it opens to a worker (after FIONBIO and FIOASYNC) and gave up
 // on the worker when this failed with EINVAL.
 #define _GNU_SOURCE
@@ -91,6 +91,15 @@ int main(void) {
     if (reg >= 0) {
         owners("regular file", reg);
         close(reg);
+        int path = open(file, O_PATH);
+        if (path >= 0) {
+            expect_err("F_GETOWN on O_PATH", fcntl(path, F_GETOWN), EBADF);
+            expect_err("F_SETOWN on O_PATH", fcntl(path, F_SETOWN, getpid()), EBADF);
+            close(path);
+        } else {
+            printf("FAIL open O_PATH: %s\n", strerror(errno));
+            failures++;
+        }
         unlink(file);
     }
 
