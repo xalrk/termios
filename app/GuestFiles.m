@@ -683,12 +683,28 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 
 @end
 
+// Web content: by the list in guest_quicklook_as_text, and by the system's
+// type for the extension, from which Quick Look picks its viewer, so an
+// extension the list misses but the system takes for a web page, an SVG
+// image or a web archive counts too.
+static bool quicklook_as_text(NSString *name) {
+    if (guest_quicklook_as_text(name))
+        return true;
+    NSString *extension = name.pathExtension;
+    UTType *type = extension.length > 0 ? [UTType typeWithFilenameExtension:extension] : nil;
+    if (type == nil)
+        return false;
+    UTType *xhtml = [UTType typeWithIdentifier:@"public.xhtml"];
+    return [type conformsToType:UTTypeHTML] || [type conformsToType:UTTypeSVG] ||
+            [type conformsToType:UTTypeWebArchive] || (xhtml != nil && [type conformsToType:xhtml]);
+}
+
 // Quick Look picks a viewer by file name extension, so a temporary copy of
 // text without one is named NAME.txt. So is a copy of a web page or SVG
-// (guest_quicklook_as_text): its source is shown, and nothing it refers to
-// is loaded.
+// (quicklook_as_text): its source is shown, and nothing it refers to is
+// loaded.
 static NSURL *name_text_copy(NSURL *copy) {
-    if (!guest_quicklook_as_text(copy.lastPathComponent)) {
+    if (!quicklook_as_text(copy.lastPathComponent)) {
         if (copy.pathExtension.length > 0)
             return copy;
         NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:copy error:nil];
@@ -739,7 +755,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             // followed by Quick Look to wherever it points on the device.
             // Web content is copied, to be shown as text.
             struct stat st;
-            if (mounted && direct.pathExtension.length > 0 && !guest_quicklook_as_text(direct.lastPathComponent) &&
+            if (mounted && direct.pathExtension.length > 0 && !quicklook_as_text(direct.lastPathComponent) &&
                     lstat(host, &st) == 0 && S_ISREG(st.st_mode)) {
                 [items addObject:direct];
                 continue;
@@ -755,7 +771,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             copy = name_text_copy(copy);
             [copies addObject:copy];
             // Web content whose copy could not be renamed is left out.
-            if (!guest_quicklook_as_text(copy.lastPathComponent))
+            if (!quicklook_as_text(copy.lastPathComponent))
                 [items addObject:copy];
         }
         __block BOOL unsupported = NO;
