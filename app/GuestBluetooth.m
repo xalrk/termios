@@ -816,24 +816,29 @@ static NSArray<CBService *> *listed_services(TermiosBleSession *session) {
 // The characteristic wanted (in service, when given); NULL after a message
 // when there is none, or there are several and no service was given. With a
 // service the device has more than once, the first the device lists is
-// taken, and stderr says so.
+// taken, and stderr says so. *properties are its properties, read on the
+// Bluetooth queue.
 static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSString *service, NSString *wanted,
-        int stderr_fd, const char *name, int *status) {
+        int stderr_fd, const char *name, int *status, CBCharacteristicProperties *properties) {
     __block CBCharacteristic *found = nil;
     __block int matches = 0;
+    __block CBCharacteristicProperties found_properties = 0;
     on_ble(^{
         for (CBService *candidate in listed_services(session)) {
             if (service != nil && ![uuid_text(candidate.UUID) isEqualToString:service])
                 continue;
             for (CBCharacteristic *characteristic in candidate.characteristics) {
                 if ([uuid_text(characteristic.UUID) isEqualToString:wanted]) {
-                    if (found == nil)
+                    if (found == nil) {
                         found = characteristic;
+                        found_properties = characteristic.properties;
+                    }
                     matches++;
                 }
             }
         }
     });
+    *properties = found_properties;
     if (matches == 1)
         return found;
     if (matches > 1 && service != nil) {
@@ -869,8 +874,8 @@ static int open_device(const struct ble_device_spec *spec, CBUUID *service, NSAr
     return discover(session, service, characteristics, timeout, stderr_fd, name, more);
 }
 
-static NSString *property_text(CBCharacteristic *characteristic) {
-    NSArray *properties = guest_ble_properties(characteristic.properties);
+static NSString *property_text(CBCharacteristicProperties bits) {
+    NSArray *properties = guest_ble_properties(bits);
     return properties.count > 0 ? [properties componentsJoinedByString:@","] : @"none";
 }
 
@@ -1020,14 +1025,14 @@ static bool parse_target(int count, char **positional, struct ble_target *target
 
 // Opens the device and finds the target's characteristic.
 static int open_target(const struct ble_target *target, int stderr_fd, const char *name, TermiosBleSession *session,
-        CBCharacteristic **found) {
+        CBCharacteristic **found, CBCharacteristicProperties *properties) {
     CBUUID *service = target->service.length > 0 ? uuid_object(target->service.bytes, target->service.length) : nil;
     CBUUID *wanted = uuid_object(target->characteristic.bytes, target->characteristic.length);
     int status = open_device(&target->device, service, @[wanted], target->timeout, stderr_fd, name, session, NULL);
     if (status != 0)
         return status;
     *found = find_characteristic(session, ble_uuid_text(&target->service), ble_uuid_text(&target->characteristic),
-            stderr_fd, name, &status);
+            stderr_fd, name, &status, properties);
     return *found != nil ? 0 : status;
 }
 
@@ -1058,10 +1063,11 @@ static int read_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return status;
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
-    if (status == 0 && !(characteristic.properties & CBCharacteristicPropertyRead)) {
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
+    if (status == 0 && !(properties & CBCharacteristicPropertyRead)) {
         dprintf(stderr_fd, "%s: characteristic %s cannot be read (%s)\n", name,
-                ble_uuid_text(&target.characteristic).UTF8String, property_text(characteristic).UTF8String);
+                ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
     if (status == 0) {
@@ -1175,16 +1181,17 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
         return status;
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
     CBCharacteristicWriteType type = no_response ? CBCharacteristicWriteWithoutResponse :
             CBCharacteristicWriteWithResponse;
     CBCharacteristicProperties needed = no_response ? CBCharacteristicPropertyWriteWithoutResponse :
             CBCharacteristicPropertyWrite;
-    if (status == 0 && !(characteristic.properties & needed)) {
+    if (status == 0 && !(properties & needed)) {
         dprintf(stderr_fd, "%s: characteristic %s takes no writes %s (%s)\n", name,
                 ble_uuid_text(&target.characteristic).UTF8String,
                 no_response ? "without response" : "with response; try --no-response",
-                property_text(characteristic).UTF8String);
+                property_text(properties).UTF8String);
         status = 1;
     }
     __block NSUInteger maximum = 0;
@@ -1328,10 +1335,11 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         return status;
     TermiosBleSession *session = start_session();
     CBCharacteristic *characteristic = nil;
-    status = open_target(&target, stderr_fd, name, session, &characteristic);
-    if (status == 0 && !(characteristic.properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
+    CBCharacteristicProperties properties = 0;
+    status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
+    if (status == 0 && !(properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
         dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name,
-                ble_uuid_text(&target.characteristic).UTF8String, property_text(characteristic).UTF8String);
+                ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
     if (status == 0) {
@@ -1409,19 +1417,20 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             @[uuid_object(rx.bytes, rx.length), uuid_object(tx.bytes, tx.length)], timeout, stderr_fd, name, session,
             NULL);
     CBCharacteristic *input_end = nil, *output_end = nil;
+    CBCharacteristicProperties input_properties = 0, output_properties = 0;
     if (status == 0)
-        input_end = find_characteristic(session, service_text, rx_text, stderr_fd, name, &status);
+        input_end = find_characteristic(session, service_text, rx_text, stderr_fd, name, &status, &input_properties);
     if (status == 0)
-        output_end = find_characteristic(session, service_text, tx_text, stderr_fd, name, &status);
-    bool without = input_end != nil && (input_end.properties & CBCharacteristicPropertyWriteWithoutResponse);
-    if (status == 0 && !without && !(input_end.properties & CBCharacteristicPropertyWrite)) {
+        output_end = find_characteristic(session, service_text, tx_text, stderr_fd, name, &status, &output_properties);
+    bool without = input_end != nil && (input_properties & CBCharacteristicPropertyWriteWithoutResponse);
+    if (status == 0 && !without && !(input_properties & CBCharacteristicPropertyWrite)) {
         dprintf(stderr_fd, "%s: characteristic %s takes no writes (%s)\n", name, rx_text.UTF8String,
-                property_text(input_end).UTF8String);
+                property_text(input_properties).UTF8String);
         status = 1;
     }
-    if (status == 0 && !(output_end.properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
+    if (status == 0 && !(output_properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
         dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name, tx_text.UTF8String,
-                property_text(output_end).UTF8String);
+                property_text(output_properties).UTF8String);
         status = 1;
     }
     bool following = false;
