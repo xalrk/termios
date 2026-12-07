@@ -19,8 +19,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#import <Contacts/Contacts.h>
+#import "GuestBanner.h"
 #import "GuestCommandsSupport.h"
 #import "GuestImage.h"
+#import "GuestPolicy.h"
 #import "GuestPure.h"
 
 #define MEDIA_PICK_LIMIT 50
@@ -312,8 +315,11 @@ static UIImage *upright(UIImage *image) {
     }];
 }
 
-// The cameras iOS reports, without asking for camera access.
-static void print_cameras(int stdout_fd) {
+// The cameras iOS reports, without asking for camera access: reading a
+// device's formats and abilities needs none. The back wide-angle camera
+// comes first and the front wide-angle camera second (Termux's ids 0 and 1
+// for termux-camera-info), then the others in the order iOS gives them.
+static NSArray<AVCaptureDevice *> *camera_devices(void) {
     NSArray<AVCaptureDeviceType> *types = @[
         AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeBuiltInUltraWideCamera,
         AVCaptureDeviceTypeBuiltInTelephotoCamera, AVCaptureDeviceTypeBuiltInDualCamera,
@@ -323,29 +329,324 @@ static void print_cameras(int stdout_fd) {
     AVCaptureDeviceDiscoverySession *session = [AVCaptureDeviceDiscoverySession
             discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
             position:AVCaptureDevicePositionUnspecified];
+    NSMutableArray<AVCaptureDevice *> *devices = [session.devices mutableCopy] ?: [NSMutableArray array];
+    NSUInteger placed = 0;
+    for (NSNumber *position in @[@(AVCaptureDevicePositionBack), @(AVCaptureDevicePositionFront)]) {
+        for (NSUInteger i = placed; i < devices.count; i++) {
+            AVCaptureDevice *device = devices[i];
+            if (device.position == position.integerValue &&
+                    [device.deviceType isEqualToString:AVCaptureDeviceTypeBuiltInWideAngleCamera]) {
+                [devices removeObjectAtIndex:i];
+                [devices insertObject:device atIndex:placed++];
+                break;
+            }
+        }
+    }
+    return devices;
+}
+
+// What a camera can do, from its formats: the photo sizes, the exposure
+// modes, whether it has a flash, whether it is a virtual device made of
+// several cameras, whether it gives depth, the lens aperture (f-number) and
+// the field of view of its active format in degrees.
+static NSDictionary *camera_details(AVCaptureDevice *device) {
+    NSMutableDictionary *entry = [guest_camera_entry(device.uniqueID, device.deviceType, (long) device.position,
+            device.localizedName) mutableCopy];
+    NSMutableArray<NSArray<NSNumber *> *> *sizes = [NSMutableArray array];
+    bool depth = false;
+    for (AVCaptureDeviceFormat *format in device.formats) {
+        if (@available(iOS 16.0, *)) {
+            for (NSValue *value in format.supportedMaxPhotoDimensions) {
+                CMVideoDimensions dimensions = value.CMVideoDimensionsValue;
+                [sizes addObject:@[@(dimensions.width), @(dimensions.height)]];
+            }
+        } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            CMVideoDimensions dimensions = format.highResolutionStillImageDimensions;
+#pragma clang diagnostic pop
+            [sizes addObject:@[@(dimensions.width), @(dimensions.height)]];
+        }
+        depth = depth || format.supportedDepthDataFormats.count > 0;
+    }
+    NSMutableArray<NSString *> *exposure = [NSMutableArray array];
+    if ([device isExposureModeSupported:AVCaptureExposureModeLocked])
+        [exposure addObject:@"locked"];
+    if ([device isExposureModeSupported:AVCaptureExposureModeAutoExpose])
+        [exposure addObject:@"auto"];
+    if ([device isExposureModeSupported:AVCaptureExposureModeContinuousAutoExposure])
+        [exposure addObject:@"continuous"];
+    if ([device isExposureModeSupported:AVCaptureExposureModeCustom])
+        [exposure addObject:@"custom"];
+    entry[@"photo_sizes"] = guest_camera_sizes(sizes);
+    entry[@"exposure_modes"] = exposure;
+    entry[@"flash"] = @(device.hasFlash);
+    entry[@"virtual"] = @(device.isVirtualDevice);
+    entry[@"depth"] = @(depth);
+    entry[@"aperture"] = device.lensAperture > 0 ? @(device.lensAperture) : [NSNull null];
+    entry[@"field_of_view"] = device.activeFormat != nil ? @(device.activeFormat.videoFieldOfView) : [NSNull null];
+    return entry;
+}
+
+static void print_cameras(int stdout_fd) {
     NSMutableArray *cameras = [NSMutableArray array];
-    for (AVCaptureDevice *device in session.devices)
-        [cameras addObject:guest_camera_entry(device.uniqueID, device.deviceType, (long) device.position,
-                device.localizedName)];
+    for (AVCaptureDevice *device in camera_devices())
+        [cameras addObject:camera_details(device)];
     guest_print_json(stdout_fd, @{@"cameras": cameras});
 }
 
+// --- termios camera --capture ---
+
+#define CAPTURE_SETTLE_MIN 0.3
+#define CAPTURE_SETTLE_MAX 2.0
+#define CAPTURE_PHOTO_SECONDS 10.0
+
+@interface TermiosCaptureDelegate : NSObject <AVCapturePhotoCaptureDelegate>
+@property dispatch_semaphore_t done;
+@property NSData *data;
+@property NSString *failure;
+@end
+
+@implementation TermiosCaptureDelegate
+
+- (void)captureOutput:(AVCapturePhotoOutput *)output didFinishProcessingPhoto:(AVCapturePhoto *)photo
+                error:(NSError *)error {
+    if (error != nil)
+        self.failure = error.localizedDescription;
+    else
+        self.data = photo.fileDataRepresentation;
+    dispatch_semaphore_signal(self.done);
+}
+
+@end
+
+// Ends when the app leaves the front or the capture session is interrupted.
+@interface TermiosCaptureWatch : NSObject
+@property (atomic) BOOL gone;
+@property (atomic) BOOL stopped;
+@property NSMutableArray *observers;
+@end
+
+@implementation TermiosCaptureWatch
+@end
+
+static TermiosCaptureWatch *watch_capture(AVCaptureSession *session) {
+    TermiosCaptureWatch *watch = [TermiosCaptureWatch new];
+    watch.observers = [NSMutableArray array];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification,
+            UIApplicationDidEnterBackgroundNotification]) {
+        [watch.observers addObject:[center addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *notification) {
+            watch.gone = YES;
+        }]];
+    }
+    [watch.observers addObject:[center addObserverForName:AVCaptureSessionWasInterruptedNotification object:session
+            queue:nil usingBlock:^(NSNotification *notification) {
+        watch.gone = YES;
+    }]];
+    return watch;
+}
+
+static void unwatch_capture(TermiosCaptureWatch *watch) {
+    for (id observer in watch.observers)
+        [NSNotificationCenter.defaultCenter removeObserver:observer];
+    [watch.observers removeAllObjects];
+}
+
+// Waits for the camera to settle its exposure and focus, up to
+// CAPTURE_SETTLE_MAX seconds; false when the capture must stop.
+static bool capture_settle(AVCaptureDevice *device, TermiosCaptureWatch *watch, bool without_asking) {
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+    dispatch_semaphore_t tick = dispatch_semaphore_create(0);
+    for (;;) {
+        if (watch.gone || watch.stopped || guest_cancelled() ||
+                !guest_policy_still_allowed(GUEST_CAP_CAMERA_CAPTURE, without_asking))
+            return false;
+        double elapsed = CFAbsoluteTimeGetCurrent() - start;
+        if (elapsed >= CAPTURE_SETTLE_MAX ||
+                (elapsed >= CAPTURE_SETTLE_MIN && !device.isAdjustingExposure && !device.isAdjustingFocus))
+            return true;
+        guest_wait(tick, 0.05);
+    }
+}
+
+static int capture_main(const char *path, NSString *device_id, bool front, double timeout, int stdout_fd,
+        int stderr_fd, const char *name) {
+    AVCaptureDevice *device = device_id != nil ? [AVCaptureDevice deviceWithUniqueID:device_id] :
+            [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
+                    mediaType:AVMediaTypeVideo
+                    position:front ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack];
+    if (device != nil && ![device hasMediaType:AVMediaTypeVideo])
+        device = nil;
+    NSString *where = device == nil ? (device_id != nil ? @"unknown" : front ? @"front" : @"back") :
+            device.position == AVCaptureDevicePositionFront ? @"front" :
+            device.position == AVCaptureDevicePositionBack ? @"back" : @"other";
+    NSString *detail = [NSString stringWithFormat:@"Camera: %@ (%@)" GUEST_POLICY_ROW "Photo to: %@",
+            guest_clean_line(device.localizedName ?: @"camera", 60), where, guest_clean_line(guest_string(path), 200)];
+    // Termios's own permission first, before anything about the device is
+    // said; iOS's camera access only after it.
+    int denied = guest_policy_check_rows(stderr_fd, name, GUEST_CAP_CAMERA_CAPTURE, "", detail.UTF8String);
+    if (denied)
+        return denied;
+    if (device == nil) {
+        if (device_id != nil)
+            dprintf(stderr_fd, "%s: no camera with the id %s (termios camera --list)\n", name,
+                    guest_clean_line(device_id, 120).UTF8String);
+        else
+            dprintf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
+        return 1;
+    }
+    bool without_asking = guest_policy_allowed_now(GUEST_CAP_CAMERA_CAPTURE, "");
+    if (!guest_foreground(3)) {
+        dprintf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
+        return GUEST_EXIT_BACKGROUND;
+    }
+    if (!camera_allowed()) {
+        dprintf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
+        return 1;
+    }
+    AVCaptureSession *session = [AVCaptureSession new];
+    session.sessionPreset = AVCaptureSessionPresetPhoto;
+    NSError *error = nil;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+    AVCapturePhotoOutput *output = [AVCapturePhotoOutput new];
+    if (input == nil || ![session canAddInput:input] || ![session canAddOutput:output]) {
+        dprintf(stderr_fd, "%s: cannot use the camera: %s\n", name,
+                guest_clean_line(error.localizedDescription ?: @"it is in use", 200).UTF8String);
+        return 1;
+    }
+    [session addInput:input];
+    [session addOutput:output];
+    TermiosCaptureWatch *watch = watch_capture(session);
+    // The visible sign: a banner naming the program for as long as the
+    // camera is on, with Stop.
+    long banner = guest_banner_begin([NSString stringWithFormat:@"%@ is taking a photo with the %@ camera.",
+            guest_policy_program(), where], ^{
+        watch.stopped = YES;
+    });
+    if (banner == 0) {
+        unwatch_capture(watch);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
+        return GUEST_EXIT_BACKGROUND;
+    }
+    [session startRunning];
+    TermiosCaptureDelegate *delegate = [TermiosCaptureDelegate new];
+    delegate.done = dispatch_semaphore_create(0);
+    int status = 0;
+    if (!session.isRunning) {
+        dprintf(stderr_fd, "%s: the camera did not start\n", name);
+        status = 1;
+    } else if (!capture_settle(device, watch, without_asking)) {
+        status = -1;
+    } else {
+        AVCapturePhotoSettings *settings = [output.availablePhotoCodecTypes containsObject:AVVideoCodecTypeJPEG] ?
+                [AVCapturePhotoSettings photoSettingsWithFormat:@{AVVideoCodecKey: AVVideoCodecTypeJPEG}] :
+                [AVCapturePhotoSettings photoSettings];
+        if (device.hasFlash && [output.supportedFlashModes containsObject:@(AVCaptureFlashModeAuto)])
+            settings.flashMode = AVCaptureFlashModeAuto;
+        [output capturePhotoWithSettings:settings delegate:delegate];
+        if (!guest_wait(delegate.done, MIN(timeout, CAPTURE_PHOTO_SECONDS)))
+            status = guest_cancelled() ? -1 : GUEST_EXIT_TIMEOUT;
+    }
+    [session stopRunning];
+    guest_banner_end(banner);
+    bool gone = watch.gone, stopped = watch.stopped;
+    unwatch_capture(watch);
+    if (status == -1 || (status == 0 && delegate.data == nil && (gone || stopped))) {
+        if (guest_cancelled())
+            return 1;
+        if (stopped) {
+            dprintf(stderr_fd, "%s: Stop was tapped; no photo was taken\n", name);
+            return 1;
+        }
+        if (gone) {
+            dprintf(stderr_fd, "%s: Termios left the front; no photo was taken\n", name);
+            return GUEST_EXIT_BACKGROUND;
+        }
+        dprintf(stderr_fd, "%s: the permission to take photos without the camera screen has ended\n", name);
+        return GUEST_EXIT_DENIED;
+    }
+    if (status == GUEST_EXIT_TIMEOUT)
+        dprintf(stderr_fd, "%s: the camera gave no photo in time\n", name);
+    if (status != 0)
+        return status;
+    if (delegate.data == nil) {
+        dprintf(stderr_fd, "%s: the camera gave no photo: %s\n", name,
+                guest_clean_line(delegate.failure ?: @"unknown error", 200).UTF8String);
+        return 1;
+    }
+    // A sign that a photo was taken, besides the shutter sound iOS plays
+    // unless the phone is silenced.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    });
+    @autoreleasepool {
+        // The location is removed as for the other photo paths; without the
+        // location in the file there is nothing to remove and the bytes stay.
+        NSData *data = delegate.data;
+        double width = 0, height = 0;
+        enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_USER, 30);
+        if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+            dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+            return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+        }
+        NSString *failure = nil;
+        CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_USER, &failure);
+        if (source != NULL) {
+            NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+            width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
+            height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
+            struct guest_image_options options = {.strip_location = true};
+            enum guest_image_format written;
+            NSData *stripped = guest_image_process(source, &options, &written, &failure);
+            CFRelease(source);
+            if (stripped != nil)
+                data = stripped;
+        }
+        guest_image_slot_release(GUEST_IMAGE_WORK_USER);
+        if (source == NULL || failure != nil) {
+            dprintf(stderr_fd, "%s: the photo could not be checked for a location: %s\n", name,
+                    guest_clean_line(failure ?: @"unknown error", 200).UTF8String);
+            return 1;
+        }
+        NSString *write_error = nil;
+        if (!guest_write_file(path, data, &write_error)) {
+            dprintf(stderr_fd, "%s: %s\n", name, write_error.UTF8String);
+            return 1;
+        }
+        guest_print_json(stdout_fd, @{@"file": guest_string(path), @"bytes": @(data.length), @"width": @(width),
+                @"height": @(height), @"camera": device.uniqueID ?: @""});
+    }
+    return 0;
+}
+
+#define CAMERA_USAGE "usage: %s [-c] [-f] [-T SECONDS] [FILE.jpg|FILE.png]\n" \
+        "       %s --capture [-f | --device ID] [-T SECONDS] FILE\n" \
+        "       %s --list\n"
+
 static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     static const struct guest_long_option long_options[] = {
-        {"front", "-f", false}, {"list", "-L", false}, {NULL, NULL, false},
+        {"front", "-f", false}, {"list", "-L", false}, {"capture", "-K", false}, {"device", "-D", true},
+        {NULL, NULL, false},
     };
     char *mapped[2 * argc + 1];
     argc = guest_map_long_options(argc, argv, "T:", long_options, mapped);
-    __block bool code = false, front = false, list = false;
+    __block bool code = false, front = false, list = false, capture = false;
+    __block const char *device = NULL;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, mapped, "cT:fL", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "cT:fLKD:", ^bool(char option, const char *value) {
         if (option == 'c')
             code = true;
         else if (option == 'f')
             front = true;
         else if (option == 'L')
             list = true;
+        else if (option == 'K')
+            capture = true;
+        else if (option == 'D')
+            device = value;
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
     if (list) {
@@ -358,8 +659,22 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
         return 0;
     }
-    if (count > 1 || count < 0 || (count == 0 && !code)) {
-        dprintf(stderr_fd, "usage: %s [-c] [-f] [-T SECONDS] [FILE.jpg|FILE.png]\n       %s --list\n", name, name);
+    if (capture) {
+        if (count != 1 || code || (front && device != NULL) || (device != NULL && device[0] == '\0')) {
+            dprintf(stderr_fd, CAMERA_USAGE, name, name, name);
+            return GUEST_EXIT_USAGE;
+        }
+        if (!output_directory_exists(positional[0])) {
+            dprintf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
+            return GUEST_EXIT_USAGE;
+        }
+        @autoreleasepool {
+            return capture_main(positional[0], device != NULL ? guest_string(device) : nil, front, timeout, stdout_fd,
+                    stderr_fd, name);
+        }
+    }
+    if (count > 1 || count < 0 || (count == 0 && !code) || device != NULL) {
+        dprintf(stderr_fd, CAMERA_USAGE, name, name, name);
         return GUEST_EXIT_USAGE;
     }
     if (count == 1 && !output_directory_exists(positional[0])) {
@@ -480,19 +795,98 @@ static NSDictionary *contact_json(CNContact *contact) {
     };
 }
 
+// Contacts read for termios contacts --all, at most this many.
+#define CONTACTS_LIST_LIMIT 50000
+
+// Asks iOS for contacts access, after Termios's own permission allowed it.
+static bool contacts_access(void) {
+    CNAuthorizationStatus status = [CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts];
+    if (status == CNAuthorizationStatusAuthorized)
+        return true;
+    if (@available(iOS 18.0, *)) {
+        if (status == CNAuthorizationStatusLimited)
+            return true;
+    }
+    if (status != CNAuthorizationStatusNotDetermined)
+        return false;
+    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [[CNContactStore new] requestAccessForEntityType:CNEntityTypeContacts completionHandler:^(BOOL ok, NSError *error) {
+        granted = ok;
+        dispatch_semaphore_signal(answered);
+    }];
+    return guest_wait(answered, 120) && granted;
+}
+
+// termios contacts --all: every contact with a phone number, as name and
+// first number. Needs contacts.list (off by default), then iOS's access.
+static int contacts_all(int stdout_fd, int stderr_fd, const char *name) {
+    int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_CONTACTS_LIST, "",
+            "the name and first phone number of every contact");
+    if (denied)
+        return denied;
+    if (!guest_foreground(3)) {
+        dprintf(stderr_fd, "%s: Termios is not in the foreground; the contact list is read only in front\n", name);
+        return GUEST_EXIT_BACKGROUND;
+    }
+    if (!contacts_access()) {
+        dprintf(stderr_fd, "%s: contacts access is not allowed; enable it in Settings\n", name);
+        return 1;
+    }
+    @autoreleasepool {
+        CNContactStore *store = [CNContactStore new];
+        CNContactFetchRequest *request = [[CNContactFetchRequest alloc] initWithKeysToFetch:@[
+            [CNContactFormatter descriptorForRequiredKeysForStyle:CNContactFormatterStyleFullName],
+            CNContactPhoneNumbersKey, CNContactOrganizationNameKey,
+        ]];
+        NSMutableArray<NSDictionary *> *contacts = [NSMutableArray array];
+        __block NSUInteger seen = 0;
+        NSError *error = nil;
+        BOOL ok = [store enumerateContactsWithFetchRequest:request error:&error
+                usingBlock:^(CNContact *contact, BOOL *stop) {
+            if (++seen > CONTACTS_LIST_LIMIT || guest_cancelled()) {
+                *stop = YES;
+                return;
+            }
+            NSString *full = [CNContactFormatter stringFromContact:contact style:CNContactFormatterStyleFullName];
+            NSMutableArray<NSString *> *numbers = [NSMutableArray array];
+            for (CNLabeledValue<CNPhoneNumber *> *phone in contact.phoneNumbers)
+                [numbers addObject:phone.value.stringValue ?: @""];
+            [contacts addObject:@{@"name": full.length > 0 ? full : contact.organizationName ?: @"",
+                    @"numbers": numbers}];
+        }];
+        if (guest_cancelled())
+            return 1;
+        if (!ok) {
+            dprintf(stderr_fd, "%s: cannot read the contacts: %s\n", name,
+                    guest_clean_line(error.localizedDescription ?: @"unknown error", 200).UTF8String);
+            return 1;
+        }
+        guest_print_json(stdout_fd, @{@"contacts": guest_contact_list(contacts)});
+    }
+    return 0;
+}
+
 static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
-    __block bool multiple = false;
+    static const struct guest_long_option long_options[] = {{"all", "-a", false}, {NULL, NULL, false}};
+    char *mapped[2 * (argc > 0 ? argc : 1) + 1];
+    argc = guest_map_long_options(argc, argv, "T:", long_options, mapped);
+    __block bool multiple = false, all = false;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "mT:", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "maT:", ^bool(char option, const char *value) {
         if (option == 'm')
             multiple = true;
+        else if (option == 'a')
+            all = true;
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
-    if (count != 0) {
-        dprintf(stderr_fd, "usage: %s [-m] [-T SECONDS]\n", name);
+    if (count != 0 || (all && (multiple || argc != 2))) {
+        dprintf(stderr_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n", name, name);
         return GUEST_EXIT_USAGE;
     }
+    if (all)
+        return contacts_all(stdout_fd, stderr_fd, name);
     TermiosContactDelegate *delegate = [TermiosContactDelegate new];
     delegate.multiple = multiple;
     int status = guest_run_ui(timeout, stderr_fd, name,
@@ -915,9 +1309,13 @@ int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-c] [-f] [-T SECONDS] [FILE.jpg|FILE.png]\n       %s --list\n"
+        dprintf(stdout_fd, CAMERA_USAGE
                 "Takes a photo; -c also reports barcodes and QR codes in it; -f (--front) opens\n"
-                "the front camera. --list prints the cameras (id, position, type, name).\n", name, name);
+                "the front camera. --list prints the cameras (id, position, type, name, photo sizes\n"
+                "and abilities). --capture takes a JPEG photo without the camera screen, with the\n"
+                "back camera, the front one (-f) or the camera with the id --device gives; it needs\n"
+                "the camera.capture permission (off by default) and Termios in front, and a banner\n"
+                "names the program while the camera is on.\n", name, name, name);
         return 0;
     }
     return camera_main(argc, argv, stdout_fd, stderr_fd, name);
@@ -927,8 +1325,10 @@ int guest_contacts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-m] [-T SECONDS]\nPrints the contact (or, with -m, contacts) the user picks.\n",
-                name);
+        dprintf(stdout_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n"
+                "Prints the contact (or, with -m, contacts) the user picks. --all prints the name and\n"
+                "first phone number of every contact that has one, without a picker; it needs the\n"
+                "contacts.list permission (off by default) and Termios in front.\n", name, name);
         return 0;
     }
     return contacts_main(argc, argv, stdout_fd, stderr_fd, name);

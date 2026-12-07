@@ -150,6 +150,13 @@ static NSString *key_prompt(enum guest_capability capability) {
     if (_capability == GUEST_CAP_NET_LISTEN)
         [text appendString:@" Turning it off stops termios serve -a at once. Servers that Linux programs started "
                 "themselves and that already listen on the network keep running until they are restarted."];
+    if (_capability == GUEST_CAP_CONTACTS_LIST)
+        [text appendString:@" With Always, every Linux program can read the names and phone numbers of all your "
+                "contacts whenever Termios is in front, without asking. Session asks once and lasts until Termios goes "
+                "to the background."];
+    if (_capability == GUEST_CAP_CAMERA_CAPTURE)
+        [text appendString:@" With Always, every Linux program can take photos whenever Termios is in front, "
+                "without asking; the banner naming the program is the only sign."];
     return text;
 }
 
