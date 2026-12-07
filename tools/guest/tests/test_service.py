@@ -222,7 +222,9 @@ class Service(SpoolTest):
         del self.env["TZ"]
         sessions = os.path.join(self.dir, "sessions")
         os.mkdir(sessions)
-        # A path to a zone file is not a zone.
+        # A path to a zone file is not a zone, with or without a ':' first.
+        with open(os.path.join(sessions, "session-0"), "w") as f:
+            f.write("TZ=:/tmp/zone\n")
         with open(os.path.join(sessions, "session-1"), "w") as f:
             f.write("TZ=/tmp/zone\n")
         # A file older than the launch was left by an earlier one.

@@ -74,10 +74,11 @@ need_service() {
 }
 
 # A time zone as TZ holds it: a zone name such as Europe/Berlin or a POSIX
-# rule such as CET-1CEST. Not a path to a zone file, which could be anyone's.
+# rule such as CET-1CEST. Not a path to a zone file, which could be anyone's,
+# also not one written after a ':' (musl reads ":/path" as that file).
 valid_tz() {
     case $1 in
-        '' | *[!A-Za-z0-9/_+:.,-]* | /* | .* | *..*) return 1 ;;
+        '' | *[!A-Za-z0-9/_+:.,-]* | /* | .* | :/* | :.* | *..*) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
 }
