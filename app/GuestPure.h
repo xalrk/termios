@@ -305,6 +305,53 @@ bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticke
 void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_release(struct guest_image_queue *queue);
 
+// --- termios location: one position as JSON ---
+
+// A position as Core Location reports it (CLLocation). Apple marks a value
+// it has none for with a negative accuracy (or, for speed and course, a
+// negative value); floor is meaningful only with has_floor.
+struct guest_location_fix {
+    double latitude, longitude;
+    double horizontal_accuracy;      // metres; negative: no position
+    double altitude, vertical_accuracy;   // metres above sea level; accuracy <= 0: no altitude
+    double speed, speed_accuracy;    // metres per second
+    double course, course_accuracy;  // degrees from true north
+    double timestamp;                // seconds since 1970
+    bool has_floor;
+    long floor;
+    int simulated;                   // 1 or 0, or -1 when iOS does not say
+};
+// The JSON object termios location prints: latitude, longitude, accuracy,
+// altitude, vertical_accuracy, speed, speed_accuracy, course,
+// course_accuracy and floor, each null where iOS has no value; timestamp
+// (ISO 8601, UTC, milliseconds) and age (seconds before now, at least 0);
+// simulated when iOS says. nil when the fix holds no position.
+NSDictionary *guest_location_json(const struct guest_location_fix *fix, double now);
+// termios location -T: 1 to 600 seconds.
+#define GUEST_LOCATION_MAX_WAIT 600
+
+// --- termios say -v and termios haptic -d (GuestDevice.m) ---
+
+// The voice termios say -v WANTED names, among voices given as dictionaries
+// with identifier, name and language: the one whose identifier is WANTED,
+// else the first whose name is WANTED ignoring case, among those whose
+// language starts with LANGUAGE (ignoring case) when LANGUAGE is not nil.
+// NSNotFound when none.
+NSUInteger guest_voice_index(NSArray<NSDictionary *> *voices, NSString *wanted, NSString *language);
+// A whole number of milliseconds from 1 to GUEST_HAPTIC_MAX_MS; false
+// otherwise.
+#define GUEST_HAPTIC_MAX_MS 5000
+bool guest_parse_haptic_ms(const char *text, long *ms);
+
+// --- termios camera --list (GuestMedia.m) ---
+
+// One camera as termios camera --list prints it: id (the device's unique
+// identifier), position (back, front or unspecified, from
+// AVCaptureDevicePosition), type (wide-angle, ultra-wide, telephoto, dual,
+// dual-wide, triple, true-depth or lidar-depth; another device type as
+// iOS names it) and name.
+NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, long position, NSString *name);
+
 // --- The host fault log, for the About screen (AboutViewController.m) ---
 
 // The last line of host-faults.log (platform/native_fault_app.c: seconds

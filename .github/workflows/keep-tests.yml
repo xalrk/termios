@@ -44,7 +44,7 @@ jobs:
       - name: Install host packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends dash busybox shellcheck
+          sudo apt-get install -y -qq --no-install-recommends dash busybox shellcheck tmux
 
       - name: Syntax and ShellCheck
         run: |

@@ -289,6 +289,25 @@ class CronArithmetic(unittest.TestCase):
         self.assertLess(len(calls), 200)  # a walk through every minute of two days: about 2900
 
 
+class ClockChangeCost(unittest.TestCase):
+    def test_walks_beside_a_clock_change_convert_little(self):
+        # Clocks went forward on 29 March 2026 in Berlin; a per-minute
+        # schedule looked at on that day and on the next converts only the
+        # hours ahead, not every minute of the changed day.
+        with in_zone(self, "Europe/Berlin"):
+            c = m.Cron("* * * * *", utc=False)
+            for wall in ((2026, 3, 29, 20, 0, 0), (2026, 3, 30, 0, 10, 0), (2026, 3, 30, 12, 0, 0)):
+                t = time.mktime(wall + (0, 0, -1))
+                calls = []
+                real = c._timestamp
+                c._timestamp = lambda *a: calls.append(a) or real(*a)
+                try:
+                    self.assertEqual(c.next_after(t), t + 60)
+                finally:
+                    del c._timestamp
+                self.assertLess(len(calls), 600, time.ctime(t))
+
+
 def local_moment(wall):
     """The first moment whose local time reads wall (seconds, counted as if
     local time were UTC), found by stepping through the moments a quarter of
@@ -420,6 +439,16 @@ class SparseSchedules(unittest.TestCase):
     def test_santiago(self):
         # Changes at midnight: Sunday 00:00 does not exist on 6 September 2026.
         self.sweep("America/Santiago", ((2026, 9, 7, 0, 30, 0), (2026, 9, 8, 12, 0, 0), (2026, 4, 6, 23, 30, 0)))
+
+    def test_absence_ending_on_a_long_day(self):
+        # The last slot in the first hour of a 25-hour day (clocks went back
+        # on 25 October 2026), the next look three days and a few minutes
+        # later: two days before then is still that day.
+        with in_zone(self, "Europe/Berlin"):
+            last = time.mktime((2026, 10, 25, 0, 30, 0, 0, 0, -1))
+            for expr in ("30 0 * * *", "*/7 * * * *", "0,59 0-3 * * *"):
+                for limit in self.LIMITS:
+                    self.compare(expr, False, last, last + 3 * self.DAY + 600, limit)
 
     def test_seeded_random_spans(self):
         import random

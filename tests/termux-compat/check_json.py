@@ -29,6 +29,10 @@ def keys(name, value, wanted):
         problems.append("%s: missing %s" % (name, missing))
 
 
+cameras = load("camera-info")
+if cameras != [{"id": "0", "facing": "back"}, {"id": "1", "facing": "front"}]:
+    problems.append("camera-info: %r" % cameras)
+
 # Termux leaves out battery fields it has no value for; so does Termios.
 battery = load("battery-status")
 if battery != {"status": "CHARGING", "percentage": 85}:
@@ -56,6 +60,13 @@ with open(out + "dialog-list.out", encoding="utf-8") as f:
     if not f.read().startswith("confirm - "):
         problems.append("dialog -l lists the widgets as Termux does")
 
+if load("dialog-speech") != {"code": -1, "text": 'hello "world"'}:
+    problems.append("dialog speech: %r" % load("dialog-speech"))
+with open(out + "speech-to-text.out", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+    if lines != ["hello", 'hello "wor', 'hello "world"']:
+        problems.append("speech-to-text: the partial results, then the final text: %r" % lines)
+
 engines = load("tts-engines")
 if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "label", "default"}):
     problems.append("tts-engines: %r" % engines)
@@ -63,8 +74,14 @@ if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "l
 location = load("location")
 keys("location", location, ["latitude", "longitude", "altitude", "accuracy", "vertical_accuracy", "bearing",
                             "speed", "elapsedMs", "provider"])
-if location and (location["latitude"] != 51.5 or location["provider"] is not None):
+if location != {"latitude": 51.5, "longitude": -0.12, "altitude": 35.5, "accuracy": 8, "vertical_accuracy": 4,
+                "bearing": None, "speed": 0, "elapsedMs": 1250, "provider": None}:
     problems.append("location values: %r" % location)
+if load("location-last") != location:
+    problems.append("location -r last: %r" % load("location-last"))
+updates = load("location-updates", lines=True)
+if not updates or len(updates) != 2 or updates[0] != location:
+    problems.append("location -r updates: one object per line: %r" % updates)
 
 sensors = load("sensor-list")
 keys("sensor-list", sensors, ["sensors"])
@@ -80,10 +97,6 @@ fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
 if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":
     problems.append("fingerprint: %r" % fingerprint)
-
-with open(out + "speech-to-text.out", encoding="utf-8") as f:
-    if f.read() != "hello world\n":
-        problems.append("speech-to-text prints the text")
 
 if problems:
     print("\n".join("FAIL " + p for p in problems))

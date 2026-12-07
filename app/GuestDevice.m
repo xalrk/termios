@@ -5,12 +5,14 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreHaptics/CoreHaptics.h>
 #include <os/proc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPure.h"
 #import "KeepAlive.h"
 
 // --- termios info ---
@@ -107,17 +109,58 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
 
 // --- termios haptic ---
 
+// A continuous vibration of the given length and strength (0 to 1) through
+// Core Haptics; nil when it plays, else why not. Main thread. The engine
+// stops itself shortly after the vibration ends.
+static NSString *play_continuous_haptic(double seconds, float intensity) {
+    if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics)
+        return @"this device cannot play a haptic of a chosen length";
+    NSError *error = nil;
+    CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+    engine.playsHapticsOnly = YES;
+    if (engine == nil || ![engine startAndReturnError:&error])
+        return error.localizedDescription ?: @"the haptic engine did not start";
+    CHHapticEvent *event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity],
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.5],
+    ] relativeTime:0 duration:seconds];
+    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:&error];
+    id<CHHapticPatternPlayer> player = pattern != nil ? [engine createPlayerWithPattern:pattern error:&error] : nil;
+    if (player == nil || ![player startAtTime:CHHapticTimeImmediate error:&error]) {
+        [engine stopWithCompletionHandler:nil];
+        return error.localizedDescription ?: @"the haptic did not play";
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((seconds + 0.25) * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        [engine stopWithCompletionHandler:nil];
+    });
+    return nil;
+}
+
+static void haptic_usage(int fd, const char *name) {
+    dprintf(fd, "usage: %s [light|medium|heavy|success|warning|error]\n"
+            "       %s -d MS [light|medium|heavy]\n", name, name);
+}
+
 int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [light|medium|heavy|success|warning|error]\n"
-                "Plays a haptic feedback pattern (default medium).\n", name);
+        haptic_usage(stdout_fd, name);
+        dprintf(stdout_fd, "Plays a haptic feedback pattern (default medium). -d (--duration) vibrates\n"
+                "for MS milliseconds (1 to %d) instead, as strongly as light, medium or heavy,\n"
+                "and returns while it plays.\n", GUEST_HAPTIC_MAX_MS);
         return 0;
     }
+    static const struct guest_long_option long_options[] = {
+        {"duration", "-d", true}, {NULL, NULL, false},
+    };
+    char *mapped[2 * argc + 1];
+    argc = guest_map_long_options(argc, argv, "d:", long_options, mapped);
+    __block long ms = 0;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "", ^bool(char option, const char *value) {
-        return false;
+    int count = guest_parse_options(argc, mapped, "d:", ^bool(char option, const char *value) {
+        return option == 'd' && guest_parse_haptic_ms(value, &ms);
     }, positional);
     const char *kind = count == 1 ? positional[0] : "medium";
     static const char *const kinds[] = {"light", "medium", "heavy", "success", "warning", "error"};
@@ -126,12 +169,24 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (strcmp(kind, kinds[i]) == 0)
             index = i;
     }
-    if (count < 0 || count > 1 || index < 0) {
-        dprintf(stderr_fd, "usage: %s [light|medium|heavy|success|warning|error]\n", name);
+    if (count < 0 || count > 1 || index < 0 || (ms > 0 && index > 2)) {
+        haptic_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
     // Haptics play only while the app is in the foreground.
     bool active = guest_foreground(3);
+    if (active && ms > 0) {
+        __block NSString *failure = @"the haptic engine did not answer";
+        static const float strengths[] = {0.4f, 0.7f, 1.0f};
+        guest_on_main(3, ^{
+            failure = play_continuous_haptic(ms / 1000.0, strengths[index]);
+        });
+        if (failure != nil) {
+            dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+            return 1;
+        }
+        return 0;
+    }
     if (active) guest_on_main(2, ^{
         if (index < 3) {
             UIImpactFeedbackStyle styles[] = {UIImpactFeedbackStyleLight, UIImpactFeedbackStyleMedium,
@@ -190,7 +245,8 @@ static TermiosSpeaker *speaker;
 @end
 
 static void say_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-n] [-r RATE] [-l LANGUAGE] [TEXT...]\n", name);
+    dprintf(fd, "usage: %s [-n] [-r RATE] [-p PITCH] [-l LANGUAGE] [-v VOICE] [TEXT...]\n"
+            "       %s --stop\n", name, name);
 }
 
 int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -198,19 +254,34 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
     if (guest_wants_help(argc, argv)) {
         say_usage(stdout_fd, name);
         dprintf(stdout_fd, "Speaks the text, or stdin when no TEXT is given. RATE is 0.0 to 1.0\n"
-                "(default 0.5); LANGUAGE is a code such as en-US; -n returns without waiting.\n"
-                "Speech works while Termios is in the foreground.\n");
+                "(default 0.5); PITCH is 0.5 to 2.0 (default 1.0); LANGUAGE is a code such as\n"
+                "en-US; VOICE is an identifier or name from termios voices. -n returns without\n"
+                "waiting. --stop ends all speech at once. Speech works while Termios is in the\n"
+                "foreground.\n");
         return 0;
     }
-    __block bool wait = true;
-    __block double rate = AVSpeechUtteranceDefaultSpeechRate;
-    __block const char *language = NULL;
+    static const struct guest_long_option long_options[] = {
+        {"stop", "-S", false}, {NULL, NULL, false},
+    };
+    char *mapped[2 * argc + 1];
+    argc = guest_map_long_options(argc, argv, "r:l:p:v:", long_options, mapped);
+    __block bool wait = true, stop = false;
+    __block double rate = AVSpeechUtteranceDefaultSpeechRate, pitch = 1;
+    __block const char *language = NULL, *voiceName = NULL;
     char *words[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "nr:l:", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "nr:l:p:v:S", ^bool(char option, const char *value) {
         if (option == 'n') {
             wait = false;
+        } else if (option == 'S') {
+            stop = true;
         } else if (option == 'l') {
             language = value;
+        } else if (option == 'v') {
+            voiceName = value;
+        } else if (option == 'p') {
+            char *end = NULL;
+            pitch = strtod(value, &end);
+            return end != value && *end == '\0' && pitch >= 0.5 && pitch <= 2;
         } else {
             char *end = NULL;
             rate = strtod(value, &end);
@@ -218,9 +289,17 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         }
         return true;
     }, words);
-    if (count < 0) {
+    if (count < 0 || (stop && (count > 0 || argc > 2))) {
         say_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
+    }
+    if (stop) {
+        // Speech queued by every termios say ends; each waiting command
+        // exits 1, as for interrupted speech.
+        guest_on_main(3, ^{
+            [speaker.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        });
+        return 0;
     }
     @autoreleasepool {
         NSString *text;
@@ -246,7 +325,22 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
         utterance.rate = AVSpeechUtteranceMinimumSpeechRate +
                 (float) rate * (AVSpeechUtteranceMaximumSpeechRate - AVSpeechUtteranceMinimumSpeechRate);
-        if (language != NULL) {
+        utterance.pitchMultiplier = (float) pitch;
+        if (voiceName != NULL) {
+            NSArray<AVSpeechSynthesisVoice *> *all = AVSpeechSynthesisVoice.speechVoices;
+            NSMutableArray<NSDictionary *> *described = [NSMutableArray arrayWithCapacity:all.count];
+            for (AVSpeechSynthesisVoice *voice in all)
+                [described addObject:@{@"identifier": voice.identifier ?: @"", @"name": voice.name ?: @"",
+                        @"language": voice.language ?: @""}];
+            NSUInteger index = guest_voice_index(described, guest_string(voiceName),
+                    language != NULL ? guest_string(language) : nil);
+            if (index == NSNotFound) {
+                dprintf(stderr_fd, "%s: no voice %s%s%s (see termios voices)\n", name, voiceName,
+                        language != NULL ? " for language " : "", language != NULL ? language : "");
+                return GUEST_EXIT_USAGE;
+            }
+            utterance.voice = all[index];
+        } else if (language != NULL) {
             utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:guest_string(language)];
             if (utterance.voice == nil) {
                 dprintf(stderr_fd, "%s: no voice for language %s\n", name, language);

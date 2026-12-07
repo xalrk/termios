@@ -122,7 +122,7 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
 |---|---|---|---|---|---|
 | `info` | `info` | always | off | | Stays on in safe mode. |
-| `haptic` | `haptic` | always | off | | 10 per second. Stays on in safe mode. |
+| `haptic` | `haptic` | always | off | | 10 per second; `-d` vibrations last at most 5 seconds. Stays on in safe mode. |
 | `say` | `say` | always | off | | `termios say`, `termios voices` and `termios media` (playing the program's own audio files). |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
 | `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). |
@@ -133,7 +133,7 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `shortcut` | `shortcut` | ask | off | names: always, ask, off | The prompt shows the name and the first 200 characters of the input. |
 | `clipboard.read` | `clipboard` | session | ask, always, off | | iOS may also show its paste prompt. |
 | `clipboard.write` | `clipboard` | always | off | | Logged. |
-| `location` | `location` | off | session, always | | Separate from keep-alive. |
+| `location` | `location` | off | session, always | | `/dev/location` and `termios location`. Separate from keep-alive. |
 | `keepalive` | `keepalive` | session | always, off | | |
 | `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. Also `termios diff`, a sheet of local text, one at a time. |
 | `preview.remote` | `preview` | session | off | hosts: always, off | Every other host. |

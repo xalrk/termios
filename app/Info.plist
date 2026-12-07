@@ -95,11 +95,11 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Programs running in Termios can reach devices on your local network, for example to ping them or to serve a page to another device.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location.</string>
+	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location or run termios location.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
-	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location.</string>
+	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location or run termios location.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location.</string>
+	<string>Termios uses location to keep programs running in the background while keep-alive is on, and gives your location to programs that read /dev/location or run termios location.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>app.ish.scene</string>

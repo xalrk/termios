@@ -74,10 +74,11 @@ need_service() {
 }
 
 # A time zone as TZ holds it: a zone name such as Europe/Berlin or a POSIX
-# rule such as CET-1CEST. Not a path to a zone file, which could be anyone's.
+# rule such as CET-1CEST. Not a path to a zone file, which could be anyone's,
+# also not one written after a ':' (musl reads ":/path" as that file).
 valid_tz() {
     case $1 in
-        '' | *[!A-Za-z0-9/_+:.,-]* | /* | .* | *..*) return 1 ;;
+        '' | *[!A-Za-z0-9/_+:.,-]* | /* | .* | :/* | :.* | *..*) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
 }
@@ -663,12 +664,19 @@ inittab_lock() {
         [ -d "$l" ] && [ -w "${inittab%/*}/." ] || return 1
         if inittab_lock_stale; then
             if mkdir "$l.break" 2>/dev/null; then
-                inittab_lock_stale && rm -rf "$l"
+                inittab_lock_stale && rm -rf "$l" 2>/dev/null
                 rmdir "$l.break"
-                continue
+                # At once again only when the stale lock is gone: one that
+                # cannot be removed counts as a wait like any other.
+                [ -e "$l" ] || continue
+            else
+                # A breaker that died between its two mkdirs leaves l.break.
+                # A breaker holds it for an instant, so only one a minute
+                # old is abandoned; a breaker suspended longer than that
+                # between its check and its rm can still remove a lock taken
+                # meanwhile, which no shell command can rule out.
+                a=$(age "$l.break") && { [ "$a" -gt 60 ] || [ "$a" -lt -60 ]; } && rmdir "$l.break" 2>/dev/null
             fi
-            # A breaker that died between its two mkdirs leaves l.break.
-            a=$(age "$l.break") && { [ "$a" -gt 10 ] || [ "$a" -lt -10 ]; } && rmdir "$l.break" 2>/dev/null
         fi
         i=$((i + 1))
         [ "$i" -ge 20 ] && return 3

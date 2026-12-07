@@ -38,7 +38,7 @@ NL='
 
 usage() {
     cat <<EOF
-Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [-- COMMAND...]
+Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [--detached] [-- COMMAND...]
                             attach to the kept program NAME; when it is not
                             running, start COMMAND (or the recorded one) in
                             DIR (default: here) and attach. After the app was
@@ -46,7 +46,14 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             directory, with the --resume command if one was
                             given; --fresh ignores the record; --snapshot
                             takes a snapshot of DIR before COMMAND first
-                            starts (=require: not without one)
+                            starts (=require: not without one); --detached
+                            starts it without attaching, and leaves a
+                            running one as it is
+       $PROG send NAME [--no-enter] [--] TEXT...
+       $PROG send NAME [--no-enter] -
+                            type TEXT (or standard input) into the running
+                            program NAME as one pasted line, then Enter;
+                            exit 0 sent, 1 not running, 2 unknown NAME
        $PROG list [--json]  kept programs: state, directory, last seen
        $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown;
                             names the snapshot taken before its first start
@@ -71,7 +78,7 @@ usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit
 
 valid_name() {
     case $1 in
-        ''|-*|_*|*[!A-Za-z0-9_-]*|list|ls|status|stop|forget|warm|auto|help) return 1 ;;
+        ''|-*|_*|*[!A-Za-z0-9_-]*|list|ls|status|send|stop|forget|warm|auto|help) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
 }
@@ -221,9 +228,10 @@ take_snapshot() {
 
 # The keep command itself.
 cmd_keep() {
-    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0 snapshot=''
+    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0 snapshot='' detached=0
     while [ $# -gt 0 ]; do
         case $1 in
+            --detached) detached=1 ;;
             --snapshot) snapshot=try ;;
             --snapshot=require) snapshot=require ;;
             --snapshot=*) usage_error "--snapshot takes no value but require" ;;
@@ -243,7 +251,7 @@ cmd_keep() {
     have_tmux
 
     # Inside the kept program itself: never nest.
-    if [ "${TERMIOS_KEEP:-}" = "$name" ]; then
+    if [ $detached = 0 ] && [ "${TERMIOS_KEEP:-}" = "$name" ]; then
         case ${TMUX:-} in
             */"$SOCKET",*) warn "already inside $name; detach with Ctrl-B then D"; exit 0 ;;
         esac
@@ -258,6 +266,10 @@ cmd_keep() {
                 warn "$name is already running $r_cmd; attaching (stop it first to change the command)"
         fi
         mark_seen "$name"
+        if [ $detached = 1 ]; then
+            warn "$name is already running; nothing was started"
+            exit 0
+        fi
         attach "$name"
     fi
     if [ $fresh = 1 ] && alive "$name"; then
@@ -311,10 +323,112 @@ cmd_keep() {
     # A session left from a program that ended (waiting for Enter) goes.
     has_session "$name" && t kill-session -t "=$name" 2>/dev/null
     if [ $how = resume ]; then start "$name" "$r_resume"; else start "$name" "$r_cmd"; fi
-    if [ -t 0 ] && [ -t 1 ]; then
+    if [ $detached = 0 ] && [ -t 0 ] && [ -t 1 ]; then
         attach "$name" hint
     fi
     printf 'Started %s. Attach with: %s %s\n' "$name" "$PROG" "$name"
+}
+
+# clean_line: standard input as one line to type: control characters (C0,
+# DEL, C1, so ESC too) removed, each run of newlines and tabs one space
+# (none at the start or end), every byte that is not part of valid UTF-8 as
+# '?'. Exits 3, printing nothing, when the line is longer than SEND_MAX bytes.
+SEND_MAX=8000
+clean_line() {
+    tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v max="$SEND_MAX" '
+BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; long = 0 }
+{
+    if (NR > 1) gap = 1
+    n = length($0); i = 1
+    while (i <= n) {
+        ch = substr($0, i, 1); c = ord[ch]
+        if (ch == "\t") { gap = 1; i++; continue }
+        if (c < 128) { piece = ch; i++ }
+        else {
+            need = 0; lo = 128; hi = 191
+            if (c >= 194 && c <= 223) need = 1
+            else if (c >= 224 && c <= 239) { need = 2; if (c == 224) lo = 160; if (c == 237) hi = 159 }
+            else if (c >= 240 && c <= 244) { need = 3; if (c == 240) lo = 144; if (c == 244) hi = 143 }
+            ok = need > 0 && i + need <= n
+            for (k = 1; ok && k <= need; k++) {
+                b = ord[substr($0, i + k, 1)]
+                if (b < (k == 1 ? lo : 128) || b > (k == 1 ? hi : 191)) ok = 0
+            }
+            if (!ok) { piece = "?"; i++ }
+            else {
+                # U+0080 to U+009F, the C1 controls, are dropped.
+                piece = (c == 194 && ord[substr($0, i + 1, 1)] < 160) ? "" : substr($0, i, need + 1)
+                i += need + 1
+            }
+        }
+        if (piece == "") continue
+        if (gap && out != "") piece = " " piece
+        gap = 0
+        out = out piece
+        if (length(out) > max) { long = 1; exit }
+    }
+}
+END { if (long) exit 3; printf "%s", out }'
+}
+
+# send NAME [--no-enter] [--] TEXT... | -: type a line into the running
+# program as a paste, through a tmux buffer of this command's own, then press
+# Enter separately. Starts nothing, attaches nothing, and leaves last seen.
+cmd_send() {
+    local name='' enter=1 stdin=0 have_text=0 text buf st
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --no-enter) enter=0 ;;
+            --) shift; have_text=1; break ;;
+            -) [ -n "$name" ] || usage_error "a name is needed"
+               [ $# = 1 ] || usage_error "'-' reads the text from standard input and comes last"
+               stdin=1 ;;
+            -*) usage_error "unknown option: $1" ;;
+            *) if [ -n "$name" ]; then have_text=1; break; fi; name=$1 ;;
+        esac
+        shift
+    done
+    need_name "$name"
+    if [ $stdin = 0 ] && { [ $have_text = 0 ] || [ $# = 0 ]; }; then
+        [ $have_text = 1 ] && usage_error "no text after --"
+        [ -t 0 ] && usage_error "no text: give TEXT, or '-' and the text on standard input"
+        stdin=1
+    fi
+    if [ $stdin = 1 ]; then
+        text=$(clean_line)
+    else
+        text=$(printf '%s' "$*" | clean_line)
+    fi
+    st=$?
+    [ $st = 3 ] && usage_error "the text is longer than $SEND_MAX bytes"
+    [ $st = 0 ] || die "could not read the text"
+    if ! command -v "$TMUX_BIN" >/dev/null 2>&1 || ! alive "$name"; then
+        if [ -e "$STATE/$name.conf" ]; then
+            if [ -e "$STATE/$name.exit" ]; then
+                die "$name has ended; nothing was sent (start it again with: $PROG $name)"
+            fi
+            die "$name is not running; nothing was sent (start it with: $PROG $name)"
+        fi
+        warn "nothing is kept as $name"
+        exit 2
+    fi
+    if [ -n "$text" ]; then
+        buf="termios-keep-send-$$"
+        printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
+            die "could not send to $name"
+        # -p: a bracketed paste when the program asked for them; -d: the
+        # buffer goes with the paste.
+        if ! t paste-buffer -d -p -b "$buf" -t "=$name:" 2>/dev/null; then
+            t delete-buffer -b "$buf" 2>/dev/null
+            alive "$name" || die "$name is not running; nothing was sent"
+            die "could not send to $name"
+        fi
+    fi
+    [ $enter = 1 ] || return 0
+    # A program that has just read a paste can take a key that follows at
+    # once as part of it.
+    [ -z "$text" ] || sleep 0.3 2>/dev/null || sleep 1
+    t send-keys -t "=$name:" Enter 2>/dev/null || die "could not press Enter in $name"
 }
 
 # _run NAME SHELL-COMMAND: inside the session. Runs the program and records
@@ -559,12 +673,19 @@ inittab_lock() {
         [ -d "$l" ] && [ -w "${INITTAB%/*}/." ] || return 1
         if inittab_lock_stale; then
             if mkdir "$l.break" 2>/dev/null; then
-                inittab_lock_stale && rm -rf "$l"
+                inittab_lock_stale && rm -rf "$l" 2>/dev/null
                 rmdir "$l.break"
-                continue
+                # At once again only when the stale lock is gone: one that
+                # cannot be removed counts as a wait like any other.
+                [ -e "$l" ] || continue
+            else
+                # A breaker that died between its two mkdirs leaves l.break.
+                # A breaker holds it for an instant, so only one a minute
+                # old is abandoned; a breaker suspended longer than that
+                # between its check and its rm can still remove a lock taken
+                # meanwhile, which no shell command can rule out.
+                a=$(lock_age "$l.break") && { [ "$a" -gt 60 ] || [ "$a" -lt -60 ]; } && rmdir "$l.break" 2>/dev/null
             fi
-            # A breaker that died between its two mkdirs leaves l.break.
-            a=$(lock_age "$l.break") && { [ "$a" -gt 10 ] || [ "$a" -lt -10 ]; } && rmdir "$l.break" 2>/dev/null
         fi
         i=$((i + 1))
         [ "$i" -ge 20 ] && return 3
@@ -727,6 +848,7 @@ fi
 case $1 in
     list|ls) shift; cmd_list "$@" ;;
     status) shift; cmd_status "$@" ;;
+    send) shift; cmd_send "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     forget) shift; cmd_forget "$@" ;;
     warm) shift; cmd_warm "$@" ;;

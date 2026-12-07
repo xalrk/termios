@@ -1365,3 +1365,87 @@ NSString *guest_fault_log_last(NSData *data, NSDate **date) {
         [line appendFormat:@"%c", bytes[i] >= 0x20 && bytes[i] < 0x7f ? bytes[i] : '?'];
     return line;
 }
+
+static id location_value(double value, bool valid) {
+    return valid && isfinite(value) ? @(value) : [NSNull null];
+}
+
+NSDictionary *guest_location_json(const struct guest_location_fix *fix, double now) {
+    if (fix == NULL || !(fix->horizontal_accuracy >= 0) || !isfinite(fix->latitude) || !isfinite(fix->longitude) ||
+            fabs(fix->latitude) > 90 || fabs(fix->longitude) > 180)
+        return nil;
+    NSMutableDictionary *json = [NSMutableDictionary dictionary];
+    json[@"latitude"] = @(fix->latitude);
+    json[@"longitude"] = @(fix->longitude);
+    json[@"accuracy"] = location_value(fix->horizontal_accuracy, true);
+    bool altitude = fix->vertical_accuracy > 0;
+    json[@"altitude"] = location_value(fix->altitude, altitude);
+    json[@"vertical_accuracy"] = location_value(fix->vertical_accuracy, altitude);
+    bool speed = fix->speed >= 0;
+    json[@"speed"] = location_value(fix->speed, speed);
+    json[@"speed_accuracy"] = location_value(fix->speed_accuracy, speed && fix->speed_accuracy >= 0);
+    bool course = fix->course >= 0;
+    json[@"course"] = location_value(fix->course, course);
+    json[@"course_accuracy"] = location_value(fix->course_accuracy, course && fix->course_accuracy >= 0);
+    json[@"floor"] = fix->has_floor ? @(fix->floor) : [NSNull null];
+    NSISO8601DateFormatter *format = [NSISO8601DateFormatter new];
+    format.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    format.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    json[@"timestamp"] = [format stringFromDate:[NSDate dateWithTimeIntervalSince1970:fix->timestamp]];
+    double age = now - fix->timestamp;
+    json[@"age"] = @(age > 0 ? round(age * 1000) / 1000 : 0);
+    if (fix->simulated >= 0)
+        json[@"simulated"] = @(fix->simulated != 0);
+    return json;
+}
+
+// --- termios say -v and termios haptic -d ---
+
+NSUInteger guest_voice_index(NSArray<NSDictionary *> *voices, NSString *wanted, NSString *language) {
+    if (wanted.length == 0)
+        return NSNotFound;
+    for (NSUInteger i = 0; i < voices.count; i++) {
+        if ([voices[i][@"identifier"] isEqual:wanted])
+            return i;
+    }
+    for (NSUInteger i = 0; i < voices.count; i++) {
+        NSString *name = voices[i][@"name"], *voiceLanguage = voices[i][@"language"];
+        if (![name isKindOfClass:NSString.class] || [name caseInsensitiveCompare:wanted] != NSOrderedSame)
+            continue;
+        if (language != nil && !([voiceLanguage isKindOfClass:NSString.class] &&
+                [voiceLanguage.lowercaseString hasPrefix:language.lowercaseString]))
+            continue;
+        return i;
+    }
+    return NSNotFound;
+}
+
+bool guest_parse_haptic_ms(const char *text, long *ms) {
+    if (text == NULL || *text < '0' || *text > '9')
+        return false;
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno != 0 || *end != '\0' || value < 1 || value > GUEST_HAPTIC_MAX_MS)
+        return false;
+    *ms = value;
+    return true;
+}
+
+// --- termios camera --list ---
+
+NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, long position, NSString *name) {
+    static NSDictionary<NSString *, NSString *> *types;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        types = @{@"WideAngleCamera": @"wide-angle", @"UltraWideCamera": @"ultra-wide",
+                @"TelephotoCamera": @"telephoto", @"DualCamera": @"dual", @"DualWideCamera": @"dual-wide",
+                @"TripleCamera": @"triple", @"TrueDepthCamera": @"true-depth", @"LiDARDepthCamera": @"lidar-depth"};
+    });
+    NSString *prefix = @"AVCaptureDeviceTypeBuiltIn", *type = deviceType ?: @"";
+    if ([type hasPrefix:prefix])
+        type = types[[type substringFromIndex:prefix.length]] ?: type;
+    // AVCaptureDevicePosition: 1 back, 2 front.
+    NSString *where = position == 1 ? @"back" : position == 2 ? @"front" : @"unspecified";
+    return @{@"id": identifier ?: @"", @"position": where, @"type": type, @"name": name ?: @""};
+}

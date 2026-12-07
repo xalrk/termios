@@ -91,13 +91,13 @@ The subcommands are described on one page per area:
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
 | [Web preview, diff view, web driver and file server](guest-commands/web.md) | `preview`, `diff`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
-| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
+| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `location`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
 | [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
 | [JIT lane](JIT_LANE.md#termios-jit-exec) | `jit-exec` |
 | [Log in from another computer](INBOUND_ACCESS.md) | `sshd`, `session` |
-| [Kept programs](KEEP.md) | `keep` |
+| [Kept programs](KEEP.md) | `keep`, `keep send` |
 
 The sections below link each subcommand to its page.
 
@@ -205,6 +205,10 @@ List the terminal sessions, kept programs, queued and running jobs and busy work
 
 `sensor`: print a motion, attitude, pressure and proximity reading; `network`: print network interfaces and the current path. See [the termios sensor section](guest-commands/device.md#termios-sensor-termios-network).
 
+## termios location
+
+Print the device position with its accuracy, altitude, speed, course and time. See [the termios location section](guest-commands/device.md#termios-location).
+
 ## termios auth
 
 Ask the device owner to authenticate. See [the termios auth section](guest-commands/device.md#termios-auth).
@@ -237,6 +241,17 @@ files between the Files app and the guest; see [Files](FILES.md).
 ## termios ssh-key
 
 Create, list or delete SSH keys kept in the Secure Enclave, for `termios ssh-agent`. See [SSH key agent](HOST_BUS.md#ssh-key-agent).
+
+## termios keep
+
+Keep a long-lived terminal program running between visits and start it
+again where it left off; `--detached` starts it without attaching. See
+[Kept programs](KEEP.md).
+
+## termios keep send
+
+Type a line into a running kept program, then press Enter. See [Sending a
+line to a kept program](KEEP.md#sending-a-line-to-a-kept-program).
 
 ## termios jit-exec
 
@@ -340,4 +355,5 @@ replaces an image on the clipboard, and `set -t image/png` replaces text.
 Reading `/dev/location` prints the device position as `latitude,longitude`
 lines. The first read asks for location permission. Reading it needs
 `termios keepalive location-data on`, confirmed with a tap; it is off at every
-launch.
+launch. [`termios location`](guest-commands/device.md#termios-location) prints
+the position with its accuracy, altitude, speed, course and time as JSON.

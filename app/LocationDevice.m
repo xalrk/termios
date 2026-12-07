@@ -434,3 +434,173 @@ void location_keepalive_get(struct location_keepalive_state *state) {
     });
     *state = result;
 }
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#include <signal.h>
+#import "GuestCommandsSupport.h"
+
+// --- termios location ---
+
+// One position with everything Core Location reports for it, which
+// /dev/location's "latitude,longitude" lines leave out. The command reads
+// the same tracker as /dev/location, as a reader: best accuracy while it
+// waits, and never background updates of its own.
+
+#define LOCATION_DEFAULT_WAIT 30
+// A position delivered after the command starts may still be one iOS had
+// cached; one older than this is not reported as a new position.
+#define LOCATION_FRESH_SECONDS 10
+
+static struct guest_location_fix location_fix(CLLocation *location) {
+    struct guest_location_fix fix = {
+        .latitude = location.coordinate.latitude,
+        .longitude = location.coordinate.longitude,
+        .horizontal_accuracy = location.horizontalAccuracy,
+        .altitude = location.altitude,
+        .vertical_accuracy = location.verticalAccuracy,
+        .speed = location.speed,
+        .speed_accuracy = location.speedAccuracy,
+        .course = location.course,
+        .course_accuracy = location.courseAccuracy,
+        .timestamp = location.timestamp.timeIntervalSince1970,
+        .has_floor = location.floor != nil,
+        .floor = location.floor != nil ? (long) location.floor.level : 0,
+        .simulated = location.sourceInformation != nil ? location.sourceInformation.isSimulatedBySoftware : -1,
+    };
+    return fix;
+}
+
+static void location_usage(int fd, const char *name) {
+    dprintf(fd, "usage: %s [--last | --watch] [-T SECONDS]\n", name);
+}
+
+int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        location_usage(stdout_fd, name);
+        dprintf(stdout_fd, "Prints the device position as one JSON object: latitude, longitude and\n"
+                "accuracy, altitude and vertical_accuracy in metres, speed (m/s), course\n"
+                "(degrees), floor, timestamp and age (seconds), with null for what iOS does not\n"
+                "report. Waits up to SECONDS (default %d) for a new position. --last prints the\n"
+                "latest position Termios has at once (waiting only when it has none); --watch\n"
+                "prints one line per new position until interrupted. Needs the location\n"
+                "permission (Settings > Permissions; off by default).\n", name, LOCATION_DEFAULT_WAIT);
+        return 0;
+    }
+    static const struct guest_long_option long_options[] = {
+        {"last", "-l", false}, {"watch", "-w", false}, {NULL, NULL, false},
+    };
+    char *mapped[2 * argc + 1];
+    argc = guest_map_long_options(argc, argv, "T:", long_options, mapped);
+    __block bool last = false, watch = false;
+    __block double seconds = LOCATION_DEFAULT_WAIT;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, mapped, "T:lw", ^bool(char option, const char *value) {
+        switch (option) {
+            case 'l': last = true; return true;
+            case 'w': watch = true; return true;
+            case 'T': return guest_parse_timeout(value, &seconds) && seconds <= GUEST_LOCATION_MAX_WAIT;
+        }
+        return false;
+    }, positional);
+    if (count != 0 || (last && watch)) {
+        location_usage(stderr_fd, name);
+        return GUEST_EXIT_USAGE;
+    }
+
+    __block CLAuthorizationStatus authorization = kCLAuthorizationStatusNotDetermined;
+    guest_on_main(5, ^{
+        static CLLocationManager *status_manager;
+        if (status_manager == nil)
+            status_manager = [CLLocationManager new];
+        authorization = status_manager.authorizationStatus;
+    });
+    if (authorization == kCLAuthorizationStatusDenied || authorization == kCLAuthorizationStatusRestricted) {
+        dprintf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
+        return 1;
+    }
+    // iOS asks for location access only while the app is in front.
+    if (authorization == kCLAuthorizationStatusNotDetermined && !guest_foreground(3)) {
+        dprintf(stderr_fd, "%s: Termios is not in the foreground to ask for location access\n", name);
+        return GUEST_EXIT_BACKGROUND;
+    }
+
+    // A reader of the shared tracker, as an open /dev/location is.
+    unsigned generation = atomic_load(&data_generation);
+    __block LocationTracker *tracker = nil;
+    run_on_main(^{
+        tracker = [LocationTracker instance];
+        [tracker readerOpened];
+    });
+    // Allowed by a session grant, --watch ends when the grant does, as
+    // termios midi monitor does.
+    bool for_now = watch && !guest_policy_allowed_always(GUEST_CAP_LOCATION, "") &&
+            guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    CLLocation *printed = last ? nil : [tracker latestLocation];
+    double start = NSDate.date.timeIntervalSince1970;
+    CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+    dispatch_semaphore_t never = dispatch_semaphore_create(0);
+    int status = 0;
+    bool any = false;
+    for (;;) {
+        LocationTracker *current = tracker;
+        __block CLAuthorizationStatus now_status = kCLAuthorizationStatusNotDetermined;
+        __block BOOL precise = YES;
+        guest_on_main(2, ^{
+            now_status = current.authorization;
+            precise = current.locationManager.accuracyAuthorization == CLAccuracyAuthorizationFullAccuracy;
+        });
+        if (now_status == kCLAuthorizationStatusDenied || now_status == kCLAuthorizationStatusRestricted) {
+            dprintf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
+            status = 1;
+            break;
+        }
+        if (atomic_load(&data_generation) != generation ||
+                (for_now && !guest_policy_allowed_now(GUEST_CAP_LOCATION, ""))) {
+            dprintf(stderr_fd, "%s: the permission to read the location has ended\n", name);
+            status = GUEST_EXIT_DENIED;
+            break;
+        }
+        CLLocation *latest = [tracker latestLocation];
+        bool report = latest != nil && latest != printed && latest.horizontalAccuracy >= 0 &&
+                (last || latest.timestamp.timeIntervalSince1970 >= start - LOCATION_FRESH_SECONDS);
+        if (report) {
+            struct guest_location_fix fix = location_fix(latest);
+            NSMutableDictionary *json = [guest_location_json(&fix, NSDate.date.timeIntervalSince1970) mutableCopy];
+            if (json != nil) {
+                json[@"precise"] = @(precise);
+                guest_print_json(stdout_fd, json);
+                any = true;
+            }
+            printed = latest;
+            if (!watch)
+                break;
+            if (guest_stdout_reader_gone()) {
+                status = 128 + SIGPIPE;
+                break;
+            }
+        }
+        if (!any && CFAbsoluteTimeGetCurrent() - began >= seconds) {
+            dprintf(stderr_fd, "%s: no position within %g s\n", name, seconds);
+            status = GUEST_EXIT_TIMEOUT;
+            break;
+        }
+        guest_wait(never, 0.2);
+        if (guest_cancelled()) {
+            status = 1;
+            break;
+        }
+    }
+    // The tracker's last reference may be this one: release it on the main
+    // thread, as LocationFile does.
+    void *owned = (__bridge_retained void *) tracker;
+    tracker = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [(__bridge LocationTracker *) owned readerClosed:generation];
+        CFRelease(owned);
+    });
+    return status;
+}
+
+#endif

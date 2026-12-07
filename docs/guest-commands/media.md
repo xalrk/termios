@@ -121,7 +121,8 @@ termios convert-image --max-edge 1600 --strip-location photo.jpg small.jpg
 ## termios camera
 
 ```sh
-termios camera [-c] [-T SECONDS] [FILE.jpg | FILE.png]
+termios camera [-c] [-f] [-T SECONDS] [FILE.jpg | FILE.png]
+termios camera --list
 ```
 
 Takes a photo with the camera and saves it to `FILE` as JPEG, or PNG when the
@@ -131,7 +132,18 @@ access; with access refused, the command exits 1 instead of showing a black
 camera view, and a `FILE` in a directory that does not exist is refused
 before the camera opens. PNG photos are stored upright (PNG has no
 orientation flag; JPEG keeps it). Prints the file, its size, the image
-dimensions and, with `-c`, the `codes` found.
+dimensions and, with `-c`, the `codes` found. `-f` (`--front`) opens the
+front camera instead of the back one (the user can still switch in the view);
+without a front camera the command exits 1.
+
+`termios camera --list` prints the cameras as
+`{"cameras":[{"id":...,"position":"back","type":"wide-angle","name":"Back Camera"},...]}`
+without opening the camera or asking for camera access: `id` is the device's
+unique identifier, `position` is `back`, `front` or `unspecified`, and
+`type` is `wide-angle`, `ultra-wide`, `telephoto`, `dual`, `dual-wide`,
+`triple` or `true-depth` (the combined `dual` and `triple` devices switch
+lenses by themselves). The camera view itself offers only the back and the
+front camera.
 
 ## termios contacts
 
@@ -318,7 +330,7 @@ exits 5.
 
 ```sh
 termios record [-d SECONDS] FILE.m4a | FILE.wav
-termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]
+termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]
 termios voices [-l LANGUAGE]
 ```
 
@@ -334,7 +346,14 @@ prints the text, its timed segments, `on_device` and `language`. Recognition
 runs on the device whenever the language supports that, so no audio leaves
 the phone; for a language that does not, the command fails unless `-n` allows
 sending the audio to Apple's servers. `-o` insists on the device (the
-default, stated explicitly).
+default, stated explicitly). With `--partial`, each partial transcription is
+printed as it arrives, as one line `{"partial":true,"text":"..."}` (the whole
+text so far; the same text is not repeated), and the final object, which has
+no `partial` field, follows as before:
+
+```sh
+termios listen --partial -d 20 | while read -r line; do echo "$line" | jq -r .text; done
+```
 
 While the microphone is open, both commands show an alert titled "A Linux
 program is recording" with a Stop button, which ends the recording early and

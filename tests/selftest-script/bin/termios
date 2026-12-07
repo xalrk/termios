@@ -14,6 +14,22 @@ facts)
     [ -s "$STUB/clipboard" ] && has=true items=1
     printf '%s\n' '{"app":{"app_build":"42","app_version":"1.0","bundle_id":"dev.termios.app.ABCDE12345","executable":"Termios"},"app_group_container":{"group":"group.dev.termios.app.ABCDE12345","path":"/private/var/mobile/Containers/Shared/AppGroup/X","resolves":true},"background_sessions":["dev.termios.app.ABCDE12345.guest-downloads"],"clipboard":{"has_text":'"$has"',"items":'"$items"'},"commands":{"version":1,"info":3},"data_protection":{"documents":"NSFileProtectionCompleteUntilFirstUserAuthentication","roots":[{"data":"NSFileProtectionCompleteUntilFirstUserAuthentication","database":"NSFileProtectionCompleteUntilFirstUserAuthentication","name":"default"}]},"debugger_attached":false,"device":{"model":"iPhone17,5","os":"Version 26.1 (Build 23B85)","processors":6},"format":"termios-facts/1","keepalive":{"enabled":false,"session":false},"location":"not determined","low_power_mode":false,"memory":{"available":3145728000,"footprint":209715200,"limit_bytes_remaining":3145728000,"limit_estimate":3355443200,"physical":8589934592},"notifications":"authorized","signature":{"app_groups":["group.dev.termios.app.ABCDE12345"],"application_identifier":"ABCDE12345.dev.termios.app.ABCDE12345","entitlements":{},"extended_virtual_addressing":true,"get_task_allow":true,"increased_memory_limit":true,"keychain_access_groups":["ABCDE12345.dev.termios.app.ABCDE12345"],"signed":true,"team_id":"ABCDE12345"},"thermal_state":0}' ;;
 version) echo 'Termios 1.0 (42)' ;;
+job)
+    # termios job (the guest program) as termux-job-scheduler uses it.
+    case $1:${2:-} in
+    schedule:list)
+        echo 'NAME                 WHEN                   NEXT                 RUNS  MISSED COMMAND'
+        echo 'termux-job-7         every 15m              2026-12-07T04:00Z    0     0      /root/a.sh'
+        echo 'nightly              cron 0 3 * * *         2026-12-08T03:00Z    2     0      make' ;;
+    schedule:remove) [ "$3" = termux-job-7 ] || { echo "termios job: no schedule $3" >&2; exit 4; }; echo "removed $3" ;;
+    schedule:add) ;;
+    list:*)
+        echo 'ID                                   STATE              UPDATED              COMMAND'
+        echo 'termux-job-3-1765000000              queued             2026-12-07T03:00Z    /root/b.sh' ;;
+    add:*) echo "$3" ;;
+    cancel:*) ;;
+    *) exit 2 ;;
+    esac ;;
 dev)
     # As with developer mode off: status says so, every other action exits 1.
     if [ "$*" = status ]; then echo 'developer mode: off'
@@ -75,8 +91,26 @@ audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
 brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
 sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
-listen) echo '{"language":"en-US","on_device":true,"segments":[],"text":"hello world"}' ;;
+location)
+    # As termios location prints it; --watch prints two positions.
+    fix='{"accuracy":8,"age":1.25,"altitude":35.5,"course":null,"course_accuracy":null,"floor":null,"latitude":51.5,"longitude":-0.12,"precise":true,"speed":0,"speed_accuracy":0.5,"timestamp":"2026-12-04T10:00:00.000Z","vertical_accuracy":4}'
+    case $* in
+    -h) echo 'usage: termios location [--last | --watch] [-T SECONDS]'; echo 'Prints latitude, longitude, altitude...' ;;
+    ''|--last) printf '%s\n' "$fix" ;;
+    --watch) printf '%s\n%s\n' "$fix" "$fix" ;;
+    *) exit 2 ;;
+    esac ;;
+listen)
+    # --partial: the partial results as JSON lines first.
+    if [ "$1" = --partial ]; then
+        printf '%s\n' '{"partial":true,"text":"hello"}' '{"partial":true,"text":"hello \"wor"}'
+    fi
+    printf '%s\n' '{"language":"en-US","on_device":true,"segments":[{"text":"hello"}],"text":"hello \"world\""}' ;;
 pick) for last in "$@"; do :; done; printf 'photo' > "$last/IMG_0001.jpg" ;;
+files)
+    # files --to DIR: one picked file copied into DIR.
+    while [ $# -gt 1 ]; do [ "$1" = --to ] && { printf 'picked' > "$2/report.pdf"; echo "{\"files\":[\"$2/report.pdf\"]}"; exit 0; }; shift; done
+    exit 2 ;;
 keepalive)
     case $1 in status) echo 'keep-alive: off' ;; on|off) echo "keep-alive: $1" ;; *) exit 2 ;; esac ;;
 clipboard)
@@ -116,6 +150,7 @@ dialog)
 share|open-in|ocr|preview|say|secret)
     case $sub:$1 in
     share:no-such-file|ocr:no-such-image.png|secret:get|preview:|preview:file:*) exit 2 ;;
+    say:-p) [ "$2" = 3 ] && exit 2; exit 0 ;;
     say:*) case $1 in ''|' '*) exit 2 ;; esac; exit 0 ;;
     preview:*)
         while [ $# -gt 1 ]; do
@@ -180,6 +215,11 @@ web)
     esac ;;
 notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|barcode|download|install-ipa)
     [ "$sub" = shortcut ] && { echo ok; exit 0; }
+    [ "$sub:${1:-}" = camera:--list ] && {
+        echo '{"cameras":[{"id":"b0","position":"back","type":"wide-angle","name":"Back Camera"},{"id":"b1","position":"back","type":"ultra-wide","name":"Back Ultra Wide Camera"},{"id":"f0","position":"front","type":"true-depth","name":"Front TrueDepth Camera"}]}'
+        exit 0
+    }
+    [ "$sub:$1:${2:-}" = haptic:-d:0 ] && exit 2
     exit 0 ;;
 *) echo "termios: unknown subcommand '$sub'" >&2; exit 2 ;;
 esac

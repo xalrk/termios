@@ -1402,6 +1402,81 @@ static void test_fault_log(void) {
     check(guest_fault_log_last(long_line, NULL).length == 300, "a line is cut to 300 characters");
 }
 
+static void test_say_and_haptic(void) {
+    NSArray *voices = @[
+        @{@"identifier": @"com.apple.voice.compact.en-US.Samantha", @"name": @"Samantha", @"language": @"en-US"},
+        @{@"identifier": @"com.apple.voice.compact.fr-FR.Thomas", @"name": @"Thomas", @"language": @"fr-FR"},
+        @{@"identifier": @"com.apple.voice.compact.en-GB.Thomas", @"name": @"Thomas", @"language": @"en-GB"},
+    ];
+    check(guest_voice_index(voices, @"com.apple.voice.compact.fr-FR.Thomas", nil) == 1, "say -v: an identifier");
+    check(guest_voice_index(voices, @"samantha", nil) == 0, "say -v: a name, ignoring case");
+    check(guest_voice_index(voices, @"Thomas", nil) == 1, "say -v: the first voice of that name");
+    check(guest_voice_index(voices, @"Thomas", @"en") == 2, "say -v: the name within -l's language");
+    check(guest_voice_index(voices, @"Samantha", @"fr") == NSNotFound, "say -v: no such voice in that language");
+    check(guest_voice_index(voices, @"Nobody", nil) == NSNotFound && guest_voice_index(voices, @"", nil) == NSNotFound,
+            "say -v: an unknown or empty voice");
+    long ms = 0;
+    check(guest_parse_haptic_ms("1", &ms) && ms == 1 && guest_parse_haptic_ms("5000", &ms) && ms == 5000,
+            "haptic -d: 1 to 5000 ms");
+    check(!guest_parse_haptic_ms("0", &ms) && !guest_parse_haptic_ms("5001", &ms) && !guest_parse_haptic_ms("-5", &ms) &&
+            !guest_parse_haptic_ms("10ms", &ms) && !guest_parse_haptic_ms("", &ms) && !guest_parse_haptic_ms(" 5", &ms) &&
+            !guest_parse_haptic_ms("99999999999999999999", &ms), "haptic -d: out of range or not a number");
+}
+
+static void test_camera_entry(void) {
+    NSDictionary *back = guest_camera_entry(@"com.apple.avfoundation.avcapturedevice.built-in_video:0",
+            @"AVCaptureDeviceTypeBuiltInWideAngleCamera", 1, @"Back Camera");
+    check([back[@"position"] isEqual:@"back"] && [back[@"type"] isEqual:@"wide-angle"] &&
+            [back[@"name"] isEqual:@"Back Camera"] && [back[@"id"] hasSuffix:@"video:0"], "camera: the back camera");
+    NSDictionary *front = guest_camera_entry(@"x", @"AVCaptureDeviceTypeBuiltInTrueDepthCamera", 2, nil);
+    check([front[@"position"] isEqual:@"front"] && [front[@"type"] isEqual:@"true-depth"] && [front[@"name"] isEqual:@""],
+            "camera: the front camera");
+    NSDictionary *other = guest_camera_entry(@"y", @"AVCaptureDeviceTypeExternal", 0, @"USB");
+    check([other[@"position"] isEqual:@"unspecified"] && [other[@"type"] isEqual:@"AVCaptureDeviceTypeExternal"],
+            "camera: another type and no position");
+    check([guest_camera_entry(@"z", @"AVCaptureDeviceTypeBuiltInLiDARDepthCamera", 1, @"")[@"type"]
+            isEqual:@"lidar-depth"], "camera: LiDAR");
+}
+
+static void test_location(void) {
+    struct guest_location_fix fix = {
+        .latitude = 51.5, .longitude = -0.12, .horizontal_accuracy = 8,
+        .altitude = 35.25, .vertical_accuracy = 4, .speed = 1.5, .speed_accuracy = 0.5,
+        .course = 90, .course_accuracy = 10, .timestamp = 1800000000.25, .simulated = -1,
+    };
+    NSDictionary *json = guest_location_json(&fix, 1800000002.5);
+    check([json[@"latitude"] isEqual:@51.5] && [json[@"longitude"] isEqual:@-0.12] && [json[@"accuracy"] isEqual:@8],
+            "location: the position and its accuracy");
+    check([json[@"altitude"] isEqual:@35.25] && [json[@"vertical_accuracy"] isEqual:@4], "location: altitude");
+    check([json[@"speed"] isEqual:@1.5] && [json[@"speed_accuracy"] isEqual:@0.5] && [json[@"course"] isEqual:@90] &&
+            [json[@"course_accuracy"] isEqual:@10], "location: speed and course");
+    check([json[@"timestamp"] isEqual:@"2027-01-15T08:00:00.250Z"], "location: ISO 8601 time in UTC");
+    check([json[@"age"] isEqual:@2.25], "location: age in seconds");
+    check(json[@"floor"] == [NSNull null] && json[@"simulated"] == nil, "location: no floor, simulated unknown");
+    fix.vertical_accuracy = 0;
+    fix.speed = -1;
+    fix.speed_accuracy = 2;
+    fix.course = -1;
+    fix.course_accuracy = 3;
+    fix.has_floor = true;
+    fix.floor = 2;
+    fix.simulated = 1;
+    json = guest_location_json(&fix, 1700000000);
+    check(json[@"altitude"] == [NSNull null] && json[@"vertical_accuracy"] == [NSNull null],
+            "location: no altitude without a vertical accuracy");
+    check(json[@"speed"] == [NSNull null] && json[@"speed_accuracy"] == [NSNull null] &&
+            json[@"course"] == [NSNull null] && json[@"course_accuracy"] == [NSNull null],
+            "location: negative speed and course are null, with their accuracies");
+    check([json[@"floor"] isEqual:@2] && [json[@"simulated"] isEqual:@YES], "location: floor and simulated");
+    check([json[@"age"] isEqual:@0], "location: a time in the future has age 0");
+    fix.horizontal_accuracy = -1;
+    check(guest_location_json(&fix, 0) == nil, "location: a negative accuracy means no position");
+    fix.horizontal_accuracy = 5;
+    fix.latitude = 91;
+    check(guest_location_json(&fix, 0) == nil, "location: a latitude out of range is no position");
+    check(guest_location_json(NULL, 0) == nil, "location: no fix");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -1429,6 +1504,9 @@ int main(void) {
         test_image_queue();
         test_read_stream();
         test_fault_log();
+        test_location();
+        test_say_and_haptic();
+        test_camera_entry();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();

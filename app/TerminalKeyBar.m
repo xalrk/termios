@@ -11,6 +11,7 @@ NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
+NSString *const TerminalBellHapticKey = @"Haptic on Bell";
 NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
 NSString *const TerminalPreloadPageKey = @"Pre-load Terminal Page";
 
@@ -213,6 +214,9 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
           @"default": @NO},
         @{@"key": TerminalBellNotificationsKey, @"title": @"Notify on Bell",
           @"footer": @"Posts a notification when a session that is not on screen rings the bell, at most one per session every 30 seconds.",
+          @"default": @NO},
+        @{@"key": TerminalBellHapticKey, @"title": @"Haptic on Bell",
+          @"footer": @"Plays a light haptic tap when the session on screen rings the bell, at most two a second.",
           @"default": @NO},
     ];
 }

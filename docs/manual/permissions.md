@@ -61,7 +61,7 @@ defaults:
 | `open.scheme` | off | Opening other apps' links; only listed schemes. |
 | `shortcut` | ask | Running a Shortcut. |
 | `clipboard.read` | session | Reading the clipboard. |
-| `location` | off | Reading `/dev/location`. |
+| `location` | off | Reading `/dev/location` and `termios location`. |
 | `install.link` | ask | Installing through an installer's link; always needs authentication. |
 | `photos`, `camera`, `contacts` | always | The system picker, or the shutter the user presses, is the consent. |
 | `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |

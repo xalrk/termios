@@ -518,6 +518,20 @@ def phase_records():
                   f'echo status2=$?; termios keep stop snap2; termios keep forget snap2; rm -f /mnt/ctl/snapstub.fail')
     record('snapshot.failure', all(s in out for s in ('require=1', 'status=2', 'try=0', 'status2=0',
                                                       'was not started', 'starting snap2 anyway')), out)
+    # --detached from a script with no terminal, then send: each line reaches
+    # a program reading its terminal; exit codes for a stopped and an
+    # unknown program.
+    rc, out = G.x('cd /root/proj && termios keep reader --detached -- sh -c '
+                  '\'while IFS= read -r l; do echo "<$l>" >> /root/proj/lines; done\'; echo start=$?; '
+                  'termios keep reader --detached; echo again=$?; '
+                  'termios keep send reader -- "one;" "$(printf \'t\\twO\\033x\')"; echo send=$?; '
+                  'printf "a\\nb\\n" | termios keep send reader -; echo stdin=$?; '
+                  'i=0; while [ $i -lt 100 ] && ! grep -q "<a b>" /root/proj/lines 2>/dev/null; do sleep 0.2; i=$((i+1)); done; '
+                  'cat /root/proj/lines; termios keep stop reader; termios keep send reader hi; echo stopped=$?; '
+                  'termios keep send nobody hi; echo unknown=$?; termios keep forget reader')
+    record('send.detached-and-lines', all(s in out for s in (
+        'start=0', 'again=0', 'already running', 'send=0', 'stdin=0', '<one; t wOx>', '<a b>', 'stopped=1',
+        'unknown=2')), out)
     rc, out = G.x('tmux -L termios-keep kill-server 2>/dev/null; termios help | grep -E "^  keep "')
     record('termios-help-lists-keep', 'termios-keep' in out, out)
 

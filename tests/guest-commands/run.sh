@@ -84,6 +84,31 @@ check "media play of a missing file exits 2" 2 termios media play no-such-file.m
 check "media info" 0 termios media info
 contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
+check "say refuses a pitch out of range" 2 termios say -p 3 hello
+check "say refuses an unknown voice" 2 termios say -v no-such-voice-anywhere hello
+check "say --stop takes nothing else" 2 termios say --stop hello
+check "say --stop" 0 termios say --stop
+check "haptic -d refuses 0 ms" 2 termios haptic -d 0
+check "haptic -d refuses more than 5000 ms" 2 termios haptic --duration 5001
+check "haptic -d refuses a notification pattern" 2 termios haptic -d 100 success
+check "haptic help names --duration" 0 termios haptic -h
+contains "haptic help has --duration" "--duration"
+check "listen help names --partial" 0 termios listen -h
+contains "listen help has --partial" "--partial"
+check "camera --list" 0 termios camera --list
+contains "camera --list prints cameras" '"cameras"'
+check "camera --list takes nothing else" 2 termios camera --list -f
+check "location help" 0 termios location -h
+contains "location help names the fields" 'altitude'
+# The location permission is off by default: refused (5) before the
+# arguments are read; where it is on, a usage error is 2.
+termios location --last --watch > "$WORK/out" 2> "$WORK/err"
+status=$?
+case $status in
+5) pass "location is refused while its permission is off" ;;
+2) pass "location refuses --last with --watch" ;;
+*) fail "location refuses --last with --watch" "status $status" ;;
+esac
 check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url

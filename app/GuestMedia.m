@@ -21,6 +21,7 @@
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
 #import "GuestImage.h"
+#import "GuestPure.h"
 
 #define MEDIA_PICK_LIMIT 50
 // Larger images are decoded scaled down to this many pixels.
@@ -311,17 +312,54 @@ static UIImage *upright(UIImage *image) {
     }];
 }
 
+// The cameras iOS reports, without asking for camera access.
+static void print_cameras(int stdout_fd) {
+    NSArray<AVCaptureDeviceType> *types = @[
+        AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeBuiltInUltraWideCamera,
+        AVCaptureDeviceTypeBuiltInTelephotoCamera, AVCaptureDeviceTypeBuiltInDualCamera,
+        AVCaptureDeviceTypeBuiltInDualWideCamera, AVCaptureDeviceTypeBuiltInTripleCamera,
+        AVCaptureDeviceTypeBuiltInTrueDepthCamera,
+    ];
+    AVCaptureDeviceDiscoverySession *session = [AVCaptureDeviceDiscoverySession
+            discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
+            position:AVCaptureDevicePositionUnspecified];
+    NSMutableArray *cameras = [NSMutableArray array];
+    for (AVCaptureDevice *device in session.devices)
+        [cameras addObject:guest_camera_entry(device.uniqueID, device.deviceType, (long) device.position,
+                device.localizedName)];
+    guest_print_json(stdout_fd, @{@"cameras": cameras});
+}
+
 static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
-    __block bool code = false;
+    static const struct guest_long_option long_options[] = {
+        {"front", "-f", false}, {"list", "-L", false}, {NULL, NULL, false},
+    };
+    char *mapped[2 * argc + 1];
+    argc = guest_map_long_options(argc, argv, "T:", long_options, mapped);
+    __block bool code = false, front = false, list = false;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "cT:", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "cT:fL", ^bool(char option, const char *value) {
         if (option == 'c')
             code = true;
+        else if (option == 'f')
+            front = true;
+        else if (option == 'L')
+            list = true;
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
-    if (count > 1 || (count == 0 && !code)) {
-        dprintf(stderr_fd, "usage: %s [-c] [-T SECONDS] [FILE.jpg|FILE.png]\n", name);
+    if (list) {
+        if (count != 0 || argc != 2) {
+            dprintf(stderr_fd, "usage: %s --list\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        @autoreleasepool {
+            print_cameras(stdout_fd);
+        }
+        return 0;
+    }
+    if (count > 1 || count < 0 || (count == 0 && !code)) {
+        dprintf(stderr_fd, "usage: %s [-c] [-f] [-T SECONDS] [FILE.jpg|FILE.png]\n       %s --list\n", name, name);
         return GUEST_EXIT_USAGE;
     }
     if (count == 1 && !output_directory_exists(positional[0])) {
@@ -330,10 +368,11 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     }
     __block BOOL available = NO;
     guest_on_main(5, ^{
-        available = [UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera];
+        available = [UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera] &&
+                (!front || [UIImagePickerController isCameraDeviceAvailable:UIImagePickerControllerCameraDeviceFront]);
     });
     if (!available) {
-        dprintf(stderr_fd, "%s: no camera is available\n", name);
+        dprintf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
         return 1;
     }
     // Without access the camera view shows only black, so ask (or refuse)
@@ -347,6 +386,8 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
             ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
         UIImagePickerController *picker = [UIImagePickerController new];
         picker.sourceType = UIImagePickerControllerSourceTypeCamera;
+        if (front)
+            picker.cameraDevice = UIImagePickerControllerCameraDeviceFront;
         picker.delegate = delegate;
         delegate.finish = finish;
         [presenter presentViewController:picker animated:YES completion:nil];
@@ -874,8 +915,9 @@ int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-c] [-T SECONDS] [FILE.jpg|FILE.png]\n"
-                "Takes a photo; -c also reports barcodes and QR codes in it.\n", name);
+        dprintf(stdout_fd, "usage: %s [-c] [-f] [-T SECONDS] [FILE.jpg|FILE.png]\n       %s --list\n"
+                "Takes a photo; -c also reports barcodes and QR codes in it; -f (--front) opens\n"
+                "the front camera. --list prints the cameras (id, position, type, name).\n", name, name);
         return 0;
     }
     return camera_main(argc, argv, stdout_fd, stderr_fd, name);

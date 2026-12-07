@@ -222,7 +222,9 @@ class Service(SpoolTest):
         del self.env["TZ"]
         sessions = os.path.join(self.dir, "sessions")
         os.mkdir(sessions)
-        # A path to a zone file is not a zone.
+        # A path to a zone file is not a zone, with or without a ':' first.
+        with open(os.path.join(sessions, "session-0"), "w") as f:
+            f.write("TZ=:/tmp/zone\n")
         with open(os.path.join(sessions, "session-1"), "w") as f:
             f.write("TZ=/tmp/zone\n")
         # A file older than the launch was left by an earlier one.
@@ -310,6 +312,31 @@ class Service(SpoolTest):
         finally:
             holder.kill()
             holder.wait()
+
+    def test_stale_inittab_lock_that_cannot_be_removed_ends_the_wait(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can remove any lock")
+        self.svc("add", "daemon", "--", "sleep", "300")
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        lock = self.lock_held_by(gone.pid)
+        stuck = os.path.join(lock, "stuck")
+        os.mkdir(stuck)
+        open(os.path.join(stuck, "file"), "w").close()
+        os.chmod(stuck, 0o555)
+        try:
+            began = time.monotonic()
+            cpu = os.times()
+            out = self.svc("enable", "daemon")
+            used = os.times()
+            self.assertIn("another edit", out)
+            self.assertLess(time.monotonic() - began, scaled(60))
+            # Waiting, not breaking the same lock again in a loop.
+            self.assertLess((used.children_user + used.children_system) -
+                            (cpu.children_user + cpu.children_system), scaled(10))
+            self.assertEqual(self.boot_lines(), [])
+        finally:
+            os.chmod(stuck, 0o755)
 
     def test_concurrent_inittab_edits_keep_every_line(self):
         # Several editors, each for its own services directory, start

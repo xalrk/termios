@@ -30,6 +30,14 @@ value() {
     sed -n -E "s/.*\"$1\":(\"[^\"]*\"|\\[[^]]*\\]|\\{[^}]*\\}|[^,}]*).*/\\1/p" | head -n 1 | sed 's/^"\(.*\)"$/\1/'
 }
 
+# The string value of the last "text" key in a one-line JSON object on stdin,
+# with the common escapes undone; termios listen puts the whole transcript
+# last, after its segments.
+json_text() {
+    sed -n -E 's/.*"text":"(([^"\\]|\\.)*)".*/\1/p' |
+        sed -e 's/\\"/"/g' -e 's/\\\//\//g' -e 's/\\n/ /g' -e 's/\\t/ /g' -e 's/\\\\/\\/g' | head -n 1
+}
+
 # Text from the arguments, or from stdin when there are none.
 text_or_stdin() {
     if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi
@@ -248,10 +256,10 @@ counter - Pick a number in specified range
 date - Pick a date
 radio - Pick a single value from radio buttons
 sheet - Pick a value from sliding bottom sheet
+speech - Obtain speech using device microphone
 spinner - Pick a single value from a dropdown spinner
 text - Input text (default)
 time - Pick a time value
-Not available in Termios: speech
 EOF
         exit 0 ;;
     confirm|checkbox|counter|date|radio|sheet|spinner|speech|text|time) widget=$1; shift ;;
@@ -367,6 +375,13 @@ EOF
         else
             cancelled $?
         fi ;;
+    speech)
+        # termios listen, with its own "recording" alert and Stop button.
+        if answer=$(termios listen); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$(printf '%s\n' "$answer" | json_text)")"
+        else
+            cancelled $?
+        fi ;;
     *)
         echo "$me: the $widget widget is not available in Termios" >&2
         exit 1 ;;
@@ -403,18 +418,22 @@ brightness)
     exec termios brightness "$(awk -v b="$1" 'BEGIN { printf "%.3f", b / 255 }')" ;;
 
 vibrate)
-    force=''
+    duration=1000
     while [ $# -gt 0 ]; do
         case $1 in
-        -d) shift ;;
-        -f) force=1 ;;
+        -d) duration=$2; shift ;;
+        -f) ;;
         *) usage "[-d MS] [-f]" ;;
         esac
         shift
     done
-    : "$force"
-    # iOS plays fixed haptic patterns; a duration cannot be chosen.
-    exec termios haptic heavy ;;
+    # termios haptic takes 1 to 5000 ms; -f (vibrate in silent mode) is how
+    # iOS haptics always play.
+    case $duration in
+    ''|*[!0-9]*) usage "[-d MS] [-f]" ;;
+    esac
+    duration=$(awk -v d="$duration" 'BEGIN { d += 0; if (d < 1) d = 1; if (d > 5000) d = 5000; printf "%d", d }')
+    exec termios haptic -d "$duration" heavy ;;
 
 torch)
     case $1 in
@@ -426,10 +445,11 @@ tts-engines)
     echo '[{"name":"AVSpeechSynthesizer","label":"iOS speech synthesis","default":true}]' ;;
 
 tts-speak)
-    language='' region='' rate=1
+    language='' region='' rate=1 pitch=1
     while [ $# -gt 0 ]; do
         case $1 in
-        -e|-v|-p|-s) shift ;;
+        -e|-v|-s) shift ;;
+        -p) pitch=$2; shift ;;
         -l) language=$2; shift ;;
         -n) region=$2; shift ;;
         -r) rate=$2; shift ;;
@@ -440,16 +460,25 @@ tts-speak)
     # Termux's rate is a factor around 1.0; termios takes 0 to 1 with 0.5
     # as the normal speed.
     speed=$(awk -v r="$rate" 'BEGIN { s = r * 0.5; if (s < 0) s = 0; if (s > 1) s = 1; printf "%.2f", s }')
+    # Both take the pitch as a factor of the normal one; iOS from 0.5 to 2.
+    pitch=$(awk -v p="$pitch" 'BEGIN { p += 0; if (p < 0.5) p = 0.5; if (p > 2) p = 2; printf "%.2f", p }')
     message=$(text_or_stdin "$@")
     if [ -n "$language" ]; then
-        exec termios say -r "$speed" -l "$language${region:+-$region}" -- "$message"
+        exec termios say -r "$speed" -p "$pitch" -l "$language${region:+-$region}" -- "$message"
     fi
-    exec termios say -r "$speed" -- "$message" ;;
+    exec termios say -r "$speed" -p "$pitch" -- "$message" ;;
 
 speech-to-text)
     [ $# -eq 0 ] || usage ""
-    result=$(termios listen) || exit $?
-    printf '%s\n' "$(echo "$result" | value text)" ;;
+    # As Termux prints them: each partial result, then the final text, one
+    # per line.
+    status_file=$(mktemp "${TMPDIR:-/tmp}/termux-speech.XXXXXX") || exit 1
+    { termios listen --partial; echo $? > "$status_file"; } | while IFS= read -r line; do
+        printf '%s\n' "$line" | json_text
+    done
+    status=$(cat "$status_file")
+    rm -f "$status_file"
+    exit "${status:-1}" ;;
 
 location)
     request=once
@@ -461,19 +490,33 @@ location)
         esac
         shift
     done
-    report() {
-        latitude=${1%%,*} longitude=${1#*,}
-        printf '{"latitude":%s,"longitude":%s,"altitude":null,"accuracy":null,"vertical_accuracy":null,' \
-            "$latitude" "$longitude"
-        printf '"bearing":null,"speed":null,"elapsedMs":null,"provider":null}\n'
+    # One termios location object in Termux's form: bearing is the course,
+    # elapsedMs the age of the position; iOS does not name a provider.
+    field() {  # OBJECT KEY: the value, or null
+        found=$(printf '%s\n' "$1" | value "$2")
+        printf '%s' "${found:-null}"
     }
-    if [ "$request" = updates ]; then
-        while IFS= read -r position; do report "$position"; done < "${TERMIOS_LOCATION_DEVICE:-/dev/location}"
-    else
-        position=$(head -n 1 "${TERMIOS_LOCATION_DEVICE:-/dev/location}") || exit 1
-        [ -n "$position" ] || die "no position"
-        report "$position"
-    fi ;;
+    report() {
+        age=$(field "$1" age)
+        case $age in
+        null) elapsed=null ;;
+        *) elapsed=$(awk -v a="$age" 'BEGIN { printf "%d", a * 1000 + 0.5 }') ;;
+        esac
+        printf '{"latitude":%s,"longitude":%s,"altitude":%s,"accuracy":%s,"vertical_accuracy":%s,' \
+            "$(field "$1" latitude)" "$(field "$1" longitude)" "$(field "$1" altitude)" \
+            "$(field "$1" accuracy)" "$(field "$1" vertical_accuracy)"
+        printf '"bearing":%s,"speed":%s,"elapsedMs":%s,"provider":null}\n' \
+            "$(field "$1" course)" "$(field "$1" speed)" "$elapsed"
+    }
+    case $request in
+    once) position=$(termios location) || exit $? ;;
+    last) position=$(termios location --last) || exit $? ;;
+    updates)
+        termios location --watch | while IFS= read -r position; do report "$position"; done
+        exit 0 ;;
+    *) usage "[-p gps|network|passive] [-r once|last|updates]" ;;
+    esac
+    report "$position" ;;
 
 sensor)
     list='' sensors='' count=0 delay=1000 all=''
@@ -542,10 +585,27 @@ sensor)
         fi
     done ;;
 
+camera-info)
+    [ $# -eq 0 ] || usage ""
+    # Termux's usual ids: 0 the back camera, 1 the front one, the two that
+    # termux-camera-photo -c can open. Android's details (output sizes,
+    # focal lengths and the like) are not reported.
+    cameras=$(termios camera --list) || exit 1
+    out=''
+    case $cameras in *'"position":"back"'*) out='{"id":"0","facing":"back"}' ;; esac
+    case $cameras in *'"position":"front"'*) out="${out:+$out,}"'{"id":"1","facing":"front"}' ;; esac
+    echo "[$out]" ;;
+
 camera-photo)
+    front=''
     while [ $# -gt 0 ]; do
         case $1 in
-        -c) [ "$2" = 0 ] || ignored "-c $2 (the camera picker chooses the camera)"; shift ;;
+        -c) case $2 in
+            0) front='' ;;
+            1) front=1 ;;
+            *) ignored "-c $2 (0 is the back camera, 1 the front one)" ;;
+            esac
+            shift ;;
         *) break ;;
         esac
         shift
@@ -553,7 +613,11 @@ camera-photo)
     [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
     # JPEG, as in Termux, whatever the name (termios camera writes PNG only
     # for names ending in .png).
-    termios camera -- "$1" > /dev/null ;;
+    if [ -n "$front" ]; then
+        termios camera -f -- "$1" > /dev/null
+    else
+        termios camera -- "$1" > /dev/null
+    fi ;;
 
 microphone-record)
     file='' limit=''
@@ -602,6 +666,70 @@ download)
     fi
     termios download -o "$path" -- "$1" > /dev/null ;;
 
+job-scheduler)
+    # Jobs for termios jobd, named termux-job-ID: a periodic job is a
+    # schedule, a one-off job is queued at once. They run while the guest
+    # runs and termios jobd is started (termios service enable jobd).
+    script='' id=0 period=0 action=schedule
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -s|--script) script=$2; shift ;;
+        --job-id) id=$2; shift ;;
+        --period-ms) period=$2; shift ;;
+        -p|--pending) action=pending ;;
+        --cancel) action=cancel ;;
+        --cancel-all) action=cancel-all ;;
+        --network) [ "$2" = any ] || ignored "--network $2"; shift ;;
+        --battery-not-low) [ "$2" = true ] || ignored "--battery-not-low $2"; shift ;;
+        --storage-not-low|--charging|--persisted)
+            [ "$2" = false ] || ignored "$1 $2 (a schedule always persists)"; shift ;;
+        --trigger-content-uri|--trigger-content-flag) ignored "$1"; shift ;;
+        *) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
+        esac
+        shift
+    done
+    case $id$period in
+    ''|*[!0-9]*) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
+    esac
+    [ "${#id}" -le 9 ] || die "--job-id $id is too large"
+    job=termux-job-$id
+    case $action in
+    pending) exec termios job schedule list ;;
+    cancel)
+        # A schedule, or a one-off job still waiting; either may be gone.
+        removed=1
+        termios job schedule remove "$job" > /dev/null 2>&1 && removed=0
+        for one in $(termios job list --state submitted,queued,waiting 2>/dev/null | awk -v p="$job-" 'index($1, p) == 1 { print $1 }'); do
+            termios job cancel "$one" > /dev/null 2>&1 && removed=0
+        done
+        [ $removed = 0 ] || die "no pending job $id"
+        echo "Cancelled job $id" ;;
+    cancel-all)
+        for one in $(termios job schedule list 2>/dev/null | awk 'index($1, "termux-job-") == 1 { print $1 }'); do
+            termios job schedule remove "$one" > /dev/null && echo "Cancelled schedule ${one#termux-job-}"
+        done
+        for one in $(termios job list --state submitted,queued,waiting 2>/dev/null | awk 'index($1, "termux-job-") == 1 { print $1 }'); do
+            termios job cancel "$one" > /dev/null && echo "Cancelled job $one"
+        done ;;
+    schedule)
+        [ -n "$script" ] || usage "-s SCRIPT [--job-id ID] [--period-ms MS]"
+        case $script in /*) ;; *) script=$(pwd)/$script ;; esac
+        [ -f "$script" ] || die "no such script: $script"
+        run=''
+        [ -x "$script" ] || run=/bin/sh
+        if [ "$period" -gt 0 ]; then
+            # Android runs a periodic job at most every 15 minutes; termios
+            # jobd at most every minute.
+            seconds=$(( (period + 999) / 1000 ))
+            [ "$seconds" -ge 60 ] || seconds=60
+            termios job schedule add "$job" --every "$seconds" --replace -- $run "$script" > /dev/null || exit 1
+            echo "Scheduled job $id every $seconds seconds: $script"
+        else
+            one=$(termios job add --id "$job-$(date +%s)" -- $run "$script") || exit 1
+            echo "Queued job $id as $one: $script"
+        fi ;;
+    esac ;;
+
 wake-lock|wake-unlock)
     # Keep-alive under Termux's names: termios-wake-lock and -unlock where
     # Termios ships them, termios keepalive otherwise.
@@ -632,16 +760,18 @@ fingerprint)
 
 storage-get)
     [ $# -eq 1 ] || usage "OUTPUT-FILE"
-    # Only the photo picker is available to commands: photos and videos.
+    # The Files picker, as Termux opens Android's: any file the user picks.
     directory=$(mktemp -d "${TMPDIR:-/tmp}/termux-storage.XXXXXX") || exit 1
-    if ! termios pick -a -- "$directory" > /dev/null; then
-        rmdir "$directory" 2>/dev/null
-        exit 1
+    termios files --to "$directory" > /dev/null
+    status=$?
+    picked=$(find "$directory" -mindepth 1 -maxdepth 1 | head -n 1)
+    if [ "$status" -eq 0 ] && [ -n "$picked" ]; then
+        mv "$picked" "$1" || status=1
+    elif [ "$status" -eq 0 ]; then
+        status=1
     fi
-    picked=$(find "$directory" -type f | head -n 1)
-    [ -n "$picked" ] && mv "$picked" "$1"
     rm -rf "$directory"
-    [ -n "$picked" ] ;;
+    exit "$status" ;;
 
 setup-storage)
     cat >&2 <<'EOF'

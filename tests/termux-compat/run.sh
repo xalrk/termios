@@ -95,21 +95,44 @@ t dialog-counter-bad 1 - dialog counter -r 1,2
 STUB_ANSWER="$(printf 'a\nc')" t dialog-checkbox 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b] [c]' \
     dialog checkbox -t Pick -v a,b,c
 STUB_ANSWER='' t dialog-checkbox-none 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b]' dialog checkbox -t Pick -v a,b
-t dialog-speech 1 - dialog speech
+t dialog-speech 0 'termios [listen]' dialog speech
 t battery-status 0 'termios [info]' battery-status
 t brightness 0 'termios [brightness] [0.502]' brightness 128
 t brightness-auto 1 - brightness auto
-t vibrate 0 'termios [haptic] [heavy]' vibrate -d 500 -f
+t vibrate 0 'termios [haptic] [-d] [500] [heavy]' vibrate -d 500 -f
+t vibrate-default 0 'termios [haptic] [-d] [1000] [heavy]' vibrate
+t vibrate-long 0 'termios [haptic] [-d] [5000] [heavy]' vibrate -d 60000
+t vibrate-bad 1 - vibrate -d soon
 t torch 0 'termios [torch] [on]' torch on
 t torch-bad 1 - torch maybe
 t tts-engines 0 - tts-engines
-t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
-t speech-to-text 0 'termios [listen]' speech-to-text
-echo '51.5,-0.12' > "$HOME/location"
-TERMIOS_LOCATION_DEVICE=$HOME/location t location 0 - location -r once
+t tts-speak 0 'termios [say] [-r] [0.75] [-p] [1.00] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
+t tts-speak-pitch 0 'termios [say] [-r] [0.50] [-p] [2.00] [--] [hi]' tts-speak -p 3 -e x -v y -s z hi
+t speech-to-text 0 'termios [listen] [--partial]' speech-to-text
+t location 0 'termios [location]' location -p gps
+t location-last 0 'termios [location] [--last]' location -r last
+t location-updates 0 'termios [location] [--watch]' location -r updates
+t location-bad-request 1 - location -r sometimes
 t sensor-list 0 - sensor -l
 t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity -n 1
 t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
+t camera-photo-front 0 'termios [camera] [-f] [--] [selfie.jpg]' camera-photo -c 1 selfie.jpg
+t camera-photo-other 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 2 shot.jpg
+t camera-info 0 'termios [camera] [--list]' camera-info
+printf 'echo hi\n' > "$HOME/job.sh"
+t job-periodic 0 "termios [job] [schedule] [add] [termux-job-7] [--every] [900] [--replace] [--] [/bin/sh] [$HOME/job.sh]" \
+    job-scheduler -s "$HOME/job.sh" --job-id 7 --period-ms 900000 --network any --charging false
+t job-periodic-short 0 "termios [job] [schedule] [add] [termux-job-0] [--every] [60] [--replace] [--] [/bin/sh] [$HOME/job.sh]" \
+    job-scheduler --script "$HOME/job.sh" --period-ms 1500
+chmod +x "$HOME/job.sh"
+t job-once 0 "termios [job] [add] [--id] [termux-job-2-*]" job-scheduler -s "$HOME/job.sh" --job-id 2
+t job-missing 1 - job-scheduler -s "$HOME/no-such.sh"
+t job-bad-id 1 - job-scheduler -s "$HOME/job.sh" --job-id x
+t job-pending 0 'termios [job] [schedule] [list]' job-scheduler --pending
+t job-cancel 0 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 7
+t job-cancel-none 1 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 9
+t job-cancel-all 0 'termios [job] [cancel] [termux-job-3-1765000000]' job-scheduler --cancel-all
+t camera-info-args 1 - camera-info extra
 t camera-photo-name 0 'termios [camera] [--] [shot]' camera-photo shot
 t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5
 t microphone-quit 1 - microphone-record -q
@@ -117,7 +140,7 @@ t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/
     download https://example.com/file.tar.gz?x=1
 t download-path 0 'termios [download] [-o] [/tmp/f.bin] [--] [https://example.com/x]' download -p /tmp/f.bin https://example.com/x
 t fingerprint 0 'termios [auth] [-b] [--] [Unlock]' fingerprint -t Unlock
-t storage-get 0 "termios [pick] [-a] [--] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.jpg
+t storage-get 0 "termios [files] [--to] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.pdf
 t setup-storage 1 'termios [help]' setup-storage
 t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
@@ -140,7 +163,7 @@ t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
 # storage-get moves the picked file into place.
-if [ -f "$HOME/picked.jpg" ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
+if [ "$(cat "$HOME/picked.pdf" 2>/dev/null)" = picked ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
 else echo "FAIL storage-get wrote the file"; failed=$((failed + 1)); fi
 # termux-media-player answers in Termux's words.
 for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \
