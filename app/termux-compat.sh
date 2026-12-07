@@ -13,8 +13,11 @@ me=termux-$name
 die() { echo "$me: $*" >&2; exit 1; }
 # Termux's own commands exit 1 on a usage error; so do these.
 usage() { echo "usage: $me $*" >&2; exit 1; }
+# Options iOS has no equivalent for are accepted, with this note.
 ignored() { echo "$me: $1 is not supported on iOS and is ignored" >&2; }
 impossible() { echo "$me: not possible on iOS: $*" >&2; exit 1; }
+# Possible on iOS, but Termios does not offer it.
+not_provided() { echo "$me: not provided in Termios: $*" >&2; exit 1; }
 
 # A JSON string literal: control characters dropped, tabs as spaces.
 json() {
@@ -128,7 +131,7 @@ notification)
             ignored "$1"; shift ;;
         --sound) sound=1 ;;
         --ongoing) ongoing=1 ;;
-        --alert-once) ;;
+        --alert-once) ignored "$1" ;;
         -h|--help) usage "[-t TITLE] [-c CONTENT] [-i ID] [--group G] [--priority P] [--sound] [--buttonN TEXT --buttonN-action ACTION]" ;;
         *) die "unknown option $1" ;;
         esac
@@ -186,8 +189,8 @@ toast)
     # the user is looking when a program in it shows a toast.
     while [ $# -gt 0 ]; do
         case $1 in
-        -s) ;;
-        -b|-c|-g) shift ;;
+        -s) ignored "$1" ;;
+        -b|-c|-g) ignored "$1"; shift ;;
         -h) usage "[-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [TEXT]" ;;
         *) break ;;
         esac
@@ -202,8 +205,8 @@ open)
         case $1 in
         --send) mode=send ;;
         --view) mode=view ;;
-        --chooser) ;;
-        --content-type) shift ;;
+        --chooser) ignored "$1" ;;
+        --content-type) ignored "$1"; shift ;;
         -h) usage "[--send | --view] [--chooser] [--content-type TYPE] PATH-OR-URL" ;;
         --) shift; break ;;
         *) break ;;
@@ -227,8 +230,8 @@ share)
     while [ $# -gt 0 ]; do
         case $1 in
         -a) action=$2; shift ;;
-        -c) shift ;;
-        -d) ;;
+        -c) ignored "$1"; shift ;;
+        -d) ignored "$1" ;;
         -t) title=$2; shift ;;
         -h) usage "[-a edit|send|view] [-c TYPE] [-d] [-t TITLE] [FILE]" ;;
         *) break ;;
@@ -246,7 +249,7 @@ share)
     exec termios share -- "$@" ;;
 
 dialog)
-    widget=text title='' hint='' values='' multiline='' range='' date_format=''
+    widget=text title='' hint='' values='' range='' date_format=''
     case $1 in
     -l)
         cat <<'EOF'
@@ -269,15 +272,13 @@ EOF
         -t) title=$2; shift ;;
         -i) hint=$2; shift ;;
         -v) values=$2; shift ;;
-        -m) multiline=1 ;;
-        -n|-p) ignored "$1" ;;
+        -m|-n|-p) ignored "$1" ;;
         -r) range=$2; shift ;;
         -d) date_format=$2; shift ;;
         *) die "unknown option $1" ;;
         esac
         shift
     done
-    : "$multiline"
     question=${title:-$hint}
     [ -n "$question" ] || question="Input"
     # The result of a dialog that was not answered with OK; Cancel (status 1)
@@ -448,7 +449,7 @@ tts-speak)
     language='' region='' rate=1 pitch=1
     while [ $# -gt 0 ]; do
         case $1 in
-        -e|-v|-s) shift ;;
+        -e|-v|-s) ignored "$1"; shift ;;
         -p) pitch=$2; shift ;;
         -l) language=$2; shift ;;
         -n) region=$2; shift ;;
@@ -487,7 +488,7 @@ location)
     request=once
     while [ $# -gt 0 ]; do
         case $1 in
-        -p) shift ;;
+        -p) ignored "$1"; shift ;;
         -r) request=$2; shift ;;
         *) usage "[-p gps|network|passive] [-r once|last|updates]" ;;
         esac
@@ -628,7 +629,7 @@ microphone-record)
         case $1 in
         -f) file=$2; shift ;;
         -l) limit=$2; shift ;;
-        -d) ;;
+        -d) ;;  # Termux: record with the defaults, as here
         -e|-b|-r|-c) ignored "$1"; shift ;;
         -i) echo '{"isRecording":false}'; exit 0 ;;
         -q) die "-q is not supported: recording runs in the foreground until its limit or Stop" ;;
@@ -647,17 +648,15 @@ microphone-record)
     echo "Recording finished: $file" ;;
 
 download)
-    title='' path=''
+    path=''
     while [ $# -gt 0 ]; do
         case $1 in
-        -t) title=$2; shift ;;
-        -d) shift ;;
+        -t|-d) ignored "$1"; shift ;;
         -p) path=$2; shift ;;
         *) break ;;
         esac
         shift
     done
-    : "$title"
     [ $# -eq 1 ] || usage "[-t TITLE] [-d DESCRIPTION] URL"
     if [ -z "$path" ]; then
         directory=$HOME/storage/downloads
@@ -752,7 +751,7 @@ fingerprint)
     while [ $# -gt 0 ]; do
         case $1 in
         -t) title=$2; shift ;;
-        -d|-s|-c) shift ;;
+        -d|-s|-c) ignored "$1"; shift ;;
         *) usage "[-t TITLE] [-d DESCRIPTION] [-s SUBTITLE] [-c CANCEL]" ;;
         esac
         shift
