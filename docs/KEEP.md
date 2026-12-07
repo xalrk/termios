@@ -454,7 +454,7 @@ across guest restarts, the login hint (none with nothing kept, once after
 a restart), `status --brief` and its time with nothing kept, auto resume in
 the console's login shell, `--snapshot` with a stand-in for
 `termios-snapshot`, `--detached` and `send` from a script without a
-terminal, and the exit codes. `unit.sh` also starts one NAME twice at once,
+terminal, `--prompt`, exit 3 and `screen`, and the exit codes. `unit.sh` also starts one NAME twice at once,
 breaks the locks left behind, and checks `--prompt`, `screen` and the
 options and exit statuses of `send`. Where the machine running `unit.sh`
 has tmux, it also checks them against the real tmux: lines reaching a
