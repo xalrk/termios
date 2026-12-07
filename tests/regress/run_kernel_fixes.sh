@@ -394,6 +394,10 @@ LANES='native guest guest-fakefs' check regress_fioasync 'fioasync: 0 failure(s)
 build regress_signalfd_wake
 check regress_signalfd_wake 'signalfd-wake: 0 failure(s)'
 
+# sync_file_range checks its arguments as Linux does, quietly.
+build regress_sync_file_range
+CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
