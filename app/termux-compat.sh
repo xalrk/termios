@@ -19,11 +19,27 @@ impossible() { echo "$me: not possible on iOS: $*" >&2; exit 1; }
 # Possible on iOS, but Termios does not offer it.
 not_provided() { echo "$me: not provided in Termios: $*" >&2; exit 1; }
 
-# A JSON string literal: control characters dropped, tabs as spaces.
+# A JSON string literal. Control characters (ESC among them) are written as
+# \uXXXX escapes, so they never reach a terminal raw and a name read back from
+# the JSON is the same name.
 json() {
     printf '"'
-    printf '%s' "$1" | tr -d '\000-\010\013-\037' | tr '\t' ' ' |
-        sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+    printf '%s\n' "$1" | awk '
+    BEGIN {
+        for (i = 1; i < 32; i++) code[sprintf("%c", i)] = sprintf("\\u%04x", i)
+        code[sprintf("%c", 127)] = "\\u007f"
+        code["\t"] = "\\t"; code["\\"] = "\\\\"; code["\""] = "\\\""
+    }
+    NR > 1 { printf "%s", "\\n" }
+    {
+        out = ""
+        for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (c in code) c = code[c]
+            out = out c
+        }
+        printf "%s", out
+    }'
     printf '"'
 }
 
@@ -1114,7 +1130,11 @@ EOF
         candidate=$2 number=0
         while :; do
             target=$saf_real/$candidate
-            if [ "$name" = saf-mkdir ]; then
+            # A name in use, by anything (a link, a FIFO, a device), is never
+            # opened: the shell's noclobber opens what is not a regular file.
+            if [ -e "$target" ] || [ -L "$target" ]; then
+                :
+            elif [ "$name" = saf-mkdir ]; then
                 mkdir "$target" 2> /dev/null && break
             else
                 (set -C; : > "$target") 2> /dev/null && break

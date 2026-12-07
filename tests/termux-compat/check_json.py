@@ -129,6 +129,11 @@ note = load("saf-stat")
 if not (isinstance(note, dict) and note.get("name") == "note.txt" and note.get("type") == "text/plain"
         and note.get("length") == 5 and note.get("uri", "").endswith("/mnt/Docs/note.txt")):
     problems.append("saf-stat: %r" % note)
+# A name with control characters reads back as the same name.
+odd = load("saf-ls-control")
+if not (isinstance(odd, list) and len(odd) == 1 and odd[0].get("name") == "a\x1b[31mb\x01c"
+        and odd[0].get("uri", "").endswith("/mnt/Docs/odd/a\x1b[31mb\x01c")):
+    problems.append("saf-ls-control: %r" % odd)
 
 fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])

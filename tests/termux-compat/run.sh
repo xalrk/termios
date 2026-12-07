@@ -228,6 +228,32 @@ else echo "FAIL saf-rm on a link to a mounted folder removes the link"; failed=$
 if [ "$(cat "$STUB_MOUNT/keep/inner/file.txt")" = inner ]
 then echo "PASS saf-rm leaves a folder mounted inside another"; passed=$((passed + 1))
 else echo "FAIL saf-rm leaves a folder mounted inside another"; failed=$((failed + 1)); fi
+# Names with control characters are listed with \u escapes, never raw; a name
+# taken by a FIFO or a link is never opened by termux-saf-create.
+mkdir -p "$STUB_MOUNT/odd" "$STUB_MOUNT/made"
+printf 'x' > "$STUB_MOUNT/odd/$(printf 'a\033[31mb\001c')"
+t saf-ls-control 0 "$mounts" saf-ls "$STUB_MOUNT/odd"
+if grep -qF '\u001b[31mb\u0001c' "$OUT/json/saf-ls-control.out" && ! grep -q "$(printf '\033')" "$OUT/json/saf-ls-control.out"
+then echo "PASS saf-ls escapes control characters"; passed=$((passed + 1))
+else echo "FAIL saf-ls escapes control characters: $(head -c 200 "$OUT/json/saf-ls-control.out")"; failed=$((failed + 1)); fi
+ln -s "$HOME/outside/made.txt" "$STUB_MOUNT/made/link.txt"
+t saf-create-link 0 "$mounts" saf-create "$STUB_MOUNT/made" link.txt
+mkfifo "$STUB_MOUNT/made/pipe.txt"
+rm -f "$HOME/fifo-status"
+{ sh "$COMPAT" saf-create "$STUB_MOUNT/made" pipe.txt > "$OUT/json/saf-create-fifo.out" 2>&1 < /dev/null
+  echo $? > "$HOME/fifo-status"; } &
+waited=0
+while [ ! -s "$HOME/fifo-status" ] && [ "$waited" -lt 10 ]; do sleep 1; waited=$((waited + 1)); done
+# A writer blocked on the FIFO goes on once it is opened for reading.
+[ -s "$HOME/fifo-status" ] || : <> "$STUB_MOUNT/made/pipe.txt"
+wait $!
+if [ "$(cat "$HOME/fifo-status")" = 0 ] && [ "$(cat "$OUT/json/saf-create-fifo.out")" = "$STUB_MOUNT/made/pipe (1).txt" ] &&
+        [ "$waited" -lt 10 ] && [ -p "$STUB_MOUNT/made/pipe.txt" ] && [ -f "$STUB_MOUNT/made/pipe (1).txt" ]
+then echo "PASS saf-create on a name taken by a FIFO"; passed=$((passed + 1))
+else echo "FAIL saf-create on a name taken by a FIFO: $(head -c 200 "$OUT/json/saf-create-fifo.out")"; failed=$((failed + 1)); fi
+if [ "$(cat "$OUT/json/saf-create-link.out")" = "$STUB_MOUNT/made/link (1).txt" ] && [ ! -e "$HOME/outside/made.txt" ]
+then echo "PASS saf-create on a name taken by a link"; passed=$((passed + 1))
+else echo "FAIL saf-create on a name taken by a link: $(head -c 200 "$OUT/json/saf-create-link.out")"; failed=$((failed + 1)); fi
 unset STUB_MOUNT
 for check in "saf-read:hello" "saf-create:$HOME/mnt/Docs/new.txt" "saf-create-again:$HOME/mnt/Docs/new (1).txt" \
         "saf-mkdir:$HOME/mnt/Docs/sub/inner"; do
