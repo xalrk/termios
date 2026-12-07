@@ -158,7 +158,7 @@ t audio-info 0 'termios [audio]' audio-info
 t volume 0 'termios [audio]' volume
 t volume-set 1 - volume music 5
 for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
-        sms-send contact-list call-log nfc usb; do
+        sms-send contact-list call-log nfc usb wallpaper notification-channel notification-list keystore media-scan; do
     t "$stub" 1 - "$stub"
 done
 printf 'ID3' > "$HOME/song.mp3"

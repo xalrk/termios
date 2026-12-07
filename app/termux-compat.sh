@@ -913,6 +913,16 @@ media-player)
     esac ;;
 infrared-frequencies|infrared-transmit|nfc|usb)
     impossible "there is no API for this hardware" ;;
+wallpaper)
+    impossible "apps cannot set the wallpaper" ;;
+notification-channel)
+    impossible "iOS has no notification channels (termux-notification --group groups notifications, --priority low delivers them quietly)" ;;
+notification-list)
+    impossible "apps cannot read other apps' notifications (termios notify --list lists Termios's own)" ;;
+keystore)
+    not_provided "termios secret stores secret values, not signing keys, and is not a stand-in for Android's keystore" ;;
+media-scan)
+    not_provided "iOS has no shared media index; to add a picture or video to Photos, run termios share FILE and choose Save Image or Save Video" ;;
 
 pkg)
     # Termux's package front end over Alpine's apk. Package names differ
