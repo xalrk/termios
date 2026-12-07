@@ -99,11 +99,15 @@ t dialog-speech 0 'termios [listen]' dialog speech
 t battery-status 0 'termios [info]' battery-status
 t brightness 0 'termios [brightness] [0.502]' brightness 128
 t brightness-auto 1 - brightness auto
-t vibrate 0 'termios [haptic] [heavy]' vibrate -d 500 -f
+t vibrate 0 'termios [haptic] [-d] [500] [heavy]' vibrate -d 500 -f
+t vibrate-default 0 'termios [haptic] [-d] [1000] [heavy]' vibrate
+t vibrate-long 0 'termios [haptic] [-d] [5000] [heavy]' vibrate -d 60000
+t vibrate-bad 1 - vibrate -d soon
 t torch 0 'termios [torch] [on]' torch on
 t torch-bad 1 - torch maybe
 t tts-engines 0 - tts-engines
-t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
+t tts-speak 0 'termios [say] [-r] [0.75] [-p] [1.00] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
+t tts-speak-pitch 0 'termios [say] [-r] [0.50] [-p] [2.00] [--] [hi]' tts-speak -p 3 -e x -v y -s z hi
 t speech-to-text 0 'termios [listen] [--partial]' speech-to-text
 t location 0 'termios [location]' location -p gps
 t location-last 0 'termios [location] [--last]' location -r last

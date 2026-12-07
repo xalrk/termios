@@ -56,13 +56,19 @@ copies=$(termios dialog counter -r 1,20 -d 2 "How many copies?")
 ## termios say
 
 ```sh
-termios say [-n] [-r RATE] [-l LANGUAGE] [TEXT...]
+termios say [-n] [-r RATE] [-p PITCH] [-l LANGUAGE] [-v VOICE] [TEXT...]
+termios say --stop
 ```
 
 Speaks the text, or the text read from stdin when no `TEXT` is given, with the
 system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
-`LANGUAGE` is a code such as `en-US` or `fr-FR`; an unknown code is a usage
-error, and so is empty text. Speech plays even with the silent switch on, and
+`PITCH` runs from 0.5 to 2.0, default 1.0. `LANGUAGE` is a code such as
+`en-US` or `fr-FR`; an unknown code is a usage error, and so is empty text.
+`VOICE` is a voice's identifier or name as
+[`termios voices`](media.md#termios-record-termios-listen-termios-voices)
+lists them (a name ignoring case; with `-l`, a voice of that language); an
+unknown voice is a usage error. `termios say --stop` ends all speech at once,
+queued speech included; each command that was waiting for it exits 1. Speech plays even with the silent switch on, and
 lowers other audio while it lasts. Text from several commands is queued and
 spoken in turn. The command waits until its speech ends and exits 0, or 1 when
 the speech was interrupted or audio could not start; `-n` returns at once.
@@ -73,8 +79,13 @@ speech stops when Termios moves to the background.
 
 ```sh
 termios haptic [light|medium|heavy|success|warning|error]
+termios haptic -d MS [light|medium|heavy]
 ```
 
 Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
-(`success`, `warning`, `error`) haptic pattern. Haptics play only while
-Termios is in the foreground; otherwise the command exits 3.
+(`success`, `warning`, `error`) haptic pattern. `-d MS` (`--duration MS`)
+vibrates continuously for MS milliseconds, 1 to 5000, as strongly as
+`light`, `medium` (the default) or `heavy`, through Core Haptics; the command
+returns while it plays, and exits 1 on a device without a haptic engine.
+Haptics play only while Termios is in the foreground; otherwise the command
+exits 3.

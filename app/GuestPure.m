@@ -1398,3 +1398,36 @@ NSDictionary *guest_location_json(const struct guest_location_fix *fix, double n
         json[@"simulated"] = @(fix->simulated != 0);
     return json;
 }
+
+// --- termios say -v and termios haptic -d ---
+
+NSUInteger guest_voice_index(NSArray<NSDictionary *> *voices, NSString *wanted, NSString *language) {
+    if (wanted.length == 0)
+        return NSNotFound;
+    for (NSUInteger i = 0; i < voices.count; i++) {
+        if ([voices[i][@"identifier"] isEqual:wanted])
+            return i;
+    }
+    for (NSUInteger i = 0; i < voices.count; i++) {
+        NSString *name = voices[i][@"name"], *voiceLanguage = voices[i][@"language"];
+        if (![name isKindOfClass:NSString.class] || [name caseInsensitiveCompare:wanted] != NSOrderedSame)
+            continue;
+        if (language != nil && !([voiceLanguage isKindOfClass:NSString.class] &&
+                [voiceLanguage.lowercaseString hasPrefix:language.lowercaseString]))
+            continue;
+        return i;
+    }
+    return NSNotFound;
+}
+
+bool guest_parse_haptic_ms(const char *text, long *ms) {
+    if (text == NULL || *text < '0' || *text > '9')
+        return false;
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno != 0 || *end != '\0' || value < 1 || value > GUEST_HAPTIC_MAX_MS)
+        return false;
+    *ms = value;
+    return true;
+}

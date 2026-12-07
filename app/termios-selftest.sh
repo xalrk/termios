@@ -705,6 +705,8 @@ automatic() {
     check policy.ocr-missing 15 expect 2 termios ocr no-such-image.png
     check policy.secret-name 15 expect 2 termios secret get 'bad name'
     check policy.say-empty 15 expect 2 termios say "   "
+    check policy.say-pitch-range 15 expect 2 termios say -p 3 hello
+    check policy.haptic-duration-range 15 expect 2 termios haptic -d 0
     check commands.location-help 15 expect_text 0 'altitude' termios location -h
     check policy.preview-needs-url 15 expect 2 termios preview
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd
@@ -855,9 +857,10 @@ i_speech() {
     ask "Did you hear the sentence?"
 }
 i_haptic() {
-    step "Hold the phone: it taps three times."
-    termios haptic success; sleep 1; termios haptic heavy; sleep 1; termios haptic warning
-    ask "Did you feel the taps?"
+    step "Hold the phone: it taps three times, then vibrates for a second."
+    termios haptic success; sleep 1; termios haptic heavy; sleep 1; termios haptic warning; sleep 1
+    termios haptic -d 1000 heavy; sleep 1
+    ask "Did you feel the taps and the vibration?"
 }
 i_torch() {
     step "The torch switches on for two seconds."

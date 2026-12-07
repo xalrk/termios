@@ -84,6 +84,15 @@ check "media play of a missing file exits 2" 2 termios media play no-such-file.m
 check "media info" 0 termios media info
 contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
+check "say refuses a pitch out of range" 2 termios say -p 3 hello
+check "say refuses an unknown voice" 2 termios say -v no-such-voice-anywhere hello
+check "say --stop takes nothing else" 2 termios say --stop hello
+check "say --stop" 0 termios say --stop
+check "haptic -d refuses 0 ms" 2 termios haptic -d 0
+check "haptic -d refuses more than 5000 ms" 2 termios haptic --duration 5001
+check "haptic -d refuses a notification pattern" 2 termios haptic -d 100 success
+check "haptic help names --duration" 0 termios haptic -h
+contains "haptic help has --duration" "--duration"
 check "listen help names --partial" 0 termios listen -h
 contains "listen help has --partial" "--partial"
 check "location help" 0 termios location -h

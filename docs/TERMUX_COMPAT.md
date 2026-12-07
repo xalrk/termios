@@ -70,8 +70,8 @@ Rules the commands follow:
 | `termux-toast` | Partial | Prints the text on the terminal (stderr): the least intrusive equivalent, where the user is already looking. Colours and position are ignored. |
 | `termux-torch` | Works | `termios torch on` and `off`. |
 | `termux-tts-engines` | Works | One engine, iOS's speech synthesis. |
-| `termux-tts-speak` | Partial | `termios say`: `-l` with `-n` (language and region) and `-r` (rate, 1.0 normal) work; `-e`, `-p`, `-s` and `-v` are ignored. |
-| `termux-vibrate` | Partial | A strong haptic tap; iOS plays fixed patterns, so `-d` cannot set a duration, and `-f` is ignored. |
+| `termux-tts-speak` | Partial | `termios say`: `-l` with `-n` (language and region), `-r` (rate, 1.0 normal) and `-p` (pitch, 1.0 normal, 0.5 to 2.0 on iOS) work; `-e`, `-s` and `-v` (an Android engine, stream and variant) are ignored. |
+| `termux-vibrate` | Works | `termios haptic -d`: a strong continuous vibration for `-d` milliseconds (default 1000, at most 5000); `-f` is how iOS haptics always play. |
 | `termux-volume`, `termux-audio-info` | Not provided | `termios audio` reports the volume and route; iOS does not let apps set the volume. |
 | `termux-wallpaper` | Not possible | Apps cannot set the wallpaper. |
 | `termux-wifi-connectioninfo`, `-scaninfo`, `-enable` | Not possible | Wi-Fi details need an entitlement free accounts lack, and apps cannot scan or switch Wi-Fi; `termios network` shows interfaces and addresses. |

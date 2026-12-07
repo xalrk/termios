@@ -1402,6 +1402,27 @@ static void test_fault_log(void) {
     check(guest_fault_log_last(long_line, NULL).length == 300, "a line is cut to 300 characters");
 }
 
+static void test_say_and_haptic(void) {
+    NSArray *voices = @[
+        @{@"identifier": @"com.apple.voice.compact.en-US.Samantha", @"name": @"Samantha", @"language": @"en-US"},
+        @{@"identifier": @"com.apple.voice.compact.fr-FR.Thomas", @"name": @"Thomas", @"language": @"fr-FR"},
+        @{@"identifier": @"com.apple.voice.compact.en-GB.Thomas", @"name": @"Thomas", @"language": @"en-GB"},
+    ];
+    check(guest_voice_index(voices, @"com.apple.voice.compact.fr-FR.Thomas", nil) == 1, "say -v: an identifier");
+    check(guest_voice_index(voices, @"samantha", nil) == 0, "say -v: a name, ignoring case");
+    check(guest_voice_index(voices, @"Thomas", nil) == 1, "say -v: the first voice of that name");
+    check(guest_voice_index(voices, @"Thomas", @"en") == 2, "say -v: the name within -l's language");
+    check(guest_voice_index(voices, @"Samantha", @"fr") == NSNotFound, "say -v: no such voice in that language");
+    check(guest_voice_index(voices, @"Nobody", nil) == NSNotFound && guest_voice_index(voices, @"", nil) == NSNotFound,
+            "say -v: an unknown or empty voice");
+    long ms = 0;
+    check(guest_parse_haptic_ms("1", &ms) && ms == 1 && guest_parse_haptic_ms("5000", &ms) && ms == 5000,
+            "haptic -d: 1 to 5000 ms");
+    check(!guest_parse_haptic_ms("0", &ms) && !guest_parse_haptic_ms("5001", &ms) && !guest_parse_haptic_ms("-5", &ms) &&
+            !guest_parse_haptic_ms("10ms", &ms) && !guest_parse_haptic_ms("", &ms) && !guest_parse_haptic_ms(" 5", &ms) &&
+            !guest_parse_haptic_ms("99999999999999999999", &ms), "haptic -d: out of range or not a number");
+}
+
 static void test_location(void) {
     struct guest_location_fix fix = {
         .latitude = 51.5, .longitude = -0.12, .horizontal_accuracy = 8,
@@ -1469,6 +1490,7 @@ int main(void) {
         test_read_stream();
         test_fault_log();
         test_location();
+        test_say_and_haptic();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();

@@ -134,6 +134,7 @@ dialog)
 share|open-in|ocr|preview|say|secret)
     case $sub:$1 in
     share:no-such-file|ocr:no-such-image.png|secret:get|preview:|preview:file:*) exit 2 ;;
+    say:-p) [ "$2" = 3 ] && exit 2; exit 0 ;;
     say:*) case $1 in ''|' '*) exit 2 ;; esac; exit 0 ;;
     preview:*)
         while [ $# -gt 1 ]; do
@@ -198,6 +199,7 @@ web)
     esac ;;
 notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|barcode|download|install-ipa)
     [ "$sub" = shortcut ] && { echo ok; exit 0; }
+    [ "$sub:$1:${2:-}" = haptic:-d:0 ] && exit 2
     exit 0 ;;
 *) echo "termios: unknown subcommand '$sub'" >&2; exit 2 ;;
 esac

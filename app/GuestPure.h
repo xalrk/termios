@@ -330,6 +330,19 @@ NSDictionary *guest_location_json(const struct guest_location_fix *fix, double n
 // termios location -T: 1 to 600 seconds.
 #define GUEST_LOCATION_MAX_WAIT 600
 
+// --- termios say -v and termios haptic -d (GuestDevice.m) ---
+
+// The voice termios say -v WANTED names, among voices given as dictionaries
+// with identifier, name and language: the one whose identifier is WANTED,
+// else the first whose name is WANTED ignoring case, among those whose
+// language starts with LANGUAGE (ignoring case) when LANGUAGE is not nil.
+// NSNotFound when none.
+NSUInteger guest_voice_index(NSArray<NSDictionary *> *voices, NSString *wanted, NSString *language);
+// A whole number of milliseconds from 1 to GUEST_HAPTIC_MAX_MS; false
+// otherwise.
+#define GUEST_HAPTIC_MAX_MS 5000
+bool guest_parse_haptic_ms(const char *text, long *ms);
+
 // --- The host fault log, for the About screen (AboutViewController.m) ---
 
 // The last line of host-faults.log (platform/native_fault_app.c: seconds

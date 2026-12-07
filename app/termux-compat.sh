@@ -418,18 +418,22 @@ brightness)
     exec termios brightness "$(awk -v b="$1" 'BEGIN { printf "%.3f", b / 255 }')" ;;
 
 vibrate)
-    force=''
+    duration=1000
     while [ $# -gt 0 ]; do
         case $1 in
-        -d) shift ;;
-        -f) force=1 ;;
+        -d) duration=$2; shift ;;
+        -f) ;;
         *) usage "[-d MS] [-f]" ;;
         esac
         shift
     done
-    : "$force"
-    # iOS plays fixed haptic patterns; a duration cannot be chosen.
-    exec termios haptic heavy ;;
+    # termios haptic takes 1 to 5000 ms; -f (vibrate in silent mode) is how
+    # iOS haptics always play.
+    case $duration in
+    ''|*[!0-9]*) usage "[-d MS] [-f]" ;;
+    esac
+    duration=$(awk -v d="$duration" 'BEGIN { d += 0; if (d < 1) d = 1; if (d > 5000) d = 5000; printf "%d", d }')
+    exec termios haptic -d "$duration" heavy ;;
 
 torch)
     case $1 in
@@ -441,10 +445,11 @@ tts-engines)
     echo '[{"name":"AVSpeechSynthesizer","label":"iOS speech synthesis","default":true}]' ;;
 
 tts-speak)
-    language='' region='' rate=1
+    language='' region='' rate=1 pitch=1
     while [ $# -gt 0 ]; do
         case $1 in
-        -e|-v|-p|-s) shift ;;
+        -e|-v|-s) shift ;;
+        -p) pitch=$2; shift ;;
         -l) language=$2; shift ;;
         -n) region=$2; shift ;;
         -r) rate=$2; shift ;;
@@ -455,11 +460,13 @@ tts-speak)
     # Termux's rate is a factor around 1.0; termios takes 0 to 1 with 0.5
     # as the normal speed.
     speed=$(awk -v r="$rate" 'BEGIN { s = r * 0.5; if (s < 0) s = 0; if (s > 1) s = 1; printf "%.2f", s }')
+    # Both take the pitch as a factor of the normal one; iOS from 0.5 to 2.
+    pitch=$(awk -v p="$pitch" 'BEGIN { p += 0; if (p < 0.5) p = 0.5; if (p > 2) p = 2; printf "%.2f", p }')
     message=$(text_or_stdin "$@")
     if [ -n "$language" ]; then
-        exec termios say -r "$speed" -l "$language${region:+-$region}" -- "$message"
+        exec termios say -r "$speed" -p "$pitch" -l "$language${region:+-$region}" -- "$message"
     fi
-    exec termios say -r "$speed" -- "$message" ;;
+    exec termios say -r "$speed" -p "$pitch" -- "$message" ;;
 
 speech-to-text)
     [ $# -eq 0 ] || usage ""

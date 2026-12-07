@@ -22,7 +22,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_INFO] = {"info", "info", "Device information",
         "Programs read device and app facts such as battery and memory.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .safe_mode = true},
-    [GUEST_CAP_HAPTIC] = {"haptic", "haptic", "Haptics", "Programs play haptic patterns, up to 10 per second.",
+    [GUEST_CAP_HAPTIC] = {"haptic", "haptic", "Haptics", "Programs play haptic patterns and vibrations of up to 5 seconds, up to 10 per second.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .safe_mode = true, .rate = 10, .burst = 10},
     [GUEST_CAP_SAY] = {"say", "say", "Speech", "Programs speak text aloud and play audio files while Termios is in front.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
