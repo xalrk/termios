@@ -452,6 +452,11 @@ SAME_AS_NATIVE=1 check regress_sigqueue 'sigqueue: 0 failure(s)'
 build regress_sync_file_range
 CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
 
+# setpgid into another process's group: kill(-pgid) reaches every member,
+# a member's own child, and one that left the group and joined again.
+build regress_setpgid_group
+check regress_setpgid_group 'setpgid-group: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

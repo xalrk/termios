@@ -20,11 +20,14 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
         goto out;
     struct tgroup *tgroup = task->group;
 
+    // The list of the group's processes, which kill(-pgid) and the signals
+    // of a terminal walk: the one of pgid, which is pid's own only when
+    // the process makes a group of its own.
+    struct pid *group_pid = pid_get(pgid);
     // you can only join a process group in the same session
     if (id != pgid) {
         // there has to be a process in pgrp that's in the same session as id
         err = _EPERM;
-        struct pid *group_pid = pid_get(pgid);
         if (group_pid == NULL || list_empty(&group_pid->pgroup))
             goto out;
         struct tgroup *group_first_tgroup = list_first_entry(&group_pid->pgroup, struct tgroup, pgroup);
@@ -46,7 +49,7 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
     if (tgroup->pgid != pgid) {
         list_remove(&tgroup->pgroup);
         tgroup->pgid = pgid;
-        list_add(&pid->pgroup, &tgroup->pgroup);
+        list_add(&group_pid->pgroup, &tgroup->pgroup);
     }
 
     err = 0;
