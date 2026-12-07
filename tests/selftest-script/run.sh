@@ -17,7 +17,7 @@ COMPAT_BIN=${TMPDIR:-/tmp}/compat-bin
 rm -rf "$COMPAT_BIN"
 mkdir -p "$COMPAT_BIN"
 for name in notification open share dialog battery-status location sensor camera-photo fingerprint info \
-        tts-engines reload-settings sms-send torch pkg; do
+        tts-engines reload-settings sms-list torch pkg; do
     target=$COMPAT_BIN/termux-$name
     [ "$name" = pkg ] && target=$COMPAT_BIN/pkg
     printf '#!/bin/sh\nexec /bin/sh %s %s "$@"\n' "$ROOT/app/termux-compat.sh" "$name" > "$target"
