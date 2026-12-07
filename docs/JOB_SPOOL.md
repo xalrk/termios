@@ -678,6 +678,51 @@ it start. The data, `dump.rdb`, is in `/var/lib/redis`, and the server's log
 is the service's log, `~/.termios/services/redis/log` (`termios service logs
 redis`). `termios service enable redis` also starts it whenever Linux starts.
 
+#### nginx
+
+```sh
+apk add nginx
+printf 'server {\n\tlisten 127.0.0.1:8080;\n\troot /var/lib/nginx/html;\n}\n' \
+  > /etc/nginx/http.d/default.conf
+termios service add nginx -- nginx -g 'daemon off;'
+termios service start nginx
+wget -qO- http://127.0.0.1:8080/    # /var/lib/nginx/html/index.html
+termios service stop nginx
+```
+
+The `printf` line replaces Alpine's default site, which listens on port 80
+of every address, with one on 127.0.0.1, port 8080, that serves the files in
+`/var/lib/nginx/html`. `daemon off;` keeps nginx in the foreground, as a
+service needs. The master process runs as `root` and its workers as the
+`nginx` user. Requests and errors go to `/var/log/nginx/access.log` and
+`/var/log/nginx/error.log`; the service's log, `~/.termios/services/nginx/log`,
+gets what nginx prints before those files are open. Each worker logs
+`io_setup() failed (38: Function not implemented)` as it starts: the guest
+kernel has no asynchronous file I/O, and nginx goes on without it.
+
+#### PostgreSQL
+
+```sh
+apk add postgresql
+su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust'
+termios service add postgresql -- su postgres -s /bin/sh -c \
+  'exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -k /tmp'
+termios service start postgresql
+psql -h 127.0.0.1 -U postgres -c 'select 1'
+termios service stop postgresql
+```
+
+`initdb` creates the database cluster once, in `/var/lib/postgresql/data`,
+owned by the `postgres` user; the server runs as that user, listens on
+127.0.0.1, port 5432, and puts its Unix socket in `/tmp`. `-A trust` lets
+any program in the guest connect as any database user without a password;
+`initdb` with `-A scram-sha-256 --pwprompt` sets a password instead. The
+server's log is the service's log, `~/.termios/services/postgresql/log`.
+`termios service stop` sends `SIGTERM`, which PostgreSQL takes as a smart
+shutdown that waits for open connections to end, and `SIGKILL` after the
+stop timeout (30 s); with long-lived connections, `--stop-timeout` gives the
+shutdown more time.
+
 ## In the Termios guest
 
 The workflow `.github/workflows/job-spool-tests.yml` runs the tests natively

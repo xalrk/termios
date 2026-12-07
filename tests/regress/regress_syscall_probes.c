@@ -55,6 +55,10 @@ int main(void) {
     PROBE("landlock abi version", syscall(444, NULL, 0, 1), 0, ENOSYS, EOPNOTSUPP);
     PROBE("pidfd_send_signal bad fd", syscall(424, -1, 0, NULL, 0), EBADF, ENOSYS);
     PROBE("cachestat bad fd", syscall(451, -1, NULL, NULL, 0), EBADF, EFAULT, ENOSYS);
+    unsigned long aio_ctx = 0;
+    PROBE("io_setup", syscall(0, 1, &aio_ctx), 0, ENOSYS);
+    if (aio_ctx)
+        syscall(1, aio_ctx);
     printf("syscall-probes: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

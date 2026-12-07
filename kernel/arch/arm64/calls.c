@@ -16,7 +16,7 @@
 
 syscall_t syscall_table[] = {
     // I/O syscalls
-    [0]   = (syscall_t) syscall_stub, // io_setup
+    [0]   = (syscall_t) syscall_silent_stub, // io_setup: no AIO, as a kernel without it (nginx probes it)
     [1]   = (syscall_t) syscall_stub, // io_destroy
     [2]   = (syscall_t) syscall_stub, // io_submit
     [3]   = (syscall_t) syscall_stub, // io_cancel
@@ -101,7 +101,7 @@ syscall_t syscall_table[] = {
     [81]  = (syscall_t) syscall_success_stub, // sync
     [82]  = (syscall_t) sys_fsync,
     [83]  = (syscall_t) sys_fsync, // fdatasync
-    [84]  = (syscall_t) syscall_stub, // sync_file_range
+    [84]  = (syscall_t) sys_sync_file_range,
     [85]  = (syscall_t) sys_timerfd_create,
     [86]  = (syscall_t) sys_timerfd_settime,
     [87]  = (syscall_t) sys_timerfd_gettime,

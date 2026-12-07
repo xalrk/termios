@@ -1,14 +1,20 @@
 name: Service tests
 
 # Runs the server definitions of docs/JOB_SPOOL.md ("Server services"):
-# Alpine's redis started with termios service and answering on 127.0.0.1,
-# in the Alpine guest under the Linux command-line build of the runtime and
-# natively in a chroot of the same Alpine release. The check is
-# redis-service in tools/setup/ci/checks.sh, run by the setup tests'
+# Alpine's redis, nginx and PostgreSQL started with termios service and
+# answering one request on 127.0.0.1, in the Alpine guest under the Linux
+# command-line build of the runtime and natively in a chroot of the same
+# Alpine release. The checks are redis-service, nginx-service and
+# postgres-service in tools/setup/ci/checks.sh, run by the setup tests'
 # tools/setup/ci/compat.py.
 
 on:
   workflow_dispatch:
+    inputs:
+      trace:
+        description: Also trace the system calls of nginx and PostgreSQL in the guest
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,9 +28,9 @@ env:
 
 jobs:
   services:
-    name: Server definitions as services
+    name: redis, nginx and PostgreSQL as services
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       WORK: ${{ github.workspace }}/../compat-work
       ASSETS: ${{ github.workspace }}/../compat-assets
@@ -47,7 +53,9 @@ jobs:
             libsqlite3-dev libarchive-dev python3
 
       - name: Build the command-line runtime
-        run: bash tools/setup/ci/build-emulator.sh
+        env:
+          TRACE: ${{ inputs.trace && '--strace' || '' }}
+        run: bash tools/setup/ci/build-emulator.sh $TRACE
 
       - name: Prepare the guest and the native chroot
         run: sudo python3 -I tools/setup/ci/compat.py prepare --ish "$ISH" --work "$WORK"
@@ -60,7 +68,7 @@ jobs:
           mkdir -p "$RESULTS"
           sudo --preserve-env=GITHUB_SHA,RUN_URL,EMULATOR_REF,EMULATOR_COMMIT python3 -I tools/setup/ci/compat.py run \
             --ish "$ISH" --work "$WORK" --assets "$ASSETS" --group services --profiles '' \
-            --checks redis-service \
+            --checks 'redis-service nginx-service postgres-service' \
             --answer 'TERMIOS_SETUP_GIT_NAME=CI Check' --answer TERMIOS_SETUP_GIT_EMAIL=ci@example.invalid \
             --answer TERMIOS_SETUP_TZ=Europe/Berlin \
             --out "$RESULTS/results-services.json"
@@ -83,6 +91,44 @@ jobs:
           if bad:
               sys.exit('failed: ' + ', '.join(bad))
           PY
+
+      # With the trace input: nginx and PostgreSQL, as the checks left them
+      # installed in the guest, under the build that logs system calls.
+      - name: Trace nginx and PostgreSQL
+        if: always() && inputs.trace
+        run: |
+          mkdir -p compat-results/trace
+          guest_path='export HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          # Installs and configures a server the checks left out, untraced,
+          # with the check's own prepare step (from stdin).
+          prepare() {
+            sudo timeout -k 5 600 "$ISH" -f "$WORK/fakefs" /bin/sh -c "$guest_path; sh -s prepare $1 && $2" \
+              < tools/setup/ci/checks.sh
+          }
+          trace() {
+            echo "=== $1"
+            sudo timeout -k 5 180 "$ISH_STRACE" -f "$WORK/fakefs" /bin/sh -c "$guest_path; $2" \
+              > "compat-results/trace/$1.stdout" 2> "compat-results/trace/$1.strace" || echo "exit status $?"
+            cat "compat-results/trace/$1.stdout"
+            echo "--- failed calls in the last 3000 trace lines"
+            tail -n 3000 "compat-results/trace/$1.strace" | grep -E '= -[0-9]|stub|missing' | tail -n 60 || true
+            echo "--- last trace lines"
+            tail -n 40 "compat-results/trace/$1.strace"
+            sudo gzip -f "compat-results/trace/$1.strace"
+          }
+          if prepare nginx-service 'command -v nginx'; then
+            trace nginx 'nginx -g "daemon off;" & sleep 20; timeout 15 wget -q -T 5 -O - http://127.0.0.1:8080/check.html;
+              echo "wget exit=$?"; kill $!; sleep 2; echo "--- error.log"; tail -n 20 /var/log/nginx/error.log'
+          else
+            echo "=== nginx: could not be installed in the guest; not traced"
+          fi
+          if prepare postgres-service "command -v postgres && su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null"; then
+            trace postgres 'su postgres -s /bin/sh -c "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p 5432 -k /tmp" &
+              sleep 30; PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -U postgres -Atc "select 1"; echo "psql exit=$?";
+              kill $!; sleep 5'
+          else
+            echo "=== postgres: could not be installed in the guest; not traced"
+          fi
 
       - name: Upload results
         if: always()

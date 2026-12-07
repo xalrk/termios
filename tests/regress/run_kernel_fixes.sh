@@ -385,6 +385,32 @@ check regress_proc_vm_follow 'proc-vm-follow: 0 failure(s)'
 build regress_pidfd_signal
 check regress_pidfd_signal 'pidfd-signal: 0 failure(s)'
 
+# ioctl FIOASYNC on sockets, pipes, FIFOs and ptys; ENOTTY on other files.
+build regress_fioasync
+LANES='native guest guest-fakefs' check regress_fioasync 'fioasync: 0 failure(s)'
+
+# fcntl F_SETOWN and F_GETOWN keep and report the owner (nginx's channels).
+build regress_fcntl_owner
+LANES='native guest guest-fakefs' check regress_fcntl_owner 'fcntl-owner: 0 failure(s)'
+
+# epoll_ctl EPOLLEXCLUSIVE with ADD (nginx's listening sockets), EINVAL with MOD.
+build regress_epoll_exclusive
+check regress_epoll_exclusive 'epoll-exclusive: 0 failure(s)'
+
+# setsockopt and getsockopt TCP_CORK (nginx's responses); the errors on other
+# sockets are the host kernel's.
+build regress_tcp_cork
+SAME_AS_NATIVE=1 check regress_tcp_cork 'tcp-cork: 0 failure(s)'
+
+# A signalfd wakes poll, select and epoll when its signal, blocked, becomes
+# pending, also a signal whose action ignores it (PostgreSQL's SIGURG).
+build regress_signalfd_wake
+check regress_signalfd_wake 'signalfd-wake: 0 failure(s)'
+
+# sync_file_range checks its arguments as Linux does, quietly.
+build regress_sync_file_range
+CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

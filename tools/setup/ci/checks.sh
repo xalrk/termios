@@ -72,6 +72,8 @@ login-hint|base|120|10|the first-run hint at login: shown before termios setup b
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1, stop
+nginx-service|base|600|60|nginx as a termios service: start, GET on 127.0.0.1, stop
+postgres-service|base|900|300|PostgreSQL as a termios service: initdb, start, select 1 on 127.0.0.1, stop
 EOF
 }
 
@@ -102,15 +104,36 @@ retry() {
     done
 }
 
-# service_probe NAME PROBE...: start the termios service NAME (added by the
-# caller), run PROBE once a second until it succeeds (at most 120 times),
-# then stop the service. On failure the end of the service's log goes to
-# stderr.
+# retry_within SECONDS CMD...: run CMD once a second until it succeeds or
+# SECONDS have passed since the first try.
+retry_within() {
+    _end=$(($(date +%s) + $1))
+    shift
+    while :; do
+        "$@" && return 0
+        [ "$(date +%s)" -lt "$_end" ] || return 1
+        sleep 1
+    done
+}
+
+# service_probe [--within SECONDS] NAME PROBE...: start the termios service
+# NAME (added by the caller), run PROBE once a second until it succeeds (at
+# most 120 times, or until SECONDS have passed), then stop the service. On
+# failure the end of the service's log goes to stderr.
 service_probe() {
+    _within=
+    if [ "$1" = --within ]; then
+        _within=$2
+        shift 2
+    fi
     _service=$1
     shift
     termios-service start "$_service" || { tail -n 30 "/root/.termios/services/$_service/log" >&2; return 1; }
-    retry 120 "$@"
+    if [ -n "$_within" ]; then
+        retry_within "$_within" "$@"
+    else
+        retry 120 "$@"
+    fi
     _rc=$?
     termios-service stop "$_service" || _rc=1
     [ "$_rc" = 0 ] || tail -n 30 "/root/.termios/services/$_service/log" >&2
@@ -123,8 +146,25 @@ redis_answers() {
         [ "$(redis-cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ]
 }
 
+# One GET of at most 5 s: an nginx that accepts and never answers (no
+# worker) fails the check in about a minute.
+nginx_answers() {
+    [ "$(timeout 5 wget -q -T 4 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+}
+
+postgres_answers() {
+    [ "$(PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ]
+}
+
 prepare() {
     case $1 in
+        redis-service) apk add -q redis > /dev/null ;;
+        nginx-service)
+            apk add -q nginx > /dev/null || return 1
+            mkdir -p /var/lib/nginx/html && echo 'served by nginx' > /var/lib/nginx/html/check.html &&
+                printf 'server {\n\tlisten 127.0.0.1:%s;\n\troot /var/lib/nginx/html;\n}\n' \
+                    "$((8080 + PORT_OFFSET))" > /etc/nginx/http.d/default.conf ;;
+        postgres-service) apk add -q postgresql > /dev/null && rm -rf /var/lib/postgresql/data ;;
         git-clone) rm -rf "$W/repo"; mkdir -p "$W" ;;
         git-status) ensure_clone && echo "// edited" >> "$W/repo/README.md" && echo edited >> "$W/repo/Makefile" ;;
         git-log) ensure_clone ;;
@@ -165,7 +205,6 @@ prepare() {
         go-build) rm -rf "$W/hello-go" "$W/gocache"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/hello-go" "$W/hello-go" ;;
         zig-build) rm -rf "$W/hello-zig"; mkdir -p "$W/hello-zig" && cp "$ASSETS/fixtures/hello.zig" "$W/hello-zig/" ;;
         java-hello) rm -rf "$W/java"; mkdir -p "$W/java" && cp "$ASSETS/fixtures/Hello.java" "$W/java/" ;;
-        redis-service) apk add -q redis > /dev/null ;;
         *) : ;;
     esac
 }
@@ -315,8 +354,8 @@ PY
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;
         agent-doctor) termios-setup doctor agent ;;
-        # The definition in docs/JOB_SPOOL.md, "Server services", with
-        # termios-service, which termios service runs.
+        # The service definitions of docs/JOB_SPOOL.md, "Server services",
+        # with termios-service, which termios service runs.
         redis-service)
             _port=$((6379 + PORT_OFFSET))
             redis-server --version
@@ -326,6 +365,19 @@ PY
             termios-service add redis --replace -- redis-server --bind 127.0.0.1 --port "$_port" \
                 --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG > /dev/null || return 1
             service_probe redis redis_answers "$_port" ;;
+        nginx-service)
+            _port=$((8080 + PORT_OFFSET))
+            nginx -v 2>&1
+            termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
+            service_probe --within 60 nginx nginx_answers "$_port" ||
+                { tail -n 20 /var/log/nginx/error.log >&2; ps -o pid,user,args >&2; return 1; } ;;
+        postgres-service)
+            _port=$((5432 + PORT_OFFSET))
+            postgres --version
+            su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null || return 1
+            termios-service add postgresql --replace -- su postgres -s /bin/sh -c \
+                "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p $_port -k /tmp" > /dev/null || return 1
+            service_probe postgresql postgres_answers "$_port" ;;
         java-hello) cd "$W/java" && /usr/lib/jvm/default-jvm/bin/javac Hello.java && /usr/lib/jvm/default-jvm/bin/java -cp . Hello ;;
         *) die "unknown check: $1" ;;
     esac

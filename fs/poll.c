@@ -291,6 +291,11 @@ int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
         goto out;
     }
 
+    if (poll_fd->types & POLL_EXCLUSIVE) {
+        err = _EINVAL;
+        goto out;
+    }
+
     int old_types = poll_fd_is_real(poll_fd) ? poll_real_types(poll, fd) : 0;
     poll_fd->types = types;
     poll_fd->info = info;
@@ -721,7 +726,8 @@ static int real_poll_wait(struct real_poll *real, struct real_poll_event *events
 }
 
 static int real_poll_update(struct real_poll *real, int fd, int types, void *data) {
-    types &= ~EPOLLONESHOT;
+    // The host's MOD refuses EPOLLEXCLUSIVE.
+    types &= ~(EPOLLONESHOT | POLL_EXCLUSIVE);
     if (types == 0) {
         // Deleting a registration that was never made is not an error here.
         int err = epoll_ctl(real->fd, EPOLL_CTL_DEL, fd, NULL);
