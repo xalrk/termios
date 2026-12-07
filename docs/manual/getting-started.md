@@ -386,7 +386,10 @@ A start in full screen shows the way out for a moment.
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
 `/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
-or boot command can stop the terminal from starting. The iOS Settings app
+or boot command can stop the terminal from starting. Each command, with its
+arguments, must fit in 4096 bytes; a longer one is never run shortened:
+Termios shows "could not start session" (launch command) or "could not
+boot" (boot command) with a note to shorten it. The iOS Settings app
 has two switches for Termios. **Recovery Mode**: with it on, Termios opens
 straight into its Settings without starting Linux, so such a change can be
 undone. **Full Screen**: the same setting as in Settings > Terminal (see

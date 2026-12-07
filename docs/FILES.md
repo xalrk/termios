@@ -432,8 +432,13 @@ higher than the one recorded in `/ish/overlay-version`:
 Edits to these files are replaced at such an update; an update with the
 same overlay version keeps them. `/etc/resolv.conf` is also written again
 at every launch from the device's DNS servers, so an edit to it lasts until
-the next launch. The `termios` command files and the clipboard helpers in
-`/usr/local/bin` are written at every launch, as
+the next launch. When some of the files cannot be written, for example
+because a folder on their path was replaced by a file, the new version is
+not recorded: `/ish/overlay-pending` lists the files that failed, and each
+later launch writes only those again until all are written. Files written
+at the first attempt, and edited since, are left alone. The `termios`
+command files and the clipboard helpers in `/usr/local/bin` are written at
+every launch, as
 [The Linux system](manual/linux.md#device-backups) describes. Nothing else
 in the Linux systems is written by an update.
 
@@ -445,8 +450,10 @@ containers next to the first. An expired signature keeps the files.
 
 The `Update tests` workflow (`.github/workflows/update-tests.yml`) checks
 this in the iOS simulator: it installs the tested build over an older one,
-then over itself, then a copy with a higher overlay version, and each time
-compares the files prepared in the guest with a manifest written before.
+then over itself, then a copy with a higher overlay version, then one whose
+files partly cannot be written and relaunches it. Each time it compares the
+files prepared in the guest with a manifest written before, and checks what
+became of an edited `/etc/motd`.
 
 ## Not yet available: the whole guest filesystem in the Files app
 
