@@ -71,6 +71,7 @@ defaults:
 | `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
 | `shortcuts.run`, `shortcuts.jobs` | off | The Shortcuts actions that run Linux commands, and Queue Job, which queues a job for `termios jobd` ([Shortcuts](../SHORTCUTS.md)). |
 | `midi` | ask | Listing, monitoring and playing MIDI instruments connected to the phone. |
+| `bluetooth` | off | Finding nearby Bluetooth LE devices and exchanging data with them (`termios ble`). The devices around the phone can reveal where it is. |
 | `jit` | off | Running `tsc` and `esbuild` in the [JIT lane](../JIT_LANE.md), a hidden web view with a JIT. |
 | `ssh.sign`, `ssh.key` | off | Signing with SSH keys kept in the Secure Enclave, and managing those keys ([Host bus](../HOST_BUS.md#ssh-key-agent)). |
 

@@ -54,7 +54,8 @@ for name in ["app.version", "signature.signed", "signature.app-group", "state.da
              "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive",
              "compat.installed", "compat.info", "compat.battery-status", "compat.tts-engines",
              "compat.dialog-list", "compat.sensor-list", "compat.reload-settings", "compat.pkg-help",
-             "compat.impossible-stub", "compat.usage-error"]:
+             "compat.impossible-stub", "compat.usage-error", "policy.ble-usage", "policy.ble-scan-duration",
+             "policy.ble-uuid", "policy.ble-write-data", "policy.ble-off"]:
     need(by_id.get(name, {}).get("status") == "PASS", "%s passes: %r" % (name, by_id.get(name)))
 for name in ["memory.now", "bench.cpu", "bench.write", "fs.sparse", "memory.ceiling-anonymous",
              "memory.ceiling-file"]:

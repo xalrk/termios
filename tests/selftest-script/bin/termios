@@ -221,5 +221,17 @@ notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|
     }
     [ "$sub:$1:${2:-}" = haptic:-d:0 ] && exit 2
     exit 0 ;;
+permissions)
+    # The real output has every capability; the self-test reads bluetooth.
+    echo '{"capabilities":{"bluetooth":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Bluetooth devices"},"location":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Location"}},"safe_mode":false}' ;;
+ble)
+    # As with the permission off: usage errors first, then a denial.
+    case $*: in
+    :|*' -d 61'*|*2a19x*) exit 2 ;;
+    write\ *) case " $* " in *' --hex '*|*' --text '*|*' - '*) ;; *) exit 2 ;; esac ;;
+    esac
+    case ${1:-} in scan|info|read|write|notify|uart) ;; *) exit 2 ;; esac
+    echo 'termios ble: denied by policy (bluetooth is turned off in Settings > Permissions)' >&2
+    exit 5 ;;
 *) echo "termios: unknown subcommand '$sub'" >&2; exit 2 ;;
 esac
