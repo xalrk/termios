@@ -50,6 +50,7 @@ case $1 in
         case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
+    capture-pane) [ -z "${STUB_NO_CAPTURE:-}" ] || exit 1; cat "$STUB_SCREEN" 2>/dev/null ;;
     copy-mode) [ -n "${STUB_STUCK_MODE:-}" ] || rm -f "$STUB_MODE" ;;
     send-keys) [ -z "${STUB_NO_KEYS:-}" ] || exit 1
         target=
@@ -83,7 +84,7 @@ for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date to
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
 SCRIPT=$KIT/termios-keep
-export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer" STUB_MODE="$TMP/mode"
+export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer" STUB_MODE="$TMP/mode" STUB_SCREEN="$TMP/screen"
 STATE=$TMP/home/.local/state/termios/keep
 INITTAB=$TMP/inittab
 # The app's launch id: none (an older app) unless a case writes it.
@@ -97,7 +98,7 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NO_CAPTURE="${STUB_NO_CAPTURE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
@@ -164,7 +165,7 @@ reset
 
 case_ 'no arguments'; run; expect_rc 2; expect_err 'Usage:'
 case_ 'help'; run help; expect_rc 0; expect_out 'termios keep NAME'; expect_out 'Ctrl-B then D'
-for name in 'a.b' 'a b' '-x' '_x' list stop warm "$(printf 'n%.0s' $(seq 70))" 'a/b'; do
+for name in 'a.b' 'a b' '-x' '_x' list stop warm send screen "$(printf 'n%.0s' $(seq 70))" 'a/b'; do
     case_ "refuses name '$name'"; run status "$name"; expect_rc 2
 done
 case_ 'unknown option'; run demo --bogus; expect_rc 2; expect_err 'unknown option'
@@ -773,6 +774,33 @@ case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send
 case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
 
 # ---------------------------------------------------------------------------
+# screen: the text the program shows, from its own pane.
+
+reset
+printf 'first\n\033[1mbold\a line\n\nlast\tline\n\n\n' > "$STUB_SCREEN"
+case_ 'screen: unknown NAME'; run screen demo; expect_rc 2; expect_err 'nothing is kept as demo'
+case_ 'screen: a name is needed'; run screen; expect_rc 2
+case_ 'screen: one name'; run screen demo other; expect_rc 2
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'screen: not running'; run screen demo; expect_rc 1; expect_err 'demo is not running'
+echo %90 > "$STUB_SESS/demo"
+case_ 'screen: the text, control characters removed, no empty lines at the end'; run screen demo
+expect_rc 0; [ "$OUT" = "$(printf 'first\n[1mbold line\n\nlast\tline')" ] && ok || no
+expect_file "$STUB_LOG" 'tmux [capture-pane] [-p] [-t] [%90]'
+expect_nofile "$STUB_LOG" 'send-keys'; expect_nofile "$STUB_LOG" 'paste-buffer'
+case_ 'screen: --lines'; run screen demo --lines 2; expect_rc 0
+[ "$OUT" = "$(printf '\nlast\tline')" ] && ok || no
+expect_file "$STUB_LOG" 'tmux [capture-pane] [-p] [-t] [%90] [-S] [-2]'
+run screen demo --lines=1; [ "$OUT" = "$(printf 'last\tline')" ] && ok || no
+for bad in 0 -1 x 01 100000 ''; do
+    case_ "screen: --lines '$bad' refused"; run screen demo --lines "$bad"; expect_rc 2
+done
+case_ 'screen: tmux fails'; STUB_NO_CAPTURE=1 run screen demo; expect_rc 4; expect_err 'could not read the screen'
+case_ 'screen: an empty screen prints nothing'; : > "$STUB_SCREEN"; run screen demo; expect_rc 0; expect_quiet
+case_ 'screen: the pane is gone'; echo %77 > "$STATE/demo.pane"; run screen demo; expect_rc 1
+expect_err 'no longer runs'
+
+# ---------------------------------------------------------------------------
 # send and --detached with the real tmux, when this machine has it.
 
 REAL_TMUX=$(command -v tmux 2>/dev/null)
@@ -817,6 +845,14 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     expect_rc 0
     wait_for "$TMP/raw" "$(printf '\r')" && ok || no
     [ "$(od -An -c "$TMP/raw" | tr -s ' \n' '  ')" = ' 033 [ 2 0 0 ~ h i t h e r e 033 [ 2 0 1 ~ \r ' ] && ok || no
+    case_ 'real tmux: screen shows what the program printed'
+    real show --detached -- sh -c "printf 'one\\n\\033[1mtwo\\033[0m\\n'; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do echo row\$i; done; printf 'end'; exec sleep 60"
+    n=0; while [ $n -lt 50 ]; do real screen show; case $OUT in *end) break ;; esac; sleep 0.1; n=$((n + 1)); done
+    expect_rc 0; expect_out 'row30'; expect_no 'one'
+    case $OUT in *end) ok ;; *) no ;; esac
+    real screen show --lines 2; expect_rc 0; [ "$OUT" = "$(printf 'row30\nend')" ] && ok || no
+    real screen show --lines 40; expect_rc 0; expect_out 'one'; expect_out 'two'; expect_no "$(printf '\033')"
+    real stop show
     case_ 'real tmux: no buffer left'
     [ -z "$("$REAL_TMUX" -L "$SOCK" list-buffers 2>/dev/null)" ] && ok || no
     # Another window and a split pane, each now current in the session: the

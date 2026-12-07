@@ -113,6 +113,7 @@ shown.
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND was given (it was not started; `send` types a line into the running program instead), 0 without COMMAND. See [Starting from a script](#starting-from-a-script). |
 | `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
+| `termios keep screen NAME [--lines N]` | Print the text the running program NAME shows, or its last N lines (see [Reading what a kept program shows](#reading-what-a-kept-program-shows)). Exit statuses as for `send`. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
 | `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
@@ -123,7 +124,8 @@ shown.
 | `termios keep warm NAME on`, `off` | Start NAME, detached, whenever the guest starts (see below). `termios keep warm NAME` prints the setting. |
 
 Names use letters, digits, `_` and `-`, and are not one of the subcommands
-(`list`, `ls`, `status`, `send`, `stop`, `forget`, `warm`, `auto`, `help`).
+(`list`, `ls`, `status`, `send`, `screen`, `stop`, `forget`, `warm`, `auto`,
+`help`).
 Exit status: 0 success, 1 failure, 2 usage error, 3 already running
 (`--detached` with COMMAND), except for `status` and `send`.
 
@@ -217,6 +219,21 @@ such as a job, a service, a shortcut or an SSH login, can therefore act
 through every kept program; there is no separate permission. Send only text
 you would type yourself, and keep untrusted text (a web page, a message, a
 file from elsewhere) out of a line sent to a program that can run commands.
+
+## Reading what a kept program shows
+
+`termios keep screen agent` prints the text that the program's pane shows,
+read from the pane that runs the kept program (whichever pane is current),
+as plain lines: colours and other control characters are removed, and the
+empty lines at the bottom of the screen are left out. With `--lines N` it
+prints the last N lines instead, from the scrollback too when N is more
+than the screen holds (N from 1 to 99,999). It attaches nothing, types
+nothing and changes nothing, last seen included, so a script can look at
+the program without talking to the private tmux server itself.
+
+Its exit statuses are those of `send`: 0 printed (nothing at all for an
+empty screen), 1 NAME has a record but is not running or its pane is gone,
+2 a usage error or nothing kept as NAME, 4 tmux failed.
 
 ## A snapshot before a run
 
