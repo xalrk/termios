@@ -50,10 +50,15 @@ Home Screens and StandBy draw the widgets in the system's style.
 **Live Activity for Kept Sessions** (Settings > Terminal, off by default,
 iOS 16.1 and later) shows how many kept programs run, the name of the one
 with the most recent output and whether it is attached. It never shows
-terminal text. It updates when the snapshot below changes, without push
-notifications, and ends when nothing kept runs, when the setting is turned
-off, or when Termios is closed normally. After Termios was ended by iOS or
-by a crash, it ends at the next start of Termios.
+terminal text. iOS starts a Live Activity only for an app in front: it
+starts while Termios is in front, or as Termios leaves, once a kept program
+is known; a program first seen while Termios is in the background brings it
+at the next return to Termios. It updates when the snapshot below changes,
+without push notifications. An activity iOS has ended after some hours is
+replaced at the next return to Termios. It ends when nothing kept runs, when
+the setting is turned off, when Termios is closed normally, or when Linux is
+reset or another system is started. After Termios was ended by iOS or by a
+crash, it ends at the next start of Termios.
 
 ## Privacy
 
