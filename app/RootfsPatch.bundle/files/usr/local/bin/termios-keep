@@ -478,6 +478,10 @@ cmd_send() {
         warn "nothing is kept as $name"
         exit 2
     fi
+    # One send to NAME at a time, from the paste to its Enter, so that two
+    # texts never merge into one line.
+    name_lock "$name" send 15
+    [ $? != 3 ] || send_failed "another send to $name is still in progress; nothing was sent"
     pane=$(program_pane "$name") ||
         die "the program of $name no longer runs in its session; nothing was sent"
     if [ -n "$text" ]; then

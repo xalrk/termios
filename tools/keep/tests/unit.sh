@@ -701,6 +701,7 @@ expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[paste-buffer] [-d] [-p] [-b] [termios-keep-send-'
 expect_file "$STUB_LOG" '[-t] [%90]'; expect_file "$STUB_LOG" 'tmux [send-keys] [-t] [%90] [Enter]'
 [ "$(calls)" = 'has-session list-panes display-message display-message load-buffer paste-buffer display-message send-keys ' ] && ok || no
+expect_gone "$STATE/.demo.send"
 case_ 'send: last seen unchanged'; [ "$(date -r "$STATE/demo.seen" +%Y)" = 2000 ] && ok || no
 case_ 'send: no attach, no start'; expect_nofile "$STUB_LOG" 'attach-session'; expect_nofile "$STUB_LOG" 'new-session'
 case_ 'send: --no-enter'; run send demo --no-enter -- partial; expect_rc 0; buffer_is 'partial'
@@ -747,6 +748,14 @@ expect_rc 0; expect_file "$STUB_LOG" 'tmux [copy-mode] [-q] [-t] [%90]'; expect_
 case_ 'send: a mode that cannot be left'; echo 1 > "$STUB_MODE"; STUB_STUCK_MODE=1 run send demo hi
 expect_rc 4; expect_err 'could not be left; nothing was sent'; expect_nofile "$STUB_LOG" 'load-buffer'
 rm -f "$STUB_MODE"
+sh -c 'while :; do sleep 1; done' termios-keep & holder=$!
+mkdir -p "$STATE/.demo.send"; printf '%s \n' "$holder" > "$STATE/.demo.send/pid"
+case_ 'send: another send holds NAME'; LOCK_WAIT=1 run send demo hi
+expect_rc 4; expect_err 'another send to demo is still in progress; nothing was sent'
+expect_nofile "$STUB_LOG" 'load-buffer'; expect_exists "$STATE/.demo.send"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+case_ 'send: the lock of a send that exited is broken'; LOCK_WAIT=2 run send demo hi
+expect_rc 0; expect_gone "$STATE/.demo.send"
 case_ 'send: tmux missing, recorded'; RUN_PATH="$TMP/notmux:$TMP/tools" run send demo hi; expect_rc 1
 case_ 'send: tmux missing, unknown'; RUN_PATH="$TMP/notmux:$TMP/tools" run send other hi; expect_rc 2
 
@@ -806,6 +815,17 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     expect_rc 0; wait_for "$TMP/lines" '<to the program>' && ok || no
     sleep 0.3
     [ ! -s "$TMP/other1" ] && [ ! -s "$TMP/other2" ] && ok || no
+    # Four sends at once: four lines, none merged with another.
+    case_ 'real tmux: sends at once arrive as separate lines'
+    for w in one two three four; do
+        ( TAG=.$w real send reader -- "at once $w" ) &
+    done
+    wait
+    for w in one two three four; do
+        [ "$(cat "$TMP/rc.$w")" = 0 ] && ok || no
+        wait_for "$TMP/lines" "<at once $w>" && ok || no
+    done
+    [ "$(grep -c '^<at once' "$TMP/lines")" = 4 ] && ok || no
     case_ 'real tmux: a pane left in copy mode or another mode'
     "$REAL_TMUX" -L "$SOCK" select-window -t "$(cat "$STATE/reader.pane")"
     "$REAL_TMUX" -L "$SOCK" copy-mode -t "$(cat "$STATE/reader.pane")"

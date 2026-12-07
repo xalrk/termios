@@ -184,6 +184,12 @@ after 0.3 seconds, because a program that has just received a paste may
 otherwise take the Enter as part of it. The text is never sent as tmux key
 names.
 
+Sends to one NAME take turns: each holds a lock (`.NAME.send` in the
+records folder, broken like the start lock) from its text until its Enter,
+so two jobs that send at the same moment type two lines, each with its own
+Enter, never one merged line. A send waits up to 15 seconds for its turn,
+and then exits 4 without sending anything.
+
 `send` does not attach, does not start a program that is not running, and
 does not change "last seen". Its exit status:
 
@@ -290,6 +296,7 @@ in a directory only its user can read:
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
 | `NAME.pane` | The tmux pane that runs the program (`%` and a number), where `send` and `screen` go; only the run in that pane marks NAME as ended |
+| `.NAME.send` | Present while a `send` to NAME types its line: the lock that makes sends take turns |
 | `.NAME.start` | Present while a start of NAME runs: the lock described in [Starting from a script](#starting-from-a-script), with a `pid` file naming the start and its app launch |
 | `.hinted` | The app launch for which the login hint was worked out; removed when a kept program starts |
 | `auto-resume` | Present while auto resume is on |
