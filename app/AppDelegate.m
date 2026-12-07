@@ -28,6 +28,7 @@
 #import "TerminalViewController.h"
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
+#import "KeptWidgets.h"
 #include "kernel/init.h"
 #include "kernel/calls.h"
 #include "fs/dyndev.h"
@@ -540,6 +541,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     if (self.exiting) {
         NSLog(@"APP_SHUTDOWN: exiting after background transition");
+        kept_widgets_app_will_exit(NO);
         exit(0);
     }
 }

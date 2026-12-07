@@ -9,9 +9,10 @@ PRODUCT_NAME = Termios
 // ARM64 app release version, independent of inherited non-ARM64 targets.
 MARKETING_VERSION = 2.6.1
 
-// Swift for the Shortcuts actions (app/ShortcutsIntents.swift). App Intents
-// exists from iOS 16, so on iOS 15 the framework is linked weakly and the
-// actions are simply absent.
+// Swift for the Shortcuts actions (app/ShortcutsIntents.swift) and the
+// widgets' bridge (app/WidgetBridge.swift). App Intents exists from iOS 16
+// and ActivityKit from iOS 16.1, so on iOS 15 both are linked weakly and the
+// actions and the Live Activity are simply absent.
 SWIFT_VERSION = 5.0
 SWIFT_OBJC_BRIDGING_HEADER = app/Termios-Bridging-Header.h
-OTHER_LDFLAGS = $(inherited) -weak_framework AppIntents
+OTHER_LDFLAGS = $(inherited) -weak_framework AppIntents -weak_framework ActivityKit

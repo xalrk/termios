@@ -150,7 +150,13 @@ void guest_activity_flash(NSString *text) {
 - (void)showText:(NSString *)text {
     UIWindowScene *scene = self.windowScene;
     CGRect bounds = scene.coordinateSpace.bounds;
+    // Below the status bar; with the status bar hidden (full screen), below
+    // the sensor housing, which the safe area of the app's windows leaves out.
     CGFloat top = scene.statusBarManager.statusBarFrame.size.height;
+    for (UIWindow *window in scene.windows) {
+        if (window != self && !window.hidden)
+            top = MAX(top, window.safeAreaInsets.top);
+    }
     CGFloat width = MIN(bounds.size.width - 32, 420);
     self.frame = CGRectMake((bounds.size.width - width) / 2, top + 4, width, 28);
     self.label.frame = CGRectMake(0, 0, width, 28);

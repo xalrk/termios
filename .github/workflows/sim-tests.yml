@@ -173,6 +173,16 @@ jobs:
           EOF
           grep -E '^(APP_|MESON_DIR)' "$GITHUB_ENV"
 
+      # The simulator build keeps the widget extension (docs/WIDGETS.md), so
+      # the launch below runs the app with it present.
+      - name: Check widget extension
+        run: |
+          if [ -f app/Widgets/Info.plist ]; then
+            python3 harness/tools/widgets/check_appex.py "$APP_PATH"
+          else
+            echo "this ref has no widget extension"
+          fi
+
       - name: Boot simulator
         run: |
           python3 - >> "$GITHUB_ENV" <<'EOF'

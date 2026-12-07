@@ -26,6 +26,7 @@
 #import "AppGroup.h"
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
+#include "SigningExpiry.h"
 #include "LocationKeepAlive.h"
 
 // The entitlements embedded in the app's own code signature.
@@ -160,6 +161,15 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             id value = entitlements[key];
             summary[key] = [NSJSONSerialization isValidJSONObject:@[value]] ? value : [value description];
         }
+        // The provisioning profile's expiry: after it, a sideloaded build no
+        // longer opens. None in the simulator or an App Store build.
+        int64_t expiry = 0;
+        NSString *profile = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
+        id profile_expires = [NSNull null];
+        if (profile != nil && signing_expiry_read(profile.fileSystemRepresentation, &expiry)) {
+            NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
+            profile_expires = [iso stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval) expiry]];
+        }
         facts[@"signature"] = @{
             @"signed": @(signature),
             @"team_id": [team isKindOfClass:NSString.class] ? team : [NSNull null],
@@ -172,6 +182,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                     @([entitlements[@"com.apple.developer.kernel.extended-virtual-addressing"] boolValue]),
             @"entitlements": summary,
             @"entitlements_source": entitlement_source ?: [NSNull null],
+            @"profile_expires": profile_expires,
         };
 
         NSURL *container = ContainerURL();

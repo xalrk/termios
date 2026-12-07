@@ -19,14 +19,20 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "SessionsDashboard.h"
+#import "KeptWidgets.h"
 #import "TerminalBarLayout.h"
 #import "InboundFiles.h"
 #import "DevMode.h"
+#import <UserNotifications/UserNotifications.h>
+#include "SigningExpiry.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
 #include "fs/devices.h"
 #include "fs/path.h"
+
+static void scheduleSigningExpiryNotification(void);
 
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
@@ -92,6 +98,12 @@
 @property BOOL ignoreKeyboardMotion;
 @property (nonatomic) BOOL hasExternalKeyboard;
 
+// Full screen (Settings > Terminal): no key bar and no status bar.
+@property (nonatomic) BOOL fullScreen;
+@property UITapGestureRecognizer *fullScreenRecognizer;
+@property UILabel *fullScreenHint;
+@property BOOL fullScreenHintShownAtStart;
+
 @end
 
 @implementation TerminalViewController
@@ -131,6 +143,11 @@
                  object:nil];
     [self installExtraKeys];
     [self installSessionStrip];
+    [self installFullScreen];
+    kept_widgets_start();
+    scheduleSigningExpiryNotification();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(signingExpiryMayHaveChanged:)
+                                               name:UIApplicationWillEnterForegroundNotification object:nil];
     [self startPeriodicSaves];
     [self showRestoreHintIfNeeded];
 #if TERMIOS_DEV_MODE
@@ -203,6 +220,10 @@
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self askAboutGuestKeys];
+    // A start in full screen says once how to leave it.
+    if (self.fullScreen && !self.fullScreenHintShownAtStart)
+        [self showFullScreenHint:@"Full screen. Two-finger double tap to leave."];
+    self.fullScreenHintShownAtStart = YES;
 }
 
 #pragma mark Sessions
@@ -619,6 +640,21 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (@available(iOS 15.0, *))
         navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent,
                                                             UISheetPresentationControllerDetent.largeDetent];
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)showKeptProgramNamed:(NSString *)name {
+    // Whatever is already shown (a permission prompt, Settings) stays: a
+    // link must not close it.
+    if (self.presentedViewController != nil || !self.isViewLoaded)
+        return;
+    TerminalSessionListViewController *list =
+        [[TerminalSessionListViewController alloc] initWithSessions:self.sessions active:self.activeSession delegate:self];
+    SessionsDashboardViewController *dashboard = [[SessionsDashboardViewController alloc] initWithDelegate:self];
+    dashboard.highlightKept = name;
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:list];
+    [navigation pushViewController:dashboard animated:NO];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:navigation animated:YES completion:nil];
 }
 
@@ -1108,7 +1144,7 @@ static BOOL previousRunEndedUncleanly(void) {
         [self reloadSessionStrip];
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
-    if (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard) {
+    if (self.fullScreen || (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard)) {
         self.termView.inputAccessoryView = nil;
     } else {
         self.termView.inputAccessoryView = self.barView;
@@ -1130,7 +1166,182 @@ static BOOL previousRunEndedUncleanly(void) {
 }
 
 - (BOOL)prefersStatusBarHidden {
-    return UserPreferences.shared.hideStatusBar;
+    return UserPreferences.shared.hideStatusBar || self.fullScreen;
+}
+
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return self.fullScreen;
+}
+
+#pragma mark Signing expiry
+
+// A sideloaded build stops opening when its provisioning profile expires
+// (7 days after signing on a free account). One local notification two days
+// before, only where notifications were already allowed: this never asks.
+// The request is scheduled ahead, so it arrives without the app running; a
+// launch inside the two days posts it at once unless it was already handled
+// for this expiry date. Read again at every launch and return to the front,
+// so a re-signed build moves it to its new date.
+static NSString *const kSigningExpiryRequest = @SIGNING_EXPIRY_REQUEST;
+static NSString *const kSigningExpiryHandledKey = @"Signing Expiry Notified";
+
+// One run at a time (launch and return to the front can come together, and
+// each window of an iPad asks), so the warning posts once.
+static void scheduleSigningExpiryNotification(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("termios.signing-expiry", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        NSString *path = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
+        int64_t expiry = 0;
+        if (path == nil || !signing_expiry_read(path.fileSystemRepresentation, &expiry)) {
+            [center removePendingNotificationRequestsWithIdentifiers:@[kSigningExpiryRequest]];
+            return;
+        }
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block UNAuthorizationStatus status = UNAuthorizationStatusNotDetermined;
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            status = settings.authorizationStatus;
+            dispatch_semaphore_signal(done);
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t) NSEC_PER_SEC)) != 0)
+            return;
+        if (status != UNAuthorizationStatusAuthorized && status != UNAuthorizationStatusProvisional &&
+                status != UNAuthorizationStatusEphemeral)
+            return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        NSTimeInterval end = (NSTimeInterval) expiry;
+        NSTimeInterval warn = end - 2 * 86400;
+        if (now >= end)
+            return;
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSNumber *handled = [defaults objectForKey:kSigningExpiryHandledKey];
+        BOOL sameDate = [handled isKindOfClass:NSNumber.class] && handled.longLongValue == expiry;
+        UNNotificationTrigger *trigger = nil;
+        if (warn > now + 1)
+            trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:warn - now repeats:NO];
+        else if (sameDate)
+            return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        NSString *when = [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:end]
+                dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+        content.title = @"Termios signing expires soon";
+        content.body = [NSString stringWithFormat:@"This build stops opening at %@, when its provisioning "
+                "profile expires. Sign and install it again before then.", when];
+        // Marked before it posts: a warning shows at most once per date.
+        if (trigger == nil)
+            [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:kSigningExpiryRequest
+                content:content trigger:trigger] withCompletionHandler:^(NSError *error) {
+            if (error == nil && trigger != nil)
+                [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
+        }];
+    });
+}
+
+- (void)signingExpiryMayHaveChanged:(NSNotification *)notification {
+    scheduleSigningExpiryNotification();
+}
+
+#pragma mark Full screen
+
+// Full screen hides the key bar (with the Settings button on it) and the
+// status bar; the terminal view grows and the guest's terminal size follows
+// it. Three ways out, none needing a hardware keyboard: a two-finger double
+// tap on the terminal, the switch in Settings > Terminal (also through ⌘,)
+// and the Full Screen switch for Termios in the iOS Settings app, which is
+// read again whenever the app comes to the front.
+- (void)installFullScreen {
+    UITapGestureRecognizer *tap = self.fullScreenRecognizer =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleFullScreen:)];
+    tap.numberOfTouchesRequired = 2;
+    tap.numberOfTapsRequired = 2;
+    tap.delegate = self;
+    [self.termView addGestureRecognizer:tap];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(fullScreenSettingMayHaveChanged:)
+                   name:NSUserDefaultsDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(fullScreenSettingMayHaveChanged:)
+                   name:UISceneWillEnterForegroundNotification object:nil];
+    _fullScreen = [NSUserDefaults.standardUserDefaults boolForKey:TerminalFullScreenKey];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return gestureRecognizer == self.fullScreenRecognizer;
+}
+
+- (void)toggleFullScreen:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateRecognized)
+        return;
+    BOOL on = !self.fullScreen;
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:TerminalFullScreenKey];
+    [self applyFullScreen];
+    [self showFullScreenHint:on ? @"Full screen. Two-finger double tap to leave." : @"Full screen off."];
+}
+
+// With VoiceOver on, a two-finger double tap is the Magic Tap and does not
+// reach the terminal; here it leaves full screen. It never turns it on.
+- (BOOL)accessibilityPerformMagicTap {
+    if (!self.fullScreen)
+        return NO;
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:TerminalFullScreenKey];
+    [self applyFullScreen];
+    [self showFullScreenHint:@"Full screen off."];
+    return YES;
+}
+
+- (void)fullScreenSettingMayHaveChanged:(NSNotification *)notification {
+    // Defaults change on any thread; the view only on the main one.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self applyFullScreen];
+    });
+}
+
+- (void)applyFullScreen {
+    BOOL on = [NSUserDefaults.standardUserDefaults boolForKey:TerminalFullScreenKey];
+    if (on == self.fullScreen)
+        return;
+    self.fullScreen = on;
+    [self setNeedsStatusBarAppearanceUpdate];
+    [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    [self _updateStyleFromPreferences:YES];
+}
+
+- (void)showFullScreenHint:(NSString *)text {
+    [self.fullScreenHint removeFromSuperview];
+    UILabel *hint = self.fullScreenHint = [UILabel new];
+    hint.text = text;
+    hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    hint.adjustsFontForContentSizeCategory = YES;
+    hint.numberOfLines = 0;
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.textColor = UIColor.labelColor;
+    hint.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    hint.layer.cornerRadius = 8;
+    hint.layer.masksToBounds = YES;
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    hint.userInteractionEnabled = NO;
+    [self.view addSubview:hint];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [hint.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [hint.topAnchor constraintEqualToAnchor:self.termView.topAnchor constant:8],
+        [hint.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-32],
+    ]];
+    [hint.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, text);
+    __weak UILabel *weakHint = hint;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.3 animations:^{
+            weakHint.alpha = 0;
+        } completion:^(BOOL finished) {
+            [weakHint removeFromSuperview];
+        }];
+    });
 }
 
 - (void)keyboardDidSomething:(NSNotification *)notification {

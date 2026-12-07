@@ -20,6 +20,8 @@ int guest_sessions_main(int argc, char *_Nonnull *_Nonnull argv, int stdin_fd, i
 // needs a tap, and the destructive ones a confirmation.
 @interface SessionsDashboardViewController : UITableViewController
 - (instancetype)initWithDelegate:(nullable id<TerminalSessionsDelegate>)delegate;
+// A kept program to scroll to once the guest's list has it (a widget's link).
+@property (nonatomic, copy, nullable) NSString *highlightKept;
 @end
 
 NS_ASSUME_NONNULL_END

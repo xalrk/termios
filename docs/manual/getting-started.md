@@ -327,7 +327,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 |---|---|
 | Appearance | Theme, font, size, accent, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
-| Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell. |
+| Terminal | Key Bar, Full Screen, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell; in the widget build also Show Session Text in Widgets and Live Activity for Kept Sessions (both off by default, see [Widgets](../WIDGETS.md)). |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
@@ -335,10 +335,36 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |
 | Send Feedback | Opens the issue tracker. Below it, after the app ended on an error in its own code, a **Last Fault** row with the time and one line, to copy into a report ([troubleshooting](troubleshooting.md#the-app)). |
 
+At the bottom, under the version, a sideloaded build shows when its signing
+expires: the date its provisioning profile ends, after which iOS no longer
+opens the app until it is signed again (seven days after signing with a free
+Apple ID). Builds without a profile, such as simulator builds, show no date.
+When notifications are allowed, Termios posts one notification two days
+before that date; it never asks for the permission just for this.
+`termios doctor` prints the same date as `signature.profile-expiry`, and
+`termios facts` as `profile_expires`.
+
+### Full screen
+
+**Full Screen** (Settings > Terminal, off by default) hides the key bar and
+the status bar, so that the terminal fills the screen; programs see the
+larger terminal size. With it on, the Settings button on the key bar is
+hidden too, and on an iPhone the keyboard has no button to hide it. Three
+ways turn it off, none of which needs a hardware keyboard:
+
+- a two-finger double tap on the terminal, which also turns it on (with
+  VoiceOver on, the same gesture, the Magic Tap, only turns it off);
+- the **Full Screen** switch for Termios in the iOS Settings app, read
+  again each time Termios comes to the front;
+- Settings > Terminal > Full Screen, reached with ⌘, on a hardware keyboard.
+
+A start in full screen shows the way out for a moment.
+
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
 `/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
 or boot command can stop the terminal from starting. The iOS Settings app
-has one switch for Termios, **Recovery Mode**: with it on, Termios opens
+has two switches for Termios. **Recovery Mode**: with it on, Termios opens
 straight into its Settings without starting Linux, so such a change can be
-undone.
+undone. **Full Screen**: the same setting as in Settings > Terminal (see
+[Full screen](#full-screen)).

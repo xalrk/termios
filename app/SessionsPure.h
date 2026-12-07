@@ -86,4 +86,49 @@ NSString *sessions_age_text(double seconds);
 // blank lines at the end are skipped.
 NSArray<NSString *> *sessions_last_lines(NSString *text, NSUInteger count, NSUInteger width);
 
+// --- The widgets' snapshot (docs/WIDGETS.md) ---
+//
+// The file the app writes into the app group's container for the widget
+// extension: per kept program its name, state, whether a terminal is
+// attached, the time of its last output and, only when the setting is on,
+// the last lines it shows. Everything in it is guest-chosen text that has
+// been checked or cleaned here; the extension checks it again on reading.
+
+#define WIDGET_SNAPSHOT_FORMAT @"termios-widgets/1"
+#define WIDGET_SNAPSHOT_SESSIONS 12      // most programs in the file
+#define WIDGET_SNAPSHOT_LINES 12         // most lines of one program
+#define WIDGET_SNAPSHOT_LINE_CHARS 60    // most characters of one line
+#define WIDGET_SNAPSHOT_BYTES ((NSUInteger) 16 << 10)
+#define WIDGET_SNAPSHOT_MARKS 4          // most combining marks on one character
+
+// One line of screen text for a widget: escape sequences, control and
+// bidirectional characters and other invisible format characters removed
+// (not replaced), tabs as spaces, trailing spaces dropped, at most limit
+// characters (composed sequences are never split) with at most
+// WIDGET_SNAPSHOT_MARKS combining marks each. Leading spaces stay.
+NSString *widget_snapshot_clean_line(NSString *line, NSUInteger limit);
+// The last count lines of what termios keep screen printed, each cleaned;
+// blank lines at the end are skipped.
+NSArray<NSString *> *widget_snapshot_lines(NSString *_Nullable screen, NSUInteger count);
+// The snapshot for kept-program rows as sessions_kept_list makes them.
+// screens maps a name to the text termios keep screen printed for it; it is
+// used only with text YES and only for a running program. generated is
+// seconds since 1970. Only the first row of a name is used. The JSON form is
+// at most WIDGET_SNAPSHOT_BYTES: lines are dropped, last program first, until
+// it fits.
+NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSString *, NSString *> *_Nullable screens,
+        BOOL text, NSTimeInterval generated);
+// The same snapshot with every running program marked stopped: what is true
+// once the app, and with it the guest, has ended.
+NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval generated);
+// Its file content: JSON with sorted keys.
+NSData *widget_snapshot_data(NSDictionary *snapshot);
+// Whether two snapshots draw the same widgets: the snapshot's time and the
+// programs' last output times are not compared.
+BOOL widget_snapshot_same(NSDictionary *_Nullable a, NSDictionary *_Nullable b);
+// A snapshot read back from its file, with every field checked as the writer
+// makes it (format, names, states, flags, times, lines and their bounds), or
+// nil when anything differs.
+NSDictionary *_Nullable widget_snapshot_checked(id _Nullable object);
+
 NS_ASSUME_NONNULL_END

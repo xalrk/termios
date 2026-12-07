@@ -55,7 +55,7 @@ Prereleases are published on the releases page only. The source lists full relea
 
 Apple limits apps signed with an Apple ID that has no paid developer membership:
 
-- The signature lasts seven days. SideStore and AltStore refresh it before it expires; if a refresh is missed, Termios stops opening until it is refreshed, and its files are kept.
+- The signature lasts seven days. SideStore and AltStore refresh it before it expires; if a refresh is missed, Termios stops opening until it is refreshed, and its files are kept. Termios shows the expiry date at the bottom of its Settings, under the version, and posts one notification two days before it when notifications are already allowed.
 - Three sideloaded apps can be active at a time, including SideStore or AltStore.
 - Ten App IDs can be registered in seven days. Termios uses one App ID and one app group.
 

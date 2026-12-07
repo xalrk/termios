@@ -101,7 +101,7 @@ is the full checklist for a new phone or build.
 
 | Symptom | Cause and fix |
 |---|---|
-| Termios does not open after a week | The free signature expired. Refresh it in SideStore or AltStore; the files are kept. |
+| Termios does not open after a week | The free signature expired. Refresh it in SideStore or AltStore; the files are kept. The date it expires is shown at the bottom of Settings, under the version. |
 | Termios closed by itself while a program ran | If the app ended on an error in its own code, Settings shows a **Last Fault** row under Send Feedback, with the time and one line. **Copy** puts both on the clipboard for a bug report; **Clear** empties the record. The line names addresses in the app, so it is kept where Linux programs cannot read it and is never part of `termios info`. |
 | The terminal does not start after changing Launch cmd or Boot cmd | Turn on **Recovery Mode** for Termios in the iOS Settings app, open Termios, fix the command, then turn Recovery Mode off. |
 | The terminal went blank and reloaded | iOS ended the terminal's web view; Termios reloads it and replays the last output. Programs keep running. |

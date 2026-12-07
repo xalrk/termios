@@ -4,6 +4,7 @@
 
 #import "TerminalKeyBar.h"
 #import "TerminalKeySpec.h"
+#import "KeptWidgets.h"
 
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
 NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
@@ -14,6 +15,11 @@ NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessio
 NSString *const TerminalBellHapticKey = @"Haptic on Bell";
 NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
 NSString *const TerminalPreloadPageKey = @"Pre-load Terminal Page";
+// Also a switch in the iOS Settings app (Settings.bundle), the way out
+// that needs neither the key bar nor a gesture.
+NSString *const TerminalFullScreenKey = @"Full Screen";
+NSString *const TerminalWidgetTextKey = @"Show Session Text in Widgets";
+NSString *const TerminalLiveActivityKey = @"Live Activity for Kept Sessions";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -194,6 +200,9 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
     self.title = @"Terminal";
     // key, title, footer, default
     self.switches = @[
+        @{@"key": TerminalFullScreenKey, @"title": @"Full Screen",
+          @"footer": @"Hides the key bar and the status bar so that the terminal fills the screen. A two-finger double tap on the terminal turns it on and off; so does Full Screen for Termios in the iOS Settings app.",
+          @"default": @NO},
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
           @"footer": @"Keeps each session's screen in the app's storage and shows it again after the app is closed; programs do not keep running.",
           @"default": @NO},
@@ -219,6 +228,16 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
           @"footer": @"Plays a light haptic tap when the session on screen rings the bell, at most two a second.",
           @"default": @NO},
     ];
+    if (kept_widgets_available()) {
+        self.switches = [self.switches arrayByAddingObjectsFromArray:@[
+            @{@"key": TerminalWidgetTextKey, @"title": @"Show Session Text in Widgets",
+              @"footer": @"Shows the last lines of kept programs (termios keep) in the Session widget. Anyone who picks up the phone can read a Home Screen; on a locked screen the text is hidden.",
+              @"default": @NO},
+            @{@"key": TerminalLiveActivityKey, @"title": @"Live Activity for Kept Sessions",
+              @"footer": @"While a kept program runs, the Lock Screen and the Dynamic Island show how many run and the name and state of the most recent one; never their text.",
+              @"default": @NO},
+        ]];
+    }
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {

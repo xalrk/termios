@@ -16,6 +16,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
 #import "KeepAlive.h"
+#import "SigningExpiry.h"
 #import "KeepAliveInternal.h"
 #import "NotifyStore.h"
 
@@ -290,7 +291,7 @@ static void print_help(int fd, const char *name) {
             "  --json                 print answers as JSON\n"
             "  --list                 list pending and delivered notifications as JSON lines\n"
             "  --remove ID            remove a notification and its question\n"
-            "  --clear                remove all of the app's notifications\n"
+            "  --clear                remove notifications (the signing expiry warning stays)\n"
             "Exit status: 0 posted or answered, 1 dismissed or refused, 2 usage, 4 no answer in time.\n",
             MAX_OPTIONS);
 }
@@ -452,6 +453,40 @@ static int post(UNNotificationRequest *request, int stderr_fd, const char *name)
         return 1;
     }
     return 0;
+}
+
+// Notifications the app itself schedules (the signing expiry warning): a
+// Linux program cannot replace, remove or clear them.
+static BOOL app_owned(NSString *identifier) {
+    return [identifier isEqualToString:@SIGNING_EXPIRY_REQUEST];
+}
+
+// The pending and delivered notifications, except the app's own. Returns
+// once both are gone or after five seconds.
+static void clear_notifications(void) {
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_enter(group);
+    [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *requests) {
+        NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+        for (UNNotificationRequest *request in requests) {
+            if (!app_owned(request.identifier))
+                [identifiers addObject:request.identifier];
+        }
+        [center removePendingNotificationRequestsWithIdentifiers:identifiers];
+        dispatch_group_leave(group);
+    }];
+    dispatch_group_enter(group);
+    [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *notifications) {
+        NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+        for (UNNotification *notification in notifications) {
+            if (!app_owned(notification.request.identifier))
+                [identifiers addObject:notification.request.identifier];
+        }
+        [center removeDeliveredNotificationsWithIdentifiers:identifiers];
+        dispatch_group_leave(group);
+    }];
+    dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t) NSEC_PER_SEC));
 }
 
 static void remove_notification(NSString *identifier) {
@@ -616,14 +651,13 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (o.list)
             return list(stdout_fd);
         if (o.clear) {
-            UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-            [center removeAllPendingNotificationRequests];
-            [center removeAllDeliveredNotifications];
+            clear_notifications();
             return 0;
         }
         if (o.remove != NULL) {
             NSString *identifier = guest_string(o.remove);
-            remove_notification(identifier);
+            if (!app_owned(identifier))
+                remove_notification(identifier);
             [store() remove:identifier nonce:nil];
             return 0;
         }
@@ -671,6 +705,10 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         NSString *identifier = o.identifier != NULL ? guest_string(o.identifier) :
                 asking ? [@"ask-" stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8].lowercaseString] :
                 NSUUID.UUID.UUIDString;
+        if (app_owned(identifier)) {
+            dprintf(stderr_fd, "%s: the id %s is the app's own\n", name, identifier.UTF8String);
+            return GUEST_EXIT_USAGE;
+        }
         if (asking && ![NotifyStore validIdentifier:identifier]) {
             dprintf(stderr_fd, "%s: a question id uses letters, digits, '.', '_' and '-': %s\n", name,
                     identifier.UTF8String);

@@ -33,10 +33,8 @@ struct cs_entitlements {
     char entitlements[];
 };
 
-static NSDictionary *AppEntitlements(void) {
-    static NSDictionary *entitlements;
-    if (entitlements != nil)
-        return entitlements;
+static NSDictionary *LoadAppEntitlements(void) {
+    NSDictionary *entitlements;
     
     // Inspired by codesign.c in Darwin sources for Security.framework
     
@@ -95,6 +93,16 @@ static NSDictionary *AppEntitlements(void) {
                                                                     options:NSPropertyListImmutable
                                                                      format:nil
                                                                       error:nil];
+}
+
+// Read once: the widget extension calls this from several threads.
+static NSDictionary *AppEntitlements(void) {
+    static NSDictionary *entitlements;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        entitlements = LoadAppEntitlements();
+    });
+    return entitlements;
 }
 
 NSArray<NSString *> *CurrentAppGroups(void) {
