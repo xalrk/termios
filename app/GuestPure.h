@@ -304,8 +304,9 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
 // error); what waits is then discarded, and so is what is added later.
 - (bool)flushNow:(int)fd;
 // Writes everything that waits, waiting for the reader as a blocking write
-// does. False on an error.
-- (bool)flushAll:(int)fd;
+// does. False on an error, or when a write is interrupted and cancelled (if
+// not NULL) says so.
+- (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled;
 @property (readonly) NSUInteger count;      // pieces waiting, the one begun included
 @property (readonly) unsigned long dropped; // pieces dropped so far
 @end

@@ -461,7 +461,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     // The microphone is off: what waits may now be written as a blocking
     // write would, before the final result.
     if (!guest_cancelled())
-        [partials flushAll:stdout_fd];
+        [partials flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
     if (!finished)
         [task cancel];
     if (temporary != nil)

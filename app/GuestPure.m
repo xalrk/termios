@@ -1076,7 +1076,7 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
     }
 }
 
-- (bool)flushAll:(int)fd {
+- (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled {
     NSMutableData *rest = [NSMutableData data];
     @synchronized (self) {
         if (_failed)
@@ -1094,7 +1094,7 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
     size_t remaining = rest.length;
     while (remaining > 0) {
         ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR)
+        if (written < 0 && errno == EINTR && (cancelled == nil || !cancelled()))
             continue;
         if (written <= 0) {
             @synchronized (self) {

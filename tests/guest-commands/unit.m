@@ -1199,7 +1199,7 @@ static void test_pending_output(void) {
     output = [[GuestPendingOutput alloc] initWithLimit:4];
     [output add:text_data(@"one\n")];
     [output add:text_data(@"two\n")];
-    ok = [output flushAll:p[1]];
+    ok = [output flushAll:p[1] cancelled:nil];
     text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
     check(ok && output.count == 0 && [text isEqualToString:@"one\ntwo\n"], "pending output: flushAll writes it all");
     close(p[0]);
@@ -1209,7 +1209,7 @@ static void test_pending_output(void) {
     [output add:text_data(@"three\n")];
     ok = [output flushNow:p[1]];
     [output add:text_data(@"four\n")];
-    check(!ok && output.count == 0 && ![output flushAll:p[1]], "pending output: a reader that is gone ends it");
+    check(!ok && output.count == 0 && ![output flushAll:p[1] cancelled:nil], "pending output: a reader that is gone ends it");
     close(p[1]);
 }
 
