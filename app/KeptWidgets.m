@@ -42,7 +42,7 @@
 @interface NSObject (TermiosWidgetBridge)
 + (void)reloadWidgets;
 + (void)checkWidgetsInstalled:(void (^)(BOOL installed))completion;
-+ (void)updateKeptActivity:(NSDictionary *)state;
++ (BOOL)updateKeptActivity:(NSDictionary *)state;
 + (void)endKeptActivityWaiting:(BOOL)wait;
 @end
 
@@ -58,6 +58,9 @@ static NSTimeInterval lastRefresh;
 static NSTimer *backgroundTimer;
 static BOOL textSetting;
 static BOOL activitySetting;
+// A Live Activity was due but could not start (the app was in the
+// background); it starts at the next return to the front.
+static BOOL activityPending;
 
 BOOL kept_widgets_available(void) {
     static BOOL available;
@@ -107,6 +110,7 @@ static BOOL write_snapshot(NSDictionary *snapshot) {
 // The Live Activity: the number of running programs and the most recent one,
 // names and states only.
 static void update_activity(NSDictionary *snapshot) {
+    activityPending = NO;
     if (!activitySetting || snapshot == nil) {
         [bridge() endKeptActivityWaiting:NO];
         return;
@@ -124,7 +128,7 @@ static void update_activity(NSDictionary *snapshot) {
         [bridge() endKeptActivityWaiting:NO];
         return;
     }
-    [bridge() updateKeptActivity:@{
+    activityPending = ![bridge() updateKeptActivity:@{
         @"count": @(running),
         @"name": recent[@"name"],
         @"state": [recent[@"attached"] boolValue] ? @"attached" : @"detached",
@@ -218,6 +222,8 @@ static void refresh_now(void) {
             if (snapshot != nil && (textSetting || ![snapshot[@"text"] boolValue]) &&
                     application.protectedDataAvailable)
                 publish(snapshot);
+            if (activityPending && application.applicationState != UIApplicationStateBackground)
+                update_activity(lastSnapshot);
             if (task != UIBackgroundTaskInvalid) {
                 [application endBackgroundTask:task];
                 task = UIBackgroundTaskInvalid;
@@ -307,7 +313,19 @@ void kept_widgets_start(void) {
                         usingBlock:^(NSNotification *note) {
             [backgroundTimer invalidate];
             backgroundTimer = nil;
+            // From the last snapshot, without a guest command: starts an
+            // activity that was due in the background, or replaces one iOS
+            // has ended.
+            if (activitySetting)
+                update_activity(lastSnapshot);
             request_refresh();
+        }];
+        // Still in front: the last moment a Live Activity can start before
+        // the app leaves.
+        [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:main
+                        usingBlock:^(NSNotification *note) {
+            if (activitySetting)
+                update_activity(lastSnapshot);
         }];
         [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:main
                         usingBlock:^(NSNotification *note) {
