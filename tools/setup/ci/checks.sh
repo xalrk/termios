@@ -71,6 +71,9 @@ java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
+redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1, stop
+nginx-service|base|600|60|nginx as a termios service: start, GET on 127.0.0.1, stop
+postgres-service|base|1800|300|PostgreSQL as a termios service: initdb, start, select 1 on 127.0.0.1, stop
 EOF
 }
 
@@ -101,8 +104,44 @@ retry() {
     done
 }
 
+# service_probe NAME PROBE...: start the termios service NAME (added by the
+# caller), run PROBE once a second until it succeeds (at most 120 times),
+# then stop the service. On failure the end of the service's log goes to
+# stderr.
+service_probe() {
+    _service=$1
+    shift
+    termios-service start "$_service" || { tail -n 30 "/root/.termios/services/$_service/log" >&2; return 1; }
+    retry 120 "$@"
+    _rc=$?
+    termios-service stop "$_service" || _rc=1
+    [ "$_rc" = 0 ] || tail -n 30 "/root/.termios/services/$_service/log" >&2
+    return $_rc
+}
+
+redis_answers() {
+    [ "$(redis-cli -h 127.0.0.1 -p "$1" ping 2>/dev/null)" = PONG ] &&
+        redis-cli -h 127.0.0.1 -p "$1" set termios-check ok > /dev/null &&
+        [ "$(redis-cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ]
+}
+
+nginx_answers() {
+    [ "$(wget -q -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+}
+
+postgres_answers() {
+    [ "$(psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ]
+}
+
 prepare() {
     case $1 in
+        redis-service) apk add -q redis > /dev/null ;;
+        nginx-service)
+            apk add -q nginx > /dev/null || return 1
+            mkdir -p /var/lib/nginx/html && echo 'served by nginx' > /var/lib/nginx/html/check.html &&
+                printf 'server {\n\tlisten 127.0.0.1:%s;\n\troot /var/lib/nginx/html;\n}\n' \
+                    "$((8080 + PORT_OFFSET))" > /etc/nginx/http.d/default.conf ;;
+        postgres-service) apk add -q postgresql > /dev/null && rm -rf /var/lib/postgresql/data ;;
         git-clone) rm -rf "$W/repo"; mkdir -p "$W" ;;
         git-status) ensure_clone && echo "// edited" >> "$W/repo/README.md" && echo edited >> "$W/repo/Makefile" ;;
         git-log) ensure_clone ;;
@@ -292,6 +331,26 @@ PY
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;
         agent-doctor) termios-setup doctor agent ;;
+        # The service definitions of docs/JOB_SPOOL.md, "Server services",
+        # with termios-service, as termios service runs it.
+        redis-service)
+            _port=$((6379 + PORT_OFFSET))
+            redis-server --version
+            termios-service add redis --replace -- redis-server --bind 127.0.0.1 --port "$_port" \
+                --dir /var/lib/redis > /dev/null || return 1
+            service_probe redis redis_answers "$_port" ;;
+        nginx-service)
+            _port=$((8080 + PORT_OFFSET))
+            nginx -v 2>&1
+            termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
+            service_probe nginx nginx_answers "$_port" ;;
+        postgres-service)
+            _port=$((5432 + PORT_OFFSET))
+            postgres --version
+            su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null || return 1
+            termios-service add postgresql --replace -- su postgres -s /bin/sh -c \
+                "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p $_port" > /dev/null || return 1
+            service_probe postgresql postgres_answers "$_port" ;;
         java-hello) cd "$W/java" && /usr/lib/jvm/default-jvm/bin/javac Hello.java && /usr/lib/jvm/default-jvm/bin/java -cp . Hello ;;
         *) die "unknown check: $1" ;;
     esac

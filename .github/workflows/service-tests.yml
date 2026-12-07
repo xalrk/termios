@@ -1,0 +1,102 @@
+name: Service tests
+
+# Runs the server definitions of docs/JOB_SPOOL.md ("Server services"):
+# Alpine's redis, nginx and PostgreSQL started with termios service and
+# answering one request on 127.0.0.1, in the Alpine guest under the Linux
+# command-line build of the runtime and natively in a chroot of the same
+# Alpine release. The checks are redis-service, nginx-service and
+# postgres-service in tools/setup/ci/checks.sh, run by the setup tests'
+# tools/setup/ci/compat.py.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - work/termux-gaps
+    paths:
+      - tools/setup/ci/**
+      - tools/guest/termios-service
+      - .github/workflows/service-tests.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+
+jobs:
+  services:
+    name: redis, nginx and PostgreSQL as services
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      WORK: ${{ github.workspace }}/../compat-work
+      ASSETS: ${{ github.workspace }}/../compat-assets
+      RESULTS: ${{ github.workspace }}/compat-results
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3
+
+      - name: Build the command-line runtime
+        run: bash tools/setup/ci/build-emulator.sh
+
+      - name: Prepare the guest and the native chroot
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish "$ISH" --work "$WORK"
+
+      - name: Build check inputs
+        run: bash tools/setup/ci/make-assets.sh "$ASSETS" "$GITHUB_WORKSPACE" 0
+
+      - name: Run the service checks
+        run: |
+          mkdir -p "$RESULTS"
+          sudo --preserve-env=GITHUB_SHA,RUN_URL,EMULATOR_REF,EMULATOR_COMMIT python3 -I tools/setup/ci/compat.py run \
+            --ish "$ISH" --work "$WORK" --assets "$ASSETS" --group services --profiles '' \
+            --checks 'redis-service nginx-service postgres-service' \
+            --answer 'TERMIOS_SETUP_GIT_NAME=CI Check' --answer TERMIOS_SETUP_GIT_EMAIL=ci@example.invalid \
+            --answer TERMIOS_SETUP_TZ=Europe/Berlin \
+            --out "$RESULTS/results-services.json"
+
+      - name: Verdict
+        run: |
+          python3 -I - "$RESULTS/results-services.json" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))['rows']
+          bad = []
+          for row in rows:
+              for side in ('guest', 'native'):
+                  r = row.get(side, {})
+                  print(f"{row['id']} {side}: {r.get('status')} {r.get('seconds')} s")
+                  for key in ('output', 'error', 'stderr_tail', 'emulator'):
+                      if r.get(key) and r.get('status') not in ('works', 'slow'):
+                          print(f'  {key}: {r[key]}')
+                  if r.get('status') not in ('works', 'slow'):
+                      bad.append(f"{row['id']} ({side})")
+          if bad:
+              sys.exit('failed: ' + ', '.join(bad))
+          PY
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-services
+          path: compat-results/
+          if-no-files-found: warn
+          retention-days: 14
