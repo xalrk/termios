@@ -12,6 +12,7 @@
 #import "UIViewController+Extras.h"
 #import "NSObject+SaneKVO.h"
 #import "RootsBackup.h"
+#import "KeptWidgets.h"
 
 @interface RootsTableViewController ()
 @end
@@ -272,6 +273,7 @@ static BOOL is_browse_files_row(NSIndexPath *indexPath) {
 
 - (void)bootThis {
     Roots.instance.defaultRoot = self.rootName;
+    kept_widgets_app_will_exit(YES);
     exit(0);
 }
 

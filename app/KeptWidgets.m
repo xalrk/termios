@@ -360,19 +360,27 @@ void kept_widgets_start(void) {
         // more; the Live Activity ends.
         [center addObserverForName:UIApplicationWillTerminateNotification object:nil queue:main
                         usingBlock:^(NSNotification *note) {
-            if (lastSnapshot != nil && UIApplication.sharedApplication.protectedDataAvailable) {
-                NSDictionary *stopped = widget_snapshot_stopped(lastSnapshot, NSDate.date.timeIntervalSince1970);
-                if (write_snapshot(stopped)) {
-                    lastSnapshot = stopped;
-                    [bridge() reloadWidgets];
-                }
-            }
-            [bridge() endKeptActivityWaiting:YES];
+            kept_widgets_app_will_exit(NO);
         }];
         // A Live Activity left from a run that ended without the clean end.
         update_activity(nil);
         request_refresh();
     });
+}
+
+void kept_widgets_app_will_exit(BOOL clear) {
+    if (!kept_widgets_available())
+        return;
+    if ((lastSnapshot != nil || clear) && UIApplication.sharedApplication.protectedDataAvailable) {
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        NSDictionary *last = clear ? widget_snapshot(@[], nil, textSetting, now) :
+                widget_snapshot_stopped(lastSnapshot, now);
+        if (write_snapshot(last)) {
+            lastSnapshot = last;
+            [bridge() reloadWidgets];
+        }
+    }
+    [bridge() endKeptActivityWaiting:YES];
 }
 
 NSString *kept_widgets_url_name(NSURL *url) {
@@ -426,6 +434,9 @@ BOOL kept_widgets_available(void) {
 }
 
 void kept_widgets_start(void) {
+}
+
+void kept_widgets_app_will_exit(BOOL clear) {
 }
 
 BOOL kept_widgets_handle_url(NSURL *url, UIViewController *terminal) {

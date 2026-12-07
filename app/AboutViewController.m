@@ -23,6 +23,7 @@
 #define FAULT_ROW 1
 #endif
 #import "UIApplication+OpenURL.h"
+#import "KeptWidgets.h"
 #import "NSObject+SaneKVO.h"
 #include "SigningExpiry.h"
 
@@ -122,6 +123,7 @@
 
 - (void)exitRecovery:(id)sender {
     [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"recovery"];
+    kept_widgets_app_will_exit(NO);
     exit(0);
 }
 
@@ -479,6 +481,7 @@ static NSString *fault_log_path(void) {
     roots.defaultRoot = defaultRoot;
 
     // Exit the app so it restarts with the fresh rootfs
+    kept_widgets_app_will_exit(YES);
     exit(0);
 }
 
