@@ -35,8 +35,8 @@ with the tool's status; with no lane it runs the guest's own tool
 | Lock file, test host, tests, timing | [`tools/wasm-lane/`](../tools/wasm-lane/) |
 
 This document covers the measurements, the page and its protocol, how the
-tools reach the phone, the guest front end, `termios jit-exec`, security,
-limits, later phases and the first session on a device.
+tools reach the phone, the guest front end, `termios jit-exec`, security
+and limits.
 
 ## Status
 
