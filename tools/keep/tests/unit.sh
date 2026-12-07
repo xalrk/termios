@@ -513,6 +513,15 @@ expect_rc 2; expect_err 'longer than 4096 bytes'; expect_gone "$STATE/demo.conf"
 case_ 'a resume command over 4096 bytes is refused'
 run demo --detached --resume "$(head -c 4100 /dev/zero | tr '\0' z)" -- prog; expect_rc 2; expect_gone "$STATE/demo.conf"
 case_ 'a command of 4000 bytes is kept'; run demo --detached -- prog "$(head -c 4000 /dev/zero | tr '\0' z)"; expect_rc 0
+# A record kept under a name that is a subcommand now is named by list.
+reset
+record send "$TMP/home/proj" "'prog'" ''
+record screen "$TMP/home/proj" "'prog'" ''
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'list names records hidden by a subcommand'; run list; expect_rc 0; expect_out demo
+expect_err "send.conf cannot be used: 'send' is a subcommand now"; expect_err "screen.conf cannot be used"
+run list --json; expect_rc 0; expect_no '"name":"send"'
+
 # A recorded directory reaches the terminal without control characters.
 reset
 esc=$(printf '\033')

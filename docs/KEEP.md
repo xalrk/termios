@@ -133,7 +133,10 @@ shown.
 
 Names use letters, digits, `_` and `-`, and are not one of the subcommands
 (`list`, `ls`, `status`, `send`, `screen`, `stop`, `forget`, `warm`, `auto`,
-`help`).
+`help`). A program kept under a name that became a subcommand later
+(`send`, `screen`) can no longer be reached; `termios keep list` names its
+record on standard error, and renaming `NAME.conf` (and `NAME.seen`) in the
+records folder keeps it under another name.
 Exit status: 0 success, 1 failure, 2 usage error, 3 already running
 (`--detached` with COMMAND), except for `status` and `send`.
 
