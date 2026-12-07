@@ -900,8 +900,9 @@ case_ 'send --unless-screen: matches once the text was typed'
 STUB_PASTE_SHOWS='Do you want to proceed?' run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 3
 expect_err 'once the text was typed: the text is in its input, and Enter was not pressed'
 expect_file "$STUB_LOG" 'paste-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
-case_ 'send --unless-screen: the screen cannot be read'; STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
-expect_rc 4; expect_err 'could not read the screen of demo (tmux failed); nothing was sent'
+case_ 'send --unless-screen: a screen that cannot be read counts as a match'
+STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
+expect_rc 3; expect_err 'could not be read, which counts as a match for --unless-screen; nothing was sent'
 expect_nofile "$STUB_LOG" 'load-buffer'
 case_ 'screen: the pane is gone'; echo %77 > "$STATE/demo.pane"; run screen demo; expect_rc 1
 expect_err 'no longer runs'

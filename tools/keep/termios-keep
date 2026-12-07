@@ -549,11 +549,15 @@ leave_mode() {
 }
 
 # screen_check PANE WHEN: with --unless-screen, exit 3 when the pane's
-# screen matches the pattern; WHEN ends the message.
+# screen matches the pattern, or cannot be read (the pane may be gone): a
+# screen that cannot be checked counts as a match. WHEN ends the message.
 screen_check() {
     local shown
     [ -n "$ere" ] || return 0
-    shown=$(pane_text "$1") || send_failed "could not read the screen of $name (tmux failed)$2"
+    if ! shown=$(pane_text "$1"); then
+        warn "the screen of $name could not be read, which counts as a match for --unless-screen$2"
+        exit 3
+    fi
     printf '%s\n' "$shown" | grep -Eq -e "$ere" || return 0
     warn "the screen of $name matches the --unless-screen pattern$2"
     exit 3
