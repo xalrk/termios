@@ -236,6 +236,10 @@ jobs:
             mkdir -p "$(dirname "$copy")"
             cp -R "build/apps/new/$app_name" "$copy"
             plutil -replace version -integer $((version + step)) "$copy/RootfsPatch.bundle/manifest.plist"
+            # A build number of its own, as a release has: the simulator
+            # kept the previous copy's files when only the overlay differed.
+            build=$(plutil -extract CFBundleVersion raw -o - "$copy/Info.plist")
+            plutil -replace CFBundleVersion -string "$build.$step" "$copy/Info.plist"
             codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$copy"
             echo "RAISED${step}_APP=$copy" >> "$GITHUB_ENV"
           done
@@ -414,9 +418,23 @@ jobs:
               print(f"overlay {entry['dst']} {digest} {mode}")
           PY
           }
+          # installed APP ROUND: checks that the simulator now holds APP's
+          # overlay, so a round never tests the previous install by mistake.
+          installed() {
+            dir=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" app 2>/dev/null || true)
+            want=$(plutil -extract version raw -o - "$1/RootfsPatch.bundle/manifest.plist")
+            have=$(plutil -extract version raw -o - "$dir/RootfsPatch.bundle/manifest.plist" 2>/dev/null || echo none)
+            build=$(plutil -extract CFBundleVersion raw -o - "$dir/Info.plist" 2>/dev/null || echo none)
+            if [ "$want" = "$have" ]; then
+              host_check PASS "$2" installed "the installed app carries overlay v$have (build $build)"
+            else
+              host_check FAIL "$2" installed "the installed app carries overlay v$have (build $build), want v$want"
+            fi
+          }
           # verify ROUND APP [LINES]: launches with update-verify.sh and
           # compares the host state. LINES are added to its expect.txt.
           verify() {
+            installed "$2" "$1"
             files="$GITHUB_WORKSPACE/build/files-$1"
             mkdir -p "$files"
             expect_file "$2" > "$files/expect.txt"
