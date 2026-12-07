@@ -491,6 +491,28 @@ else
 fi
 case_ 'auto off'; run auto off; expect_rc 0; expect_gone "$STATE/auto-resume"; run auto; expect_out 'auto resume: off'
 
+# Recorded commands and directories reach the terminal without control
+# characters, and cut after 200 bytes.
+reset
+esc=$(printf '\033')
+long=$(head -c 300 /dev/zero | tr '\0' y)
+record demo "$TMP/home/p${esc}[2J" "'prog' '${esc}]0;title${esc}\\' '$long'" 'prog --continue'
+mkdir -p "$TMP/home/p${esc}[2J"
+case_ 'list: control characters dropped, long commands cut'; run list; expect_rc 0; expect_no "$esc"
+expect_out "$TMP/home/p[2J"; expect_out "]0;title"; expect_out '...'; expect_no "$long"
+case_ 'restart message: control characters dropped, cut'; run demo --detached; expect_rc 0; expect_no "$esc"
+expect_out 'continuing with: prog --continue'; expect_no "$long"
+if [ $HAVE_SCRIPT = 1 ]; then
+    case_ 'warning while running: control characters dropped'; run_tty demo -- other
+    case $OUT in *"$esc]0"*) no ;; *) ok ;; esac
+fi
+case_ 'list --json keeps the command whole'; run list --json; expect_out "$long"
+reset
+case_ 'a command over 4096 bytes is refused'; run demo --detached -- prog "$(head -c 4100 /dev/zero | tr '\0' z)"
+expect_rc 2; expect_err 'longer than 4096 bytes'; expect_gone "$STATE/demo.conf"; expect_nofile "$STUB_LOG" 'new-session'
+case_ 'a resume command over 4096 bytes is refused'
+run demo --detached --resume "$(head -c 4100 /dev/zero | tr '\0' z)" -- prog; expect_rc 2; expect_gone "$STATE/demo.conf"
+case_ 'a command of 4000 bytes is kept'; run demo --detached -- prog "$(head -c 4000 /dev/zero | tr '\0' z)"; expect_rc 0
 # A recorded directory reaches the terminal without control characters.
 reset
 esc=$(printf '\033')
@@ -619,6 +641,8 @@ expect_rc 0; expect_file "$STUB_LOG" "[_run] [demo] ['prog' '-x' 'it'\\''s \"one
 case_ '--prompt: not in the record, nor in list'
 expect_file "$STATE/demo.conf" "command='prog' '-x'"; expect_nofile "$STATE/demo.conf" 'one'
 run list; expect_rc 0; expect_no 'one'; run list --json; expect_no 'one'
+case_ '--prompt: list --json shows the command as given after --'
+expect_out '"command":"'"'prog' '-x'"'","resume":"prog --continue"}'
 rm -f "$STUB_SESS/demo"
 case_ '--prompt: a later start from the record runs without it'; run demo --detached
 expect_rc 0; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'; expect_no 'one'

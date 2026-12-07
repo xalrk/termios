@@ -227,7 +227,7 @@ attach() {
 # names the tmux pane that runs the program.
 start() {
     local pane
-    [ -d "$r_dir" ] || die "directory $r_dir does not exist"
+    [ -d "$r_dir" ] || die "directory $(shown "$r_dir") does not exist"
     # First, so that a run still ending in an earlier session of NAME no
     # longer finds its own pane there and leaves NAME.exit alone.
     { printf 'starting\n' > "$STATE/$1.pane"; } 2>/dev/null
@@ -257,7 +257,7 @@ take_snapshot() {
         warn "no snapshot: $SNAPSHOT_BIN is not installed (see docs/SNAPSHOTS.md); starting $1 anyway"
         return 0
     fi
-    printf '%s: taking snapshot %s of %s\n' "$PROG" "$id" "$r_dir"
+    printf '%s: taking snapshot %s of %s\n' "$PROG" "$id" "$(shown "$r_dir")"
     if out=$("$SNAPSHOT_BIN" create --name="$id" --reason="termios keep $1: before its first start" -- "$r_dir" 2>&1); then
         r_snapshot=$id
         printf '%s: snapshot %s taken (undo the run with: termios snapshot restore %s)\n' "$PROG" "$id" "$id"
@@ -342,6 +342,11 @@ cmd_keep() {
 
     local how=start record=0 given=
     for a; do given="$given${given:+ }$(q "$a")"; done
+    # Bounded, so that a record never holds a command that tmux cannot start.
+    [ "$(printf '%s' "$given" | wc -c)" -le $CMD_MAX ] ||
+        usage_error "the command is longer than $CMD_MAX bytes once quoted; nothing was started"
+    [ "$(printf '%s' "$resume" | wc -c)" -le $CMD_MAX ] ||
+        usage_error "the resume command is longer than $CMD_MAX bytes; nothing was started"
     if [ $fresh = 0 ] && read_record "$name"; then
         record=1
     elif [ $fresh = 0 ] && [ -f "$STATE/$name.conf" ] && [ $have_cmd = 0 ]; then
@@ -357,16 +362,16 @@ cmd_keep() {
             local st
             st=$(cut -d ' ' -f 1 "$STATE/$name.exit" 2>/dev/null)
             printf '%s: %s ended by itself (status %s, last seen %s); starting %s in %s\n' \
-                "$PROG" "$name" "${st:-?}" "$when" "$r_cmd" "$r_dir"
+                "$PROG" "$name" "${st:-?}" "$when" "$(shown "$r_cmd")" "$(shown "$r_dir")"
         elif [ -n "$r_resume" ]; then
             how=resume
             [ $have_prompt = 0 ] || takes_argument "$r_resume" ||
-                usage_error "--prompt cannot follow the resume command '$r_resume': it ends in an operator, '\\' or a comment"
+                usage_error "--prompt cannot follow the resume command '$(shown "$r_resume")': it ends in an operator, '\\' or a comment"
             printf '%s: %s was running %s in %s, last seen %s; continuing with: %s\n' \
-                "$PROG" "$name" "$r_cmd" "$r_dir" "$when" "$r_resume"
+                "$PROG" "$name" "$(shown "$r_cmd")" "$(shown "$r_dir")" "$when" "$(shown "$r_resume")"
         else
             printf '%s: %s was running %s in %s, last seen %s; starting it again\n' \
-                "$PROG" "$name" "$r_cmd" "$r_dir" "$when"
+                "$PROG" "$name" "$(shown "$r_cmd")" "$(shown "$r_dir")" "$when"
         fi
         [ -z "$snapshot" ] || warn "no snapshot: --snapshot applies only when a command first starts"
         [ $have_resume = 0 ] && [ -z "$dir" ] || write_record "$name"
@@ -406,6 +411,10 @@ takes_argument() {
     return 0
 }
 
+# shown TEXT: a recorded command or directory as printed on a terminal:
+# cleaned as clean_line does, and cut after 200 bytes.
+shown() { printf '%s' "$1" | clean_line 200 cut; }
+
 # keep_running NAME [COMMAND...]: NAME runs. Attach to it or, with
 # --detached, leave it as it is: exit 0 without COMMAND or --prompt, and 3
 # with either, as nothing was started.
@@ -415,7 +424,7 @@ keep_running() {
     if [ $have_cmd = 1 ] && read_record "$n"; then
         for a; do given="$given${given:+ }$(q "$a")"; done
         [ "$given" = "$r_cmd" ] || [ $detached = 1 ] ||
-            warn "$n is already running $r_cmd; attaching (stop it first to change the command)"
+            warn "$n is already running $(shown "$r_cmd"); attaching (stop it first to change the command)"
     fi
     mark_seen "$n"
     if [ $detached = 1 ]; then
@@ -430,14 +439,18 @@ keep_running() {
     attach "$n"
 }
 
-# clean_line: standard input as one line to type: control characters (C0,
-# DEL, C1, so ESC too) removed, each run of newlines and tabs one space
-# (none at the start or end), every byte that is not part of valid UTF-8 as
-# '?'. Exits 3, printing nothing, when the line is longer than SEND_MAX bytes.
+# clean_line [MAX [cut]]: standard input as one line to type: control
+# characters (C0, DEL, C1, so ESC too) removed, each run of newlines and
+# tabs one space (none at the start or end), every byte that is not part of
+# valid UTF-8 as '?'. Exits 3, printing nothing, when the line is longer
+# than MAX (default SEND_MAX) bytes; with cut, prints the characters that
+# fit and '...' instead.
 SEND_MAX=8000
+# The longest command or resume command that is recorded.
+CMD_MAX=4096
 clean_line() {
-    tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v max="$SEND_MAX" '
-BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; long = 0 }
+    tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v max="${1:-$SEND_MAX}" -v cut="${2:-}" '
+BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; long = 0; more = "" }
 {
     if (NR > 1) gap = 1
     n = length($0); i = 1
@@ -465,11 +478,11 @@ BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; 
         if (piece == "") continue
         if (gap && out != "") piece = " " piece
         gap = 0
+        if (length(out) + length(piece) > max) { if (cut != "") more = "..."; else long = 1; exit }
         out = out piece
-        if (length(out) > max) { long = 1; exit }
     }
 }
-END { if (long) exit 3; printf "%s", out }'
+END { if (long) exit 3; printf "%s%s", out, more }'
 }
 
 # need_running NAME [WHAT]: exit 1 when NAME has a record but is not
@@ -758,7 +771,7 @@ cmd_list() {
         else
             r_dir='?' r_cmd='(unreadable record)'
         fi
-        printf '%-16s %-8s %-16s %-28s %s\n' "$n" "$state" "$(seen "$n")" "$r_dir" "$r_cmd"
+        printf '%-16s %-8s %-16s %-28s %s\n' "$n" "$state" "$(seen "$n")" "$(shown "$r_dir")" "$(shown "$r_cmd")"
     done
     [ $any = 1 ] || echo "Nothing is kept."
 }

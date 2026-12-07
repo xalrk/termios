@@ -404,6 +404,13 @@ in a directory only its user can read:
 | `.hinted` | The app launch for which the login hint was worked out; removed when a kept program starts |
 | `auto-resume` | Present while auto resume is on |
 
+A command may be at most 4,096 bytes as recorded (each argument quoted),
+and so may a resume command; a longer one is a usage error and nothing is
+recorded, so a record never holds a command that tmux cannot start. Where
+`termios keep` prints a recorded command or directory on a terminal (`list`
+and the messages of a start), control characters are removed and the text
+is cut after 200 bytes with `...`; `list --json` gives them whole.
+
 The record is read as text and never run as a script. It is replaced in one
 step, so a full disk keeps the old record; when it cannot be written, the
 program still starts and `termios keep` says the record was not saved. An
