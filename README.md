@@ -138,6 +138,6 @@ Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxki
 
 ## Licence
 
-Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). [LICENSE.md](LICENSE.md) is the licence notice inherited from iSH, with the list of authors who also license their work under version 2. The full licence texts are in [COPYING](COPYING) (version 3) and [COPYING.GPLv2](COPYING.GPLv2) (version 2). See also [`docs/legacy/`](docs/legacy/).
 
 The Termios wordmark is drawn from a modified [Major Mono Display](https://fonts.google.com/specimen/Major+Mono+Display), a typeface licensed under the SIL Open Font License 1.1.
