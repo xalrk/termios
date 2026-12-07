@@ -1,7 +1,9 @@
 // A signal sent to the process ends an interruptible sleep (nanosleep, read
-// on a pipe, epoll_wait) in a thread that does not block it, once, with
-// EINTR after its handler ran there; a thread that blocks it sleeps on, as
-// on Linux.
+// on a pipe, epoll_wait, read on a signalfd for another signal) in a thread
+// that does not block it, once, with EINTR after its handler ran there; a
+// thread that blocks it sleeps on, as on Linux. A blocking signalfd read
+// used to spin instead while a signal its thread does not block was
+// pending.
 //
 // Prints the same lines natively and in the guest.
 #define _GNU_SOURCE
@@ -11,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/signalfd.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,8 +45,8 @@ static void on_usr1(int sig) {
     handled_tid = gettid_();
 }
 
-enum kind { NANOSLEEP, PIPE_READ, EPOLL_WAIT };
-static const char *const kind_name[] = {"nanosleep", "read on a pipe", "epoll_wait"};
+enum kind { NANOSLEEP, PIPE_READ, EPOLL_WAIT, SIGNALFD_READ };
+static const char *const kind_name[] = {"nanosleep", "read on a pipe", "epoll_wait", "read on a signalfd"};
 
 struct sleeper {
     enum kind kind;
@@ -64,7 +67,13 @@ static void *sleep_thread(void *arg) {
         sigaddset(&set, SIGUSR1);
         pthread_sigmask(SIG_UNBLOCK, &set, NULL);
     }
-    int epfd = -1;
+    int epfd = -1, sfd = -1;
+    if (s->kind == SIGNALFD_READ) {
+        sigset_t usr2;
+        sigemptyset(&usr2);
+        sigaddset(&usr2, SIGUSR2);
+        sfd = signalfd(-1, &usr2, SFD_CLOEXEC);
+    }
     if (s->kind == EPOLL_WAIT) {
         epfd = epoll_create1(EPOLL_CLOEXEC);
         struct epoll_event ev = {.events = EPOLLIN};
@@ -74,15 +83,19 @@ static void *sleep_thread(void *arg) {
     errno = 0;
     char byte;
     struct epoll_event out;
+    struct signalfd_siginfo info;
     struct timespec ts = {s->ms / 1000, (s->ms % 1000) * 1000000};
     switch (s->kind) {
         case NANOSLEEP: s->result = nanosleep(&ts, NULL); break;
         case PIPE_READ: s->result = (int) read(s->pipe[0], &byte, 1); break;
         case EPOLL_WAIT: s->result = epoll_wait(epfd, &out, 1, (int) s->ms); break;
+        case SIGNALFD_READ: s->result = (int) read(sfd, &info, sizeof info); break;
     }
     s->err = errno;
     if (epfd >= 0)
         close(epfd);
+    if (sfd >= 0)
+        close(sfd);
     return NULL;
 }
 
@@ -119,15 +132,21 @@ static void sleep_case(enum kind kind) {
         if (write(blocker.pipe[1], "x", 1) != 1)
             check(0, "write");
     }
+    // The blocker's signalfd read ends with the signal it reads.
+    if (kind == SIGNALFD_READ) {
+        nap_ms(200);
+        kill(getpid(), SIGUSR2);
+    }
     pthread_join(t_blocker, NULL);
     snprintf(what, sizeof what, "%s in a thread that blocks it runs to its end", kind_name[kind]);
-    check(blocker.result == (kind == PIPE_READ ? 1 : 0), what);
+    int expected = kind == PIPE_READ ? 1 : kind == SIGNALFD_READ ? (int) sizeof(struct signalfd_siginfo) : 0;
+    check(blocker.result == expected, what);
     snprintf(what, sizeof what, "%s: no second handler run", kind_name[kind]);
     check(handled == 1, what);
     sigset_t pending;
     sigpending(&pending);
     snprintf(what, sizeof what, "%s: nothing left pending", kind_name[kind]);
-    check(!sigismember(&pending, SIGUSR1), what);
+    check(!sigismember(&pending, SIGUSR1) && !sigismember(&pending, SIGUSR2), what);
     for (int i = 0; i < 2; i++) {
         close(taker.pipe[i]);
         close(blocker.pipe[i]);
@@ -145,10 +164,12 @@ int main(void) {
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGUSR1);
+    sigaddset(&set, SIGUSR2);
     sigprocmask(SIG_BLOCK, &set, NULL);
     sleep_case(NANOSLEEP);
     sleep_case(PIPE_READ);
     sleep_case(EPOLL_WAIT);
+    sleep_case(SIGNALFD_READ);
     printf("signal-shared-sleep: %d failure(s)\n", failures);
     return failures != 0;
 }
