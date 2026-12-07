@@ -58,6 +58,36 @@ void FsInitialize(void) {
     FsApplyOverlay();
 }
 
+// Files of the overlay that could not be written at the last attempt (see
+// FsApplyOverlay). Empty when there are none: the guest file layer of the
+// Linux build has no unlink.
+#define OVERLAY_PENDING "/ish/overlay-pending"
+
+static void write_guest_text(const char *path, NSString *text) {
+    write_file(path, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+}
+
+// The files OVERLAY_PENDING lists for version, or nil when it lists none for
+// that version (an older version's list is replaced by a full application).
+static NSSet<NSString *> *OverlayPendingFiles(int version) {
+    size_t size = 64 * 1024;
+    char *buf = malloc(size);
+    if (buf == NULL)
+        return nil;
+    ssize_t n = read_file(OVERLAY_PENDING, buf, size - 1);
+    NSString *text = n > 0 ? [[NSString alloc] initWithBytes:buf length:(NSUInteger) n encoding:NSUTF8StringEncoding] : nil;
+    free(buf);
+    NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+    if (lines.count == 0 || ![lines[0] isEqualToString:[NSString stringWithFormat:@"version %d", version]])
+        return nil;
+    NSMutableSet<NSString *> *files = [NSMutableSet new];
+    for (NSUInteger i = 1; i < lines.count; i++) {
+        if (lines[i].length > 0)
+            [files addObject:lines[i]];
+    }
+    return files;
+}
+
 void FsApplyOverlay(void) {
     // Locate RootfsPatch.bundle inside the app bundle
     NSURL *patchBundleURL = [NSBundle.mainBundle URLForResource:@"RootfsPatch" withExtension:@"bundle"];
@@ -100,24 +130,43 @@ void FsApplyOverlay(void) {
         return;
     }
 
-    NSLog(@"[RootfsPatch] applying v%d (installed v%d)", patchVersion, installedVersion);
-
     // Apply each file from the manifest
     NSArray *files = manifest[@"files"];
     if (files == nil)
         return;
 
+    // The version is recorded only when every file was written. After a
+    // partial failure OVERLAY_PENDING names the version and the files that
+    // failed, and the next launch writes only those again: one attempt per
+    // launch, and a file written before (and perhaps edited since) is left
+    // as the version rule would leave it.
+    NSSet<NSString *> *retry = OverlayPendingFiles(patchVersion);
+    if (retry != nil)
+        NSLog(@"[RootfsPatch] retrying the %lu files that failed for v%d (installed v%d)",
+              (unsigned long) retry.count, patchVersion, installedVersion);
+    else
+        NSLog(@"[RootfsPatch] applying v%d (installed v%d)", patchVersion, installedVersion);
+
     int applied = 0, failed = 0;
+    NSMutableArray<NSString *> *failedFiles = [NSMutableArray new];
     for (NSDictionary *entry in files) {
         NSString *src = entry[@"src"];
         NSString *dst = entry[@"dst"];
         if (src == nil || dst == nil)
             continue;
+        if (retry != nil && ![retry containsObject:dst])
+            continue;
 
-        // Ensure parent directories exist in guest fs
-        NSString *parentDir = [dst stringByDeletingLastPathComponent];
-        if (parentDir.length > 1)
+        // Create every missing parent directory in the guest fs, outermost
+        // first: /usr/local/share/termios/setup/profiles needs four levels on
+        // a fresh system.
+        NSString *parentDir = @"/";
+        for (NSString *component in [dst stringByDeletingLastPathComponent].pathComponents) {
+            if ([component isEqualToString:@"/"])
+                continue;
+            parentDir = [parentDir stringByAppendingPathComponent:component];
             create_directory(parentDir.UTF8String, 0755);
+        }
 
         // Read file from patch bundle
         NSURL *srcURL = [patchBundle.bundleURL URLByAppendingPathComponent:src];
@@ -125,6 +174,7 @@ void FsApplyOverlay(void) {
         if (data == nil) {
             NSLog(@"[RootfsPatch] SKIP %@ (not found in bundle)", src);
             failed++;
+            [failedFiles addObject:dst];
             continue;
         }
 
@@ -132,6 +182,7 @@ void FsApplyOverlay(void) {
         if (written < 0) {
             NSLog(@"[RootfsPatch] FAIL %@ -> %@ (error %zd)", src, dst, written);
             failed++;
+            [failedFiles addObject:dst];
         } else {
             NSLog(@"[RootfsPatch] OK %@ -> %@ (%lu bytes)", src, dst, (unsigned long)data.length);
             applied++;
@@ -143,11 +194,25 @@ void FsApplyOverlay(void) {
         }
     }
 
-    // Record installed version
     create_directory("/ish", 0755);
+    if (failed > 0) {
+        NSMutableString *pending = [NSMutableString stringWithFormat:@"version %d\n", patchVersion];
+        for (NSString *dst in failedFiles)
+            [pending appendFormat:@"%@\n", dst];
+        write_guest_text(OVERLAY_PENDING, pending);
+        NSLog(@"[RootfsPatch] done: %d applied, %d failed, still at v%d; the failed files are tried again at the next launch",
+              applied, failed, installedVersion);
+        return;
+    }
+
+    // Record installed version
     NSString *versionStr = [NSString stringWithFormat:@"%d\n", patchVersion];
-    write_file("/ish/overlay-version", versionStr.UTF8String,
-               [versionStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    write_guest_text("/ish/overlay-version", versionStr);
+    // Empty the list, also one left by an earlier version.
+    char probe[2];
+    ssize_t pending = read_file(OVERLAY_PENDING, probe, sizeof(probe));
+    if (pending > 0 || pending == _ENAMETOOLONG)
+        write_guest_text(OVERLAY_PENDING, @"");
 
     NSLog(@"[RootfsPatch] done: %d applied, %d failed, now at v%d", applied, failed, patchVersion);
 }
