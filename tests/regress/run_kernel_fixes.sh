@@ -466,6 +466,11 @@ check regress_wait_threads 'wait-threads: 0 failure(s)'
 build regress_timerfd_rearm
 check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 
+# execveat from a descriptor (fexecve), relative to a directory descriptor,
+# with AT_SYMLINK_NOFOLLOW; and the /proc/self/fd/N path fexecve falls back to.
+build regress_execveat
+LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

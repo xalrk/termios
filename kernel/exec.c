@@ -593,28 +593,28 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     return err;
 }
 
-int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) {
-    struct fd *fd = generic_open(file, O_RDONLY, 0);
-    if (IS_ERR(fd))
-        return PTR_ERR(fd);
-
+// file: the name the program is started by (AT_EXECFN, the script an
+// interpreter is given, comm); fd: the file, with a reference the caller
+// keeps.
+static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
+    // A descriptor (execveat) may be a pipe, a socket or a directory: only
+    // a regular file runs, as on Linux.
+    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
+        return _EACCES;
     struct statbuf stat;
     int err = fd->mount->fs->fstat(fd, &stat);
-    if (err < 0) {
-        fd_close(fd);
+    if (err < 0)
         return err;
-    }
+    if (!S_ISREG(stat.mode))
+        return _EACCES;
 
     // if nobody has permission to execute, it should be safe to not execute
-    if (!(stat.mode & 0111)) {
-        fd_close(fd);
+    if (!(stat.mode & 0111))
         return _EACCES;
-    }
 
     err = format_exec(fd, file, argv, envp);
     if (err == _ENOEXEC)
         err = shebang_exec(fd, file, argv, envp);
-    fd_close(fd);
     if (err < 0)
         return err;
 
@@ -679,14 +679,30 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
     return 0;
 }
 
-int do_execve(const char *file, size_t argc, const char *argv_p, const char *envp_p) {
-    struct exec_args argv = {.count = argc, .args = argv_p};
+int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) {
+    struct fd *fd = generic_open(file, O_RDONLY, 0);
+    if (IS_ERR(fd))
+        return PTR_ERR(fd);
+    int err = do_execve_file(fd, file, argv, envp);
+    fd_close(fd);
+    return err;
+}
+
+static struct exec_args exec_args_count(size_t argc, const char *argv_p) {
+    return (struct exec_args) {.count = argc, .args = argv_p};
+}
+
+static struct exec_args exec_env_count(const char *envp_p) {
     struct exec_args envp = {.args = envp_p};
     while (*envp_p != '\0') {
         envp_p += strlen(envp_p) + 1;
         envp.count++;
     }
-    return __do_execve(file, argv, envp);
+    return envp;
+}
+
+int do_execve(const char *file, size_t argc, const char *argv_p, const char *envp_p) {
+    return __do_execve(file, exec_args_count(argc, argv_p), exec_env_count(envp_p));
 }
 
 static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
@@ -718,11 +734,84 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
     return i;
 }
 
-dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
+// The file execveat names, opened, when it is not simply a path as execve
+// takes it: a descriptor (AT_EMPTY_PATH), a path relative to a directory
+// descriptor, or AT_SYMLINK_NOFOLLOW. NULL with *err 0 when it is a plain
+// path. filename becomes the name the program is started by, as on Linux:
+// /dev/fd/N or /dev/fd/N/path for one found through a descriptor.
+static struct fd *execveat_open(fd_t dirfd, char *filename, size_t size, int_t flags, int *err) {
+    *err = 0;
+    if (flags & ~(AT_EMPTY_PATH_ | AT_SYMLINK_NOFOLLOW_)) {
+        *err = _EINVAL;
+        return NULL;
+    }
+    bool by_fd = filename[0] == '\0';
+    bool relative = !by_fd && filename[0] != '/' && dirfd != AT_FDCWD_;
+    if (by_fd && !(flags & AT_EMPTY_PATH_)) {
+        *err = _ENOENT;
+        return NULL;
+    }
+    if (!by_fd && !relative && !(flags & AT_SYMLINK_NOFOLLOW_))
+        return NULL;
+
+    struct fd *fd;
+    if (by_fd) {
+        fd = dirfd == AT_FDCWD_ ? NULL : f_get_retained(dirfd);
+        if (fd == NULL) {
+            *err = dirfd == AT_FDCWD_ ? _EACCES : _EBADF;
+            return NULL;
+        }
+        // An O_PATH descriptor names the file without opening it: open it.
+        if (fd->flags & O_PATH_) {
+            char path[MAX_PATH];
+            int path_err = generic_getpath(fd, path);
+            fd_close(fd);
+            if (path_err < 0) {
+                *err = path_err;
+                return NULL;
+            }
+            fd = generic_open(path, O_RDONLY_, 0);
+        }
+    } else {
+        struct fd *at = dirfd == AT_FDCWD_ ? AT_PWD : f_get_retained(dirfd);
+        if (at == NULL) {
+            *err = _EBADF;
+            return NULL;
+        }
+        fd = generic_openat(at, filename, O_RDONLY_ | ((flags & AT_SYMLINK_NOFOLLOW_) ? O_NOFOLLOW_ : 0), 0);
+        if (at != AT_PWD)
+            fd_close(at);
+    }
+    if (IS_ERR(fd)) {
+        *err = PTR_ERR(fd);
+        return NULL;
+    }
+
+    char name[MAX_PATH];
+    int n = 0;
+    if (by_fd)
+        n = snprintf(name, sizeof(name), "/dev/fd/%d", dirfd);
+    else if (relative)
+        n = snprintf(name, sizeof(name), "/dev/fd/%d/%s", dirfd, filename);
+    if (n < 0 || (size_t) n >= size || (size_t) n >= sizeof(name)) {
+        fd_close(fd);
+        *err = _ENAMETOOLONG;
+        return NULL;
+    }
+    if (by_fd || relative)
+        strcpy(filename, name);
+    return fd;
+}
+
+static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr, addr_t envp_addr, int_t flags) {
     char filename[MAX_PATH];
     int path_err = user_read_path(filename_addr, filename, sizeof(filename));
     if (path_err < 0)
         return path_err;
+    int open_err;
+    struct fd *exec_fd = execveat_open(dirfd, filename, sizeof(filename), flags, &open_err);
+    if (open_err < 0)
+        return open_err;
 
     int err = _ENOMEM;
     char *argv = malloc(ARGV_MAX);
@@ -946,8 +1035,10 @@ node_arg_injection_done: ;
     }
 
     // Native offload: check if this binary should run natively on the host
+    // (by path only: a file execveat found by descriptor runs here).
     bool offload_is_generic = false;
-    const char *native_path = native_offload_lookup_exec(filename, envp, &offload_is_generic);
+    const char *native_path = exec_fd != NULL ? NULL :
+        native_offload_lookup_exec(filename, envp, &offload_is_generic);
     if (native_path && offload_is_generic) {
         // A system-path shell wrapper is still the user's program. Missing
         // files may offload: the app's built-in command need not exist on disk.
@@ -983,11 +1074,25 @@ node_arg_injection_done: ;
         printk("native_offload: fallback to emulated exec for %s\n", filename);
     }
 
-    err = do_execve(filename, argc, argv, envp);
+    if (exec_fd != NULL)
+        err = do_execve_file(exec_fd, filename, exec_args_count(argc, argv), exec_env_count(envp));
+    else
+        err = do_execve(filename, argc, argv, envp);
 
 err_free_envp:
     free(envp);
 err_free_argv:
     free(argv);
+    if (exec_fd != NULL)
+        fd_close(exec_fd);
     return err;
+}
+
+dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
+    return execve_common(AT_FDCWD_, filename_addr, argv_addr, envp_addr, 0);
+}
+
+dword_t sys_execveat(fd_t dirfd, addr_t filename_addr, addr_t argv_addr, addr_t envp_addr, int_t flags) {
+    STRACE("execveat(%d, %#llx, ..., %#x)", dirfd, (unsigned long long) filename_addr, flags);
+    return execve_common(dirfd, filename_addr, argv_addr, envp_addr, flags);
 }
