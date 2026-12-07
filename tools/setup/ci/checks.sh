@@ -126,7 +126,7 @@ redis_answers() {
 }
 
 nginx_answers() {
-    [ "$(wget -q -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
+    [ "$(wget -q -T 10 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
 }
 
 postgres_answers() {
@@ -336,20 +336,24 @@ PY
         redis-service)
             _port=$((6379 + PORT_OFFSET))
             redis-server --version
+            # Redis refuses to start on AArch64 when it cannot test the
+            # kernel for a copy-on-write bug of some Linux versions.
+            redis-server --check-system 2>&1 | tail -n 5
             termios-service add redis --replace -- redis-server --bind 127.0.0.1 --port "$_port" \
-                --dir /var/lib/redis > /dev/null || return 1
+                --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG > /dev/null || return 1
             service_probe redis redis_answers "$_port" ;;
         nginx-service)
             _port=$((8080 + PORT_OFFSET))
             nginx -v 2>&1
             termios-service add nginx --replace -- nginx -g 'daemon off;' > /dev/null || return 1
-            service_probe nginx nginx_answers "$_port" ;;
+            service_probe nginx nginx_answers "$_port" ||
+                { tail -n 20 /var/log/nginx/error.log >&2; ps -o pid,user,args >&2; return 1; } ;;
         postgres-service)
             _port=$((5432 + PORT_OFFSET))
             postgres --version
             su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null || return 1
             termios-service add postgresql --replace -- su postgres -s /bin/sh -c \
-                "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p $_port" > /dev/null || return 1
+                "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p $_port -k /tmp" > /dev/null || return 1
             service_probe postgresql postgres_answers "$_port" ;;
         java-hello) cd "$W/java" && /usr/lib/jvm/default-jvm/bin/javac Hello.java && /usr/lib/jvm/default-jvm/bin/java -cp . Hello ;;
         *) die "unknown check: $1" ;;
