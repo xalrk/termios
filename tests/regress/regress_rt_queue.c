@@ -5,8 +5,10 @@
 // real-time signals without limit, so a loop sending them could exhaust the
 // app's memory.
 //
-// The limit is lowered to 16 first, so reaching it is cheap. Prints the same
-// lines natively and in the guest.
+// The limit is lowered to 64 first, so reaching it is cheap. Linux counts
+// the signals queued for the whole user against it, the guest those of the
+// process, so the number queued before EAGAIN is at most 64 natively and
+// exactly 64 in the guest. Prints the same lines natively and in the guest.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -17,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define LIMIT 16
+#define LIMIT 64
 
 static int failures;
 
@@ -53,7 +55,7 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     alarm(30);
     struct rlimit limit = {LIMIT, LIMIT};
-    check(setrlimit(RLIMIT_SIGPENDING, &limit) == 0, "RLIMIT_SIGPENDING lowered to 16");
+    check(setrlimit(RLIMIT_SIGPENDING, &limit) == 0, "RLIMIT_SIGPENDING lowered to 64");
 
     int rt = SIGRTMIN + 2, rt2 = SIGRTMIN + 3;
     sigset_t set;
@@ -73,11 +75,17 @@ int main(void) {
 
     // Up to the limit, then EAGAIN.
     sent = 0;
-    for (int i = 0; i < LIMIT; i++)
-        sent += tgkill_self(rt) == 0;
-    check(sent == LIMIT, "16 instances queue");
-    errno = 0;
-    check(tgkill_self(rt) == -1 && errno == EAGAIN, "the 17th tgkill fails with EAGAIN");
+    int err = 0;
+    for (int i = 0; i <= LIMIT; i++) {
+        errno = 0;
+        if (tgkill_self(rt) != 0) {
+            err = errno;
+            break;
+        }
+        sent++;
+    }
+    check(sent > 0 && sent <= LIMIT, "instances queue up to the limit");
+    check(err == EAGAIN, "the next tgkill fails with EAGAIN");
     errno = 0;
     check(tgkill_self(rt2) == -1 && errno == EAGAIN, "tgkill of another real-time signal fails too");
     check(tgkill_self(SIGUSR1) == 0, "a standard signal is not refused");
@@ -94,7 +102,7 @@ int main(void) {
     }
     check(usr1, "the standard signal is pending");
     drain(&set, rt, rt2, &count, &count2, &in_order);
-    check(count == LIMIT, "16 instances of the first signal taken");
+    check(count == sent, "every queued instance of the first signal taken");
     check(count2 == 1, "the other signal, sent by kill() past the limit, arrives once");
     check(in_order, "taken lowest signal number first");
 
