@@ -79,6 +79,7 @@ location)
     # As termios location prints it; --watch prints two positions.
     fix='{"accuracy":8,"age":1.25,"altitude":35.5,"course":null,"course_accuracy":null,"floor":null,"latitude":51.5,"longitude":-0.12,"precise":true,"speed":0,"speed_accuracy":0.5,"timestamp":"2026-12-04T10:00:00.000Z","vertical_accuracy":4}'
     case $* in
+    -h) echo 'usage: termios location [--last | --watch] [-T SECONDS]'; echo 'Prints latitude, longitude, altitude...' ;;
     ''|--last) printf '%s\n' "$fix" ;;
     --watch) printf '%s\n%s\n' "$fix" "$fix" ;;
     *) exit 2 ;;
