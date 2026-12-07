@@ -14,6 +14,7 @@
 #include "fs/real.h"
 #include "fs/mem.h"
 #include "fs/sock.h"
+#include "fs/tty.h"
 #include "platform/platform.h"
 
 // AT_PWD, or the descriptor with a reference held: declare with FD_REF.
@@ -812,6 +813,31 @@ static int set_nonblock(struct fd *fd, addr_t nb_addr) {
     return fd_setflags(fd, flags);
 }
 
+// The files whose Linux driver has an fasync operation, among those this
+// kernel has: sockets, pipes and FIFOs, terminals.
+static bool fd_takes_async(struct fd *fd) {
+    if (fd->ops == &socket_fdops || fd->ops == &tty_dev.fd)
+        return true;
+    if (S_ISFIFO(fd->type))
+        return true;
+    // pipe2's ends: no path, a host pipe, the type only in the stat.
+    return fd->type == 0 && fd->ops == &realfs_fdops && S_ISFIFO(fd->stat.mode);
+}
+
+// FIOASYNC turns O_ASYNC on or off. Linux accepts it on a file whose driver
+// has an fasync operation and fails it with ENOTTY on others when it would
+// change the flag. O_ASYNC is not kept and SIGIO is not sent for it here,
+// as with fcntl F_SETFL: a program that uses the descriptor with poll or
+// epoll (nginx's channel to its workers) gets on.
+static int set_async(struct fd *fd, addr_t on_addr) {
+    dword_t on;
+    if (user_get(on_addr, on))
+        return _EFAULT;
+    if (on && !fd_takes_async(fd))
+        return _ENOTTY;
+    return 0;
+}
+
 dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
     STRACE("ioctl(%d, 0x%x, 0x%llx)", f, cmd, (unsigned long long)arg);
     struct fd *fd FD_REF = f_get_retained(f);
@@ -823,6 +849,8 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
     switch (cmd) {
         case FIONBIO_:
             return set_nonblock(fd, arg);
+        case FIOASYNC_:
+            return set_async(fd, arg);
         // Under the table lock: growing the table frees the old cloexec bits.
         case FIOCLEX_:
             lock(&current->files->lock);
