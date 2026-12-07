@@ -267,8 +267,6 @@ static bool write_all(int fd, NSData *data) {
 // Devices whose connection an ended command cancelled, until the end of that
 // connection is reported: that report belongs to no running command.
 @property NSMutableSet<NSUUID *> *closing;
-// Any thread.
-@property (atomic) BOOL background;
 @end
 
 static TermiosBleHub *hub; // made and used on the Bluetooth queue
@@ -280,19 +278,6 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
         _sessions = [NSMutableSet set];
         _devices = [NSMutableSet set];
         _closing = [NSMutableSet set];
-        __weak TermiosBleHub *weak = self;
-        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-        [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
-                usingBlock:^(NSNotification *notification) {
-            weak.background = YES;
-            dispatch_async(ble_queue(), ^{
-                [weak pokeAll];
-            });
-        }];
-        [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
-                usingBlock:^(NSNotification *notification) {
-            weak.background = NO;
-        }];
     }
     return self;
 }
@@ -365,6 +350,37 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
 
 @end
 
+// Whether Termios is in the background. Any thread.
+static _Atomic bool in_background;
+
+// Guest thread, before a command checks that Termios is in front: watches
+// for moves to the background from now on, with two observers registered on
+// the main thread the first time, and reads the state there. Both
+// notifications are posted on the main thread, so a move after this is seen
+// by the observers and one before it by the state. False when the main
+// thread did not answer in time.
+static bool watch_background(void) {
+    return guest_on_main(3, ^{
+        static BOOL watching;
+        if (!watching) {
+            watching = YES;
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *notification) {
+                in_background = true;
+                dispatch_async(ble_queue(), ^{
+                    [hub pokeAll];
+                });
+            }];
+            [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
+                    usingBlock:^(NSNotification *notification) {
+                in_background = false;
+            }];
+        }
+        in_background = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+    });
+}
+
 // --- Waiting ---
 
 enum ble_end { BLE_DONE, BLE_TIMEOUT, BLE_CANCELLED, BLE_BACKGROUND, BLE_OFF, BLE_DISCONNECTED, BLE_WITHDRAWN };
@@ -389,7 +405,7 @@ static enum ble_end wait_for(TermiosBleSession *session, double seconds, bool wa
             return BLE_DISCONNECTED;
         if (off)
             return BLE_OFF;
-        if (hub.background)
+        if (in_background)
             return BLE_BACKGROUND;
         if (guest_cancelled())
             return BLE_CANCELLED;
@@ -439,7 +455,7 @@ static int allow(int stderr_fd, const char *name, NSString *detail) {
     int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_BLUETOOTH, "", detail.UTF8String);
     if (denied)
         return denied;
-    if (!guest_foreground(3)) {
+    if (!watch_background() || !guest_foreground(3)) {
         dprintf(stderr_fd, "%s: Termios is not in the foreground; Bluetooth commands run only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
