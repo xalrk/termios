@@ -1,12 +1,15 @@
-// termios share and termios open-in: hand guest text and files to other apps.
+// termios share, termios open-in and termios sms: hand guest text and files
+// to other apps.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <Foundation/Foundation.h>
+#import <MessageUI/MessageUI.h>
 #import <UIKit/UIKit.h>
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define SHARE_TEXT_LIMIT ((size_t) 16 << 20)
 #define SHEET_CHECK_SECONDS 0.5
@@ -239,6 +242,121 @@ int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *n
             dprintf(stderr_fd, "%s: no installed app can open this file\n", name);
         return status;
     }
+}
+
+// --- termios sms ---
+
+#define SMS_USAGE "usage: %s -n NUMBER[,NUMBER...] [-T SECONDS] [--] [TEXT...]\n"
+
+@interface TermiosMessageDelegate : NSObject <MFMessageComposeViewControllerDelegate>
+@property (copy) void (^finish)(int status);
+@property MessageComposeResult result;
+@end
+
+@implementation TermiosMessageDelegate
+
+- (void)messageComposeViewController:(MFMessageComposeViewController *)controller
+                 didFinishWithResult:(MessageComposeResult)result {
+    self.result = result;
+    void (^finish)(int) = self.finish;
+    self.finish = nil;
+    [controller.presentingViewController dismissViewControllerAnimated:YES completion:^{
+        if (finish != nil)
+            finish(result == MessageComposeResultSent ? 0 : 1);
+    }];
+}
+
+@end
+
+// Opens the Messages sheet with the recipients and text filled in; the user
+// sends it or not. The same permission as opening an sms: link (open.scheme
+// with sms listed), asked before anything is shown.
+int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, SMS_USAGE
+                "Opens a text message to the numbers with TEXT (or stdin) filled in, for the user to\n"
+                "send or cancel; exit 0 when sent, 1 when cancelled or when this device cannot send\n"
+                "messages. Up to %d numbers (digits, a leading +, spaces and hyphens) and %d\n"
+                "characters. Needs open.scheme with sms in its list, as an sms: link does.\n",
+                name, GUEST_SMS_MAX_RECIPIENTS, GUEST_SMS_TEXT_MAX);
+        return 0;
+    }
+    __block const char *numbers_text = NULL;
+    __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "n:T:", ^bool(char option, const char *value) {
+        if (option == 'n')
+            numbers_text = value;
+        return option != 'T' || guest_parse_timeout(value, &timeout);
+    }, positional);
+    if (count < 0 || numbers_text == NULL) {
+        dprintf(stderr_fd, SMS_USAGE, name);
+        return GUEST_EXIT_USAGE;
+    }
+    NSString *error = nil;
+    NSArray<NSString *> *numbers = guest_sms_recipients(numbers_text, &error);
+    if (numbers == nil) {
+        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        return GUEST_EXIT_USAGE;
+    }
+    NSString *raw;
+    if (count > 0) {
+        NSMutableArray<NSString *> *words = [NSMutableArray array];
+        for (int i = 0; i < count; i++)
+            [words addObject:guest_string(positional[i])];
+        raw = [words componentsJoinedByString:@" "];
+    } else {
+        if (stdin_fd < 0) {
+            dprintf(stderr_fd, "%s: no TEXT given and stdin is not readable\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        NSData *data = guest_read_fd(stdin_fd, GUEST_SMS_TEXT_MAX * 4 + 1);
+        if (data == nil || data.length > GUEST_SMS_TEXT_MAX * 4) {
+            dprintf(stderr_fd, "%s: cannot read stdin, or the text is longer than %d characters\n", name,
+                    GUEST_SMS_TEXT_MAX);
+            return GUEST_EXIT_USAGE;
+        }
+        raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?:
+                [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+        if ([raw hasSuffix:@"\n"])
+            raw = [raw substringToIndex:raw.length - 1];
+    }
+    NSString *text = guest_sms_text(raw, &error);
+    if (text == nil) {
+        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        return GUEST_EXIT_USAGE;
+    }
+    NSString *rows = [NSString stringWithFormat:@"Message to: %@" GUEST_POLICY_ROW "Text: %@",
+            [numbers componentsJoinedByString:@", "], guest_clean_line(text, 200)];
+    int denied = guest_policy_check_rows(stderr_fd, name, GUEST_CAP_OPEN_SCHEME, "sms", rows.UTF8String);
+    if (denied)
+        return denied;
+    __block BOOL can_send = NO;
+    guest_on_main(5, ^{
+        can_send = [MFMessageComposeViewController canSendText];
+    });
+    if (!can_send) {
+        dprintf(stderr_fd, "%s: this device cannot send text messages\n", name);
+        return 1;
+    }
+    TermiosMessageDelegate *delegate = [TermiosMessageDelegate new];
+    int status = guest_run_ui(timeout, stderr_fd, name,
+            ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        MFMessageComposeViewController *sheet = [MFMessageComposeViewController new];
+        delegate.finish = finish;
+        sheet.messageComposeDelegate = delegate;
+        sheet.recipients = numbers;
+        sheet.body = text;
+        [presenter presentViewController:sheet animated:YES completion:nil];
+        return sheet;
+    }, NULL);
+    if (status == 0)
+        dprintf(stderr_fd, "%s: sent\n", name);
+    else if (status == 1)
+        dprintf(stderr_fd, "%s: %s\n", name, delegate.result == MessageComposeResultFailed ?
+                "the message could not be sent" : "cancelled; nothing was sent");
+    return status;
 }
 
 #endif
