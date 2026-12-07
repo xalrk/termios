@@ -109,8 +109,15 @@ int_t sys_getdents_common(fd_t f, addr_t dirents, dword_t count,
             printed++;
         }
 
-        if (reclen > count)
+        if (reclen > count) {
+            // Not even one entry fits: EINVAL, as on Linux. (0 read as the
+            // end of the directory, and a listing came back empty.)
+            if (count == orig_count) {
+                fd_seekdir(fd, ptr);
+                return _EINVAL;
+            }
             break;
+        }
 #if DENTS_DEBUG
         fprintf(stderr, "getdents: returning entry: name='%s' inode=%lu off=%lu reclen=%zu at addr=%#llx\n",
                 name, (unsigned long)inode, (unsigned long)offset, reclen, (unsigned long long)dirents);
