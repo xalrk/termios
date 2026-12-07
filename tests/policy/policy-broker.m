@@ -910,6 +910,97 @@ static void test_bluetooth_requests(void) {
     free(policy);
 }
 
+// camera.capture and contacts.list (termios camera --capture, contacts
+// --all) are off by default with the levels of bluetooth; the commands pass
+// the dispatcher on camera and contacts and are refused in the handler
+// without a prompt. termios record asks in its handler (--status and --stop
+// ask nothing), termios toast asks for dialog, and termios sms for sms links
+// (open.scheme), which are off unless listed.
+static void test_gap_requests(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    int null_fd = open("/dev/null", O_WRONLY);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios camera", "--capture", "photo.jpg", NULL};
+        return guest_policy_command_gate("camera", 3, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios contacts", "--all", NULL};
+        return guest_policy_command_gate("contacts", 2, argv, null_fd);
+    }) == 0 && prompts == 0);
+    const enum guest_capability caps[] = {GUEST_CAP_CAMERA_CAPTURE, GUEST_CAP_CONTACTS_LIST};
+    const char *const names[] = {"camera.capture", "contacts.list"};
+    for (int i = 0; i < 2; i++) {
+        enum guest_capability cap = caps[i];
+        const char *name = names[i];
+        CHECK(guest_policy_level_now(cap) == GUEST_LEVEL_OFF);
+        NSDictionary *status = guest_policy_status()[@"capabilities"][@(name)];
+        CHECK([status[@"level"] isEqual:@"off"] && [status[@"levels"] isEqual:(@[@"off", @"session", @"always"])]);
+        CHECK(on_thread(^int {
+            int result = guest_policy_check(null_fd, "termios", cap, "", "detail");
+            return result == GUEST_EXIT_DENIED && denial_contains(name) && denial_contains("turned off") ? 0 : 1;
+        }) == 0 && prompts == 0);
+        CHECK(!guest_policy_set_level(policy, cap, GUEST_LEVEL_ASK));
+        CHECK(guest_policy_set_level(policy, cap, GUEST_LEVEL_SESSION));
+        guest_policy_apply(policy);
+        next_answer = GUEST_ANSWER_SESSION;
+        CHECK(on_thread(^int { return guest_policy_check(null_fd, "termios", cap, "", "first"); }) == 0 &&
+                prompts == 1 && seen.offer_session);
+        CHECK(on_thread(^int { return guest_policy_check(null_fd, "termios", cap, "", "second"); }) == 0 &&
+                prompts == 1 && guest_policy_allowed_now(cap, ""));
+        CHECK(guest_policy_still_allowed(cap, true));
+        guest_policy_clear_session();
+        CHECK(!guest_policy_allowed_now(cap, "") && !guest_policy_still_allowed(cap, true));
+        CHECK(guest_policy_set_level(policy, cap, GUEST_LEVEL_ALWAYS));
+        policy->safe_mode = true;
+        guest_policy_apply(policy);
+        CHECK(!guest_policy_allowed_now(cap, "") && !guest_policy_still_allowed(cap, false));
+        policy->safe_mode = false;
+        guest_policy_defaults(policy);
+        guest_policy_apply(policy);
+        next_answer = GUEST_ANSWER_DENY;
+        prompts = 0;
+    }
+    // record: handler-checked, so the gate asks nothing for any form.
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios record", "--stop", NULL};
+        return guest_policy_command_gate("record", 2, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios record", "-d", "5", "memo.m4a", NULL};
+        return guest_policy_command_gate("record", 4, argv, null_fd);
+    }) == 0 && prompts == 0);
+    // toast: dialog, allowed by default; refused when dialog is off.
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios toast", "hello", NULL};
+        return guest_policy_command_gate("toast", 2, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DIALOG, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios toast", "hello", NULL};
+        return guest_policy_command_gate("toast", 2, argv, null_fd);
+    }) == GUEST_EXIT_DENIED && prompts == 0);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    // sms: the gate asks nothing; the handler's request for the sms scheme
+    // is refused without a prompt until sms is listed.
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios sms", "-n", "5550100", "hello", NULL};
+        return guest_policy_command_gate("sms", 4, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(on_thread(^int {
+        return guest_policy_check_rows(null_fd, "termios sms", GUEST_CAP_OPEN_SCHEME, "sms",
+                "Message to: 5550100" GUEST_POLICY_ROW "Text: hello");
+    }) == GUEST_EXIT_DENIED && prompts == 0);
+    CHECK(on_thread(^int { return guest_policy_program().length > 0 ? 0 : 1; }) == 0);
+    close(null_fd);
+    free(policy);
+}
+
 // termios web sessions: "Allow Once" covers one command, also on the host the
 // session was opened for, and a session with saved sign-ins (--persistent,
 // preview -p) needs web.persistent, which is off, and says so in its prompt.
@@ -1094,6 +1185,7 @@ int main(void) {
         test_host_bus_requests();
         test_jit_requests();
         test_bluetooth_requests();
+        test_gap_requests();
         test_web_sessions();
         test_web_page_devices();
         test_decode_fuzz();
