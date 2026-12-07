@@ -113,8 +113,9 @@ NSArray<NSString *> *widget_snapshot_lines(NSString *_Nullable screen, NSUIntege
 // The snapshot for kept-program rows as sessions_kept_list makes them.
 // screens maps a name to the text termios keep screen printed for it; it is
 // used only with text YES and only for a running program. generated is
-// seconds since 1970. The JSON form is at most WIDGET_SNAPSHOT_BYTES: lines
-// are dropped, last program first, until it fits.
+// seconds since 1970. Only the first row of a name is used. The JSON form is
+// at most WIDGET_SNAPSHOT_BYTES: lines are dropped, last program first, until
+// it fits.
 NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSString *, NSString *> *_Nullable screens,
         BOOL text, NSTimeInterval generated);
 // The same snapshot with every running program marked stopped: what is true

@@ -83,8 +83,11 @@ enum KeptSnapshotStore {
               let list = object["sessions"] as? [Any] else { return nil }
         let text = object["text"] as? Bool ?? false
         var sessions: [KeptSession] = []
+        var names = Set<String>()
         for item in list.prefix(maxSessions) {
-            guard let entry = item as? [String: Any], let name = entry["name"] as? String, validName(name) else {
+            // The first entry of a name counts.
+            guard let entry = item as? [String: Any], let name = entry["name"] as? String, validName(name),
+                  names.insert(name).inserted else {
                 continue
             }
             var state = entry["state"] as? String ?? "unknown"

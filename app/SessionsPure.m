@@ -801,11 +801,15 @@ NSData *widget_snapshot_data(NSDictionary *snapshot) {
 NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSString *, NSString *> *screens, BOOL text,
         NSTimeInterval generated) {
     NSMutableArray<NSMutableDictionary *> *sessions = [NSMutableArray array];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
     for (NSDictionary *row in [kept isKindOfClass:NSArray.class] ? kept : @[]) {
         if (sessions.count >= WIDGET_SNAPSHOT_SESSIONS)
             break;
-        if (![row isKindOfClass:NSDictionary.class] || !sessions_valid_keep_name(row[@"name"]))
+        // The first row of a name counts; the list is the guest's.
+        if (![row isKindOfClass:NSDictionary.class] || !sessions_valid_keep_name(row[@"name"]) ||
+                [names containsObject:row[@"name"]])
             continue;
+        [names addObject:row[@"name"]];
         NSString *state = widget_state(row[@"state"]);
         NSMutableDictionary *session = [@{
             @"name": row[@"name"],

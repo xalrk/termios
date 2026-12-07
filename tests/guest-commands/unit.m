@@ -1562,6 +1562,14 @@ static void test_widget_snapshot(void) {
             "widgets: combining marks are bounded per character");
     check([widget_snapshot_clean_line(@"e\u0301\u0323", 5) isEqual:@"e\u0301\u0323"],
             "widgets: a few combining marks stay");
+
+    // The guest's list may name a program twice: the first row counts.
+    NSArray *twice = sessions_kept_list(@[
+        @{@"name": @"agent", @"state": @"alive", @"directory": @"/", @"command": @"a"},
+        @{@"name": @"agent", @"state": @"stopped", @"directory": @"/", @"command": @"b"},
+    ]);
+    NSArray *once = widget_snapshot(twice, nil, NO, 1797244300)[@"sessions"];
+    check(once.count == 1 && [once[0][@"state"] isEqual:@"running"], "widgets: a name appears once, its first row");
 }
 
 int main(void) {
