@@ -266,10 +266,12 @@ nothing.
 `monitor` prints each message one source sends, or every source when none is
 named, one per line until it is interrupted (Ctrl-C or another signal), or
 until the reader of its output is gone (for example after `| head -n 1`;
-then it exits 141, as a program ended by SIGPIPE does). When `midi` was
-allowed only for now, the monitor also ends, with exit status 5, once that
-permission ends (Termios goes to the background, or 15 minutes pass without
-use). A line is the source's
+then it exits 141, as a program ended by SIGPIPE does). It also ends, with
+exit status 5, as soon as the permission no longer allows it: when `midi` was
+allowed without asking (at **Always**, or for now), once that no longer holds
+(a grant for now ends when Termios goes to the background, or when 15 minutes
+pass without use); when it was allowed once at the prompt, once `midi` is
+turned off or safe mode is on. A line is the source's
 index, a tab, the bytes in hex and a description:
 
 ```text
