@@ -64,7 +64,7 @@ static void test_table(void) {
         {"net.listen", "net.listen", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
         {"jit", "jit", GUEST_LEVEL_OFF}, {"midi", "midi", GUEST_LEVEL_ASK},
-        {"web.persistent", "web", GUEST_LEVEL_OFF},
+        {"web.persistent", "web", GUEST_LEVEL_OFF}, {"bluetooth", "bluetooth", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -205,6 +205,42 @@ static void test_defaults(void) {
         policy.safe_mode = true;
         expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
         CHECK(guest_policy_effective_level(&policy, GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+        reset();
+    }
+    // Bluetooth: off by default, as location is, with the same levels:
+    // never "ask every time"; the session level asks once and offers the
+    // session; always needs authentication; safe mode turns it off.
+    {
+        const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_BLUETOOTH);
+        const struct guest_capability_info *location = guest_capability_get(GUEST_CAP_LOCATION);
+        CHECK(info->default_level == GUEST_LEVEL_OFF && info->levels == location->levels && !info->safe_mode &&
+                info->flash && info->offer_session && info->key_kind == GUEST_KEY_NONE &&
+                guest_policy_list_index(GUEST_CAP_BLUETOOTH) < 0);
+        CHECK(guest_capability_from_id("bluetooth") == GUEST_CAP_BLUETOOTH);
+        CHECK(guest_policy_group_level(&policy, "bluetooth") == GUEST_LEVEL_OFF);
+        expect(GUEST_CAP_BLUETOOTH, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        // A lasting self-test grant does not open what is off.
+        guest_session_add_grant(&session, GUEST_CAP_BLUETOOTH, "", 0, true);
+        expect(GUEST_CAP_BLUETOOTH, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        guest_session_reset(&session);
+        CHECK(!guest_policy_set_level(&policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_ASK));
+        CHECK(decide(GUEST_CAP_BLUETOOTH, "x", 0).reason == GUEST_REASON_INVALID);
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_SESSION));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        struct guest_decision asked = decide(GUEST_CAP_BLUETOOTH, "", 0);
+        CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK_SESSION && asked.offer_session);
+        guest_session_record(&session, GUEST_CAP_BLUETOOTH, "", true, true, GUEST_ANSWER_SESSION, 0);
+        expect(GUEST_CAP_BLUETOOTH, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+        guest_session_end_grants(&session);
+        CHECK(decide(GUEST_CAP_BLUETOOTH, "", 2).verdict == GUEST_VERDICT_PROMPT);
+        before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_ALWAYS));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        expect(GUEST_CAP_BLUETOOTH, "", 3, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        policy.safe_mode = true;
+        expect(GUEST_CAP_BLUETOOTH, "", 3, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
+        CHECK(guest_policy_effective_level(&policy, GUEST_CAP_BLUETOOTH) == GUEST_LEVEL_OFF);
         reset();
     }
     // MIDI: asks every time by default, without a session grant until the

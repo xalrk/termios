@@ -214,6 +214,11 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "termios web open --persistent and termios preview -p load pages with the cookies, storage and "
         "sign-ins Termios keeps between sessions, so a program's scripts run as whoever is signed in there.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
+    // termios ble: which devices are near can tell where the phone is, so
+    // this is off by default with the same levels as location.
+    [GUEST_CAP_BLUETOOTH] = {"bluetooth", "bluetooth", "Bluetooth devices",
+        "Programs see nearby Bluetooth devices, which can reveal where the phone is, and exchange data with them.",
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};
