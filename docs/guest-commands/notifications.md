@@ -7,8 +7,8 @@ exit statuses and cancellation rules are described.
 
 ```sh
 termios notify [-t TITLE] [--subtitle TEXT] [--id ID] [--group NAME] [--sound default|none] [--silent]
-               [--level active|passive] [--badge N] [--progress N[/T]|N%] MESSAGE...
-termios notify --ask QUESTION --option LABEL... [--reply [--reply-label L] [--placeholder P]]
+               [--level active|passive] [--badge N] [--progress N[/T]|N%] [--image FILE] MESSAGE...
+termios notify --ask QUESTION [--option LABEL...] [--reply [--reply-label L] [--placeholder P]] [--tap]
                [--no-auth] [--wait SECONDS] [--json]
 termios notify --collect ID [--wait SECONDS] [--json]
 termios notify --list | --remove ID | --clear
@@ -26,12 +26,23 @@ usage error.
 make && termios notify -t build "finished with status $?"
 ```
 
+`--image FILE` shows a JPEG, PNG or GIF image of at most 10 MB from the
+guest with the notification; another type, a larger file or a file that
+cannot be read is a usage error (2), and an image iOS does not take is exit
+1. The file is read before anything is posted.
+
 `--ask` questions, with up to four options or a typed reply, are answered from
 the lock screen; see [Background work](../BACKGROUND.md#notifications-that-ask).
 `--wait` waits for the answer (0 waits without a limit) and `--collect` reads it
-later. Exit status: 0 for an answer or a posted notification, 1 when the
-notification is dismissed, opened without an answer, or refused, 2 for a usage
-error and 4 on timeout.
+later. With `--tap`, a tap on the notification itself also answers, once it
+brought Termios to the front (within 5 seconds; otherwise it does not count):
+the command exits 0 and prints nothing, or `{"kind":"tap","value":""}` with
+`--json`. `--ask` needs at least one `--option`, `--reply` or `--tap`. A
+waiting `--tap` question keeps the app's keep-alive busy for at most 12
+hours, however long it waits. Exit status: 0 for an answer or a posted
+notification, 1 when the notification is dismissed, opened without an answer,
+removed (`--remove`), replaced by another question with the same id, or
+refused, 2 for a usage error and 4 on timeout.
 
 ## termios keepalive
 

@@ -75,6 +75,27 @@ the speech was interrupted or audio could not start; `-n` returns at once.
 Speech needs Termios in the foreground: the command exits 3 otherwise, and
 speech stops when Termios moves to the background.
 
+## termios toast
+
+```sh
+termios toast [-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [--] TEXT...
+```
+
+Shows `TEXT` for a moment in a banner inside Termios, in the look of the
+notice for arriving files and captioned "From a Linux program": 3.5 seconds,
+or 2 with `-s`. `-g` places it at the top, in the middle (the default) or at
+the bottom; `-b` sets the background and `-c` the text colour, as `#RRGGBB`,
+`#AARRGGBB` or one of the names Android knows (`black`, `darkgray`, `gray`,
+`lightgray`, `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`,
+`aqua`, `fuchsia`, `lime`, `maroon`, `navy`, `olive`, `purple`, `silver`,
+`teal`, and the `grey` spellings); another value keeps the default, with a
+note on standard error. The text loses control and bidirectional formatting
+characters and is cut to 6 lines and 300 characters. A newer toast replaces
+one still shown; the banner takes no taps and is read out by VoiceOver.
+It needs the `dialog` permission, like `termios dialog`, and Termios in
+front: otherwise the command exits 3 and shows nothing. Exit 2 for a usage
+error (no text, an unknown `-g`).
+
 ## termios haptic
 
 ```sh

@@ -57,16 +57,22 @@ None of these needs a permission.
 ## termios sensor, termios network
 
 ```sh
-termios sensor [-p]
+termios sensor [-p] [-s]
 termios network
 ```
 
 `sensor` prints one reading of the device's attitude (relative to magnetic
-north where the device supports that), gravity, acceleration, rotation rate,
+north where the device supports that) as `roll`, `pitch` and `yaw` in
+radians and as a `quaternion` (`w`, `x`, `y`, `z`), with its `frame`:
+`magnetic_north` (x towards magnetic north, z up) or `arbitrary` (x in a
+fixed horizontal direction, on a device without a compass), gravity, acceleration, rotation rate,
 the magnetic field and heading once the compass is calibrated (it waits up to
 a second for that; both are omitted or `null` otherwise), and the proximity
 sensor, read a moment after it is switched on; `-p` adds the barometric
-pressure in kilopascals, which asks for motion access the first time. The
+pressure in kilopascals, which asks for motion access the first time, and
+`-s` (`--steps`) the `steps` counted since midnight, local time, with
+`steps_available` (false where the device counts no steps; motion access
+is asked for the first time as well). The
 motion readings need no permission and show no indicator, and work while
 Termios is in the background, so any guest program can take them. `network` prints each network interface with
 its addresses and the current path: whether it is satisfied and uses Wi-Fi,
