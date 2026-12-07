@@ -27,9 +27,12 @@
 #define HARD_MAX_CATEGORIES 64
 #define ANSWER_POLL_SECONDS 2.0
 #define STORE_AGE_SECONDS (7 * 24 * 3600)
+#define IMAGE_LIMIT ((size_t) 10 << 20) // iOS takes images up to 10 MB in a notification
+#define TAP_FRONT_SECONDS 5.0           // how long a tap may take to bring the app to the front
+#define TAP_HOLD_SECONDS (12 * 3600.0)  // the longest a --tap question holds the app
 #define USAGE \
     "usage: %s [-t TITLE] [OPTIONS] [--] MESSAGE...\n" \
-    "       %s --ask QUESTION --option LABEL... [--reply] [--wait SECONDS] [OPTIONS]\n" \
+    "       %s --ask QUESTION [--option LABEL...] [--reply] [--tap] [--wait SECONDS] [OPTIONS]\n" \
     "       %s --collect ID [--wait SECONDS]\n" \
     "       %s --list | --remove ID | --clear\n"
 
@@ -258,6 +261,8 @@ struct notify_options {
     int option_count;
     bool reply;
     bool no_auth;
+    bool tap;
+    const char *image;
     bool list;
     bool clear;
     bool json;
@@ -286,6 +291,9 @@ static void print_help(int fd, const char *name) {
             "  --option LABEL         a button, up to %d\n"
             "  --reply                offer a text field; --reply-label and --placeholder name it\n"
             "  --no-auth              allow answering without unlocking the phone\n"
+            "  --tap                  a tap on the notification that brings Termios to the front\n"
+            "                         answers too (exit 0, nothing printed; \"tap\" with --json)\n"
+            "  --image FILE           show a JPEG, PNG or GIF image (up to 10 MB) with it\n"
             "  --wait SECONDS         wait for the answer and print it (0 waits without a limit)\n"
             "  --collect ID           print the answer to an earlier question\n"
             "  --json                 print answers as JSON\n"
@@ -329,6 +337,8 @@ static int parse(int argc, char **argv, struct notify_options *o, int stderr_fd,
         else if (strcmp(a, "--progress") == 0) VALUE(progress);
         else if (strcmp(a, "--reply") == 0) o->reply = true;
         else if (strcmp(a, "--no-auth") == 0) o->no_auth = true;
+        else if (strcmp(a, "--tap") == 0) o->tap = true;
+        else if (strcmp(a, "--image") == 0) VALUE(image);
         else if (strcmp(a, "--list") == 0) o->list = true;
         else if (strcmp(a, "--clear") == 0) o->clear = true;
         else if (strcmp(a, "--json") == 0) o->json = true;
@@ -537,6 +547,23 @@ static int finish_answer(NSString *identifier, NSString *nonce, NSDictionary *an
         dprintf(stderr_fd, "%s: another question with the id %s replaced this one\n", name, identifier.UTF8String);
         return 1;
     }
+    if (o->tap && [kind isEqualToString:NotifyAnswerOpen]) {
+        [store() remove:identifier nonce:nonce];
+        // A tap counts only once it brought Termios to the front: what the
+        // program does next happens in front of the user.
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:TAP_FRONT_SECONDS];
+        bool front = false;
+        while (!(front = guest_foreground(0.5)) && !guest_cancelled() && deadline.timeIntervalSinceNow > 0)
+            usleep(200 * 1000);
+        if (!front) {
+            if (!guest_cancelled())
+                dprintf(stderr_fd, "%s: the notification was opened, but Termios did not come to the front\n", name);
+            return 1;
+        }
+        if (o->json)
+            guest_print_json(stdout_fd, @{@"kind": @"tap", @"value": @""});
+        return 0;
+    }
     print_answer(stdout_fd, answer, o->json);
     [store() remove:identifier nonce:nonce];
     if ([kind isEqualToString:NotifyAnswerDismiss])
@@ -683,13 +710,39 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         }
         if (body.length == 0 && o.badge < 0)
             return usage(stderr_fd, name);
-        if (asking && o.option_count == 0 && !o.reply) {
-            dprintf(stderr_fd, "%s: --ask needs at least one --option or --reply\n", name);
+        if (asking && o.option_count == 0 && !o.reply && !o.tap) {
+            dprintf(stderr_fd, "%s: --ask needs at least one --option, --reply or --tap\n", name);
             return GUEST_EXIT_USAGE;
         }
-        if (!asking && (o.option_count > 0 || o.reply || o.wait_given)) {
-            dprintf(stderr_fd, "%s: --option, --reply and --wait need --ask\n", name);
+        if (!asking && (o.option_count > 0 || o.reply || o.wait_given || o.tap)) {
+            dprintf(stderr_fd, "%s: --option, --reply, --tap and --wait need --ask\n", name);
             return GUEST_EXIT_USAGE;
+        }
+        if (o.image != NULL && body.length == 0) {
+            dprintf(stderr_fd, "%s: --image needs a message\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        // The image is read before anything is asked or posted.
+        NSData *image = nil;
+        NSString *image_type = nil;
+        if (o.image != NULL) {
+            NSString *error = nil;
+            image = guest_read_file(o.image, IMAGE_LIMIT, &error);
+            if (image == nil) {
+                dprintf(stderr_fd, "%s: --image: %s\n", name, error.UTF8String);
+                return GUEST_EXIT_USAGE;
+            }
+            NSString *type = guest_image_magic(image.bytes, image.length);
+            if ([type isEqualToString:@"image/jpeg"])
+                image_type = @"jpg";
+            else if ([type isEqualToString:@"image/png"])
+                image_type = @"png";
+            else if ([type isEqualToString:@"image/gif"])
+                image_type = @"gif";
+            if (image_type == nil) {
+                dprintf(stderr_fd, "%s: --image takes a JPEG, PNG or GIF file\n", name);
+                return GUEST_EXIT_USAGE;
+            }
         }
         if (o.sound != NULL && strcmp(o.sound, "default") != 0 && strcmp(o.sound, "none") != 0) {
             dprintf(stderr_fd, "%s: --sound is default or none\n", name);
@@ -779,8 +832,31 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             }
         }
         content.userInfo = info;
+        NSURL *copy = nil;
+        if (image != nil) {
+            // iOS moves the file into its own store when the notification is
+            // added; the copy is removed after that if it is still there.
+            copy = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+                    [NSString stringWithFormat:@"termios-notify-%@.%@", NSUUID.UUID.UUIDString, image_type]]];
+            NSError *error = nil;
+            UNNotificationAttachment *attachment = nil;
+            if ([image writeToURL:copy options:NSDataWritingAtomic error:&error])
+                attachment = [UNNotificationAttachment attachmentWithIdentifier:@"image" URL:copy options:nil
+                        error:&error];
+            if (attachment == nil) {
+                [NSFileManager.defaultManager removeItemAtURL:copy error:nil];
+                if (asking)
+                    [store() remove:identifier nonce:nonce];
+                dprintf(stderr_fd, "%s: --image: %s\n", name,
+                        (error.localizedDescription ?: @"iOS did not take the image").UTF8String);
+                return 1;
+            }
+            content.attachments = @[attachment];
+        }
         status = post([UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil],
                 stderr_fd, name);
+        if (copy != nil)
+            [NSFileManager.defaultManager removeItemAtURL:copy error:nil];
         if (status != 0 || !asking)
             return status;
         if (!o.wait_given) {
@@ -790,8 +866,12 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         // A waiting question counts as a busy job, so the keep-alive holds
         // the app while the answer is outstanding.
         // Bounded like any busy job: --wait 0 holds the app for 12 hours at most.
-        long job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0, false,
-                o.wait > 0 ? o.wait + 5 : 12 * 3600.0);
+        // A --tap question (an action for a tap) holds it for 12 hours at
+        // most, however long it waits.
+        double hold = o.wait > 0 ? o.wait + 5 : 12 * 3600.0;
+        if (o.tap && hold > TAP_HOLD_SECONDS)
+            hold = TAP_HOLD_SECONDS;
+        long job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0, false, hold);
         NSDictionary *answer = wait_for_answer(identifier, nonce, o.wait);
         keepalive_busy_end(job, -1, false);
         if (answer == nil) {
