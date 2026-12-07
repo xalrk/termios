@@ -770,63 +770,6 @@ built by `run.sh guest`, which compiles `main.c` with
 `ISH_HOSTBUS_TEST_PROVIDERS`. Normal command-line builds register the device and
 the `bus` service only.
 
-## Checks on a device
+## Status
 
-Nothing in the app part has run on an iPhone. To check, with Termios signed
-for the device and a passcode set:
-
-1. `apk add build-base openssh-client && termios bus-build`, then
-   `termios bus list`: `clipboard` and `ssh-agent` are listed.
-   `termios ssh-key create test` and `ssh-add -l` under `termios ssh-agent`
-   are refused while `ssh.key` and `ssh.sign` are off (the default); turn
-   both to "Ask every time" in the permission settings, which asks for Face
-   ID or the passcode.
-2. `termios ssh-key create test`: the consent prompt, then device owner
-   authentication; a public key line is printed. `termios ssh-key list` shows
-   `secure-enclave` and `sshsig:off`.
-3. Add the public key to a git host. `eval "$(termios ssh-agent)"`, then
-   `ssh -T git@github.com`: the consent prompt names the key, "log in as git
-   to github.com (known key), once" and "Server: github.com (known key)",
-   and the program as "through the SSH agent socket"; after Allow, Face ID or
-   the passcode, whose reason (passcode fallback) names github.com.
-4. `git push` twice: one consent and one Face ID each time; nothing is
-   skipped.
-5. Deny path: Deny in the consent prompt; ssh reports the agent refused and
-   the agent prints the reason. Cancel path: start `ssh`, then Ctrl-C while
-   Face ID shows; the system prompt disappears. Ctrl-C while the consent
-   prompt shows: the consent prompt disappears.
-6. An unknown server: `ssh` to a server not pinned: "Server key SHA256:… has
-   not been approved before" and "Name claimed by the program: …"; the
-   passcode fallback says "an unverified server". After an approved login,
-   the next login to it shows "(known key, approved by you on DATE)". The
-   first prompt says that approving trusts the key under that name.
-7. Impersonation (review B2): generate a host key, bind a made-up session
-   with the name `github.com` through `termios bus call -b ssh-agent
-   session-bind`: refused, with a notice in the activity strip; then sign
-   data starting with that session: refused, no prompt.
-8. Signatures the agent never makes: `ssh-keygen -Y sign -n git` with
-   `sshsig:off`: refused without a prompt; after `termios ssh-key policy test
-   sshsig:git`: a prompt "one signature over a document, not a login, in
-   namespace "git""; `-n file` is still refused without a prompt. A `sign`
-   of arbitrary bytes on a fresh connection: refused without a prompt.
-   While a sign prompt is open, a second session-bind on the same connection
-   ends the connection: the prompt goes away, nothing is signed, and no host
-   is pinned (review NB1).
-9. Two programs: from one shell, open 16 connections that each ask for a
-   signature; then `ssh` from another shell: it is admitted and its prompt
-   comes next, after the one that is open. After a Deny for one program,
-   another program still gets its own prompt.
-10. Lock the phone during a running `ssh` with keep-alive on: a signature
-    fails while locked, and works again after unlocking.
-11. A device without a passcode: `termios ssh-key create` refuses with the
-    passcode message. Inside a container app (LiveContainer):
-    `termios ssh-key create` refuses with the Keychain message.
-12. `termios bus listen clipboard changes`: the prompt for `clipboard.read`;
-    "Allow Once" ends the channel with `denied`, "Allow All Programs for Now"
-    keeps it until Termios goes to the background. Copy text in another app: one event within a second of
-    returning to Termios. Then set "Read the clipboard" to Off in the
-    permission settings: the channel ends with `denied`.
-13. Reinstall Termios under another signing team: `termios ssh-key list` is
-    empty.
-14. After a Termios update that changes the bus tool sources, without a
-    compiler: `termios ssh-agent` refuses and names `termios bus-build`.
+Nothing in the app part has run on an iPhone yet.

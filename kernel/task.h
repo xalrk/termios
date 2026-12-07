@@ -190,13 +190,18 @@ struct posix_timer {
     int_t timer_id;
     struct tgroup *tgroup;
     pid_t_ thread_pid;
+    // SIGEV_THREAD_ID: the signal goes to that thread, else to the process.
+    bool to_thread;
     int_t signal;
     union sigval_ sig_value;
 };
 
 // struct thread_group is way too long to type comfortably
 struct tgroup {
-    struct list threads; // locked by pids_lock, by majority vote
+    // Changed with both pids_lock and the threads' sighand lock held, so
+    // either one is enough to walk it (signal delivery does under the
+    // sighand lock alone).
+    struct list threads;
     struct task *leader; // immutable
     struct rusage_ rusage;
 
@@ -211,9 +216,18 @@ struct tgroup {
     // taken after a later continue was sent is dropped, as Linux discards a
     // pending stop when SIGCONT is sent (kernel/signal.c).
     unsigned cont_gen;
-    // Real-time signals queued on the group's threads (atomic): at
-    // RLIMIT_SIGPENDING more are not queued (kernel/signal.c).
+    // Real-time signals queued on the group's threads and on its shared
+    // queue (atomic): at RLIMIT_SIGPENDING more are not queued
+    // (kernel/signal.c).
     int rt_queued;
+    // Signals sent to the process as a whole, as Linux's shared_pending:
+    // any thread that does not block one (or waits for it in sigtimedwait)
+    // takes it, after the signals sent to that thread itself. Locked by the
+    // sighand lock, which every thread of the group shares (CLONE_THREAD
+    // needs CLONE_SIGHAND); shared_pending is written with atomic
+    // operations, so a check without the lock may read it.
+    sigset_t_ shared_pending;
+    struct list shared_queue;
 
     struct tty *tty;
     // itimer and posix_timers[] are guarded by timers_lock. Lock order:
@@ -269,6 +283,20 @@ struct tgroup {
 
 static inline bool task_is_leader(struct task *task) {
     return task->group->leader == task;
+}
+
+// The signals pending for task: its own and its process's. Exact with the
+// sighand lock held, else a hint.
+static inline sigset_t_ task_pending_signals(struct task *task) {
+    sigset_t_ shared = task->group != NULL ?
+        __atomic_load_n(&task->group->shared_pending, __ATOMIC_RELAXED) : 0;
+    return __atomic_load_n(&task->pending, __ATOMIC_RELAXED) | shared;
+}
+
+// Whether task has a pending signal it does not block, one that ends an
+// interruptible wait.
+static inline bool task_signal_pending(struct task *task) {
+    return (task_pending_signals(task) & ~task->blocked) != 0;
 }
 
 struct pid {

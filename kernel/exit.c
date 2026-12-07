@@ -22,10 +22,22 @@ static void halt_system(void);
 // this no-op prevents an undefined symbol error.
 __attribute__((weak)) void restore_termios(void) {}
 
-static bool exit_tgroup(struct task *task) {
+// sighand: the one the task's slot held, still referenced; NULL if none.
+static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     struct tgroup *group = task->group;
+    // Signal delivery walks the threads under the sighand lock alone. Not
+    // held past here: timer_free below waits for a timer callback, which
+    // may be sending a signal under that lock.
+    bool sighand_locked = sighand != NULL && !pthread_equal(sighand->lock.owner, pthread_self());
+    if (sighand_locked)
+        lock(&sighand->lock);
     list_remove(&task->group_links);
     bool group_dead = list_empty(&group->threads);
+    // The process's shared signals go with its last thread.
+    if (group_dead)
+        signal_group_flush(group);
+    if (sighand_locked)
+        unlock(&sighand->lock);
     if (group_dead) {
         // don't need to lock the group since the only pointers to it come from:
         // - other threads' current->group, but there are none left thanks to that list_empty call
@@ -220,10 +232,12 @@ noreturn void do_exit(int status) {
         list_remove(&sigqueue->queue);
         sigqueue_free(current, sigqueue);
     }
+    // The process's shared signals stay with it; those this thread could
+    // have taken go to a thread that can, as Linux's exit_signals does.
+    if (exit_sighand != NULL && !current->group->doing_group_exit)
+        signal_retarget_exiting(current, exit_sighand);
     if (exit_sighand_locked)
         unlock(&exit_sighand->lock);
-    if (exit_sighand != NULL)
-        sighand_release(exit_sighand);
     struct task *leader = current->group->leader;
 
     // reparent children
@@ -247,7 +261,10 @@ noreturn void do_exit(int status) {
         }
     }
 
-    if (exit_tgroup(current)) {
+    bool group_dead = exit_tgroup(current, exit_sighand);
+    if (exit_sighand != NULL)
+        sighand_release(exit_sighand);
+    if (group_dead) {
         // If already marked zombie by do_exit_group force path, skip
         if (leader->zombie)
             goto skip_zombie_notify;
@@ -299,8 +316,9 @@ noreturn void do_exit(int status) {
                 .child.utime = clock_from_timeval(group_rusage.utime),
                 .child.stime = clock_from_timeval(group_rusage.stime),
             };
+            // To the parent's process, as Linux's do_notify_parent.
             if (leader->exit_signal != 0)
-                send_signal(parent, leader->exit_signal, info);
+                send_process_signal_locked(parent, leader->exit_signal, info);
         }
 
         if (parent != NULL && exit_hook != NULL)
@@ -430,11 +448,17 @@ noreturn void do_exit_group(int status) {
             list_for_each_entry_safe(&group->threads, task, task_tmp, group_links) {
                 if (task != current && !task->exiting) {
                     task->exiting = true;
-                    list_remove(&task->group_links);
                     // Release resources so pipes get EOF and memory is freed.
+                    // The list changes under the sighand lock too, which
+                    // signal delivery walks it with.
                     struct sighand *stuck_sighand = task_sighand_detach(task);
                     if (stuck_sighand != NULL)
+                        lock(&stuck_sighand->lock);
+                    list_remove(&task->group_links);
+                    if (stuck_sighand != NULL) {
+                        unlock(&stuck_sighand->lock);
                         sighand_release(stuck_sighand);
+                    }
                     // [T-ish-mem-uaf-user-write / T-ish-mm-leak-refcount-handoff]
                     // DO NOT mm_release() a stuck thread's mm HERE. This thread
                     // is, by definition, still running inside an uninterruptible

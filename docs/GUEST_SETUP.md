@@ -314,7 +314,7 @@ times are in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#phone-defaults).
 | Setting | Profile | Measured in the guest |
 |---|---|---|
 | `ZSTD_NBTHREADS=0` (zstd uses every CPU) | `base` | 256 MiB: 40 s with one thread, 6.5 s with four |
-| `feature.manyFiles=true` (index version 4, untracked cache) | `base` | three `git status` runs: 0.40 s before, 0.30 s after (run 46586639473) |
+| `feature.manyFiles=true` (index version 4, untracked cache) | `base` | three `git status` runs: 0.40 s before, 0.30 s after |
 | npm: `audit=false`, `fund=false`, `progress=false`, `update-notifier=false`, `prefer-offline=true` | `node` | cold `npm ci`: 22 s with npm's defaults; a second install from the cache: 14 s |
 | `MAKEFLAGS=-jN`, N the number of CPUs | `c-cpp` | Lua 5.4.8: 362 s with `-j1`, 187 s with `-j2`, 103 s with `-j4` |
 

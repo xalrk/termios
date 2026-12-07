@@ -21,6 +21,29 @@ lasts seven days and has to be refreshed; the files inside Termios are kept
 when it expires. [Installing](../INSTALLING.md) describes release packages and
 the update source as they will work once the first release is out.
 
+## Updating Termios
+
+Install the newer build over the installed app, with the same sideloading
+app and the same Apple ID; there is no need to delete the app first. An
+update keeps everything in the Linux systems and the app's settings: the
+home folder, the sign-ins and keys that programs keep there, packages
+installed with `apk`, users added and files edited in `/etc`, programs of
+your own in `/usr/local/bin`, and settings such as the font size. The
+built-in Linux system is unpacked only when the app has none, so an update
+never replaces the existing one.
+
+An update replaces only Termios's own helper files, listed in
+[Files](../FILES.md#updating-termios), and only when the new build brings a
+newer set of them. An edit to `/etc/motd` is then lost; an update that
+brings no new set keeps it. `/etc/resolv.conf` is written again at every
+launch from the device's DNS servers, update or not.
+
+The files are lost when the app is deleted, and when a build is installed
+under another signing identity: another Apple ID or developer account, or a
+tool that gives the app another bundle identifier. iOS then installs a
+second app with empty storage next to the first. An expired signature keeps
+the files; the app opens with them again once it is signed again.
+
 ## First launch
 
 On the first launch Termios unpacks the Linux system that is built into the
@@ -363,7 +386,10 @@ A start in full screen shows the way out for a moment.
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
 `/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
-or boot command can stop the terminal from starting. The iOS Settings app
+or boot command can stop the terminal from starting. Each command, with its
+arguments, must fit in 4096 bytes; a longer one is never run shortened:
+Termios shows "could not start session" (launch command) or "could not
+boot" (boot command) with a note to shorten it. The iOS Settings app
 has two switches for Termios. **Recovery Mode**: with it on, Termios opens
 straight into its Settings without starting Linux, so such a change can be
 undone. **Full Screen**: the same setting as in Settings > Terminal (see

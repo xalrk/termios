@@ -962,7 +962,7 @@ static inline bool syscall_should_surface_eintr(void) {
         return true;
     if (current->sighand != NULL) {
         lock(&current->sighand->lock);
-        bool pending = !!(current->pending & ~current->blocked);
+        bool pending = task_signal_pending(current);
         unlock(&current->sighand->lock);
         if (pending)
             return true;
