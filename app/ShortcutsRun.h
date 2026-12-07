@@ -109,6 +109,19 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 void termios_run_for_app(TermiosRunRequest *request,
         void (^completion)(TermiosRunResult *_Nullable result, NSError *_Nullable error));
 
+// For the Inbox hook (app/InboxHook.m): runs argv[0], an absolute guest
+// path, directly (no shell; argv is the argument vector as given) without a
+// terminal, as the user the terminal logs in as, in that user's home
+// directory, with the environment environment_for gives for the user's home
+// and name. Standard input is /dev/null; standard output and error share one
+// pipe, of which the first output_limit bytes are kept. After seconds the
+// process group is stopped with SIGKILL (timedOut). Blocks the calling
+// thread, which must not be the main thread. The result's standardOutput
+// holds both streams.
+TermiosRunResult *_Nullable termios_run_program(NSArray<NSString *> *argv,
+        NSArray<NSString *> *(^environment_for)(NSString *home, NSString *user), double seconds,
+        NSUInteger output_limit, NSError *_Nullable *_Nullable error);
+
 // --- Pure helpers (app/ShortcutsRunPure.m), tested off device by
 // tests/guest-commands/unit.m ---
 
