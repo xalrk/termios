@@ -451,6 +451,36 @@ if (typeof module === 'object' && module.exports)
         }
     });
 
+    // Fonts imported in the font picker. The web content process does not
+    // see fonts the app registers in its own process, so the app hands each
+    // one's bytes (base64) to the page once per load; loadConfiguredFont
+    // waits for the face before the terminal measures it.
+    const importedFontFaces = new Map();
+
+    function hasFontFace(family) {
+        return importedFontFaces.has(String(family));
+    }
+
+    function addFontFace(family, base64) {
+        family = String(family);
+        if (importedFontFaces.has(family) || typeof FontFace !== 'function')
+            return true;
+        const loaded = (async () => {
+            try {
+                const binary = atob(String(base64));
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++)
+                    bytes[i] = binary.charCodeAt(i);
+                const face = await new FontFace(family, bytes.buffer).load();
+                document.fonts.add(face);
+            } catch (error) {
+                native.log(`imported font ${family} not loaded: ${error}`);
+            }
+        })();
+        importedFontFaces.set(family, loaded);
+        return true;
+    }
+
     // ── Style state ──────────────────────────────────────────────────────────
     let styleState = {
         foregroundColor: '#d4d4d4',
@@ -682,6 +712,8 @@ if (typeof module === 'object' && module.exports)
     }
 
     window.exports = {
+        hasFontFace,
+        addFontFace,
         // The app sends the next chunk when this settles: at once while
         // little output is waiting to be parsed, otherwise when xterm.js has
         // caught up, so a flood waits for the terminal instead of queueing
@@ -1355,6 +1387,7 @@ if (typeof module === 'object' && module.exports)
         const family = firstFontFamily(style.fontFamily);
         if (!family)
             return;
+        await importedFontFaces.get(family);
         try {
             await Promise.all([
                 document.fonts.load(`${style.fontSize}px ${quoteCssFontFamily(family)}`),

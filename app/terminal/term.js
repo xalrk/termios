@@ -76,6 +76,34 @@ const native = new Proxy({}, {
     },
 });
 
+// Fonts imported in the font picker: as in xterm-term-bridge.js, the app
+// hands each one's bytes (base64) to the page once per load.
+const importedFontFaces = new Map();
+
+function hasFontFace(family) {
+    return importedFontFaces.has(String(family));
+}
+
+function addFontFace(family, base64) {
+    family = String(family);
+    if (importedFontFaces.has(family) || typeof FontFace !== 'function')
+        return true;
+    const loaded = (async () => {
+        try {
+            const binary = atob(String(base64));
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++)
+                bytes[i] = binary.charCodeAt(i);
+            const face = await new FontFace(family, bytes.buffer).load();
+            document.fonts.add(face);
+        } catch (error) {
+            native.log(`imported font ${family} not loaded: ${error}`);
+        }
+    })();
+    importedFontFaces.set(family, loaded);
+    return true;
+}
+
 window.addEventListener('error', (event) => {
     native.log(`terminal frontend error: ${event.message}`);
 });
@@ -134,6 +162,8 @@ window.addEventListener('load', async () => {
 });
 
 function installBridgeExports() {
+    window.exports.hasFontFace = hasFontFace;
+    window.exports.addFontFace = addFontFace;
     window.exports.write = (data) => {
         const bytes = latin1StringToBytes(data);
         term.write(bytes);
@@ -389,6 +419,8 @@ function latin1StringToBytes(data) {
 async function loadConfiguredFont(style) {
     if (!document.fonts?.load)
         return;
+    const first = String(style.fontFamily || '').split(',')[0].trim().replace(/^["']|["']$/g, '');
+    await importedFontFaces.get(first);
     try {
         await document.fonts.load(`${style.fontSize}px ${quoteFontFamily(style.fontFamily)}`);
     } catch (error) {

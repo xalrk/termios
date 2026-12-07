@@ -405,6 +405,12 @@ bool (*user_default_guest_writable)(const char *name);
     if ([self.fontFamily isEqualToString:kSystemMonospacedFontName]) {
         return @"System Monospace";
     }
+    // A font imported in the font picker (ImportedFonts.h): its family.
+    NSString *importedSuffix = @"\", ui-monospace, monospace";
+    if ([self.fontFamily hasPrefix:@"\""] && [self.fontFamily hasSuffix:importedSuffix] &&
+        self.fontFamily.length > importedSuffix.length + 1) {
+        return [self.fontFamily substringWithRange:NSMakeRange(1, self.fontFamily.length - importedSuffix.length - 1)];
+    }
     return self.fontFamily;
 }
 
