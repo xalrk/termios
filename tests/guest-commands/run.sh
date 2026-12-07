@@ -84,6 +84,11 @@ check "media play of a missing file exits 2" 2 termios media play no-such-file.m
 check "media info" 0 termios media info
 contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
+check "location help" 0 termios location -h
+contains "location help names the fields" 'altitude'
+check "location refuses --last with --watch" 2 termios location --last --watch
+check "location refuses -T 0" 2 termios location -T 0
+check "location refuses an argument" 2 termios location here
 check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url

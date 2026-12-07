@@ -74,6 +74,53 @@ cellular or a wired link, and whether it is expensive or constrained. The
 Wi-Fi network name needs an entitlement a free developer account does not
 have, so it is not reported.
 
+## termios location
+
+```sh
+termios location [--last | --watch] [-T SECONDS]
+```
+
+Prints the device position as one JSON object, with what Core Location
+reports for it beside the coordinates that `/dev/location` gives:
+
+| Field | Meaning |
+|---|---|
+| `latitude`, `longitude` | Degrees (WGS 84). |
+| `accuracy` | Radius of uncertainty in metres. |
+| `altitude`, `vertical_accuracy` | Metres above mean sea level, and its uncertainty. |
+| `speed`, `speed_accuracy` | Metres per second. |
+| `course`, `course_accuracy` | Direction of travel in degrees from true north. |
+| `floor` | The floor of the building, where iOS knows it. |
+| `timestamp`, `age` | When the position was taken (ISO 8601, UTC) and how many seconds ago. |
+| `precise` | `false` when the user allows Termios only an approximate location. |
+| `simulated` | `true` when the position comes from a simulation tool. |
+
+A field iOS has no value for is `null`: no altitude without a satellite fix,
+no speed or course while standing still. Without options the command waits
+for a position reported after it starts (not older than 10 seconds) and
+prints it; `--last` prints the latest position Termios already has at once,
+and waits only when it has none; `--watch` prints one line per new position
+until it is interrupted or the reader of its output is gone. `-T SECONDS`
+(default 30, at most 600) limits the wait for a position, with `--watch` the
+wait for the first one; the command exits 4 when it passes.
+
+```sh
+termios location | jq '{latitude, longitude, altitude}'
+termios location --watch | while read -r fix; do echo "$fix" >> track.jsonl; done
+```
+
+The command needs the `location` permission, the one that also guards
+`/dev/location`: off by default, turned on in Settings > Permissions
+([GUEST_POLICY.md](../GUEST_POLICY.md)); it exits 5 while it is off. It
+does not need `termios keepalive location-data on`. The first use also asks
+iOS for location access, which needs Termios in the foreground (exit 3
+otherwise); with access refused in Settings the command exits 1. Like a
+program reading `/dev/location`, it gets the best accuracy while it runs and
+never keeps Termios running in the background by itself. With the
+permission granted for the session only, `--watch` stops with status 5 when
+the session grant ends, and so does any wait when `termios keepalive
+location-data off` withdraws location data.
+
 ## termios auth
 
 ```sh

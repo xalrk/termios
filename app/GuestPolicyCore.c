@@ -56,7 +56,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs replace the clipboard through /dev/clipboard.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .flash = true},
     [GUEST_CAP_LOCATION] = {"location", "location", "Location data",
-        "Programs read the device position from /dev/location.",
+        "Programs read the device position from /dev/location and termios location.",
         GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
     [GUEST_CAP_KEEPALIVE] = {"keepalive", "keepalive", "Background keep-alive",
         "Programs keep Termios running in the background with location updates.",

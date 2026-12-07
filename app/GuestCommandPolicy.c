@@ -75,6 +75,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("brightness", GUEST_CAP_BRIGHTNESS),
     DISPATCH("audio", GUEST_CAP_AUDIO),
     DISPATCH("sensor", GUEST_CAP_SENSOR),
+    // The same permission as /dev/location, off by default.
+    DISPATCH("location", GUEST_CAP_LOCATION),
     DISPATCH("network", GUEST_CAP_NETWORK),
     HANDLER("auth", NULL),
     HANDLER("secret", NULL),

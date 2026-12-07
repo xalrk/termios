@@ -1402,6 +1402,45 @@ static void test_fault_log(void) {
     check(guest_fault_log_last(long_line, NULL).length == 300, "a line is cut to 300 characters");
 }
 
+static void test_location(void) {
+    struct guest_location_fix fix = {
+        .latitude = 51.5, .longitude = -0.12, .horizontal_accuracy = 8,
+        .altitude = 35.25, .vertical_accuracy = 4, .speed = 1.5, .speed_accuracy = 0.5,
+        .course = 90, .course_accuracy = 10, .timestamp = 1800000000.25, .simulated = -1,
+    };
+    NSDictionary *json = guest_location_json(&fix, 1800000002.5);
+    check([json[@"latitude"] isEqual:@51.5] && [json[@"longitude"] isEqual:@-0.12] && [json[@"accuracy"] isEqual:@8],
+            "location: the position and its accuracy");
+    check([json[@"altitude"] isEqual:@35.25] && [json[@"vertical_accuracy"] isEqual:@4], "location: altitude");
+    check([json[@"speed"] isEqual:@1.5] && [json[@"speed_accuracy"] isEqual:@0.5] && [json[@"course"] isEqual:@90] &&
+            [json[@"course_accuracy"] isEqual:@10], "location: speed and course");
+    check([json[@"timestamp"] isEqual:@"2027-01-15T08:00:00.250Z"], "location: ISO 8601 time in UTC");
+    check([json[@"age"] isEqual:@2.25], "location: age in seconds");
+    check(json[@"floor"] == [NSNull null] && json[@"simulated"] == nil, "location: no floor, simulated unknown");
+    fix.vertical_accuracy = 0;
+    fix.speed = -1;
+    fix.speed_accuracy = 2;
+    fix.course = -1;
+    fix.course_accuracy = 3;
+    fix.has_floor = true;
+    fix.floor = 2;
+    fix.simulated = 1;
+    json = guest_location_json(&fix, 1700000000);
+    check(json[@"altitude"] == [NSNull null] && json[@"vertical_accuracy"] == [NSNull null],
+            "location: no altitude without a vertical accuracy");
+    check(json[@"speed"] == [NSNull null] && json[@"speed_accuracy"] == [NSNull null] &&
+            json[@"course"] == [NSNull null] && json[@"course_accuracy"] == [NSNull null],
+            "location: negative speed and course are null, with their accuracies");
+    check([json[@"floor"] isEqual:@2] && [json[@"simulated"] isEqual:@YES], "location: floor and simulated");
+    check([json[@"age"] isEqual:@0], "location: a time in the future has age 0");
+    fix.horizontal_accuracy = -1;
+    check(guest_location_json(&fix, 0) == nil, "location: a negative accuracy means no position");
+    fix.horizontal_accuracy = 5;
+    fix.latitude = 91;
+    check(guest_location_json(&fix, 0) == nil, "location: a latitude out of range is no position");
+    check(guest_location_json(NULL, 0) == nil, "location: no fix");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -1429,6 +1468,7 @@ int main(void) {
         test_image_queue();
         test_read_stream();
         test_fault_log();
+        test_location();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();

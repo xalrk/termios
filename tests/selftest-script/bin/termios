@@ -75,6 +75,14 @@ audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
 brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
 sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
+location)
+    # As termios location prints it; --watch prints two positions.
+    fix='{"accuracy":8,"age":1.25,"altitude":35.5,"course":null,"course_accuracy":null,"floor":null,"latitude":51.5,"longitude":-0.12,"precise":true,"speed":0,"speed_accuracy":0.5,"timestamp":"2026-12-04T10:00:00.000Z","vertical_accuracy":4}'
+    case $* in
+    ''|--last) printf '%s\n' "$fix" ;;
+    --watch) printf '%s\n%s\n' "$fix" "$fix" ;;
+    *) exit 2 ;;
+    esac ;;
 listen) echo '{"language":"en-US","on_device":true,"segments":[],"text":"hello world"}' ;;
 pick) for last in "$@"; do :; done; printf 'photo' > "$last/IMG_0001.jpg" ;;
 files)

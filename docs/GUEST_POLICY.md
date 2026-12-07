@@ -133,7 +133,7 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `shortcut` | `shortcut` | ask | off | names: always, ask, off | The prompt shows the name and the first 200 characters of the input. |
 | `clipboard.read` | `clipboard` | session | ask, always, off | | iOS may also show its paste prompt. |
 | `clipboard.write` | `clipboard` | always | off | | Logged. |
-| `location` | `location` | off | session, always | | Separate from keep-alive. |
+| `location` | `location` | off | session, always | | `/dev/location` and `termios location`. Separate from keep-alive. |
 | `keepalive` | `keepalive` | session | always, off | | |
 | `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. Also `termios diff`, a sheet of local text, one at a time. |
 | `preview.remote` | `preview` | session | off | hosts: always, off | Every other host. |

@@ -305,6 +305,31 @@ bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticke
 void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_release(struct guest_image_queue *queue);
 
+// --- termios location: one position as JSON ---
+
+// A position as Core Location reports it (CLLocation). Apple marks a value
+// it has none for with a negative accuracy (or, for speed and course, a
+// negative value); floor is meaningful only with has_floor.
+struct guest_location_fix {
+    double latitude, longitude;
+    double horizontal_accuracy;      // metres; negative: no position
+    double altitude, vertical_accuracy;   // metres above sea level; accuracy <= 0: no altitude
+    double speed, speed_accuracy;    // metres per second
+    double course, course_accuracy;  // degrees from true north
+    double timestamp;                // seconds since 1970
+    bool has_floor;
+    long floor;
+    int simulated;                   // 1 or 0, or -1 when iOS does not say
+};
+// The JSON object termios location prints: latitude, longitude, accuracy,
+// altitude, vertical_accuracy, speed, speed_accuracy, course,
+// course_accuracy and floor, each null where iOS has no value; timestamp
+// (ISO 8601, UTC, milliseconds) and age (seconds before now, at least 0);
+// simulated when iOS says. nil when the fix holds no position.
+NSDictionary *guest_location_json(const struct guest_location_fix *fix, double now);
+// termios location -T: 1 to 600 seconds.
+#define GUEST_LOCATION_MAX_WAIT 600
+
 // --- The host fault log, for the About screen (AboutViewController.m) ---
 
 // The last line of host-faults.log (platform/native_fault_app.c: seconds

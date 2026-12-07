@@ -705,6 +705,7 @@ automatic() {
     check policy.ocr-missing 15 expect 2 termios ocr no-such-image.png
     check policy.secret-name 15 expect 2 termios secret get 'bad name'
     check policy.say-empty 15 expect 2 termios say "   "
+    check policy.location-usage 15 expect 2 termios location --last --watch
     check policy.preview-needs-url 15 expect 2 termios preview
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd
     check policy.web-no-session 15 expect 1 termios web --session no-such-session text

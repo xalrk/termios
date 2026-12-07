@@ -47,6 +47,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd); // LocationDevice.m
 int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_midi_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd); // GuestMidi.m
 int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);

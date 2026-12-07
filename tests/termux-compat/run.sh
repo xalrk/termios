@@ -105,8 +105,10 @@ t torch-bad 1 - torch maybe
 t tts-engines 0 - tts-engines
 t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
 t speech-to-text 0 'termios [listen]' speech-to-text
-echo '51.5,-0.12' > "$HOME/location"
-TERMIOS_LOCATION_DEVICE=$HOME/location t location 0 - location -r once
+t location 0 'termios [location]' location -p gps
+t location-last 0 'termios [location] [--last]' location -r last
+t location-updates 0 'termios [location] [--watch]' location -r updates
+t location-bad-request 1 - location -r sometimes
 t sensor-list 0 - sensor -l
 t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity -n 1
 t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg

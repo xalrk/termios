@@ -63,8 +63,14 @@ if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "l
 location = load("location")
 keys("location", location, ["latitude", "longitude", "altitude", "accuracy", "vertical_accuracy", "bearing",
                             "speed", "elapsedMs", "provider"])
-if location and (location["latitude"] != 51.5 or location["provider"] is not None):
+if location != {"latitude": 51.5, "longitude": -0.12, "altitude": 35.5, "accuracy": 8, "vertical_accuracy": 4,
+                "bearing": None, "speed": 0, "elapsedMs": 1250, "provider": None}:
     problems.append("location values: %r" % location)
+if load("location-last") != location:
+    problems.append("location -r last: %r" % load("location-last"))
+updates = load("location-updates", lines=True)
+if not updates or len(updates) != 2 or updates[0] != location:
+    problems.append("location -r updates: one object per line: %r" % updates)
 
 sensors = load("sensor-list")
 keys("sensor-list", sensors, ["sensors"])

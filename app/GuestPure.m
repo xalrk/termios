@@ -1365,3 +1365,36 @@ NSString *guest_fault_log_last(NSData *data, NSDate **date) {
         [line appendFormat:@"%c", bytes[i] >= 0x20 && bytes[i] < 0x7f ? bytes[i] : '?'];
     return line;
 }
+
+static id location_value(double value, bool valid) {
+    return valid && isfinite(value) ? @(value) : [NSNull null];
+}
+
+NSDictionary *guest_location_json(const struct guest_location_fix *fix, double now) {
+    if (fix == NULL || !(fix->horizontal_accuracy >= 0) || !isfinite(fix->latitude) || !isfinite(fix->longitude) ||
+            fabs(fix->latitude) > 90 || fabs(fix->longitude) > 180)
+        return nil;
+    NSMutableDictionary *json = [NSMutableDictionary dictionary];
+    json[@"latitude"] = @(fix->latitude);
+    json[@"longitude"] = @(fix->longitude);
+    json[@"accuracy"] = location_value(fix->horizontal_accuracy, true);
+    bool altitude = fix->vertical_accuracy > 0;
+    json[@"altitude"] = location_value(fix->altitude, altitude);
+    json[@"vertical_accuracy"] = location_value(fix->vertical_accuracy, altitude);
+    bool speed = fix->speed >= 0;
+    json[@"speed"] = location_value(fix->speed, speed);
+    json[@"speed_accuracy"] = location_value(fix->speed_accuracy, speed && fix->speed_accuracy >= 0);
+    bool course = fix->course >= 0;
+    json[@"course"] = location_value(fix->course, course);
+    json[@"course_accuracy"] = location_value(fix->course_accuracy, course && fix->course_accuracy >= 0);
+    json[@"floor"] = fix->has_floor ? @(fix->floor) : [NSNull null];
+    NSISO8601DateFormatter *format = [NSISO8601DateFormatter new];
+    format.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    format.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    json[@"timestamp"] = [format stringFromDate:[NSDate dateWithTimeIntervalSince1970:fix->timestamp]];
+    double age = now - fix->timestamp;
+    json[@"age"] = @(age > 0 ? round(age * 1000) / 1000 : 0);
+    if (fix->simulated >= 0)
+        json[@"simulated"] = @(fix->simulated != 0);
+    return json;
+}

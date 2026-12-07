@@ -461,19 +461,33 @@ location)
         esac
         shift
     done
-    report() {
-        latitude=${1%%,*} longitude=${1#*,}
-        printf '{"latitude":%s,"longitude":%s,"altitude":null,"accuracy":null,"vertical_accuracy":null,' \
-            "$latitude" "$longitude"
-        printf '"bearing":null,"speed":null,"elapsedMs":null,"provider":null}\n'
+    # One termios location object in Termux's form: bearing is the course,
+    # elapsedMs the age of the position; iOS does not name a provider.
+    field() {  # OBJECT KEY: the value, or null
+        found=$(printf '%s\n' "$1" | value "$2")
+        printf '%s' "${found:-null}"
     }
-    if [ "$request" = updates ]; then
-        while IFS= read -r position; do report "$position"; done < "${TERMIOS_LOCATION_DEVICE:-/dev/location}"
-    else
-        position=$(head -n 1 "${TERMIOS_LOCATION_DEVICE:-/dev/location}") || exit 1
-        [ -n "$position" ] || die "no position"
-        report "$position"
-    fi ;;
+    report() {
+        age=$(field "$1" age)
+        case $age in
+        null) elapsed=null ;;
+        *) elapsed=$(awk -v a="$age" 'BEGIN { printf "%d", a * 1000 + 0.5 }') ;;
+        esac
+        printf '{"latitude":%s,"longitude":%s,"altitude":%s,"accuracy":%s,"vertical_accuracy":%s,' \
+            "$(field "$1" latitude)" "$(field "$1" longitude)" "$(field "$1" altitude)" \
+            "$(field "$1" accuracy)" "$(field "$1" vertical_accuracy)"
+        printf '"bearing":%s,"speed":%s,"elapsedMs":%s,"provider":null}\n' \
+            "$(field "$1" course)" "$(field "$1" speed)" "$elapsed"
+    }
+    case $request in
+    once) position=$(termios location) || exit $? ;;
+    last) position=$(termios location --last) || exit $? ;;
+    updates)
+        termios location --watch | while IFS= read -r position; do report "$position"; done
+        exit 0 ;;
+    *) usage "[-p gps|network|passive] [-r once|last|updates]" ;;
+    esac
+    report "$position" ;;
 
 sensor)
     list='' sensors='' count=0 delay=1000 all=''

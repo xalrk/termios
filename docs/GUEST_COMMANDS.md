@@ -91,7 +91,7 @@ The subcommands are described on one page per area:
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
 | [Web preview, diff view, web driver and file server](guest-commands/web.md) | `preview`, `diff`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
-| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
+| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `location`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
 | [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
@@ -204,6 +204,10 @@ List the terminal sessions, kept programs, queued and running jobs and busy work
 ## termios sensor, termios network
 
 `sensor`: print a motion, attitude, pressure and proximity reading; `network`: print network interfaces and the current path. See [the termios sensor section](guest-commands/device.md#termios-sensor-termios-network).
+
+## termios location
+
+Print the device position with its accuracy, altitude, speed, course and time. See [the termios location section](guest-commands/device.md#termios-location).
 
 ## termios auth
 
@@ -340,4 +344,5 @@ replaces an image on the clipboard, and `set -t image/png` replaces text.
 Reading `/dev/location` prints the device position as `latitude,longitude`
 lines. The first read asks for location permission. Reading it needs
 `termios keepalive location-data on`, confirmed with a tap; it is off at every
-launch.
+launch. [`termios location`](guest-commands/device.md#termios-location) prints
+the position with its accuracy, altitude, speed, course and time as JSON.
