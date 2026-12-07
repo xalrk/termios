@@ -450,6 +450,10 @@ void location_keepalive_get(struct location_keepalive_state *state) {
 // A position delivered after the command starts may still be one iOS had
 // cached; one older than this is not reported as a new position.
 #define LOCATION_FRESH_SECONDS 10
+// --last takes a position Termios already has only up to this age, so that
+// one taken long before (perhaps before the permission was given) is never
+// printed.
+#define LOCATION_LAST_SECONDS 300
 
 static struct guest_location_fix location_fix(CLLocation *location) {
     struct guest_location_fix fix = {
@@ -483,7 +487,8 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 "accuracy, altitude and vertical_accuracy in metres, speed (m/s), course\n"
                 "(degrees), floor, timestamp and age (seconds), with null for what iOS does not\n"
                 "report. Waits up to SECONDS (default %d) for a new position. --last prints the\n"
-                "latest position Termios has at once (waiting only when it has none); --watch\n"
+                "latest position Termios has at once when it is at most 5 minutes old (and\n"
+                "otherwise waits for a new one); --watch\n"
                 "prints one line per new position until interrupted. Needs the location\n"
                 "permission (Settings > Permissions; off by default).\n", name, LOCATION_DEFAULT_WAIT);
         return 0;
@@ -566,7 +571,8 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         }
         CLLocation *latest = [tracker latestLocation];
         bool report = latest != nil && latest != printed && latest.horizontalAccuracy >= 0 &&
-                (last || latest.timestamp.timeIntervalSince1970 >= start - LOCATION_FRESH_SECONDS);
+                latest.timestamp.timeIntervalSince1970 >=
+                        start - (last ? LOCATION_LAST_SECONDS : LOCATION_FRESH_SECONDS);
         if (report) {
             struct guest_location_fix fix = location_fix(latest);
             NSMutableDictionary *json = [guest_location_json(&fix, NSDate.date.timeIntervalSince1970) mutableCopy];
