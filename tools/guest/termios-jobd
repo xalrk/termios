@@ -957,6 +957,16 @@ class Cron:
                             start = ts + 60
             day += datetime.timedelta(days=1)
 
+    def day_times(self, d):
+        """The matching times on day d, walked."""
+        end = self._timestamp(d + datetime.timedelta(days=1), 0, 0)
+        out = []
+        for ts in self.times_after(self._timestamp(d, 0, 0) - 60):
+            if ts >= end:
+                break
+            out.append(ts)
+        return out
+
     def next_after(self, t):
         """First matching time strictly after t, or None within five years."""
         return next(self.times_after(t), None)
@@ -979,20 +989,34 @@ def schedule_due(sched, state, now, limit):
     count = 0
     t = last
     if limit <= 1 and now - last > 3 * 86400:
-        # Only the latest slot is used. Whole days before the last two are
-        # counted from the expression instead of one slot at a time, so a
-        # long absence costs a few conversions per day.
-        first_day = cron.day_of(last) + datetime.timedelta(days=1)
+        # Whole days before the last two are counted from the expression
+        # instead of one slot at a time, so a long absence costs a few
+        # conversions per day. The latest slots among them are listed too:
+        # the last two days may hold none.
+        one = datetime.timedelta(days=1)
+        first_day = cron.day_of(last) + one
         cut_day = cron.day_of(now - 2 * 86400)
         midnight = cron._timestamp(first_day, 0, 0)
         for ts in cron.times_after(last):
             if ts >= midnight:
                 break
             count += 1
+            slots.append(ts)
+        busy = []
         day = first_day
         while day < cut_day:
-            count += cron.day_slots(day)
-            day += datetime.timedelta(days=1)
+            n = cron.day_slots(day)
+            if n:
+                count += n
+                busy.append(day)
+                del busy[:-limit]
+            day += one
+        earlier = []
+        for day in reversed(busy):
+            if len(earlier) >= limit:
+                break
+            earlier = cron.day_times(day) + earlier
+        slots = (slots + earlier)[-limit:]
         t = cron._timestamp(cut_day, 0, 0) - 60
     times = cron.times_after(t)
     walked = 0
@@ -2167,7 +2191,7 @@ class Daemon:
             count, slots, nxt = schedule_due(sched, st, now, sched["max_catch_up"] if sched["catch_up"] == "all" else 1)
             self.schedule_next[name] = (mt, st["last_slot"], nxt)
             st["next_slot"] = nxt
-            if count == 0:
+            if count == 0 or not slots:
                 if st.get("next_slot_written") != nxt:
                     st["next_slot_written"] = nxt
                     write_json(self.spool.p("scheduled", name + ".state"), st)

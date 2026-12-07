@@ -742,6 +742,54 @@ class Schedules(SpoolTest):
         time.sleep(scaled(2))
         self.assertEqual(len(self.runs("tick")), 1)
 
+    def stale_sparse(self, name, fields, *opts):
+        """A cron schedule whose latest slot was four days ago and whose last
+        run was nine days ago, so the last two days hold no slot. fields picks
+        weekly, monthly or yearly from the slot's minute, hour, day of month,
+        month and day of week."""
+        slot = (int(time.time()) - 4 * 86400) // 60 * 60
+        tm = time.gmtime(slot)
+        values = {"min": tm.tm_min, "hour": tm.tm_hour, "dom": tm.tm_mday, "mon": tm.tm_mon,
+                  "dow": (tm.tm_wday + 1) % 7}
+        expr = " ".join(str(values[f]) if f in fields else "*" for f in ("min", "hour", "dom", "mon", "dow"))
+        self.schedule(name, "--cron", expr, "--utc", *opts)
+        self.once()
+        path = os.path.join(self.spool, "scheduled", name + ".state")
+        st = load_json(path)
+        st["last_slot"] = slot - 5 * 86400
+        with open(path, "w") as f:
+            json.dump(st, f)
+        return slot
+
+    def assert_caught_up(self, name, slot, runs):
+        info = json.loads(self.job("schedule", "show", name).stdout)
+        self.assertEqual((info["runs"], info["missed"]), (runs, 1 - runs))
+        self.assertEqual(len(self.runs(name)), runs)
+        st = load_json(os.path.join(self.spool, "scheduled", name + ".state"))
+        self.assertEqual(st["last_slot"], slot)
+
+    def test_weekly_after_nine_days_keeps_the_daemon_running(self):
+        slot = self.stale_sparse("weekly", ("min", "hour", "dow"))
+        p = self.start_daemon()
+        self.wait_until(lambda: len(self.runs("weekly")) == 1 or p.poll() is not None, scaled(30),
+                        "no catch-up run")
+        self.assertIsNone(p.poll(), self.daemon_output(p))
+        time.sleep(scaled(2))
+        self.assertIsNone(p.poll(), self.daemon_output(p))
+        self.assert_caught_up("weekly", slot, 1)
+
+    def test_monthly_after_nine_days_with_catch_up_skip(self):
+        slot = self.stale_sparse("monthly", ("min", "hour", "dom"), "--catch-up", "skip", "--grace", "1h")
+        self.once()
+        self.once()
+        self.assert_caught_up("monthly", slot, 0)
+
+    def test_yearly_after_nine_days_with_catch_up_all(self):
+        slot = self.stale_sparse("yearly", ("min", "hour", "dom", "mon"), "--catch-up", "all", "--max-catch-up", "3")
+        self.once()
+        self.once()
+        self.assert_caught_up("yearly", slot, 1)
+
     def test_cron_and_remove(self):
         self.job("schedule", "add", "nightly", "--cron", "0 3 * * *", "--utc", "--", "true")
         self.once()
