@@ -71,9 +71,9 @@ java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
-redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1, stop
+redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1 with the password, refused without it, stop
 nginx-service|base|600|60|nginx as a termios service: start, GET on 127.0.0.1, stop
-postgres-service|base|900|300|PostgreSQL as a termios service: initdb, start, select 1 on 127.0.0.1, stop
+postgres-service|base|900|300|PostgreSQL as a termios service: initdb, start, select 1 over the Unix socket and on 127.0.0.1 with the password, refused without it, stop
 EOF
 }
 
@@ -140,10 +140,21 @@ service_probe() {
     return $_rc
 }
 
+# redis-cli with the password from the configuration file, as documented.
+redis_auth_cli() {
+    REDISCLI_AUTH=$(sed -n 's/^requirepass //p' /etc/redis-auth.conf) redis-cli "$@"
+}
+
+# With the password: PING, SET and GET. Without it: refused.
 redis_answers() {
-    [ "$(redis-cli -h 127.0.0.1 -p "$1" ping 2>/dev/null)" = PONG ] &&
-        redis-cli -h 127.0.0.1 -p "$1" set termios-check ok > /dev/null &&
-        [ "$(redis-cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ]
+    [ "$(redis_auth_cli -h 127.0.0.1 -p "$1" ping 2>/dev/null)" = PONG ] &&
+        redis_auth_cli -h 127.0.0.1 -p "$1" set termios-check ok > /dev/null &&
+        [ "$(redis_auth_cli -h 127.0.0.1 -p "$1" get termios-check)" = ok ] || return 1
+    _out=$(env -u REDISCLI_AUTH redis-cli -h 127.0.0.1 -p "$1" ping 2>&1)
+    case $_out in
+        *NOAUTH*) ;;
+        *) echo "redis without the password answered: $_out" >&2; return 1 ;;
+    esac
 }
 
 # One GET of at most 5 s: an nginx that accepts and never answers (no
@@ -152,8 +163,17 @@ nginx_answers() {
     [ "$(timeout 5 wget -q -T 4 -O - "http://127.0.0.1:$1/check.html" 2>/dev/null)" = 'served by nginx' ]
 }
 
+# select 1 over the Unix socket and over TCP with the password from
+# ~/.pgpass; over TCP without a password: refused.
 postgres_answers() {
-    [ "$(PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ]
+    [ "$(PGCONNECT_TIMEOUT=10 timeout 20 psql -h /tmp -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ] &&
+        [ "$(PGCONNECT_TIMEOUT=10 timeout 20 psql -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' 2>/dev/null)" = 1 ] ||
+        return 1
+    if PGCONNECT_TIMEOUT=10 PGPASSFILE=/nonexistent timeout 20 env -u PGPASSWORD \
+            psql -w -h 127.0.0.1 -p "$1" -U postgres -Atc 'select 1' > /dev/null 2>&1; then
+        echo 'postgres over TCP without the password answered' >&2
+        return 1
+    fi
 }
 
 prepare() {
@@ -362,7 +382,9 @@ PY
             # Redis refuses to start on AArch64 when it cannot test the
             # kernel for a copy-on-write bug of some Linux versions.
             redis-server --check-system 2>&1 | tail -n 5
-            termios-service add redis --replace -- redis-server --bind 127.0.0.1 --port "$_port" \
+            (umask 077; printf 'requirepass %s\n' "$(head -c 24 /dev/urandom | base64)" > /etc/redis-auth.conf) ||
+                return 1
+            termios-service add redis --replace -- redis-server /etc/redis-auth.conf --bind 127.0.0.1 --port "$_port" \
                 --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG > /dev/null || return 1
             service_probe redis redis_answers "$_port" ;;
         nginx-service)
@@ -374,7 +396,12 @@ PY
         postgres-service)
             _port=$((5432 + PORT_OFFSET))
             postgres --version
-            su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust' > /dev/null || return 1
+            su postgres -s /bin/sh -c 'umask 077; head -c 24 /dev/urandom | base64 > /var/lib/postgresql/password' ||
+                return 1
+            su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres --auth-local=trust \
+  --auth-host=scram-sha-256 --pwfile=/var/lib/postgresql/password' > /dev/null || return 1
+            (umask 077; printf '127.0.0.1:%s:*:postgres:%s\n' "$_port" "$(cat /var/lib/postgresql/password)" > ~/.pgpass) ||
+                return 1
             termios-service add postgresql --replace -- su postgres -s /bin/sh -c \
                 "exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -p $_port -k /tmp" > /dev/null || return 1
             service_probe postgresql postgres_answers "$_port" ;;

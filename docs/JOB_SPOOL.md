@@ -656,20 +656,32 @@ emptied in place, so the program keeps writing to it.
 
 Ready-made definitions for servers from Alpine's packages. Nothing is
 installed or started until these commands run, and each server listens on
-the loopback address only. The workflow
+the loopback address only. TCP ports on 127.0.0.1 can be reached by other
+apps on the phone while Termios runs
+([Residual risks](GUEST_POLICY.md#residual-risks)), so Redis and PostgreSQL
+ask for a password over TCP: a random one, generated once and kept in a file
+of mode 600, that is never typed on a command line. The workflow
 `.github/workflows/service-tests.yml` runs each definition in the guest
-under the interpreter and checks that the server answers.
+under the interpreter and checks that the server answers, and that it
+refuses a TCP connection without the password.
 
 #### Redis
 
 ```sh
 apk add redis
-termios service add redis -- redis-server --bind 127.0.0.1 --port 6379 \
+(umask 077; printf 'requirepass %s\n' "$(head -c 24 /dev/urandom | base64)" > /etc/redis-auth.conf)
+termios service add redis -- redis-server /etc/redis-auth.conf --bind 127.0.0.1 --port 6379 \
   --dir /var/lib/redis --ignore-warnings ARM64-COW-BUG
 termios service start redis
-redis-cli ping                      # PONG
+REDISCLI_AUTH=$(sed -n 's/^requirepass //p' /etc/redis-auth.conf) redis-cli ping    # PONG
 termios service stop redis
 ```
+
+The second line writes a random password to `/etc/redis-auth.conf`, a
+configuration file of mode 600 that the server reads at start. `redis-cli`
+takes the password from the `REDISCLI_AUTH` environment variable, so it never
+appears in a command line, a process list or the shell's history; without it
+Redis answers `NOAUTH Authentication required`.
 
 Redis runs as the default user, `root`. On AArch64 it refuses to start when
 it cannot test the kernel for a copy-on-write bug of some Linux versions, and
@@ -704,21 +716,29 @@ kernel has no asynchronous file I/O, and nginx goes on without it.
 
 ```sh
 apk add postgresql
-su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres -A trust'
+su postgres -s /bin/sh -c 'umask 077; head -c 24 /dev/urandom | base64 > /var/lib/postgresql/password'
+su postgres -s /bin/sh -c 'initdb -D /var/lib/postgresql/data -U postgres --auth-local=trust \
+  --auth-host=scram-sha-256 --pwfile=/var/lib/postgresql/password'
+(umask 077; printf '127.0.0.1:5432:*:postgres:%s\n' "$(cat /var/lib/postgresql/password)" > ~/.pgpass)
 termios service add postgresql -- su postgres -s /bin/sh -c \
   'exec postgres -D /var/lib/postgresql/data -c listen_addresses=127.0.0.1 -k /tmp'
 termios service start postgresql
-psql -h 127.0.0.1 -U postgres -c 'select 1'
+psql -h /tmp -U postgres -c 'select 1'         # the Unix socket, no password
+psql -h 127.0.0.1 -U postgres -c 'select 1'    # TCP, the password from ~/.pgpass
 termios service stop postgresql
 ```
 
 `initdb` creates the database cluster once, in `/var/lib/postgresql/data`,
 owned by the `postgres` user; the server runs as that user, listens on
-127.0.0.1, port 5432, and puts its Unix socket in `/tmp`. `-A trust` lets
-any program in the guest connect as any database user without a password;
-`initdb` with `-A scram-sha-256 --pwprompt` sets a password instead. The
-server's log is the service's log, `~/.termios/services/postgresql/log`.
-`termios service stop` sends `SIGTERM`, which PostgreSQL takes as a smart
+127.0.0.1, port 5432, and puts its Unix socket in `/tmp`. The first `su`
+line writes a random password for the database user `postgres` to
+`/var/lib/postgresql/password` (mode 600), which `initdb` reads. Programs in
+the guest connect through the Unix socket without a password
+(`--auth-local=trust`); a connection over TCP needs the password
+(`--auth-host=scram-sha-256`), which `psql` and other libpq programs read from
+`~/.pgpass` (mode 600, one `host:port:database:user:password` line) without
+asking. The server's log is the service's log,
+`~/.termios/services/postgresql/log`. `termios service stop` sends `SIGTERM`, which PostgreSQL takes as a smart
 shutdown that waits for open connections to end, and `SIGKILL` after the
 stop timeout (30 s); with long-lived connections, `--stop-timeout` gives the
 shutdown more time.
