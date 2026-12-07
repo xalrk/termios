@@ -309,7 +309,7 @@ void kept_widgets_start(void) {
             backgroundTimer = nil;
             request_refresh();
         }];
-        [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailableNotification object:nil queue:main
+        [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:main
                         usingBlock:^(NSNotification *note) {
             request_refresh();
         }];
