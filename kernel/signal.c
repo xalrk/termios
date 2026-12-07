@@ -211,27 +211,45 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
     free(sigqueue);
 }
 
-// Takes the first entry for a signal in set off current's own queue, else
-// off its process's shared queue, as Linux's dequeue_signal does. Called
-// with the sighand lock held; the caller frees the entry.
-static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
+// Linux's SYNCHRONOUS_MASK: a fault the thread itself caused goes before any
+// other signal pending with it.
+#define SYNCHRONOUS_MASK (sig_mask(SIGSEGV_) | sig_mask(SIGBUS_) | sig_mask(SIGILL_) | \
+        sig_mask(SIGTRAP_) | sig_mask(SIGFPE_) | sig_mask(SIGSYS_))
+
+// Takes from one queue the entry Linux's next_signal picks: of the signals
+// of set queued, a synchronous one first, else the lowest numbered, and of
+// that signal the first sent. (The first entry of set was taken, whatever
+// its number: a SIGINT sent before a SIGSEGV went first.)
+static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
+    sigset_t_ queued = 0;
     struct sigqueue *sigqueue;
-    list_for_each_entry(&current->queue, sigqueue, queue) {
-        if (sigset_has(set, sigqueue->info.sig)) {
-            list_remove(&sigqueue->queue);
-            sigpending_recalc(&current->pending, &current->queue, sigqueue->info.sig);
-            return sigqueue;
-        }
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigset_has(set, sigqueue->info.sig))
+            sigset_add(&queued, sigqueue->info.sig);
     }
-    struct tgroup *group = current->group;
-    list_for_each_entry(&group->shared_queue, sigqueue, queue) {
-        if (sigset_has(set, sigqueue->info.sig)) {
+    if (queued == 0)
+        return NULL;
+    sigset_t_ first = (queued & SYNCHRONOUS_MASK) ? (queued & SYNCHRONOUS_MASK) : queued;
+    int sig = __builtin_ctzll(first) + 1;
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigqueue->info.sig == sig) {
             list_remove(&sigqueue->queue);
-            sigpending_recalc(&group->shared_pending, &group->shared_queue, sigqueue->info.sig);
+            sigpending_recalc(pending, queue, sig);
             return sigqueue;
         }
     }
     return NULL;
+}
+
+// Takes an entry for a signal in set off current's own queue, else off its
+// process's shared queue, as Linux's dequeue_signal does. Called with the
+// sighand lock held; the caller frees the entry.
+static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
+    struct sigqueue *sigqueue = sigqueue_take_from(&current->pending, &current->queue, set);
+    if (sigqueue != NULL)
+        return sigqueue;
+    struct tgroup *group = current->group;
+    return sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
 }
 
 // Removes every entry for a signal in set from one queue. Sighand lock held.
