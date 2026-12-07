@@ -85,6 +85,10 @@ struct poll_fd {
 #define POLL_ERR 8
 #define POLL_HUP 16
 #define POLL_NVAL 32
+// epoll's EPOLLEXCLUSIVE: kept on the registration, so that a later
+// EPOLL_CTL_MOD fails as on Linux, and never given to the host. Every waiter
+// is woken; Linux promises one or more.
+#define POLL_EXCLUSIVE (1 << 28)
 #define POLL_ONESHOT (1 << 30)
 #define POLL_EDGETRIGGERED (1ul << 31)
 struct poll_event {

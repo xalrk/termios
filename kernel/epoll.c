@@ -43,6 +43,8 @@ __attribute__((packed))
 #define EPOLL_CTL_MOD_ 3
 #define EPOLLET_ (1 << 31)
 #define EPOLLONESHOT_ (1 << 30)
+#define EPOLLWAKEUP_ (1 << 29)
+#define EPOLLEXCLUSIVE_ (1 << 28)
 
 int_t sys_epoll_ctl(fd_t epoll_f, int_t op, fd_t f, addr_t event_addr) {
     STRACE("epoll_ctl(%d, %d, %d, %#x)", epoll_f, op, f, event_addr);
@@ -71,6 +73,13 @@ int_t sys_epoll_ctl(fd_t epoll_f, int_t op, fd_t f, addr_t event_addr) {
     struct epoll_event_ event;
     if (user_get(event_addr, event)) { res = _EFAULT; goto out; }
     STRACE(" {events: %#x, data: %#x}", event.events, event.data);
+    // EPOLLEXCLUSIVE as Linux takes it: with ADD only, on a file other than
+    // an epoll, with no events beyond these (nginx's listening sockets).
+    if (event.events & EPOLLEXCLUSIVE_) {
+        uint32_t allowed = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP | EPOLLWAKEUP_ | EPOLLET_ | EPOLLEXCLUSIVE_;
+        if (op == EPOLL_CTL_MOD_ || fd->ops == &epoll_ops || (event.events & ~allowed))
+            goto out;
+    }
     // Duplicate detection is atomic with insertion under poll->lock.
     res = op == EPOLL_CTL_ADD_
         ? poll_add_fd(epoll->epollfd.poll, fd, f, event.events, (union poll_fd_info) event.data)
