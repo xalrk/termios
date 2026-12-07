@@ -878,9 +878,10 @@ static int sock_listen_unbound(struct fd *sock) {
     if (sock_policy_dest(&name, len, &at, &at_port) && at_port != 0) {
         // Bound with a port: to the wildcard address only when a connect
         // failed after sock_listen_restore, or the bind came while net.listen
-        // was on. Listening there would reach every interface.
+        // was on, which is also how a network address gets here. Listening
+        // on either would reach the network; loopback stays allowed.
         at = net_policy_normalize(at);
-        if (!net_policy_unspecified(&at))
+        if (net_policy_listen(at, at_port, false) == NET_LISTEN_KEEP)
             return 0;
         char text[INET6_ADDRSTRLEN + 8], what[INET6_ADDRSTRLEN + 16];
         sock_format_addr(&name, text, sizeof(text));

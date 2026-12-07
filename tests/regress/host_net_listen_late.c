@@ -3,7 +3,8 @@
 // sockets that reach the network. The switch's pass over that record has
 // already run, so the socket is cut off as it is recorded: a UDP socket bound
 // to a wildcard port gives the port up and its receives fail with ENETDOWN;
-// a connection accepted on a network address is cut off.
+// a connection accepted on a network address is cut off. A TCP socket bound
+// to a network address before the switch is refused when it listens after it.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <assert.h>
@@ -182,8 +183,29 @@ int main(void) {
         check(accepted >= 0 && revoked(accepted) && sys_recvfrom(accepted, mem + 256, 16, 0, 0, 0) == _ENETDOWN,
             "the connection accepted on a network address is cut off");
         close(hc);
+
+        // A TCP socket bound to a network address while net.listen was on,
+        // then told to listen after it went off.
+        sock_set_net_listen_allowed(true);
+        fd_t late = sys_socket(AF_INET_, SOCK_STREAM_, 0);
+        assert(late >= 0);
+        assert(sys_bind(late, put_sin(mem, net, 0), sizeof(struct sockaddr_in)) == 0);
+        uint16_t late_port = guest_port(late);
+        sock_set_net_listen_allowed(false);
+        check(sys_listen(late, 8) == _EACCES, "listen on a network address after the switch is refused");
+        int lc = host_connect(net, late_port);
+        check(lc < 0, "the socket never listened on the network");
+        if (lc >= 0)
+            close(lc);
+        // Loopback stays allowed.
+        fd_t local = sys_socket(AF_INET_, SOCK_STREAM_, 0);
+        assert(local >= 0);
+        sock_set_net_listen_allowed(true);
+        assert(sys_bind(local, put_sin(mem, htonl(INADDR_LOOPBACK), 0), sizeof(struct sockaddr_in)) == 0);
+        sock_set_net_listen_allowed(false);
+        check(sys_listen(local, 8) == 0, "listen on loopback after the switch still works");
     } else {
-        printf("  note: no network address on this host; the accept case did not run\n");
+        printf("  note: no network address on this host; the accept and listen cases did not run\n");
     }
 
     char cmd[sizeof(root) + 16];
