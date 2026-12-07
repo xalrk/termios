@@ -3,9 +3,7 @@
 This manual takes a new user from installing Termios to working in it every
 day. It describes the app as the source code on this branch implements it.
 Nothing in Termios has yet run on a physical iPhone or iPad: each
-chapter says once what is not yet verified on a device, and
-[First session on a device](../DEVICE_DAY.md) is the checklist for finding
-out.
+chapter says once what is not yet verified on a device.
 
 ## What Termios is
 

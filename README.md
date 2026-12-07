@@ -43,7 +43,7 @@ What this fork adds to ios-linuxkit:
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
 - [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device yet.
 
 ## How it works
 
@@ -100,7 +100,6 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | Document | Use it for |
 |---|---|
 | [Manual](docs/manual/README.md) | Using Termios, from installing to troubleshooting. |
-| [First session on a device](docs/DEVICE_DAY.md) | Checking a new device or build, with the self-test and a results table. |
 | [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, text recognition, MIDI, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |

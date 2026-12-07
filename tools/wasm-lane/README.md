@@ -3,7 +3,7 @@
 Runs selected JavaScript and WebAssembly tools in a web page, where the
 engine's JIT is available, instead of in the guest's interpreted, JIT-less
 Node. [docs/JIT_LANE.md](../../docs/JIT_LANE.md) describes the design, the
-measurements, the protocol, `termios jit-exec` and the first device session.
+measurements, the protocol and `termios jit-exec`.
 
 | Path | Contents |
 |---|---|

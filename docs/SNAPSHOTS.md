@@ -199,7 +199,7 @@ Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Nu
 | `kill -9` during `create`, rounds that hit a running process | 3 of 4 | 4 of 4 |
 | `kill -9` during `restore`, rounds that hit a running process | 4 of 4 | 4 of 4 |
 
-Guest figures are from run 46585195007; native ones from run 46592231616. Most of a guest command's time is the interpreter starting Python (about 0.4 s) and hashing.
+Guest figures were measured in CI on an ARM64 Linux runner, native ones on the same kind of runner. Most of a guest command's time is the interpreter starting Python (about 0.4 s) and hashing.
 
 ## Guest filesystem capabilities
 
@@ -224,7 +224,7 @@ Guest figures are from run 46585195007; native ones from run 46592231616. Most o
 | `mkfifo`, `mknod` of a character device, Unix socket files | yes | |
 | Names with spaces, newlines, non-UTF-8 bytes, 255 bytes | yes | |
 | Extended attributes (`user.*`) | no | `ENOTSUP` |
-| `flock` between processes | yes | a second `LOCK_NB` gets `EAGAIN` (run 46805770479) |
+| `flock` between processes | yes | a second `LOCK_NB` gets `EAGAIN` |
 | `O_TMPFILE` | no | `EISDIR` |
 | Inode number kept across `rename` | yes | the stat cache relies on it |
 | Sequential write, 16 MiB with `fsync` | | 120 to 270 MiB/s on the runner |
@@ -233,7 +233,7 @@ Guest figures are from run 46585195007; native ones from run 46592231616. Most o
 
 - `flock` with `LOCK_NB` on a file another process holds used to return `EPERM` instead of `EWOULDBLOCK`; `realfs_flock` in `fs/real.c` now maps the error, and the probe sees `EAGAIN`. `termios snapshot` still accepts `EPERM` as "busy", for older builds.
 - `ISH_BIND_MOUNTS` with a host directory that contains the fakefs (for example the repository checkout that holds `alpine-arm64-fakefs`) mounts the directory one level above: `compute_relative_path` in `fs/fake.c` counts one `..` too many when the target is an ancestor of the link's directory. Reproduce: `ISH_BIND_MOUNTS="/mnt/src=$PWD:ro" ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/ls /mnt/src` lists the parent of `$PWD`. The test runner copies the tools to a separate directory instead.
-- The session journal's crash-recovery tests made the emulator itself crash (`HOST CRASH: signal 11`, fault address `0x10`, run 46805770479): reaping the last process of a session whose leader had been reaped first read the session's freed pid entry (`task_leave_session` in `kernel/group.c`). A dead session leader now also drops the session's controlling terminal, as on Linux. In the guest the crash-recovery tests pass, and the bash one passes 30 times out of 30 (run 46813292720); the `Overhead` tests measure 6.6 to 9.8 ms per prompt there, above their 5 ms budget.
+- The session journal's crash-recovery tests made the emulator itself crash (`HOST CRASH: signal 11`, fault address `0x10`): reaping the last process of a session whose leader had been reaped first read the session's freed pid entry (`task_leave_session` in `kernel/group.c`). A dead session leader now also drops the session's controlling terminal, as on Linux. In the guest the crash-recovery tests pass, and the bash one passes 30 times out of 30; the `Overhead` tests measure 6.6 to 9.8 ms per prompt there, above their 5 ms budget.
 - `SEEK_DATA`/`SEEK_HOLE`, `O_TMPFILE` and extended attributes are not implemented; nothing in these tools needs them.
 
 ## Host-level snapshots of the whole root

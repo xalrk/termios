@@ -505,8 +505,7 @@ them until then.
 
 ## Battery
 
-The figures below are expectations, not measurements; the
-[test plan](#checks-on-a-device) measures them per mode.
+The figures below are expectations, not measurements.
 
 - Location at three kilometres: low, mostly cell and Wi-Fi positioning, with
   the radio waking for each update.
@@ -516,23 +515,3 @@ The figures below are expectations, not measurements; the
 - The work itself dominates: the guest runs on an interpreter, so a build
   that keeps a core busy drains the battery as fast in the background as in
   the foreground. The low-battery and thermal limits are on for this reason.
-
-## Checks on a device
-
-These behaviours depend on iOS and can only be confirmed on a phone:
-
-1. For each of `location`, `audio` and `auto`: start
-   `while sleep 10; do date; done > /tmp/tick.log &`, lock the phone for 5, 30
-   and 120 minutes, then compare `tick.log` with `termios keepalive gaps`. With
-   keep-alive off, the same loop shows the suspension.
-2. Battery use per hour for each mode with the phone locked and idle, from the
-   battery level before and after.
-3. A phone call and an alarm during `audio` mode: `status` shows the
-   interruption and the restart, and `gaps.log` shows any suspension.
-4. `termios notify --ask` answered from the lock screen, with Termios alive,
-   then after closing it from the app switcher followed by
-   `termios notify --collect`.
-5. `termios busy run -- sleep 120` started in the foreground on iOS 26: the
-   system progress view appears and ends with the job.
-6. A scheduled refresh launch, and `last-exit.json` after the app is closed
-   from the app switcher and after a memory termination.

@@ -11,7 +11,7 @@ Status:
 - **Tested in CI**: a workflow also checks its behaviour, on Linux, macOS or
   an iOS simulator; the note says what.
 - **Verified on a device**: tried on an iPhone or iPad. Nothing is in this
-  column yet; [First session on a device](../DEVICE_DAY.md) is the plan.
+  column yet.
 
 ## Building and installing
 
