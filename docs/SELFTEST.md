@@ -86,7 +86,7 @@ checks and new fields can appear within `termios-selftest/1`.
 | Ids | What |
 |---|---|
 | `app.*` | `termios facts` works; device model, iOS, app version and bundle identifier as installed. |
-| `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves (skipped in the simulator when the group is missing there); the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups. |
+| `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves (skipped in the simulator when the group is missing there); the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups; the expiry date of the provisioning profile, after which a sideloaded build stops opening (skipped without a profile, as in the simulator). |
 | `memory.now` | Available memory, footprint and the limit they imply. |
 | `state.*` | Data protection of the root filesystems and their databases (complete protection would make them unreadable while the phone is locked); debugger attached; thermal state and low-power mode; notification and location authorisation (read only, no prompt); the background download session identifier; keep-alive status. |
 | `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`; it asks for the `sensor` permission once per session, a warning when not allowed, skipped in the simulator, which has no motion sensors); `info` lists `features`; `termios dev status` says developer mode is off and its other actions exit 1 and change no file ([developer mode](DEVELOPER_MODE.md)); a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
@@ -139,7 +139,9 @@ build), `signature` (whether there is a code signature, team identifier,
 application identifier, `get-task-allow`, app groups, keychain access groups,
 the two memory entitlements, every entitlement, and `entitlements_source`:
 `signature`, or `executable section` in the simulator, which keeps them in the
-executable's `__entitlements` section),
+executable's `__entitlements` section, and `profile_expires`: the expiry date
+of the provisioning profile in ISO 8601 UTC, or `null` without a profile or
+when its date cannot be read),
 `app_group_container`, `data_protection`, `memory` (physical, available,
 footprint, the limit they imply and, when the system reports it, the bytes left
 under the limit), `debugger_attached`, `thermal_state`, `low_power_mode`,

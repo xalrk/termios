@@ -304,6 +304,15 @@ c_app_group() {
         fail "groups $groups, container resolves: $resolves"
     fi
 }
+# When the provisioning profile expires, a sideloaded build stops opening.
+c_profile_expiry() {
+    v=$(facts | json_value profile_expires)
+    case $v in
+    '') skip "not reported" ;;
+    null) skip "no provisioning profile (simulator or App Store build), or its date could not be read" ;;
+    *) info "provisioning profile expires $v" ;;
+    esac
+}
 simulator() { [ "$(facts | json_value simulator)" = true ]; }
 # termios sensor asks for the sensor permission once per session; a request
 # nobody allowed is a warning, not a fault.
@@ -671,6 +680,7 @@ automatic() {
     check signature.memory-entitlements 5 c_memory_entitlements
     check signature.get-task-allow 5 c_fact get_task_allow ""
     check signature.keychain-groups 5 c_fact keychain_access_groups ""
+    check signature.profile-expiry 5 c_profile_expiry
     check memory.now 5 c_memory
     check state.data-protection 5 c_protection
     check state.debugger 5 c_fact debugger_attached "attached: "

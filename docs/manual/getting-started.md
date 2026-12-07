@@ -335,6 +335,15 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |
 | Send Feedback | Opens the issue tracker. Below it, after the app ended on an error in its own code, a **Last Fault** row with the time and one line, to copy into a report ([troubleshooting](troubleshooting.md#the-app)). |
 
+At the bottom, under the version, a sideloaded build shows when its signing
+expires: the date its provisioning profile ends, after which iOS no longer
+opens the app until it is signed again (seven days after signing with a free
+Apple ID). Builds without a profile, such as simulator builds, show no date.
+When notifications are allowed, Termios posts one notification two days
+before that date; it never asks for the permission just for this.
+`termios doctor` prints the same date as `signature.profile-expiry`, and
+`termios facts` as `profile_expires`.
+
 ### Full screen
 
 **Full Screen** (Settings > Terminal, off by default) hides the key bar and

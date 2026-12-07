@@ -22,11 +22,15 @@
 #import "TerminalBarLayout.h"
 #import "InboundFiles.h"
 #import "DevMode.h"
+#import <UserNotifications/UserNotifications.h>
+#include "SigningExpiry.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
 #include "fs/devices.h"
 #include "fs/path.h"
+
+static void scheduleSigningExpiryNotification(void);
 
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
@@ -137,6 +141,9 @@
     [self installExtraKeys];
     [self installSessionStrip];
     [self installFullScreen];
+    scheduleSigningExpiryNotification();
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(signingExpiryMayHaveChanged:)
+                                               name:UIApplicationWillEnterForegroundNotification object:nil];
     [self startPeriodicSaves];
     [self showRestoreHintIfNeeded];
 #if TERMIOS_DEV_MODE
@@ -1141,6 +1148,64 @@ static BOOL previousRunEndedUncleanly(void) {
 
 - (BOOL)prefersHomeIndicatorAutoHidden {
     return self.fullScreen;
+}
+
+#pragma mark Signing expiry
+
+// A sideloaded build stops opening when its provisioning profile expires
+// (7 days after signing on a free account). One local notification two days
+// before, only where notifications were already allowed: this never asks.
+// The request is scheduled ahead, so it arrives without the app running; a
+// launch inside the two days posts it at once unless it was already handled
+// for this expiry date. Read again at every launch and return to the front,
+// so a re-signed build moves it to its new date.
+static NSString *const kSigningExpiryRequest = @"termios.signing-expiry";
+static NSString *const kSigningExpiryHandledKey = @"Signing Expiry Notified";
+
+static void scheduleSigningExpiryNotification(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        NSString *path = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
+        int64_t expiry = 0;
+        if (path == nil || !signing_expiry_read(path.fileSystemRepresentation, &expiry)) {
+            [center removePendingNotificationRequestsWithIdentifiers:@[kSigningExpiryRequest]];
+            return;
+        }
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            UNAuthorizationStatus status = settings.authorizationStatus;
+            if (status != UNAuthorizationStatusAuthorized && status != UNAuthorizationStatusProvisional &&
+                    status != UNAuthorizationStatusEphemeral)
+                return;
+            NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+            NSTimeInterval end = (NSTimeInterval) expiry;
+            NSTimeInterval warn = end - 2 * 86400;
+            if (now >= end)
+                return;
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            NSNumber *handled = [defaults objectForKey:kSigningExpiryHandledKey];
+            BOOL sameDate = [handled isKindOfClass:NSNumber.class] && handled.longLongValue == expiry;
+            UNNotificationTrigger *trigger = nil;
+            if (warn > now + 1)
+                trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:warn - now repeats:NO];
+            else if (sameDate)
+                return;
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            NSString *when = [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:end]
+                    dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+            content.title = @"Termios signing expires soon";
+            content.body = [NSString stringWithFormat:@"This build stops opening at %@, when its provisioning "
+                    "profile expires. Sign and install it again before then.", when];
+            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:kSigningExpiryRequest
+                    content:content trigger:trigger] withCompletionHandler:^(NSError *error) {
+                if (error == nil)
+                    [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
+            }];
+        }];
+    });
+}
+
+- (void)signingExpiryMayHaveChanged:(NSNotification *)notification {
+    scheduleSigningExpiryNotification();
 }
 
 #pragma mark Full screen

@@ -13,7 +13,11 @@ $cc $flags tests/background/safe_file_test.c app/SafeFile.c -o "$out/safe-file"
 $cc $flags tests/background/gap_detector_test.c app/GapDetector.c app/SafeFile.c -lm -lpthread -o "$out/gap-detector"
 "$out/gap-detector"
 $cc $flags tests/background/keepalive_policy_test.c app/KeepAlivePolicy.c -lm -o "$out/keepalive-policy"
+$cc $flags tests/background/signing_expiry_test.c -o "$out/signing-expiry"
+"$out/signing-expiry"
 "$out/keepalive-policy"
+$cc $flags tests/background/signing_expiry_test.c -o "$out/signing-expiry"
+"$out/signing-expiry"
 
 if [ "$(uname -s)" = Darwin ]; then
     clang -fobjc-arc -Wall -Wextra -Werror -I app -framework Foundation \

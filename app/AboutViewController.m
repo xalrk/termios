@@ -24,6 +24,7 @@
 #endif
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
+#include "SigningExpiry.h"
 
 @interface AboutViewController () <UIDocumentPickerDelegate>
 @property (weak, nonatomic) IBOutlet UITableViewCell *capsLockMappingCell;
@@ -75,6 +76,7 @@
     _versionLabel.text = [NSString stringWithFormat:@"Termios %@ (Build %@)",
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"]];
+    [self showProfileExpiry];
 
     [UserPreferences.shared observe:@[@"capsLockMapping", @"fontSize", @"launchCommand", @"bootCommand"]
                             options:0 owner:self usingBlock:^(typeof(self) self) {
@@ -82,6 +84,31 @@
             [self _updateUI];
         });
     }];
+}
+
+// A sideloaded build stops opening when its provisioning profile expires;
+// the date goes under the version. Nothing without a profile (simulator and
+// App Store builds) or when its date cannot be read.
+- (void)showProfileExpiry {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
+    int64_t expiry = 0;
+    if (path == nil || !signing_expiry_read(path.fileSystemRepresentation, &expiry))
+        return;
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval) expiry];
+    NSString *when = [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle
+                                                    timeStyle:NSDateFormatterShortStyle];
+    NSString *line = date.timeIntervalSinceNow > 0 ? [NSString stringWithFormat:@"Signing expires %@", when] :
+            [NSString stringWithFormat:@"Signing expired %@", when];
+    self.versionLabel.numberOfLines = 2;
+    self.versionLabel.text = [NSString stringWithFormat:@"%@\n%@", self.versionLabel.text, line];
+    UIView *footer = self.tableView.tableFooterView;
+    if (footer != nil) {
+        CGRect frame = footer.frame;
+        frame.size.height = MAX(frame.size.height, 64);
+        footer.frame = frame;
+        self.versionLabel.frame = footer.bounds;
+        self.tableView.tableFooterView = footer;
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {

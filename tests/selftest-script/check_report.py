@@ -59,6 +59,8 @@ for name in ["app.version", "signature.signed", "signature.app-group", "state.da
 for name in ["memory.now", "bench.cpu", "bench.write", "fs.sparse", "memory.ceiling-anonymous",
              "memory.ceiling-file"]:
     need(by_id.get(name, {}).get("status") == "INFO", "%s is a measurement: %r" % (name, by_id.get(name)))
+need(by_id.get("signature.profile-expiry", {}).get("detail") == "provisioning profile expires 2026-12-14T10:30:05Z",
+     "the profile expiry is reported: %r" % by_id.get("signature.profile-expiry"))
 need(by_id.get("io.terminal", {}).get("status") == "SKIP", "io.terminal is skipped without a terminal")
 need(by_id.get("web.loopback-rule", {}).get("status") == "SKIP", "web.loopback-rule is skipped (the stub has no public page)")
 need(isinstance(by_id.get("probe.return", {}).get("data"), list), "probe data is a list of lines")
