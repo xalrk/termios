@@ -1399,6 +1399,40 @@ dword_t sys_fsync(fd_t f) {
     return err;
 }
 
+#define SYNC_FILE_RANGE_WAIT_BEFORE_ 1
+#define SYNC_FILE_RANGE_WRITE_ 2
+#define SYNC_FILE_RANGE_WAIT_AFTER_ 4
+
+// sync_file_range, AArch64's call 84 (fd, offset, nbytes, flags), with
+// Linux's checks. SYNC_FILE_RANGE_WRITE alone only starts write-out (the
+// host does that by itself); a wait flag makes it a data sync of the whole
+// file, which covers the range.
+dword_t sys_sync_file_range(fd_t f, off_t_ offset, off_t_ nbytes, uint_t flags) {
+    STRACE("sync_file_range(%d, %lld, %lld, %#x)", f, (long long) offset, (long long) nbytes, flags);
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL)
+        return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
+    if (flags & ~(SYNC_FILE_RANGE_WAIT_BEFORE_ | SYNC_FILE_RANGE_WRITE_ | SYNC_FILE_RANGE_WAIT_AFTER_))
+        return _EINVAL;
+    if (offset < 0 || nbytes < 0 || offset > INT64_MAX - nbytes)
+        return _EINVAL;
+    mode_t_ type = fd->type;
+    if (type == 0 && fd->mount != NULL) {
+        struct statbuf stat;
+        if (fd->mount->fs->fstat(fd, &stat) >= 0)
+            type = stat.mode & S_IFMT;
+    }
+    if (!S_ISREG(type) && !S_ISDIR(type) && !S_ISBLK(type) && !S_ISLNK(type))
+        return _ESPIPE;
+    if (!(flags & (SYNC_FILE_RANGE_WAIT_BEFORE_ | SYNC_FILE_RANGE_WAIT_AFTER_)))
+        return 0;
+    if (fd->ops->fsync)
+        return fd->ops->fsync(fd);
+    return 0;
+}
+
 // a few stubs
 dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
     return sys_sendfile64(out_fd, in_fd, offset_addr, count);

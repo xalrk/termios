@@ -112,6 +112,7 @@ dword_t sys_dup3(fd_t f, fd_t new_f, int_t flags);
 dword_t sys_close(fd_t fd);
 dword_t sys_close_range(uint_t first, uint_t last, uint_t flags);
 dword_t sys_fsync(fd_t f);
+dword_t sys_sync_file_range(fd_t f, off_t_ offset, off_t_ nbytes, uint_t flags);
 dword_t sys_flock(fd_t fd, dword_t operation);
 int_t sys_pipe(addr_t pipe_addr);
 int_t sys_pipe2(addr_t pipe_addr, int_t flags);
