@@ -65,7 +65,7 @@ Rules the commands follow:
 | `termux-share` | Works | Termux's default action is `view`: a file opens in another app (`termios open-in`); `-a send` offers it in the share sheet; text from stdin is always shared. `-c` and `-d` are ignored. |
 | `termux-sms-*` | Not possible | Apps cannot read or send text messages. |
 | `termux-speech-to-text` | Works | `termios listen --partial`, on the device when the language allows: each partial result on its own line as it comes, then the final text, as Termux prints them. Listening stops after 10 seconds or at Stop, where Termux stops at a pause in the speech. |
-| `termux-storage-get` | Works | The Files picker (`termios files`) opens, as Termux opens Android's file picker, and the picked file is written to `OUTPUT-FILE`. Photos reach it only once saved to Files. The picker's exit status passes through: 1 when it is cancelled. |
+| `termux-storage-get` | Works | The Files picker (`termios files`) opens, as Termux opens Android's file picker, and the picked file is written to `OUTPUT-FILE` (which may not be a directory). Photos reach it only once saved to Files. The picker's exit status passes through: 1 when it is cancelled. |
 | `termux-telephony-*` | Not possible | Apps cannot place calls or read the cellular network or device identity. |
 | `termux-toast` | Partial | Prints the text on the terminal (stderr): the least intrusive equivalent, where the user is already looking. Colours and position are ignored. |
 | `termux-torch` | Works | `termios torch on` and `off`. |

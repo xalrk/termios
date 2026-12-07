@@ -473,6 +473,9 @@ speech-to-text)
     # As Termux prints them: each partial result, then the final text, one
     # per line.
     status_file=$(mktemp "${TMPDIR:-/tmp}/termux-speech.XXXXXX") || exit 1
+    trap 'rm -f "$status_file"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     { termios listen --partial; echo $? > "$status_file"; } | while IFS= read -r line; do
         printf '%s\n' "$line" | json_text
     done
@@ -688,10 +691,17 @@ job-scheduler)
         esac
         shift
     done
-    case $id$period in
-    ''|*[!0-9]*) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
-    esac
+    for number in "$id" "$period"; do
+        case $number in
+        ''|*[!0-9]*) usage "[-s SCRIPT] [--job-id ID] [--period-ms MS] [--pending] [--cancel] [--cancel-all]" ;;
+        esac
+    done
+    # Decimal, as Termux reads them: leading zeros would make $(( )) read
+    # octal.
+    id=${id#"${id%%[!0]*}"}; id=${id:-0}
+    period=${period#"${period%%[!0]*}"}; period=${period:-0}
     [ "${#id}" -le 9 ] || die "--job-id $id is too large"
+    [ "${#period}" -le 12 ] || die "--period-ms $period is too large"
     job=termux-job-$id
     case $action in
     pending) exec termios job schedule list ;;
@@ -725,7 +735,7 @@ job-scheduler)
             termios job schedule add "$job" --every "$seconds" --replace -- $run "$script" > /dev/null || exit 1
             echo "Scheduled job $id every $seconds seconds: $script"
         else
-            one=$(termios job add --id "$job-$(date +%s)" -- $run "$script") || exit 1
+            one=$(termios job add --id "$job-$(date +%s)-$$" -- $run "$script") || exit 1
             echo "Queued job $id as $one: $script"
         fi ;;
     esac ;;
@@ -760,13 +770,18 @@ fingerprint)
 
 storage-get)
     [ $# -eq 1 ] || usage "OUTPUT-FILE"
+    [ ! -d "$1" ] || die "$1 is a directory; give the name of the file to write"
     # The Files picker, as Termux opens Android's: any file the user picks.
     directory=$(mktemp -d "${TMPDIR:-/tmp}/termux-storage.XXXXXX") || exit 1
     termios files --to "$directory" > /dev/null
     status=$?
-    picked=$(find "$directory" -mindepth 1 -maxdepth 1 | head -n 1)
+    # The first entry, whatever its name holds (newlines included).
+    picked=
+    for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then picked=$entry; break; fi
+    done
     if [ "$status" -eq 0 ] && [ -n "$picked" ]; then
-        mv "$picked" "$1" || status=1
+        mv -- "$picked" "$1" || status=1
     elif [ "$status" -eq 0 ]; then
         status=1
     fi

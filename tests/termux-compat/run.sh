@@ -128,6 +128,10 @@ chmod +x "$HOME/job.sh"
 t job-once 0 "termios [job] [add] [--id] [termux-job-2-*]" job-scheduler -s "$HOME/job.sh" --job-id 2
 t job-missing 1 - job-scheduler -s "$HOME/no-such.sh"
 t job-bad-id 1 - job-scheduler -s "$HOME/job.sh" --job-id x
+t job-empty-id 1 - job-scheduler -s "$HOME/job.sh" --job-id ''
+t job-zero-id 0 "termios [job] [add] [--id] [termux-job-8-*]" job-scheduler -s "$HOME/job.sh" --job-id 008
+t job-zero-period 0 "termios [job] [schedule] [add] [termux-job-8] [--every] [90] [--replace] [--] [$HOME/job.sh]" \
+    job-scheduler -s "$HOME/job.sh" --job-id 8 --period-ms 090000
 t job-pending 0 'termios [job] [schedule] [list]' job-scheduler --pending
 t job-cancel 0 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 7
 t job-cancel-none 1 'termios [job] [list] [--state] [submitted,queued,waiting]' job-scheduler --cancel --job-id 9
@@ -141,6 +145,9 @@ t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/
 t download-path 0 'termios [download] [-o] [/tmp/f.bin] [--] [https://example.com/x]' download -p /tmp/f.bin https://example.com/x
 t fingerprint 0 'termios [auth] [-b] [--] [Unlock]' fingerprint -t Unlock
 t storage-get 0 "termios [files] [--to] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.pdf
+t storage-get-dash 0 "termios [files] [--to] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get -picked.pdf
+mkdir -p "$HOME/folder"
+t storage-get-directory 1 - storage-get "$HOME/folder"
 t setup-storage 1 'termios [help]' setup-storage
 t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
@@ -162,9 +169,19 @@ t media-unknown 1 'termios [media] [info]' media-player shuffle
 t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
-# storage-get moves the picked file into place.
+# storage-get moves the picked file into place, also to a name that starts
+# with '-', and never into a directory.
 if [ "$(cat "$HOME/picked.pdf" 2>/dev/null)" = picked ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
 else echo "FAIL storage-get wrote the file"; failed=$((failed + 1)); fi
+if [ "$(cat "$HOME/-picked.pdf" 2>/dev/null)" = picked ]; then echo "PASS storage-get to -NAME"; passed=$((passed + 1))
+else echo "FAIL storage-get to -NAME"; failed=$((failed + 1)); fi
+if [ -z "$(ls -A "$HOME/folder")" ]; then echo "PASS storage-get leaves a directory alone"; passed=$((passed + 1))
+else echo "FAIL storage-get leaves a directory alone"; failed=$((failed + 1)); fi
+# Two one-off jobs in the same second get different ids.
+one=$(sh "$COMPAT" job-scheduler -s "$HOME/job.sh" --job-id 5 2>&1)
+two=$(sh "$COMPAT" job-scheduler -s "$HOME/job.sh" --job-id 5 2>&1)
+if [ "$one" != "$two" ]; then echo "PASS one-off job ids differ"; passed=$((passed + 1))
+else echo "FAIL one-off job ids differ: $one"; failed=$((failed + 1)); fi
 # termux-media-player answers in Termux's words.
 for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \
         "media-play:Now Playing: song.mp3" "media-info:Status: Playing" "media-info:Current Position: 01:05 / 03:20" \
