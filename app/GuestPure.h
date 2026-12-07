@@ -360,6 +360,8 @@ void guest_image_queue_release(struct guest_image_queue *queue);
 #define GUEST_BLE_NAME_BYTES_MAX 248      // UTF-8 bytes of a name as advertised (the most Bluetooth carries)
 #define GUEST_BLE_QUEUE_MAX 1024          // values or chunks that wait for a slow reader
 #define GUEST_BLE_UART_INPUT_MAX 4096     // bytes of input that wait for the device
+#define GUEST_BLE_UART_MAX 86400          // termios ble uart -d, in seconds
+#define GUEST_BLE_UART_QUIET 1            // seconds without a byte that end uart after its input
 // Exit statuses of termios ble beside the shared ones: Bluetooth is off,
 // missing, or not allowed for Termios in the iOS settings; the device was
 // not found, or it disconnected.

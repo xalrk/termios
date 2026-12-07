@@ -133,7 +133,7 @@ termios ble info DEVICE [--json] [-T SECONDS]
 termios ble read DEVICE CHARACTERISTIC [--service UUID] [--raw] [-T SECONDS]
 termios ble write DEVICE CHARACTERISTIC [--service UUID] [--no-response] [-T SECONDS] (--hex HEX | --text TEXT | -)
 termios ble notify DEVICE CHARACTERISTIC [--service UUID] [-d SECONDS] [--count N] [--raw] [-T SECONDS]
-termios ble uart DEVICE [--service UUID --rx UUID --tx UUID] [-T SECONDS]
+termios ble uart DEVICE [--service UUID --rx UUID --tx UUID] [-d SECONDS] [-T SECONDS]
 ```
 
 The phone as a Bluetooth LE central, through CoreBluetooth: it finds devices
@@ -168,8 +168,12 @@ background.
   a serial-style service, by default the Nordic UART Service
   (`6E400001-B5A3-F393-E0A9-E50E24DCCA9E`, writes to `6E400002-...`, reads
   from `6E400003-...`); `--service`, `--rx` and `--tx` name another, all three
-  together. It ends when stdin ends and everything is sent, or when
-  interrupted. With stdin a terminal it only receives; pipe input in to send.
+  together. Once stdin has ended and everything is sent, it goes on
+  receiving until the device has sent nothing for 1 second, and at most `-T`
+  longer; it also ends when interrupted. `-d SECONDS` (at most 86400) runs it
+  for that long instead, whatever happens, for a device that takes longer to
+  answer. With stdin a terminal it only receives, until interrupted or `-d`;
+  pipe input in to send.
 
 DEVICE is an identifier from `scan` (`8A1F...-...`, valid on this phone only)
 or `name:TEXT`, the one device that advertises exactly that name, byte for
@@ -191,7 +195,7 @@ termios ble scan --service 180F
 termios ble read name:Sensor 2A19                  # battery level, as hex
 termios ble write name:Lamp FFE1 --hex "01 ff 00"
 termios ble notify name:Sensor 2A37 --count 10
-printf 'hello\n' | termios ble uart name:Board
+printf 'status\n' | termios ble uart -d 5 0F3C1A62-5D0B-4C3E-9A7E-2B1F4D6C8E90   # 5 s for the answer
 ```
 
 Exit statuses beyond the [shared ones](../GUEST_COMMANDS.md):

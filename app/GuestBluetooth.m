@@ -56,7 +56,7 @@ static void usage(int fd, const char *name) {
             "             (--hex HEX | --text TEXT | -)\n"
             "       %s notify DEVICE CHARACTERISTIC [--service UUID] [-d SECONDS] [--count N] [--raw]\n"
             "             [-T SECONDS]\n"
-            "       %s uart DEVICE [--service UUID --rx UUID --tx UUID] [-T SECONDS]\n",
+            "       %s uart DEVICE [--service UUID --rx UUID --tx UUID] [-d SECONDS] [-T SECONDS]\n",
             name, name, name, name, name, name);
 }
 
@@ -1371,16 +1371,17 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         {"service", "-s", true}, {"rx", "-r", true}, {"tx", "-t", true}, {NULL, NULL, false},
     };
     char *mapped[2 * argc + 1];
-    argc = guest_map_long_options(argc, argv, "s:r:t:T:", long_options, mapped);
+    argc = guest_map_long_options(argc, argv, "s:r:t:T:d:", long_options, mapped);
     __block struct ble_uuid service = {.length = 0}, rx = {.length = 0}, tx = {.length = 0};
-    __block double timeout = GUEST_BLE_TIMEOUT_DEFAULT;
+    __block double timeout = GUEST_BLE_TIMEOUT_DEFAULT, seconds = 0;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, mapped, "s:r:t:T:", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, mapped, "s:r:t:T:d:", ^bool(char option, const char *value) {
         switch (option) {
             case 's': return parse_uuid(value, &service);
             case 'r': return parse_uuid(value, &rx);
             case 't': return parse_uuid(value, &tx);
             case 'T': return parse_seconds(value, GUEST_BLE_TIMEOUT_MAX, &timeout);
+            case 'd': return parse_seconds(value, GUEST_BLE_UART_MAX, &seconds);
         }
         return false;
     }, positional);
@@ -1444,6 +1445,12 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "%s: standard input cannot be read here (pipe input in to send it); receiving only\n",
                 name);
     NSMutableData *input = [NSMutableData data];
+    // With -d, until that time whatever happens. Without it, once the input
+    // has ended and gone out, until the device has sent nothing for
+    // GUEST_BLE_UART_QUIET, and at most timeout after the input went out.
+    CFAbsoluteTime begin = CFAbsoluteTimeGetCurrent(), sent_at = 0, quiet_since = 0;
+    bool all_sent = false;
+    unsigned long received = 0;
     while (status == 0) {
         // Standard input, while there is room: a slow device holds the
         // input back rather than losing it.
@@ -1499,16 +1506,29 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         status = pass_on(session, stdout_fd, stderr_fd, name, &reported, "bytes from the device");
         if (status != 0)
             break;
-        if (eof && stdin_fd >= 0 && input.length == 0 && !writing) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (seconds > 0 && now - begin >= seconds)
+            break;
+        if (!all_sent && eof && stdin_fd >= 0 && input.length == 0 && !writing) {
             // All input is sent: once the queue takes more, it has gone out.
             if (without)
                 status = wait_can_send(session, timeout, stderr_fd, name);
-            dispatch_semaphore_t never = dispatch_semaphore_create(0);
-            if (status == 0)
-                guest_wait(never, 0.25);
-            if (status == 0)
-                status = pass_on(session, stdout_fd, stderr_fd, name, &reported, "bytes from the device");
-            break;
+            if (status != 0)
+                break;
+            all_sent = true;
+            sent_at = quiet_since = now = CFAbsoluteTimeGetCurrent();
+        }
+        if (all_sent && seconds <= 0) {
+            __block unsigned long arrived = 0;
+            on_ble(^{
+                arrived = session.received;
+            });
+            if (arrived != received) {
+                received = arrived;
+                quiet_since = now;
+            }
+            if (now - quiet_since >= GUEST_BLE_UART_QUIET || now - sent_at >= timeout)
+                break;
         }
         enum ble_end end = wait_for(session, UART_TICK, true, ^BOOL {
             return NO;
