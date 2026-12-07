@@ -46,18 +46,19 @@ help|-h|--help)
     echo 'termios SUBCOMMAND -h shows the options of a subcommand.' ;;
 info)
     notify='"notify":["-t","--"]'
-    [ -n "${STUB_NOTIFY_V2:-}" ] && notify='"notify":["-t","--title","--id","--group","--sound","--level","--ask","--option","--wait","--remove","--"]'
+    [ -n "${STUB_NOTIFY_V2:-}" ] && notify='"notify":["-t","--title","--id","--group","--sound","--level","--ask","--option","--wait","--remove","--","--tap","--image"]'
     echo '{"app_version":"1.0","battery_level":0.85,"battery_state":"charging","commands":{"clipboard":1,"notify":2},"features":{"clipboard":["get","set","--","stdin"],'"$notify"'},"features_version":1}' ;;
 notify)
-    # Like termios notify version 2: --option and --wait need --ask, --ask
-    # needs an --option, ids are letters, digits, '.', '_' and '-', and an
-    # answered question prints the chosen label.
-    ask='' option='' wait=''
+    # Like termios notify version 2: --option, --tap and --wait need --ask,
+    # --ask needs an --option or --tap, ids are letters, digits, '.', '_'
+    # and '-', and an answered question prints the chosen label, or nothing
+    # for a tap (a question with --tap and no option is answered by one).
+    ask='' option='' wait='' tap=''
     for argument in "$@"; do
-        case $argument in --ask) ask=1 ;; --option) option=1 ;; --wait) wait=1 ;; esac
+        case $argument in --ask) ask=1 ;; --option) option=1 ;; --wait) wait=1 ;; --tap) tap=1 ;; esac
     done
-    if [ -z "$ask" ] && { [ -n "$option" ] || [ -n "$wait" ]; }; then exit 2; fi
-    if [ -n "$ask" ] && [ -z "$option" ]; then exit 2; fi
+    if [ -z "$ask" ] && { [ -n "$option" ] || [ -n "$wait" ] || [ -n "$tap" ]; }; then exit 2; fi
+    if [ -n "$ask" ] && [ -z "$option" ] && [ -z "$tap" ]; then exit 2; fi
     previous=''
     for argument in "$@"; do
         if [ "$previous" = --id ] || [ "$previous" = --remove ]; then
@@ -102,7 +103,37 @@ media)
 audio) echo '{"category":"AVAudioSessionCategoryPlayback","inputs":[],"other_audio_playing":false,"output_volume":0.5,"outputs":[{"name":"Headphones","type":"Headphones"}],"sample_rate":48000}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
 brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
-sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
+sensor)
+    # Upright, facing magnetic north's way turned by 90 degrees (the
+    # identity attitude); -s adds the steps since midnight.
+    steps=''
+    case " $* " in *' -s '*) steps=',"steps":4200,"steps_available":true' ;; esac
+    echo '{"attitude":{"frame":"magnetic_north","pitch":0,"quaternion":{"w":1,"x":0,"y":0,"z":0},"roll":0,"yaw":0},"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3}'"$steps"',"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
+record)
+    # One recording at a time, kept in the stub state for --status and
+    # --stop; a recording lasts two seconds.
+    case ${1:-} in
+    --status)
+        if [ -s "$STUB/recording" ]; then
+            printf '{"banner":true,"file":"%s","limit":5,"recording":true,"seconds":0.5}\n' "$(cat "$STUB/recording")"
+        else
+            echo '{"recording":false}'
+        fi ;;
+    --stop)
+        if [ -s "$STUB/recording" ]; then
+            printf '{"file":"%s","stopped":true}\n' "$(cat "$STUB/recording")"; : > "$STUB/recording"
+        else
+            echo '{"stopped":false}'
+        fi ;;
+    *)
+        for last in "$@"; do :; done
+        printf '%s' "$last" > "$STUB/recording"
+        sleep 2
+        : > "$STUB/recording" ;;
+    esac ;;
+contacts)
+    [ "${1:-}" = --all ] && echo '{"contacts":[{"name":"Ada Example","number":"+44 20 7946 0000"},{"name":"Bob","number":"555 0100"}]}'
+    exit 0 ;;
 location)
     # As termios location prints it; --watch prints two positions.
     fix='{"accuracy":8,"age":1.25,"altitude":35.5,"course":null,"course_accuracy":null,"floor":null,"latitude":51.5,"longitude":-0.12,"precise":true,"speed":0,"speed_accuracy":0.5,"timestamp":"2026-12-04T10:00:00.000Z","vertical_accuracy":4}'
@@ -228,14 +259,23 @@ web)
 notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|barcode|download|install-ipa)
     [ "$sub" = shortcut ] && { echo ok; exit 0; }
     [ "$sub:${1:-}" = camera:--list ] && {
-        echo '{"cameras":[{"id":"b0","position":"back","type":"wide-angle","name":"Back Camera"},{"id":"b1","position":"back","type":"ultra-wide","name":"Back Ultra Wide Camera"},{"id":"f0","position":"front","type":"true-depth","name":"Front TrueDepth Camera"}]}'
+        echo '{"cameras":[{"aperture":1.6,"depth":false,"exposure_modes":["locked","auto","continuous","custom"],"field_of_view":69.4,"flash":true,"id":"b0","name":"Back Camera","photo_sizes":[{"height":3024,"width":4032},{"height":1080,"width":1920}],"position":"back","type":"wide-angle","virtual":false},{"aperture":2.2,"depth":true,"exposure_modes":["locked","continuous"],"field_of_view":70.1,"flash":false,"id":"f0","name":"Front TrueDepth Camera","photo_sizes":[{"height":3024,"width":4032}],"position":"front","type":"true-depth","virtual":false},{"aperture":null,"depth":false,"exposure_modes":["continuous"],"field_of_view":null,"flash":true,"id":"b2","name":"Back Dual Camera","photo_sizes":[],"position":"back","type":"dual","virtual":true}]}'
         exit 0
     }
     [ "$sub:$1:${2:-}" = haptic:-d:0 ] && exit 2
     exit 0 ;;
 permissions)
-    # The real output has every capability; the self-test reads bluetooth.
-    echo '{"capabilities":{"bluetooth":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Bluetooth devices"},"location":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Location"}},"safe_mode":false}' ;;
+    # The real output has every capability; the self-test reads bluetooth,
+    # the compatibility commands camera.capture (STUB_CAPTURE: its level).
+    capture=${STUB_CAPTURE:-off}
+    echo '{"capabilities":{"bluetooth":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Bluetooth devices"},"camera.capture":{"level":"'"$capture"'","levels":["off","session","always"],"setting":"'"$capture"'","title":"Photos without the camera screen"},"contacts.list":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Read all contacts"},"location":{"level":"off","levels":["off","session","always"],"setting":"off","title":"Location"}},"safe_mode":false}' ;;
+toast)
+    # Not in front with STUB_BACKGROUND: status 3, as the real command.
+    [ -n "${STUB_BACKGROUND:-}" ] && exit 3
+    exit 0 ;;
+sms)
+    case " $* " in *' -n '*) ;; *) exit 2 ;; esac
+    exit 0 ;;
 ble)
     # As with the permission off: usage errors first, then a denial.
     case $*: in

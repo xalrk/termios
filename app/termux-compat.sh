@@ -123,11 +123,50 @@ notify_v2() {
     case $notify_features in *'"--id"'*'"--remove"'*|*'"--remove"'*'"--id"'*) return 0 ;; esac
     return 1
 }
+# Whether termios notify takes OPTION (--tap, --image), from the same map.
+notify_has() {
+    notify_v2 || return 1
+    case $notify_features in *"\"$1\""*) return 0 ;; esac
+    return 1
+}
+
+# The level of a permission in termios permissions ("off", "session",
+# "always"), or nothing when this Termios does not have it.
+permission_level() {
+    termios permissions 2>/dev/null | sed -n "s/.*\"$1\":{\"level\":\"\([a-z]*\)\".*/\1/p"
+}
+
+# The cameras of termios camera --list, one JSON object per line, in its
+# order: the back wide-angle camera first and the front one second, which
+# are Termux's ids 0 and 1.
+camera_lines() {
+    termios camera --list | awk '{
+        depth = 0; quoted = 0; escaped = 0; item = ""
+        for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (depth >= 3) item = item c
+            if (quoted) {
+                if (escaped) escaped = 0
+                else if (c == "\\") escaped = 1
+                else if (c == "\"") quoted = 0
+                continue
+            }
+            if (c == "\"") quoted = 1
+            else if (c == "{" || c == "[") {
+                depth++
+                if (depth == 3 && c == "{") item = c
+            } else if (c == "}" || c == "]") {
+                depth--
+                if (depth == 2 && c == "}") { print item; item = "" }
+            }
+        }
+    }'
+}
 
 case $name in
 
 notification)
-    title='' content='' id='' sound='' group='' priority='' ongoing='' buttons=0
+    title='' content='' id='' sound='' group='' priority='' ongoing='' buttons=0 action='' image=''
     b1='' b2='' b3='' a1='' a2='' a3=''
     while [ $# -gt 0 ]; do
         case $1 in
@@ -142,13 +181,15 @@ notification)
         --button1-action) a1=$2; shift ;;
         --button2-action) a2=$2; shift ;;
         --button3-action) a3=$2; shift ;;
-        --image-path|--type|--led-color|--led-on|--led-off|--vibrate|--icon|--channel|--action|--on-delete|\
+        --action) action=$2; shift ;;
+        --image-path) image=$2; shift ;;
+        --type|--led-color|--led-on|--led-off|--vibrate|--icon|--channel|--on-delete|\
         --media-next|--media-pause|--media-play|--media-previous)
             ignored "$1"; shift ;;
         --sound) sound=1 ;;
         --ongoing) ongoing=1 ;;
         --alert-once) ignored "$1" ;;
-        -h|--help) usage "[-t TITLE] [-c CONTENT] [-i ID] [--group G] [--priority P] [--sound] [--buttonN TEXT --buttonN-action ACTION]" ;;
+        -h|--help) usage "[-t TITLE] [-c CONTENT] [-i ID] [--group G] [--priority P] [--sound] [--image-path FILE] [--action ACTION] [--buttonN TEXT --buttonN-action ACTION]" ;;
         *) die "unknown option $1" ;;
         esac
         shift
@@ -164,19 +205,40 @@ notification)
         [ -n "$group" ] && set -- "$@" --group "$group"
         case $priority in min|low) set -- "$@" --level passive ;; esac
         [ -n "$ongoing" ] && ignored "--ongoing (iOS has no pinned notifications)"
-        if [ "$buttons" = 1 ]; then
-            # Buttons become a question with options; a waiter in the
-            # background runs the chosen button's action, as Termux would.
-            # termios notify (version 2) takes -t, --id, --group, --sound and
-            # --level together with --ask and --option; --wait 0 waits
-            # without a limit (the app bounds it at 12 hours), and without
-            # --json the chosen option's label is printed on its own line.
+        if [ -n "$image" ]; then
+            if notify_has --image; then
+                set -- "$@" --image "$image"
+            else
+                ignored "--image-path (this Termios version shows no images in notifications)"
+            fi
+        fi
+        if [ -n "$action" ] && ! notify_has --tap; then
+            ignored "--action (this Termios version cannot act on a tap)"
+            action=''
+        fi
+        if [ "$buttons" = 1 ] || [ -n "$action" ]; then
+            # Buttons become a question with options, and --action a
+            # question answered by a tap; a waiter in the background runs the
+            # chosen action, as Termux would. termios notify (version 2)
+            # takes -t, --id, --group, --sound and --level together with
+            # --ask and --option; without --json the chosen option's label is
+            # printed on its own line, and a tap (--tap) prints nothing and
+            # counts only once it brought Termios to the front. The actions
+            # stay in this shell: termios notify never sees them. The waiter
+            # ends with the notification: when it is dismissed or removed, a
+            # notification with the same id replaces it, or after a day.
             for label in "$b1" "$b2" "$b3"; do
                 [ -n "$label" ] && set -- "$@" --option "$label"
             done
+            [ -n "$action" ] && set -- "$@" --tap
             (
-                answer=$(termios notify --ask "$content" "$@" --wait 0) || exit 0
+                if [ -n "$action" ]; then
+                    answer=$(termios notify --ask "$content" "$@" --wait 86400) || exit 0
+                else
+                    answer=$(termios notify --ask "$content" "$@" --wait 0) || exit 0
+                fi
                 case $answer in
+                '') [ -n "$action" ] && sh -c "$action" ;;
                 "$b1") [ -n "$a1" ] && sh -c "$a1" ;;
                 "$b2") [ -n "$a2" ] && sh -c "$a2" ;;
                 "$b3") [ -n "$a3" ] && sh -c "$a3" ;;
@@ -187,6 +249,8 @@ notification)
         termios notify "$@" -- "$content" > /dev/null
     else
         [ "$buttons" = 1 ] && ignored "notification buttons (this Termios version has no notification actions)"
+        [ -n "$action" ] && ignored "--action (this Termios version has no notification actions)"
+        [ -n "$image" ] && ignored "--image-path (this Termios version shows no images in notifications)"
         [ -n "$id" ] && ignored "-i (this Termios version cannot replace or remove notifications by id)"
         if [ -n "$title" ]; then
             termios notify -t "$title" -- "$content" > /dev/null
@@ -201,19 +265,30 @@ notification-remove)
     exec termios notify --remove "$(notify_id "$1")" ;;
 
 toast)
-    # The least intrusive equivalent: a line on the terminal, which is where
-    # the user is looking when a program in it shows a toast.
+    # termios toast: a banner inside Termios, shown only while it is in
+    # front. Otherwise, or when this Termios has no termios toast, a line on
+    # the terminal, which is where the user is looking when a program in it
+    # shows a toast. Like Termux, a colour or position it cannot read is the
+    # default.
+    short='' background='' foreground='' gravity=middle
     while [ $# -gt 0 ]; do
         case $1 in
-        -s) ignored "$1" ;;
-        -b|-c|-g) ignored "$1"; shift ;;
+        -s) short=1 ;;
+        -b) background=$2; shift ;;
+        -c) foreground=$2; shift ;;
+        -g) gravity=$2; shift ;;
         -h) usage "[-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [TEXT]" ;;
         *) break ;;
         esac
         shift
     done
     message=$(text_or_stdin "$@")
-    printf '%s\n' "$message" >&2 ;;
+    case $gravity in top|middle|bottom) ;; *) gravity=middle ;; esac
+    set -- -g "$gravity"
+    [ -n "$short" ] && set -- "$@" -s
+    [ -n "$background" ] && set -- "$@" -b "$background"
+    [ -n "$foreground" ] && set -- "$@" -c "$foreground"
+    termios toast "$@" -- "$message" > /dev/null 2>&1 || printf '%s\n' "$message" >&2 ;;
 
 open)
     mode=view
@@ -552,48 +627,94 @@ sensor)
         esac
         shift
     done
-    names='Accelerometer Gravity Gyroscope Magnetic_Field Pressure Proximity'
+    case $count in ''|*[!0-9]*) usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c" ;; esac
+    case $delay in ''|*[!0-9]*) usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c" ;; esac
+    # The sensors, by the names Android gives its own (AOSP) ones. Game
+    # Rotation Vector stands in for Rotation Vector on a device without a
+    # compass.
     if [ -n "$list" ]; then
-        echo '{"sensors":["Accelerometer","Gravity","Gyroscope","Magnetic Field","Pressure","Proximity"]}'
+        echo '{"sensors":["Accelerometer","Gyroscope","Magnetic Field","Gravity","Linear Acceleration","Rotation Vector","Step Counter","Pressure","Proximity"]}'
         exit 0
     fi
     [ -n "$all" ] || [ -n "$sensors" ] || usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c"
-    wanted=$(printf '%s' "${sensors:-$names}" | tr ',' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' | tr '_' ' ')
-    pressure=''
-    case $wanted in *pressure*) pressure=-p ;; esac
+    # As in Termux, -s takes names separated by commas, each choosing the
+    # sensor with the shortest name that contains it, in any case.
+    selected=$(printf '%s' "$sensors" | tr ',' '\n' | awk '
+        BEGIN { n = split("Accelerometer|Gyroscope|Magnetic Field|Gravity|Linear Acceleration|Rotation Vector|" \
+                "Step Counter|Pressure|Proximity", list, "|") }
+        {
+            best = ""
+            for (i = 1; i <= n; i++)
+                if (index(toupper(list[i]), toupper($0)) && (best == "" || length(list[i]) < length(best)))
+                    best = list[i]
+            if (best != "") print best
+        }')
+    wants() {  # NAME: whether -a or -s asks for it
+        [ -n "$all" ] && return 0
+        printf '%s\n' "$selected" | grep -qxF "$1"
+    }
+    set --
+    wants Pressure && set -- "$@" -p
+    wants "Step Counter" && set -- "$@" -s
     triple() {  # KEY from the reading: [x,y,z] scaled by $2
         object=$(echo "$reading" | value "$1")
         [ -n "$object" ] || { printf 'null'; return; }
         echo "$object" | awk -v scale="$2" '{
             gsub(/[{}"]/, ""); n = split($0, parts, ",")
-            for (i = 1; i <= n; i++) { split(parts[i], kv, ":"); v[kv[1]] = kv[2] * scale }
-            printf "[%s,%s,%s]", v["x"], v["y"], v["z"] }'
+            for (i = 1; i <= n; i++) { split(parts[i], kv, ":"); v[kv[1]] = kv[2] * scale; if (v[kv[1]] == 0) v[kv[1]] = 0 }
+            printf "[%.9g,%.9g,%.9g]", v["x"], v["y"], v["z"] }'
     }
     taken=0
     # Like Termux: continuous until interrupted unless -n gives a count.
     while [ "$count" -eq 0 ] || [ "$taken" -lt "$count" ]; do
-        # shellcheck disable=SC2086
-        reading=$(termios sensor $pressure) || exit $?
+        reading=$(termios sensor "$@") || exit $?
         out='' separator=''
         add() {  # NAME VALUES
-            case $wanted in *"$(echo "$1" | tr '[:upper:]' '[:lower:]')"*) ;; *) return ;; esac
-            [ "$2" = null ] && return
+            wants "$1" || return 0
+            [ "$2" = null ] && return 0
             out="$out$separator\"$1\":{\"values\":$2}"
             separator=,
         }
-        # iOS reports g; Termux reports m/s^2 and degrees are radians in both.
-        gravity=$(triple gravity 9.80665)
-        user=$(triple user_acceleration 9.80665)
+        # iOS reports acceleration in g, pointing the other way: lying flat,
+        # iOS's gravity is -1 g on z and Android's accelerometer +9.81 m/s^2.
+        # Rotation rates (rad/s) and the magnetic field (uT) are the same.
+        gravity=$(triple gravity -9.80665)
+        user=$(triple user_acceleration -9.80665)
         if [ "$gravity" != null ] && [ "$user" != null ]; then
             accelerometer=$(printf '%s %s' "$gravity" "$user" | tr -d '[]' | tr ',' ' ' |
-                awk '{ printf "[%s,%s,%s]", $1 + $4, $2 + $5, $3 + $6 }')
+                awk '{ printf "[%.9g,%.9g,%.9g]", $1 + $4, $2 + $5, $3 + $6 }')
         else
             accelerometer=null
         fi
         add Accelerometer "$accelerometer"
-        add Gravity "$gravity"
         add Gyroscope "$(triple rotation_rate 1)"
         add "Magnetic Field" "$(triple magnetic_field 1)"
+        add Gravity "$gravity"
+        add "Linear Acceleration" "$user"
+        # Android's rotation vector is x, y, z, w of the attitude relative
+        # to east, north and up; iOS's frame has x to magnetic north, so the
+        # quaternion is turned by 90 degrees about z.
+        quaternion=$(echo "$reading" | value quaternion)
+        if [ -n "$quaternion" ]; then
+            rotation=$(echo "$quaternion" | awk '{
+                gsub(/[{}"]/, ""); n = split($0, parts, ",")
+                for (i = 1; i <= n; i++) { split(parts[i], kv, ":"); q[kv[1]] = kv[2] + 0 }
+                s = sqrt(0.5)
+                printf "[%.9g,%.9g,%.9g,%.9g]", s * (q["x"] - q["y"]), s * (q["y"] + q["x"]), \
+                    s * (q["z"] + q["w"]), s * (q["w"] - q["z"]) }')
+            # Without a compass the frame's north is arbitrary: Android calls
+            # that the game rotation vector.
+            if wants "Rotation Vector"; then
+                case $(echo "$reading" | value frame) in
+                magnetic_north) vector="Rotation Vector" ;;
+                *) vector="Game Rotation Vector" ;;
+                esac
+                out="$out$separator\"$vector\":{\"values\":$rotation}"
+                separator=,
+            fi
+        fi
+        steps=$(echo "$reading" | value steps)
+        [ -n "$steps" ] && add "Step Counter" "[$steps]"
         kpa=$(echo "$reading" | value pressure_kpa)
         [ -n "$kpa" ] && add Pressure "[$(awk -v p="$kpa" 'BEGIN { printf "%s", p * 10 }')]"
         proximity=$(echo "$reading" | value proximity)
@@ -607,61 +728,153 @@ sensor)
 
 camera-info)
     [ $# -eq 0 ] || usage ""
-    # Termux's usual ids: 0 the back camera, 1 the front one, the two that
-    # termux-camera-photo -c can open. Android's details (output sizes,
-    # focal lengths and the like) are not reported.
-    cameras=$(termios camera --list) || exit 1
-    out=''
-    case $cameras in *'"position":"back"'*) out='{"id":"0","facing":"back"}' ;; esac
-    case $cameras in *'"position":"front"'*) out="${out:+$out,}"'{"id":"1","facing":"front"}' ;; esac
+    # Termux's fields, from termios camera --list: the ids are the order of
+    # that list (0 the back camera, 1 the front one); iOS gives no focal
+    # lengths in millimetres and no sensor size, so those are null. Exposure
+    # modes map to Android's: continuous automatic exposure is ON, custom
+    # (manual) exposure OFF, and a flash adds the flash modes.
+    lines=$(camera_lines) || exit 1
+    out='' id=0
+    while IFS= read -r camera; do
+        [ -n "$camera" ] || continue
+        case $(printf '%s\n' "$camera" | value position) in
+        back) facing=back ;; front) facing=front ;; *) facing=external ;;
+        esac
+        sizes=$(printf '%s\n' "$camera" | value photo_sizes |
+            sed 's/{"height":\([0-9]*\),"width":\([0-9]*\)}/{"width":\2,"height":\1}/g')
+        exposure=$(printf '%s\n' "$camera" | value exposure_modes)
+        modes='' capabilities='"backward_compatible"'
+        case $exposure in *'"custom"'*) modes='"CONTROL_AE_MODE_OFF"'; capabilities="$capabilities,\"manual_sensor\"" ;; esac
+        case $exposure in *'"continuous"'*|*'"auto"'*) modes="${modes:+$modes,}\"CONTROL_AE_MODE_ON\"" ;; esac
+        if [ "$(printf '%s\n' "$camera" | value flash)" = true ]; then
+            modes="${modes:+$modes,}\"CONTROL_AE_MODE_ON_AUTO_FLASH\",\"CONTROL_AE_MODE_ON_ALWAYS_FLASH\""
+        fi
+        [ "$(printf '%s\n' "$camera" | value depth)" = true ] && capabilities="$capabilities,\"depth_output\""
+        [ "$(printf '%s\n' "$camera" | value virtual)" = true ] && capabilities="$capabilities,\"logical_multi_camera\""
+        entry=$(printf '{"id":"%d","facing":"%s","jpeg_output_sizes":%s,"focal_lengths":null,"auto_exposure_modes":[%s],"physical_size":null,"capabilities":[%s]}' \
+            "$id" "$facing" "${sizes:-[]}" "$modes" "$capabilities")
+        out="${out:+$out,}$entry"
+        id=$((id + 1))
+    done <<EOF
+$lines
+EOF
     echo "[$out]" ;;
 
 camera-photo)
-    front=''
+    camera=0
     while [ $# -gt 0 ]; do
         case $1 in
-        -c) case $2 in
-            0) front='' ;;
-            1) front=1 ;;
-            *) ignored "-c $2 (0 is the back camera, 1 the front one)" ;;
-            esac
-            shift ;;
+        -c) camera=$2; shift ;;
         *) break ;;
         esac
         shift
     done
     [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
-    # termios camera writes JPEG, as Termux does, except PNG for a name
-    # ending in .png.
-    if [ -n "$front" ]; then
-        termios camera -f -- "$1" > /dev/null
-    else
-        termios camera -- "$1" > /dev/null
-    fi ;;
+    case $camera in ''|*[!0-9]*) die "-c $camera: not a camera id (termux-camera-info lists them)" ;; esac
+    # With camera.capture allowed (off by default), the photo is taken
+    # without the camera screen, as in Termux, with the camera of that id
+    # in termux-camera-info. Otherwise the camera screen opens, with the back
+    # camera or (-c 1) the front one, and the user presses the shutter.
+    case $(permission_level camera.capture) in
+    session|always)
+        device=$(camera_lines | sed -n "$((camera + 1))p" | value id)
+        [ -n "$device" ] || die "-c $camera: no such camera (termux-camera-info lists them)"
+        termios camera --capture --device "$device" -- "$1" > /dev/null
+        exit $? ;;
+    esac
+    case $camera in
+    0) termios camera -- "$1" > /dev/null ;;
+    1) termios camera -f -- "$1" > /dev/null ;;
+    *)
+        ignored "-c $camera (without the camera.capture permission, 0 is the back camera and 1 the front one)"
+        termios camera -- "$1" > /dev/null ;;
+    esac ;;
 
 microphone-record)
-    file='' limit=''
+    # Termux's recorder: it starts in the background and returns; -q stops
+    # it and -i reports it. Here termios record runs in the background with
+    # a banner that names the program and offers Stop, only while Termios is
+    # in front: it ends, keeping the file, when Termios leaves the front.
+    file='' limit='' encoder='' bitrate='' rate='' channels='' action=start
+    # Like Termux, no option prints the usage; -d records with the defaults.
+    [ $# -gt 0 ] || usage "[-f FILE] [-l SECONDS] [-e aac] [-b KBPS] [-r HZ] [-c 1|2] | -d | -i | -q"
     while [ $# -gt 0 ]; do
         case $1 in
         -f) file=$2; shift ;;
         -l) limit=$2; shift ;;
+        -e) encoder=$2; shift ;;
+        -b) bitrate=$2; shift ;;
+        -r) rate=$2; shift ;;
+        -c) channels=$2; shift ;;
         -d) ;;  # Termux: record with the defaults, as here
-        -e|-b|-r|-c) ignored "$1"; shift ;;
-        -i) echo '{"isRecording":false}'; exit 0 ;;
-        -q) die "-q is not supported: recording runs in the foreground until its limit or Stop" ;;
-        *) usage "-f FILE [-l SECONDS] | -i | -q" ;;
+        -i) action=info ;;
+        -q) action=quit ;;
+        *) usage "[-f FILE] [-l SECONDS] [-e aac] [-b KBPS] [-r HZ] [-c 1|2] | -d | -i | -q" ;;
         esac
         shift
     done
+    state=$(termios record --status) || exit $?
+    recording=$(printf '%s\n' "$state" | value recording)
+    current=$(printf '%s\n' "$state" | value file)
+    case $action in
+    info)
+        if [ "$recording" = true ]; then
+            printf '{"isRecording":true,"outputFile":%s}\n' "$(json "$current")"
+        else
+            echo '{"isRecording":false}'
+        fi
+        exit 0 ;;
+    quit)
+        if [ "$recording" != true ]; then echo "No recording to stop"; exit 0; fi
+        termios record --stop > /dev/null || exit $?
+        echo "Recording finished: $current"
+        exit 0 ;;
+    esac
+    [ "$recording" = true ] && { echo "Recording already in progress!"; exit 0; }
+    case $encoder in
+    ''|aac) ;;
+    amr_nb|amr_wb|opus) die "the $encoder encoder is not available on iOS; -e aac records AAC in an M4A file" ;;
+    *) die "unknown encoder $encoder; -e aac records AAC in an M4A file" ;;
+    esac
     [ -n "$file" ] || file=$HOME/TermuxAudioRecording_$(date +%Y-%m-%d_%H-%M-%S).m4a
-    # Termux's default limit is 15 minutes and 0 means none; termios record
-    # stops at 600 s.
     case $file in *.m4a|*.wav) ;; *) file=$file.m4a ;; esac
-    case $limit in ''|0) limit=600 ;; esac
-    [ "$limit" -le 600 ] 2>/dev/null || limit=600
-    echo "Recording started: $file (until Stop is tapped or $limit s pass)"
-    termios record -d "$limit" -- "$file" > /dev/null || exit $?
-    echo "Recording finished: $file" ;;
+    [ -e "$file" ] && { echo "File: ${file##*/} already exists! Please specify a different filename"; exit 0; }
+    # Termux's default limit is 15 minutes and 0 means none; termios record
+    # stops at 600 s, and this one by default after 300.
+    case $limit in
+    '') limit=300 ;;
+    0) limit=600; echo "$me: no unlimited recording on iOS; the limit is 600 s" >&2 ;;
+    *[!0-9]*) usage "[-f FILE] [-l SECONDS] [-e aac] [-b KBPS] [-r HZ] [-c 1|2] | -d | -i | -q" ;;
+    esac
+    [ "$limit" -le 600 ] || { limit=600; echo "$me: the limit is at most 600 s" >&2; }
+    set -- --banner -d "$limit"
+    [ -n "$bitrate" ] && set -- "$@" --bitrate "$bitrate"
+    [ -n "$rate" ] && set -- "$@" --rate "$rate"
+    [ -n "$channels" ] && set -- "$@" --channels "$channels"
+    errors=$(mktemp "${TMPDIR:-/tmp}/termux-record.XXXXXX") || exit 1
+    termios record "$@" -- "$file" > /dev/null 2> "$errors" < /dev/null &
+    recorder=$!
+    # Started once termios record --status names this file; the permission
+    # prompt may come first.
+    waited=0
+    while kill -0 "$recorder" 2>/dev/null; do
+        case $(termios record --status 2>/dev/null) in
+        *'"recording":true'*) break ;;
+        esac
+        waited=$((waited + 1))
+        [ "$waited" -lt 600 ] || break
+        sleep 0.2
+    done
+    if ! kill -0 "$recorder" 2>/dev/null; then
+        wait "$recorder"
+        status=$?
+        cat "$errors" >&2
+        rm -f "$errors"
+        exit "$status"
+    fi
+    rm -f "$errors"
+    echo "Recording started: $file"
+    printf 'Max Duration: %02d:%02d\n' $((limit / 60)) $((limit % 60)) ;;
 
 download)
     path=''
@@ -894,12 +1107,27 @@ telephony-cellinfo|telephony-deviceinfo)
 sms-list|sms-inbox)
     impossible "apps cannot read text messages" ;;
 sms-send)
-    # iOS allows only a prefilled message that the user sends.
-    not_provided "iOS does not let apps send text messages themselves (termux-open sms:NUMBER opens Messages)" ;;
+    # iOS sends a text message only from the Messages sheet, filled in here,
+    # when the user taps Send: exit 0 when sent, 1 when not.
+    numbers=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -n) numbers=$2; shift ;;
+        -s) ignored "-s (the Messages sheet picks the line)"; shift ;;
+        *) break ;;
+        esac
+        shift
+    done
+    [ -n "$numbers" ] || usage "-n NUMBER[,NUMBER...] [-s SLOT] [TEXT]"
+    message=$(text_or_stdin "$@")
+    exec termios sms -n "$numbers" -- "$message" ;;
 contact-list)
-    # iOS allows it with the Contacts permission; for privacy, Termios
-    # hands over only contacts the user picks.
-    not_provided "Termios does not read the whole address book (termios contacts returns the contacts the user picks)" ;;
+    # Every contact with a phone number, as name and number, with the
+    # contacts.list permission (off by default; termios contacts without
+    # --all returns only contacts the user picks).
+    [ $# -eq 0 ] || usage ""
+    list=$(termios contacts --all) || exit $?
+    printf '%s\n' "$list" | sed -n 's/^{"contacts":\(.*\)}$/\1/p' ;;
 call-log)
     impossible "apps cannot read the call history" ;;
 media-player)
