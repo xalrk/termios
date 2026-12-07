@@ -159,9 +159,12 @@ have passed since the last one it handled, `catch_up` decides what happens:
 
 Missed slots are counted in the schedule state. A slot whose previous run is
 still waiting or running is skipped and counted as missed. After more than
-three days away, `once` and `skip` count the missed `cron` slots of all but the
-last two days per day from the expression, without adjusting for
-daylight-saving changes. Each run is an
+three days away, the missed `cron` slots of all but the last two days are
+counted per day from the expression, and only the days that hold the latest
+slots are walked. A local time that a clock change skips runs that much later
+(02:30 on the night clocks go forward by an hour runs at 03:30), and one that
+occurs twice when clocks go back runs once, at its first occurrence. Each run
+is an
 ordinary job with ID `NAME.YYYYMMDDTHHMMSSZ` and idempotency key
 `schedule:NAME:YYYYMMDDTHHMMSSZ`, so two daemons cannot both create it.
 
