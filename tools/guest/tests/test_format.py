@@ -289,6 +289,25 @@ class CronArithmetic(unittest.TestCase):
         self.assertLess(len(calls), 200)  # a walk through every minute of two days: about 2900
 
 
+class ClockChangeCost(unittest.TestCase):
+    def test_walks_beside_a_clock_change_convert_little(self):
+        # Clocks went forward on 29 March 2026 in Berlin; a per-minute
+        # schedule looked at on that day and on the next converts only the
+        # hours ahead, not every minute of the changed day.
+        with in_zone(self, "Europe/Berlin"):
+            c = m.Cron("* * * * *", utc=False)
+            for wall in ((2026, 3, 29, 20, 0, 0), (2026, 3, 30, 0, 10, 0), (2026, 3, 30, 12, 0, 0)):
+                t = time.mktime(wall + (0, 0, -1))
+                calls = []
+                real = c._timestamp
+                c._timestamp = lambda *a: calls.append(a) or real(*a)
+                try:
+                    self.assertEqual(c.next_after(t), t + 60)
+                finally:
+                    del c._timestamp
+                self.assertLess(len(calls), 600, time.ctime(t))
+
+
 def local_moment(wall):
     """The first moment whose local time reads wall (seconds, counted as if
     local time were UTC), found by stepping through the moments a quarter of

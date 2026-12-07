@@ -960,8 +960,15 @@ class Cron:
                 pass
             elif not self.utc and self._day_length(day) != 86400:
                 # Clocks change on this day: a skipped time moved forward can
-                # come after a real one, so the day's times are sorted.
-                for ts in sorted({self._timestamp(day, h, m) for h in self.hours for m in self.minutes}):
+                # come after a real one, so the day's times are sorted. A day
+                # wholly before the start (a skip moves a time forward by
+                # less than two hours) is passed over without converting them,
+                # and so is an hour wholly before it.
+                if self._timestamp(day + datetime.timedelta(days=1), 0, 0) + 7200 < start:
+                    day += datetime.timedelta(days=1)
+                    continue
+                hours = [h for h in self.hours if self._timestamp(day, h, last_minute) + 7200 >= start]
+                for ts in sorted({self._timestamp(day, h, m) for h in hours for m in self.minutes}):
                     if ts >= start:
                         yield float(ts)
                         start = ts + 60
