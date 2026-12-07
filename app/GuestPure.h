@@ -357,6 +357,7 @@ void guest_image_queue_release(struct guest_image_queue *queue);
 #define GUEST_BLE_ADVERTISED_MAX 16       // advertised services a scan lists per device
 #define GUEST_BLE_FILTERS_MAX 8           // --service options of one scan
 #define GUEST_BLE_NAME_MAX 64             // characters of a device name
+#define GUEST_BLE_NAME_BYTES_MAX 248      // UTF-8 bytes of a name as advertised (the most Bluetooth carries)
 #define GUEST_BLE_QUEUE_MAX 1024          // values or chunks that wait for a slow reader
 #define GUEST_BLE_UART_INPUT_MAX 4096     // bytes of input that wait for the device
 // Exit statuses of termios ble beside the shared ones: Bluetooth is off,
@@ -387,6 +388,10 @@ NSString *guest_ble_hex(NSData *data);
 // bidirectional characters removed, spaces collapsed, at most
 // GUEST_BLE_NAME_MAX characters. nil when nothing is left.
 NSString *guest_ble_name(NSString *name);
+// Whether advertised, a name as the device advertises it (before any
+// cleaning), is exactly text: the same UTF-8 bytes, with no cleaning and no
+// Unicode normalisation, for termios ble DEVICE name:TEXT. False for nil.
+bool guest_ble_name_matches(NSString *advertised, const char *text);
 // The names of the properties (CBCharacteristicProperties bits) that
 // termios ble info prints, in this order: broadcast, read,
 // write-without-response, write, notify, indicate, signed-write, extended.

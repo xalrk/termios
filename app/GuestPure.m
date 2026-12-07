@@ -1097,6 +1097,15 @@ NSString *guest_ble_name(NSString *name) {
     return clean.length > 0 ? clean : nil;
 }
 
+bool guest_ble_name_matches(NSString *advertised, const char *text) {
+    if (![advertised isKindOfClass:NSString.class] || text == NULL)
+        return false;
+    // nil for a string that is not valid Unicode (a lone surrogate).
+    NSData *bytes = [advertised dataUsingEncoding:NSUTF8StringEncoding];
+    size_t length = strlen(text);
+    return bytes != nil && bytes.length == length && memcmp(bytes.bytes, text, length) == 0;
+}
+
 NSArray<NSString *> *guest_ble_properties(unsigned long properties) {
     static NSString *const names[] = {
         @"broadcast", @"read", @"write-without-response", @"write", @"notify", @"indicate", @"signed-write",

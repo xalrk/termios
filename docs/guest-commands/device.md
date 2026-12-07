@@ -172,8 +172,13 @@ background.
   interrupted. With stdin a terminal it only receives; pipe input in to send.
 
 DEVICE is an identifier from `scan` (`8A1F...-...`, valid on this phone only)
-or `name:TEXT`, the device that advertises exactly that name during a short
-scan; two devices of that name are a usage error. UUIDs are 4 hex digits
+or `name:TEXT`, the one device that advertises exactly that name, byte for
+byte, during a 4-second scan. No such device is status 9; two or more, or
+more than 256 devices nearby (too many to know the name is unique), are a
+usage error. A name is chosen by the device itself, and any device nearby can
+advertise the same name, so `name:` reaches whichever device answers to it.
+The identifier from `scan` names one device on this phone: it is the safe way
+to address a device used before, above all for `write` and `uart`. UUIDs are 4 hex digits
 (`180F`) or the 36-character form, in either case, and print in upper case.
 `--service` picks a characteristic that several services have. `-T SECONDS`
 (default 10, at most 60) limits connecting and each step after it: listing

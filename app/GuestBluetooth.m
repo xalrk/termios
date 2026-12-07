@@ -110,8 +110,8 @@ static bool write_all(int fd, NSData *data) {
 @property CBPeripheral *peripheral;
 @property BOOL connecting, connected, disconnected, failed;
 @property NSString *failure;
-// What a scan saw, by identifier: peripheral, name, rssi, services,
-// connectable.
+// What a scan saw, by identifier: peripheral, name (cleaned), raw (the name
+// as advertised, for name:TEXT), rssi, services, connectable.
 @property NSMutableDictionary<NSUUID *, NSMutableDictionary *> *seen;
 @property BOOL seenFull;
 @property BOOL servicesDone;
@@ -232,8 +232,14 @@ static bool write_all(int fd, NSData *data) {
         self.seen[identifier] = entry;
     }
     // Names and services come from the device: cleaned and bounded here.
+    // name:TEXT is matched against the name as advertised, so that a name
+    // that only looks the same once cleaned is not a match.
     id name = advertisement[CBAdvertisementDataLocalNameKey];
-    NSString *clean = guest_ble_name([name isKindOfClass:NSString.class] ? name : peripheral.name);
+    NSString *raw = [name isKindOfClass:NSString.class] ? name : peripheral.name;
+    if ([raw isKindOfClass:NSString.class] &&
+            [raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= GUEST_BLE_NAME_BYTES_MAX)
+        entry[@"raw"] = [raw copy];
+    NSString *clean = guest_ble_name(raw);
     if (clean != nil)
         entry[@"name"] = clean;
     if ([rssi isKindOfClass:NSNumber.class] && rssi.longValue != 127)
@@ -598,7 +604,7 @@ static bool parse_device(const char *text, struct ble_device_spec *spec) {
     spec->by_name = strncmp(text, "name:", 5) == 0;
     if (spec->by_name) {
         spec->text = text + 5;
-        return spec->text[0] != '\0' && strlen(spec->text) <= 248;
+        return spec->text[0] != '\0' && strlen(spec->text) <= GUEST_BLE_NAME_BYTES_MAX;
     }
     return guest_ble_parse_identifier(text, spec->identifier);
 }
@@ -652,16 +658,25 @@ static int find_device(TermiosBleSession *session, const struct ble_device_spec 
         stop_scan(session);
         if (end != BLE_DONE && end != BLE_TIMEOUT)
             return ended_status(end, stderr_fd, name, "", 0);
-        NSString *text = guest_string(spec->text);
+        const char *text = spec->text;
         NSMutableArray<CBPeripheral *> *matches = [NSMutableArray array];
+        __block BOOL full = NO;
         on_ble(^{
             for (NSUUID *key in session.seen) {
                 NSDictionary *entry = session.seen[key];
-                if (wanted != nil ? [key isEqual:wanted] : [entry[@"name"] isEqual:text])
+                if (wanted != nil ? [key isEqual:wanted] : guest_ble_name_matches(entry[@"raw"], text))
                     [matches addObject:entry[@"peripheral"]];
             }
+            full = session.seenFull;
             [session.seen removeAllObjects];
         });
+        // Devices past the limit were not looked at: one match could be one
+        // of several.
+        if (spec->by_name && full) {
+            dprintf(stderr_fd, "%s: more than %d devices are nearby, too many to choose one by name; give the "
+                    "identifier from termios ble scan\n", name, GUEST_BLE_DEVICES_MAX);
+            return GUEST_EXIT_USAGE;
+        }
         if (matches.count > 1) {
             dprintf(stderr_fd, "%s: several devices nearby are named %s; give the identifier from termios ble scan\n",
                     name, spec->text);

@@ -1308,6 +1308,14 @@ static void test_ble(void) {
             guest_ble_name(@"\x01\x1b \u202e") == nil && guest_ble_name(nil) == nil &&
             guest_ble_name((NSString *) (id) @5) == nil,
             "ble: device names lose controls and bidirectional characters, and are cut");
+    check(guest_ble_name_matches(@"Board", "Board") && guest_ble_name_matches(@"Café", "Caf\xc3\xa9") &&
+            guest_ble_name_matches(long_name, long_name.UTF8String),
+            "ble: name: matches the advertised name exactly");
+    check(!guest_ble_name_matches(@"Board‮", "Board") && !guest_ble_name_matches(@"Bo\nard", "Bo ard") &&
+            !guest_ble_name_matches(@"Board ", "Board") && !guest_ble_name_matches(@"board", "Board") &&
+            !guest_ble_name_matches(@"Café", "Caf\xc3\xa9") && !guest_ble_name_matches(long_name, cut.UTF8String) && !guest_ble_name_matches(nil, "Board") &&
+            !guest_ble_name_matches((NSString *) (id) @5, "5") && !guest_ble_name_matches(@"Board", NULL),
+            "ble: a name that only looks the same, cleaned, cut or normalised, is no match");
 
     check([guest_ble_properties(0x02 | 0x10) isEqual:(@[@"read", @"notify"])] &&
             [guest_ble_properties(0x04 | 0x08 | 0x20) isEqual:(@[@"write-without-response", @"write", @"indicate"])] &&
