@@ -199,6 +199,35 @@ t saf-rm-missing 2 "$mounts" saf-rm "$STUB_MOUNT/no-such-file"
 t saf-rm-out 2 "$mounts" saf-rm "$STUB_MOUNT/escape/secret.txt"
 t saf-rm-mount 1 "$mounts" saf-rm "$STUB_MOUNT"
 t saf-managedir 1 - saf-managedir
+# termux-saf-rm removes a symbolic link as a link, never what it points to,
+# and no mounted folder, also one mounted inside another.
+mkdir -p "$STUB_MOUNT/keep/inside" "$STUB_MOUNT/keep/inner"
+printf 'kept' > "$STUB_MOUNT/keep/inside/file.txt"
+printf 'inner' > "$STUB_MOUNT/keep/inner/file.txt"
+ln -s note.txt "$STUB_MOUNT/file-link"
+ln -s keep "$STUB_MOUNT/folder-link"
+ln -s "$STUB_MOUNT" "$STUB_MOUNT/sub/root-link"
+t saf-rm-file-link 0 "$mounts" saf-rm "$STUB_MOUNT/file-link"
+t saf-rm-folder-link 0 "$mounts" saf-rm "$STUB_MOUNT/folder-link"
+t saf-rm-root-link 0 "$mounts" saf-rm "$STUB_MOUNT/sub/root-link/"
+t saf-rm-dot 1 "$mounts" saf-rm "$STUB_MOUNT/sub/."
+t saf-rm-dotdot 1 "$mounts" saf-rm "$STUB_MOUNT/sub/.."
+export STUB_INNER_MOUNT="$STUB_MOUNT/keep/inner"
+t saf-rm-inner-mount 1 "$mounts" saf-rm "$STUB_INNER_MOUNT"
+t saf-rm-inner-mount-dotted 1 "$mounts" saf-rm "$STUB_MOUNT/sub/../keep/inner"
+unset STUB_INNER_MOUNT
+if [ ! -e "$STUB_MOUNT/file-link" ] && [ ! -L "$STUB_MOUNT/file-link" ] && [ -f "$STUB_MOUNT/note.txt" ]
+then echo "PASS saf-rm on a link to a file leaves the file"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a file leaves the file"; failed=$((failed + 1)); fi
+if [ ! -L "$STUB_MOUNT/folder-link" ] && [ "$(cat "$STUB_MOUNT/keep/inside/file.txt")" = kept ]
+then echo "PASS saf-rm on a link to a folder leaves the folder and its contents"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a folder leaves the folder and its contents"; failed=$((failed + 1)); fi
+if [ ! -L "$STUB_MOUNT/sub/root-link" ] && [ -d "$STUB_MOUNT/sub" ] && [ -f "$STUB_MOUNT/note.txt" ]
+then echo "PASS saf-rm on a link to a mounted folder removes the link"; passed=$((passed + 1))
+else echo "FAIL saf-rm on a link to a mounted folder removes the link"; failed=$((failed + 1)); fi
+if [ "$(cat "$STUB_MOUNT/keep/inner/file.txt")" = inner ]
+then echo "PASS saf-rm leaves a folder mounted inside another"; passed=$((passed + 1))
+else echo "FAIL saf-rm leaves a folder mounted inside another"; failed=$((failed + 1)); fi
 unset STUB_MOUNT
 for check in "saf-read:hello" "saf-create:$HOME/mnt/Docs/new.txt" "saf-create-again:$HOME/mnt/Docs/new (1).txt" \
         "saf-mkdir:$HOME/mnt/Docs/sub/inner"; do
