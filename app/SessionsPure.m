@@ -718,6 +718,26 @@ static NSString *widget_state(NSString *state) {
     return @"unknown";
 }
 
+// At most WIDGET_SNAPSHOT_MARKS combining marks on each character: a pile of
+// them would draw over the labels around the line.
+static NSString *widget_bounded_marks(NSString *sequence) {
+    NSData *scalars = [sequence dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+    if (scalars == nil || scalars.length <= 4 * (WIDGET_SNAPSHOT_MARKS + 1))
+        return sequence;
+    NSCharacterSet *marks = NSCharacterSet.nonBaseCharacterSet;
+    const uint32_t *scalar = scalars.bytes;
+    NSUInteger count = scalars.length / 4, seen = 0;
+    NSMutableData *kept = [NSMutableData dataWithCapacity:scalars.length];
+    for (NSUInteger i = 0; i < count; i++) {
+        uint32_t value = CFSwapInt32LittleToHost(scalar[i]);
+        if ([marks longCharacterIsMember:value] && ++seen > WIDGET_SNAPSHOT_MARKS)
+            continue;
+        uint32_t little = CFSwapInt32HostToLittle(value);
+        [kept appendBytes:&little length:4];
+    }
+    return [[NSString alloc] initWithData:kept encoding:NSUTF32LittleEndianStringEncoding] ?: @"";
+}
+
 NSString *widget_snapshot_clean_line(NSString *line, NSUInteger limit) {
     if (![line isKindOfClass:NSString.class] || limit == 0)
         return @"";
@@ -725,12 +745,14 @@ NSString *widget_snapshot_clean_line(NSString *line, NSUInteger limit) {
     NSUInteger scan = limit * 8 + 1;
     line = [line stringByReplacingOccurrencesOfString:@"\t" withString:@"    "];
     NSString *visible = [replace_hidden(line, scan) stringByReplacingOccurrencesOfString:@"\uFFFD" withString:@""];
+    NSMutableString *cut = [NSMutableString string];
     NSUInteger end = 0, kept = 0;
     while (end < visible.length && kept < limit) {
-        end = NSMaxRange([visible rangeOfComposedCharacterSequenceAtIndex:end]);
+        NSRange sequence = [visible rangeOfComposedCharacterSequenceAtIndex:end];
+        [cut appendString:widget_bounded_marks([visible substringWithRange:sequence])];
+        end = NSMaxRange(sequence);
         kept++;
     }
-    NSString *cut = [visible substringToIndex:end];
     NSRange trailing = [cut rangeOfCharacterFromSet:[NSCharacterSet.whitespaceCharacterSet invertedSet]
                                             options:NSBackwardsSearch];
     return trailing.location == NSNotFound ? @"" : [cut substringToIndex:NSMaxRange(trailing)];

@@ -99,11 +99,13 @@ NSArray<NSString *> *sessions_last_lines(NSString *text, NSUInteger count, NSUIn
 #define WIDGET_SNAPSHOT_LINES 12         // most lines of one program
 #define WIDGET_SNAPSHOT_LINE_CHARS 60    // most characters of one line
 #define WIDGET_SNAPSHOT_BYTES ((NSUInteger) 16 << 10)
+#define WIDGET_SNAPSHOT_MARKS 4          // most combining marks on one character
 
 // One line of screen text for a widget: escape sequences, control and
 // bidirectional characters and other invisible format characters removed
 // (not replaced), tabs as spaces, trailing spaces dropped, at most limit
-// characters (composed sequences are never split). Leading spaces stay.
+// characters (composed sequences are never split) with at most
+// WIDGET_SNAPSHOT_MARKS combining marks each. Leading spaces stay.
 NSString *widget_snapshot_clean_line(NSString *line, NSUInteger limit);
 // The last count lines of what termios keep screen printed, each cleaned;
 // blank lines at the end are skipped.

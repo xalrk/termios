@@ -1551,6 +1551,17 @@ static void test_widget_snapshot(void) {
     later[0] = detached;
     check(!widget_snapshot_same(snapshot, widget_snapshot(later, screens, YES, 1797244300)),
             "widgets: a change of attachment is a change");
+
+    // Combining marks: at most WIDGET_SNAPSHOT_MARKS on one character.
+    NSMutableString *pile = [NSMutableString stringWithString:@"a"];
+    for (int i = 0; i < 300; i++)
+        [pile appendString:@"\u0301"];
+    [pile appendString:@"b"];
+    NSString *bounded = widget_snapshot_clean_line(pile, WIDGET_SNAPSHOT_LINE_CHARS);
+    check(bounded.length == 2 + WIDGET_SNAPSHOT_MARKS && [bounded hasSuffix:@"\u0301b"],
+            "widgets: combining marks are bounded per character");
+    check([widget_snapshot_clean_line(@"e\u0301\u0323", 5) isEqual:@"e\u0301\u0323"],
+            "widgets: a few combining marks stay");
 }
 
 int main(void) {

@@ -429,8 +429,10 @@ struct SessionView: View {
                         .foregroundColor(KeptPalette.foreground)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .clipped()
                 }
             }
+            .clipped()
             .privacySensitive()
         }
     }

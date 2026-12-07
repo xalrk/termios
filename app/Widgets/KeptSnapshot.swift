@@ -39,6 +39,7 @@ enum KeptSnapshotStore {
     static let maxSessions = 12
     static let maxLines = 12
     static let maxLineCharacters = 60
+    static let maxMarks = 4
     static let states: Set<String> = ["running", "stopped", "ended", "unknown"]
 
     static var url: URL? {
@@ -112,7 +113,9 @@ enum KeptSnapshotStore {
     }
 
     // Control, format (bidirectional controls among them) and separator
-    // characters removed; at most maxLineCharacters characters.
+    // characters removed; at most maxLineCharacters characters, each with at
+    // most maxMarks combining marks (a pile of them would draw over the
+    // labels around the line).
     static func clean(_ line: String) -> String {
         var scalars = String.UnicodeScalarView()
         for scalar in line.unicodeScalars {
@@ -123,7 +126,25 @@ enum KeptSnapshotStore {
                 scalars.append(scalar)
             }
         }
-        return String(String(scalars).prefix(maxLineCharacters))
+        var result = ""
+        for character in String(scalars).prefix(maxLineCharacters) {
+            var marks = 0
+            var kept = String.UnicodeScalarView()
+            for scalar in character.unicodeScalars {
+                switch scalar.properties.generalCategory {
+                case .nonspacingMark, .spacingMark, .enclosingMark:
+                    marks += 1
+                    if marks > maxMarks {
+                        continue
+                    }
+                default:
+                    break
+                }
+                kept.append(scalar)
+            }
+            result.unicodeScalars.append(contentsOf: kept)
+        }
+        return result
     }
 
     private static func date(_ value: Any?) -> Date? {
