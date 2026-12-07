@@ -77,6 +77,10 @@ brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
 sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
 listen) echo '{"language":"en-US","on_device":true,"segments":[],"text":"hello world"}' ;;
 pick) for last in "$@"; do :; done; printf 'photo' > "$last/IMG_0001.jpg" ;;
+files)
+    # files --to DIR: one picked file copied into DIR.
+    while [ $# -gt 1 ]; do [ "$1" = --to ] && { printf 'picked' > "$2/report.pdf"; echo "{\"files\":[\"$2/report.pdf\"]}"; exit 0; }; shift; done
+    exit 2 ;;
 keepalive)
     case $1 in status) echo 'keep-alive: off' ;; on|off) echo "keep-alive: $1" ;; *) exit 2 ;; esac ;;
 clipboard)

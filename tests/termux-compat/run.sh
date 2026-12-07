@@ -117,7 +117,7 @@ t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/
     download https://example.com/file.tar.gz?x=1
 t download-path 0 'termios [download] [-o] [/tmp/f.bin] [--] [https://example.com/x]' download -p /tmp/f.bin https://example.com/x
 t fingerprint 0 'termios [auth] [-b] [--] [Unlock]' fingerprint -t Unlock
-t storage-get 0 "termios [pick] [-a] [--] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.jpg
+t storage-get 0 "termios [files] [--to] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.pdf
 t setup-storage 1 'termios [help]' setup-storage
 t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
@@ -140,7 +140,7 @@ t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
 # storage-get moves the picked file into place.
-if [ -f "$HOME/picked.jpg" ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
+if [ "$(cat "$HOME/picked.pdf" 2>/dev/null)" = picked ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
 else echo "FAIL storage-get wrote the file"; failed=$((failed + 1)); fi
 # termux-media-player answers in Termux's words.
 for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \

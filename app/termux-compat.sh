@@ -632,16 +632,18 @@ fingerprint)
 
 storage-get)
     [ $# -eq 1 ] || usage "OUTPUT-FILE"
-    # Only the photo picker is available to commands: photos and videos.
+    # The Files picker, as Termux opens Android's: any file the user picks.
     directory=$(mktemp -d "${TMPDIR:-/tmp}/termux-storage.XXXXXX") || exit 1
-    if ! termios pick -a -- "$directory" > /dev/null; then
-        rmdir "$directory" 2>/dev/null
-        exit 1
+    termios files --to "$directory" > /dev/null
+    status=$?
+    picked=$(find "$directory" -mindepth 1 -maxdepth 1 | head -n 1)
+    if [ "$status" -eq 0 ] && [ -n "$picked" ]; then
+        mv "$picked" "$1" || status=1
+    elif [ "$status" -eq 0 ]; then
+        status=1
     fi
-    picked=$(find "$directory" -type f | head -n 1)
-    [ -n "$picked" ] && mv "$picked" "$1"
     rm -rf "$directory"
-    [ -n "$picked" ] ;;
+    exit "$status" ;;
 
 setup-storage)
     cat >&2 <<'EOF'
