@@ -89,22 +89,10 @@ static NSString *failure_text(NSError *error) {
     return guest_clean_line(error.localizedDescription ?: @"unknown error", 200);
 }
 
+// Waits for the reader as a blocking write does, until the command is
+// cancelled.
 static bool write_all(int fd, NSData *data) {
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR) {
-            if (guest_cancelled())
-                return false;
-            continue;
-        }
-        if (written <= 0)
-            return false;
-        bytes += written;
-        remaining -= (size_t) written;
-    }
-    return true;
+    return guest_write_cancellable(fd, data.bytes, data.length, ^bool { return guest_cancelled(); });
 }
 
 // --- One command's state, kept on the Bluetooth queue ---

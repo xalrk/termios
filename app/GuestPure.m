@@ -1264,20 +1264,11 @@ NSData *guest_ble_info_text(NSDictionary *device) {
         _begun = 0;
     }
     // Written outside the lock, so other threads can still add meanwhile.
-    const char *bytes = rest.bytes;
-    size_t remaining = rest.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR && (cancelled == nil || !cancelled()))
-            continue;
-        if (written <= 0) {
-            @synchronized (self) {
-                [self failLocked];
-            }
-            return false;
+    if (!guest_write_cancellable(fd, rest.bytes, rest.length, cancelled)) {
+        @synchronized (self) {
+            [self failLocked];
         }
-        bytes += written;
-        remaining -= (size_t) written;
+        return false;
     }
     return true;
 }
@@ -1295,6 +1286,32 @@ NSData *guest_ble_info_text(NSDictionary *device) {
 }
 
 @end
+
+bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+    const char *next = bytes;
+    while (length > 0) {
+        // A guest signal only marks the command cancelled; it never
+        // interrupts a host write, so the wait for room is cut into slices.
+        if (cancelled != nil && cancelled())
+            return false;
+        struct pollfd ready = {.fd = fd, .events = POLLOUT};
+        int polled = poll(&ready, 1, GUEST_WRITE_SLICE_MS);
+        if (polled < 0 && errno == EINTR)
+            continue;
+        if (polled < 0 || (polled > 0 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0))
+            return false;
+        if (polled == 0 || (ready.revents & POLLOUT) == 0)
+            continue;
+        ssize_t written = write(fd, next, MIN(length, (size_t) GUEST_PENDING_CHUNK));
+        if (written < 0 && (errno == EINTR || errno == EAGAIN))
+            continue;
+        if (written <= 0)
+            return false;
+        next += written;
+        length -= (size_t) written;
+    }
+    return true;
+}
 
 // --- The image slots ---
 

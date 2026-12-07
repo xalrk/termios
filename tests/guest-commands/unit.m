@@ -1202,6 +1202,39 @@ static void test_pending_output(void) {
     ok = [output flushAll:p[1] cancelled:nil];
     text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
     check(ok && output.count == 0 && [text isEqualToString:@"one\ntwo\n"], "pending output: flushAll writes it all");
+
+    // A reader that stopped reading: the wait for room ends soon after the
+    // command is cancelled, although no write is ever interrupted.
+    fill(p[1]);
+    __block int asked = 0;
+    start = [NSDate date];
+    ok = guest_write_cancellable(p[1], "stuck\n", 6, ^bool { return ++asked >= 3; });
+    double waited = -start.timeIntervalSinceNow;
+    check(!ok && asked == 3 && waited >= 0.15 && waited < 2,
+            "cancellable write: a full pipe is left once cancelled, between slices");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"five\n")];
+    asked = 0;
+    start = [NSDate date];
+    ok = [output flushAll:p[1] cancelled:^bool { return ++asked >= 2; }];
+    check(!ok && asked == 2 && -start.timeIntervalSinceNow < 2, "pending output: flushAll stops once cancelled");
+    drain(p[0]);
+    NSMutableData *big = [NSMutableData dataWithLength:3000];
+    memset(big.mutableBytes, 'z', big.length);
+    __block NSMutableData *got = [NSMutableData data];
+    dispatch_semaphore_t read_all = dispatch_semaphore_create(0);
+    int reader = p[0];
+    [NSThread detachNewThreadWithBlock:^{
+        char buffer[700];
+        ssize_t n;
+        while (got.length < 3000 && (n = read(reader, buffer, sizeof(buffer))) > 0)
+            [got appendBytes:buffer length:(size_t) n];
+        dispatch_semaphore_signal(read_all);
+    }];
+    ok = guest_write_cancellable(p[1], big.bytes, big.length, nil);
+    dispatch_semaphore_wait(read_all, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    check(ok && [got isEqualToData:big], "cancellable write: everything arrives, in order");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
     close(p[0]);
 
     // With the reader gone, flushing fails at once, and what is added later

@@ -303,13 +303,22 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
 // is not writable. False once fd has failed (its reader is gone, or an
 // error); what waits is then discarded, and so is what is added later.
 - (bool)flushNow:(int)fd;
-// Writes everything that waits, waiting for the reader as a blocking write
-// does. False on an error, or when a write is interrupted and cancelled (if
-// not NULL) says so.
+// Writes everything that waits, waiting for the reader as
+// guest_write_cancellable does. False on an error, or once cancelled (if not
+// NULL) says so.
 - (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled;
 @property (readonly) NSUInteger count;      // pieces waiting, the one begun included
 @property (readonly) unsigned long dropped; // pieces dropped so far
 @end
+
+// Writes length bytes to fd, waiting for the reader as a blocking write
+// does, but never inside write: it polls for room in slices of
+// GUEST_WRITE_SLICE_MS and asks cancelled (if not NULL) before each slice,
+// and writes at most GUEST_PENDING_CHUNK bytes once fd polls writable (a pipe
+// then takes that many at once). So a cancelled command stops waiting for a
+// reader that stopped reading. False on an error, or once cancelled says so.
+#define GUEST_WRITE_SLICE_MS 100
+bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
 
 // --- The image slots (GuestImage.m) ---
 
