@@ -23,30 +23,7 @@ by a keep-alive. Changes made while Termios is suspended are reported when it
 returns to the foreground. `cat /proc/sys/fs/inotify/stats` shows how many
 folders are watched and what that costs.
 
-### Device checklist
-
-Not yet run on a device. On an iPhone, with a folder mounted at `/mnt/work`
-from the Mounts screen:
-
-1. `apk add inotify-tools`, then `inotifywait -m -r /mnt/work` in one terminal
-   session.
-2. In another app (an editor, or the Files app's Quick Look markup), edit and
-   save a file in that folder. Expect `MODIFY`, or `DELETE` then `CREATE` of
-   the same name for an editor that saves atomically, within a second.
-3. In the Files app, create, rename and delete a file there. Expect `CREATE`,
-   `MOVED_FROM`/`MOVED_TO` and `DELETE`.
-4. Create a file from the terminal (`touch /mnt/work/x`): exactly one
-   `CREATE` (no second event from the backend).
-5. `echo /mnt/work/file.txt | entr -n echo changed` and
-   `node --watch /mnt/work/app.js` (`apk add entr nodejs`): saving the file in
-   another app reruns the command or restarts the program.
-6. Repeat 2 and 3 with folders from On My iPhone, iCloud Drive (also edit the
-   file on another device and wait for it to sync) and a third-party provider
-   such as Working Copy.
-7. Switch to another app for a minute without a keep-alive, change a file
-   there, come back: the change is reported after returning.
-8. `cat /proc/sys/fs/inotify/stats` before and after: `host_watched` counts
-   the watched folders, `host_polled` those past the cap.
+Not yet run on a device.
 
 ## Files
 

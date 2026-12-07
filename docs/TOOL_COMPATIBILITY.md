@@ -8,7 +8,6 @@ Results of [`termios setup`](GUEST_SETUP.md) profiles and everyday commands in t
 |---|---|
 | Alpine release | 3.24.2 (minirootfs SHA-256 `9bf70a7f18ea4409...`) |
 | Commit tested | `f162097eb853` |
-| Workflow run | https://github.com/xalrk/termios/actions/runs/46745916504 |
 | Date | 2026-12-01 21:11 UTC |
 | Runner | Neoverse-N2, 4 CPUs, 15 GiB, Linux-7.0.0-1020-azure-aarch64-with-glibc2.39 |
 | Root filesystem after `termios setup base` | 52 MiB |
@@ -122,7 +121,7 @@ Settings the profiles adopt, measured before and after in the same run (`tuning:
 
 ### `find-rg`
 
-In run 46745916504 rg stopped at a symbolic link to a directory in a test fixture of the clone ("Is a directory"), which rg skips natively. The `poll()` abort that this row showed before is fixed. The cause has not been traced.
+In this run rg stopped at a symbolic link to a directory in a test fixture of the clone ("Is a directory"), which rg skips natively. The `poll()` abort that this row showed before is fixed. The cause has not been traced.
 
 Guest: fails, exit status 2.
 

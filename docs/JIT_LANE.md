@@ -35,8 +35,8 @@ with the tool's status; with no lane it runs the guest's own tool
 | Lock file, test host, tests, timing | [`tools/wasm-lane/`](../tools/wasm-lane/) |
 
 This document covers the measurements, the page and its protocol, how the
-tools reach the phone, the guest front end, `termios jit-exec`, security,
-limits, later phases and the first session on a device.
+tools reach the phone, the guest front end, `termios jit-exec`, security
+and limits.
 
 ## Status
 
@@ -48,7 +48,7 @@ limits, later phases and the first session on a device.
 | Guest front end `termios jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
 | `termios jit setup` | Built | CI: with BusyBox tools only on `ubuntu-latest`, and in the Termios guest (BusyBox `wget` over HTTPS, before Python is installed) on `ubuntu-24.04-arm` |
 | `termios jit-exec` | Built | CI: the app compiles (`IPA build`); its portable parts are unit-tested on Linux and macOS, and its manifest equals the front end's on every fixture; the `jit` capability is tested with the permission core |
-| Behaviour inside `WKWebView` on a device | Unknown | Nothing yet; see [First device session](#first-device-session) |
+| Behaviour inside `WKWebView` on a device | Unknown | Nothing yet |
 
 ## Measurements
 
@@ -57,8 +57,7 @@ type-checks a generated, service-shaped project of 410 TypeScript files plus
 `@types/node` 24.19.2 (`tsc --noEmit -p .`, 16 seeded errors) on three
 runners. Ratios are against Node with its JIT on the same machine.
 
-Run [46590473296](https://github.com/xalrk/termios/actions/runs/46590473296)
-(medians of three runs, two on macOS; wall time in milliseconds, ratio to
+Measured in CI (medians of three runs, two on macOS; wall time in milliseconds, ratio to
 Node with its JIT in parentheses). The tools' own files travel with the job,
 as they do on a phone:
 
@@ -96,8 +95,8 @@ What the numbers say:
 - Listing and hashing the job's files in interpreted Python takes 3.3 seconds
   the first time and 0.35 seconds once the hash cache knows the files.
   `termios jit-exec` lists and hashes natively instead (see
-  [termios jit-exec](#termios-jit-exec)); its cost on a phone is one of the
-  [first device session](#first-device-session) measurements.
+  [termios jit-exec](#termios-jit-exec)); its cost on a phone has not been
+  measured.
 - `termios jit setup` ran in the guest in 6.4 seconds (BusyBox `wget` over
   HTTPS under the interpreter, two downloads and their sha512 checks), and a
   lock entry with a wrong sha512 was refused with status 1.
@@ -136,8 +135,7 @@ Notes on the table:
   program. In the guest it runs as an interpreted AArch64 binary, which is the
   comparison that matters for a user who runs `npm install typescript` today.
 
-The file transfer cost was measured in run
-[46581225129](https://github.com/xalrk/termios/actions/runs/46581225129) by
+The file transfer cost was measured in CI by
 shipping generated file sets of 3, 20 and 100 MB into the page with a trivial
 run:
 
@@ -654,131 +652,3 @@ compiles: it gets nothing the guest does not already have.
 - Every run sends at least the manifest. For very large trees (tens of
   thousands of files) the listing itself costs time in the interpreted
   front end.
-
-## Later phases
-
-### Phase 2: synchronous file access
-
-A worker can block on `Atomics.wait` while the host answers a file request,
-which turns the lane's filesystem into a synchronous view of the guest's: no
-collection policy, no extra rounds, and large `node_modules` trees cost only
-what the tool reads. This needs `SharedArrayBuffer`, which needs
-cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: require-corp` on the page's responses, which the
-scheme handler can send; `lane_host.py serve --isolate` sends them for
-trying it; with them, headless Chrome reports `crossOriginIsolated` and the
-lane runs unchanged). A WASI-shaped interface (`path_open`, `fd_read`, `fd_readdir`,
-`path_filestat_get`) between the worker and the native side keeps it
-tool-neutral. To be proven on a device: that `crossOriginIsolated` becomes true
-for a page served from a custom scheme in WKWebView on iOS 26 and 27; the
-latency of one request through a script message handler and back into a
-waiting worker; and that the WebContent process is not suspended while the
-app's guest thread waits.
-
-### Phase 3: guest Node's WebAssembly through the lane
-
-The runtime starts guest Node with `--no-expose-wasm` and relies on polyfills
-for packages that need WebAssembly. A guest-side `WebAssembly` object could
-instead compile and run modules in the lane, with memory and imports
-marshalled across the bridge. That suits coarse calls (one `transform` of a
-whole file, as esbuild-wasm, swc or a Rust formatter make) and not
-fine-grained calls into shared memory. To be proven: the cost of one call
-round trip from guest Node through the native side into the page; whether
-modules that import many host functions can be served at all; and the memory
-needed when the guest and the page each hold a copy of large buffers.
-
-## First device session
-
-These five measurements need an iPhone; everything else is covered in CI.
-Run them in the Termios terminal (guest `sh`), with Termios in the
-foreground unless a step says otherwise, and keep each command's output.
-
-**Preparation** (once; downloads about 40 MB):
-
-```sh
-apk add nodejs npm python3 git
-termios jit setup
-termios jit setup --check
-git clone --depth 1 https://github.com/xalrk/termios.git ~/termios
-python3 ~/termios/tools/wasm-lane/tests/gen_midsize.py ~/midsize
-cd ~/midsize && npm install --ignore-scripts --no-audit --no-fund @types/node@24.19.2 typescript@6.0.3
-```
-
-Then turn on "Run tools in the JIT lane" in Settings, Permissions, at Always
-for the timing. Before that, `TERMIOS_JIT_FALLBACK=0 termios jit tsc
---noEmit -p .` prints `termios jit-exec: denied by policy (jit: turned off)`
-and exits 69; at Ask every job shows the prompt.
-
-**1. The page runs in WKWebView.** The runner page loads from the scheme
-handler, its policy and `blob:` workers work, and the results equal the
-guest's own compiler:
-
-```sh
-cd ~/termios/tools/wasm-lane/tests/fixtures/errors
-TERMIOS_JIT_FALLBACK=0 TERMIOS_JIT_STATS=1 termios jit tsc --noEmit -p . > lane.txt; echo "lane $?"
-TERMIOS_JIT=off ~/midsize/node_modules/.bin/tsc --noEmit -p . > guest.txt; echo "guest $?"
-diff guest.txt lane.txt && echo same
-```
-
-Expected: both statuses 2 and `same`. Exit 69 means the page did not start:
-note the message.
-
-**2. Speed against the guest.** In `~/midsize`:
-
-```sh
-cd ~/midsize
-time TERMIOS_JIT=off node_modules/.bin/tsc --noEmit -p .      # the guest's own compiler
-termios jit setup --check
-time env TERMIOS_JIT_RESULT=/tmp/cold.json termios jit tsc --noEmit -p .
-time env TERMIOS_JIT_RESULT=/tmp/warm.json termios jit tsc --noEmit -p .
-echo 'export const touched = 1;' >> src/domains/order/mapper.ts
-time env TERMIOS_JIT_RESULT=/tmp/changed.json termios jit tsc --noEmit -p .
-time env TERMIOS_JIT_RESULT=/tmp/esbuild.json termios jit esbuild src/main.ts --bundle --platform=node --outfile=/tmp/main.js
-```
-
-Record the four wall times and, from each JSON file, `timing.run_ms`,
-`timing.tool_load_ms`, `timing.data_ms` and `timing.native_total_ms`.
-
-**3. The request path.** From the same files: `timing.native_collect_ms`
-(listing and hashing 700 entries natively, cold in `cold.json`, warm in
-`warm.json`), `timing.entries` and `timing.rounds`. For a large set:
-
-```sh
-python3 ~/termios/tools/wasm-lane/tests/gen_midsize.py ~/large --domains 400
-cd ~/large && ln -s ~/midsize/node_modules node_modules
-time env TERMIOS_JIT_RESULT=/tmp/large.json termios jit tsc --noEmit -p .
-```
-
-**4. The memory ceiling.** Raise the size until the job fails with
-`lane-crashed` (status 69 is a start failure, not this):
-
-```sh
-for n in 400 800 1600 3200; do
-  python3 ~/termios/tools/wasm-lane/tests/gen_midsize.py ~/size$n --domains $n
-  ln -sf ~/midsize/node_modules ~/size$n/node_modules
-  cd ~/size$n && TERMIOS_JIT_FALLBACK=0 TERMIOS_JIT_RESULT=/tmp/size$n.json termios jit tsc --noEmit -p . > /dev/null
-  echo "$n: $? $(grep -o '"code": *"[a-z-]*"' /tmp/size$n.json)"
-done
-```
-
-Note the largest size that completes, whether a failure leaves Termios
-running, and whether the next small job works.
-
-**5. Hidden, background and cancelled.** Start the warm check, then switch
-to another app for 30 seconds before returning:
-
-```sh
-cd ~/midsize && time termios jit tsc --noEmit -p .   # switch away at once
-termios keepalive on
-cd ~/midsize && time termios jit tsc --noEmit -p .   # again, switched away
-termios keepalive off
-cd ~/midsize && termios jit tsc --noEmit -p .        # press Ctrl-C after 1 s
-cd ~/midsize && termios jit tsc --noEmit -p .; echo "after cancel $?"
-```
-
-Compare the times with step 2. Expected after Ctrl-C: status 130, and the
-next run works (status 2).
-
-Before this session `termios preview -e` can already time the runner page in
-a visible web view, with no app change, by serving `app/JitLane.bundle` from
-the guest over HTTP and evaluating a job script in the preview sheet.

@@ -11,7 +11,7 @@ Status:
 - **Tested in CI**: a workflow also checks its behaviour, on Linux, macOS or
   an iOS simulator; the note says what.
 - **Verified on a device**: tried on an iPhone or iPad. Nothing is in this
-  column yet; [First session on a device](../DEVICE_DAY.md) is the plan.
+  column yet.
 
 ## Building and installing
 
@@ -19,6 +19,7 @@ Status:
 |---|---|---|
 | An unsigned `.ipa` built on GitHub Actions, without a Mac | Built | [README](../../README.md#on-github-actions) |
 | Release packages and a SideStore and AltStore source | Built; release tools tested in CI; nothing published yet | [Installing](../INSTALLING.md) |
+| An update installed over the app keeps the Linux systems and the settings | Tested in CI: a build installed over the one before it, over itself and with a higher overlay version in the iOS simulator | [Getting started](getting-started.md#updating-termios) |
 
 ## Terminal
 

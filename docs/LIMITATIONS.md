@@ -97,9 +97,8 @@ Run the exact iOS archive on a physical device before distribution.
 ## The Termios app
 
 Nothing in Termios has been validated on a physical iPhone or iPad. The app
-is built in CI and its self-test runs in the iOS simulator; [First session on
-a device](DEVICE_DAY.md) lists what a first device session checks. These
-limits of the app are known from its design:
+is built in CI and its self-test runs in the iOS simulator. These limits of
+the app are known from its design:
 
 - **Interrupted native searches.** Ctrl-C ends a native program's command at
   once, but its threads cannot be stopped safely. A file the program had
