@@ -268,6 +268,17 @@ class CronArithmetic(unittest.TestCase):
             self.assertEqual(slots, [now - 30])
             self.assertEqual(nxt, now + 30)
 
+    def test_long_absence_with_catch_up_all_is_quick(self):
+        now = calendar.timegm((2026, 12, 6, 12, 0, 30, 0, 0, 0))
+        for days in (7, 400):
+            began = time.monotonic()
+            count, slots, nxt = m.schedule_due({"cron": "* * * * *", "tz": "utc"}, {"last_slot": now - days * 86400},
+                                               now, 1000)
+            self.assertLess(time.monotonic() - began, scaled(1.0), "%d days" % days)
+            self.assertEqual(count, days * 1440)
+            self.assertEqual(slots, [now - 30 - 60 * k for k in range(999, -1, -1)])
+            self.assertEqual(nxt, now + 30)
+
     def test_next_slot_is_cheap(self):
         c = m.Cron("* * * * *", utc=True)
         t = calendar.timegm((2026, 12, 6, 23, 58, 0, 0, 0, 0))
@@ -276,6 +287,152 @@ class CronArithmetic(unittest.TestCase):
         c._timestamp = lambda *a: calls.append(a) or real(*a)
         self.assertEqual(c.next_after(t), t + 60)
         self.assertLess(len(calls), 200)  # a walk through every minute of two days: about 2900
+
+
+def local_moment(wall):
+    """The first moment whose local time reads wall (seconds, counted as if
+    local time were UTC), found by stepping through the moments a quarter of
+    an hour apart that can read it. A local time that clocks skip moves
+    forward by the length of the skip."""
+    t = wall - time.localtime(wall).tm_gmtoff - 3 * 3600
+    prev = None
+    while True:
+        off = time.localtime(t).tm_gmtoff
+        if t + off >= wall:
+            assert prev is not None, "the search started too late"
+            return t if t + off == wall else wall - prev
+        prev = off
+        t += 900
+
+
+def cron_slot_reference(expr, utc, last, now):
+    """Every slot in (last, now] and the next one, found by converting each
+    matching day, hour and minute on its own. A local time that occurs twice
+    counts once, at its first occurrence, as for the daemon. Plain and
+    independent of the daemon's walk and its shortcuts."""
+    c = m.Cron(expr, utc=utc)
+
+    def day_of(t):
+        tm = time.gmtime(t) if utc else time.localtime(t)
+        return datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
+
+    found = set()
+    one = datetime.timedelta(days=1)
+    day = day_of(last) - one
+    end = day_of(now) + one
+    give_up = end + 6 * 366 * one
+    while day <= give_up:
+        if day.month in c.sets[3] and c._day_matches(day):
+            for h in sorted(c.sets[1]):
+                for minute in sorted(c.sets[0]):
+                    if utc:
+                        ts = calendar.timegm((day.year, day.month, day.day, h, minute, 0, 0, 0, 0))
+                    else:
+                        ts = local_moment(calendar.timegm((day.year, day.month, day.day, h, minute, 0, 0, 0, 0)))
+                    if ts > last:
+                        found.add(float(ts))
+        if day > end and any(t > now for t in found):
+            break
+        day += one
+    due = sorted(t for t in found if t <= now)
+    later = [t for t in found if t > now]
+    return due, (min(later) if later else None)
+
+
+class in_zone:
+    """Runs a block with TZ set to a zone, or skips the test without its data."""
+
+    def __init__(self, test, zone):
+        self.test, self.zone = test, zone
+
+    def __enter__(self):
+        self.old = os.environ.get("TZ")
+        os.environ["TZ"] = self.zone
+        time.tzset()
+        offsets = {time.localtime(calendar.timegm((2026, mon, 15, 0, 0, 0, 0, 0, 0))).tm_gmtoff for mon in (1, 7)}
+        if self.zone != "UTC" and offsets == {0}:
+            self.__exit__()
+            self.test.skipTest("no zone data for %s" % self.zone)
+        return self
+
+    def __exit__(self, *exc):
+        if self.old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self.old
+        time.tzset()
+
+
+class SparseSchedules(unittest.TestCase):
+    """Schedules that fire less often than every few days, after absences of
+    days, weeks and more than a year, compared with a slot-by-slot walk for
+    every catch-up limit: 1 is catch-up once and skip, larger ones are
+    catch-up all."""
+
+    DAY = 86400
+    # Weekly, monthly and yearly, some at local times that a daylight-saving
+    # change skips (02:30 on a spring-forward Sunday) or repeats.
+    SPARSE = ("0 4 * * 0", "30 2 * * 0", "0 4 1 * *", "15 1 1,15 * *", "0 12 13 * 5", "30 2 8 3 *", "0 0 29 2 *",
+              "45 23 * * 6")
+    # Denser ones whose slots sit around the hour that a change skips or repeats.
+    DENSE = ("*/7 * * * *", "0,59 0-3 * * *", "15,40 2 * * *", "30 0 * * *")
+    SPANS = (3 * DAY + 3600, 40 * DAY, 400 * DAY)
+    LIMITS = (1, 3, 10)
+
+    def compare(self, expr, utc, last, now, limit):
+        ref, ref_next = cron_slot_reference(expr, utc, last, now)
+        count, slots, nxt = m.schedule_due({"cron": expr, "tz": "utc" if utc else "local"}, {"last_slot": last}, now,
+                                           limit)
+        what = "%s from %s to %s, limit %d" % (expr, time.ctime(last), time.ctime(now), limit)
+        self.assertEqual(count, len(ref), what)
+        self.assertEqual(slots, ref[-limit:], what)
+        self.assertEqual(nxt, ref_next, what)
+
+    def sweep(self, zone, ends):
+        utc = zone == "UTC"
+        with in_zone(self, zone):
+            for end in ends:
+                now = calendar.timegm(end) if utc else time.mktime(end + (0, 0, -1))
+                for expr in self.SPARSE:
+                    for span in self.SPANS:
+                        for limit in self.LIMITS:
+                            self.compare(expr, utc, now - span - 17, now, limit)
+                    # A clock set backwards: nothing is due before the last slot.
+                    count, slots, _ = m.schedule_due({"cron": expr, "tz": "utc" if utc else "local"},
+                                                     {"last_slot": now + 3 * self.DAY}, now, 1)
+                    self.assertEqual((count, slots), (0, []), expr)
+                for expr in self.DENSE:
+                    for limit in self.LIMITS:
+                        self.compare(expr, utc, now - self.SPANS[0] - 17, now, limit)
+
+    def test_utc(self):
+        self.sweep("UTC", ((2026, 12, 6, 12, 0, 30), (2027, 3, 1, 0, 0, 0), (2028, 3, 2, 3, 0, 0)))
+
+    def test_new_york(self):
+        # Clocks went forward on 8 March 2026 at 02:00 and back on 1 November.
+        self.sweep("America/New_York", ((2026, 3, 9, 1, 0, 0), (2026, 3, 10, 12, 0, 0), (2026, 3, 11, 6, 0, 0),
+                                        (2026, 11, 3, 0, 30, 0)))
+
+    def test_lord_howe(self):
+        # A half-hour change: 02:00 became 02:30 on 4 October 2026.
+        self.sweep("Australia/Lord_Howe", ((2026, 10, 5, 3, 0, 0), (2026, 10, 7, 1, 0, 0), (2026, 4, 6, 10, 0, 0)))
+
+    def test_santiago(self):
+        # Changes at midnight: Sunday 00:00 does not exist on 6 September 2026.
+        self.sweep("America/Santiago", ((2026, 9, 7, 0, 30, 0), (2026, 9, 8, 12, 0, 0), (2026, 4, 6, 23, 30, 0)))
+
+    def test_seeded_random_spans(self):
+        import random
+        rng = random.Random(20261206)
+        with in_zone(self, "Europe/Berlin"):
+            for _ in range(40):
+                expr = rng.choice(self.SPARSE + self.DENSE)
+                now = calendar.timegm((2026, 1, 1, 0, 0, 0, 0, 0, 0)) + rng.randrange(800 * self.DAY)
+                span = rng.choice((rng.randrange(3 * self.DAY, 4 * self.DAY), rng.randrange(400 * self.DAY)))
+                if expr in self.DENSE:
+                    span = min(span, 4 * self.DAY)
+                self.compare(expr, False, now - span, now, rng.choice(self.LIMITS))
+
 
 
 class Durations(unittest.TestCase):

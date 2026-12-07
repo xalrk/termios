@@ -805,16 +805,26 @@ static void pending_questions(void (^completion)(NSArray<NSDictionary *> *questi
 }
 
 void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
-    // The question files are read off the main thread, one read at a time,
-    // so the lists arrive in the order asked for.
+    // The question files are read off the main thread, one read at a time.
+    // A list that waits for the delivered notifications can still arrive
+    // after a later one, so each request is numbered and a list older than
+    // the last one handed over is dropped.
     static dispatch_queue_t queue;
     static dispatch_once_t once;
+    static uint64_t asked;     // on queue
+    static uint64_t delivered; // on the main queue
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("termios.notify.pending",
                 dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     });
     dispatch_async(queue, ^{
-        pending_questions(completion);
+        uint64_t number = ++asked;
+        pending_questions(^(NSArray<NSDictionary *> *questions) {
+            if (number < delivered)
+                return;
+            delivered = number;
+            completion(questions);
+        });
     });
 }
 

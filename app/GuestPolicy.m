@@ -6,6 +6,8 @@
 
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -174,6 +176,13 @@ static OSStatus store_write(NSData *data) {
 static NSString *store_group(void) {
     return @"test";
 }
+static bool test_before_first_unlock;
+void guest_policy_test_before_first_unlock(bool value) {
+    test_before_first_unlock = value;
+}
+static bool before_first_unlock(void) {
+    return test_before_first_unlock;
+}
 #else
 // The item is pinned to the app's own application identifier, so a team-wide
 // access group added by a re-signing tool is never used.
@@ -253,6 +262,28 @@ static void store_mark_saved(void) {
     if (!store_saved_before())
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kPolicySavedKey];
 }
+
+// Before the first unlock after a restart the Keychain may answer "not found"
+// for an item it cannot read yet. A file of the item's protection class tells
+// that state apart: it cannot be opened until that unlock. It is made the
+// first time it is missing while it can be made.
+static bool before_first_unlock(void) {
+    NSString *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
+    if (library == nil)
+        return false;
+    NSString *path = [library stringByAppendingPathComponent:@"guest-policy-unlock-check"];
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        close(fd);
+        return false;
+    }
+    if (errno == EPERM || errno == EACCES)
+        return true;
+    if (errno == ENOENT)
+        [NSFileManager.defaultManager createFileAtPath:path contents:[NSData data]
+                attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication}];
+    return false;
+}
 #endif
 
 static void describe_storage_locked(void) {
@@ -301,6 +332,9 @@ static void apply_switches_locked(void) {
 // stricter settings, and so does an item that is missing although one was
 // saved before (the Keychain group changed when the app was signed again
 // under another team, or the app's data was restored to another device).
+// Every status but success and "not found" counts as unreadable, the
+// documented answer before the first unlock (errSecInteractionNotAllowed)
+// among them; "not found" before that unlock counts as unreadable too.
 static void load_locked(void) {
     last_load = now();
     NSData *data = nil;
@@ -311,6 +345,10 @@ static void load_locked(void) {
         policy = *decoded;
         storage = GUEST_POLICY_STORED;
         store_mark_saved();
+    } else if (status == errSecItemNotFound && before_first_unlock()) {
+        guest_policy_defaults(&policy);
+        policy.safe_mode = true;
+        storage = GUEST_POLICY_UNREADABLE;
     } else if (status == errSecItemNotFound && !store_saved_before()) {
         guest_policy_defaults(&policy);
         storage = GUEST_POLICY_DEFAULTS;

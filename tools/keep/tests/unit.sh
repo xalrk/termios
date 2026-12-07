@@ -344,6 +344,29 @@ if case $SCRIPT$STATE in *[!A-Za-z0-9/._-]*) false ;; esac; then
     case_ 'warm on breaks a stale inittab lock'; run warm demo on; expect_rc 0; expect_file "$INITTAB" "$LINE"
     expect_gone "$INITTAB.termios-lock"
     run warm demo off
+    # A lock whose editor has exited is broken at once, however new it is.
+    sh -c 'exit 0' & dead=$!; wait "$dead"
+    mkdir "$INITTAB.termios-lock"; printf '%s \n' "$dead" > "$INITTAB.termios-lock/pid"
+    case_ 'warm on breaks the lock of an editor that exited'; run warm demo on; expect_rc 0
+    expect_file "$INITTAB" "$LINE"; expect_gone "$INITTAB.termios-lock"
+    run warm demo off
+    # A lock dated ahead of the clock (the clock was set back) is broken.
+    mkdir "$INITTAB.termios-lock"; touch -d '@4000000000' "$INITTAB.termios-lock"
+    case_ 'warm on breaks a lock dated in the future'; run warm demo on; expect_rc 0; expect_file "$INITTAB" "$LINE"
+    run warm demo off
+    # A live editor keeps its lock; the wait ends with the real reason.
+    sh -c 'while :; do sleep 1; done' termios-keep & holder=$!
+    mkdir "$INITTAB.termios-lock"; printf '%s \n' "$holder" > "$INITTAB.termios-lock/pid"
+    case_ 'warm on waits for a live editor, then says so'; run warm demo on; expect_rc 1
+    expect_err 'another edit'; expect_exists "$INITTAB.termios-lock"; expect_nofile "$INITTAB" "$LINE"
+    expect_file "$STATE/demo.conf" 'warm=0'
+    # The same process ID in an earlier app launch is another process.
+    printf 'B\n' > "$TERMIOS_KEEP_LAUNCH"; printf '%s A\n' "$holder" > "$INITTAB.termios-lock/pid"
+    case_ 'warm on breaks a lock from an earlier launch'; run warm demo on; expect_rc 0
+    expect_file "$INITTAB" "$LINE"; expect_gone "$INITTAB.termios-lock"
+    run warm demo off
+    rm -f "$TERMIOS_KEEP_LAUNCH"
+    kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
     if [ "$(id -u)" != 0 ]; then
         chmod 000 "$INITTAB"
         case_ 'warm on keeps an inittab it cannot read'; run warm demo on; expect_rc 1

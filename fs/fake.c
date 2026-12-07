@@ -1392,21 +1392,15 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     if (slot < 0 && free_slot < 0)
         return _ENOMEM;
 
+    /* The point is cleared first and the entry made active before the link
+     * exists, as fakefs_bind_unmount removes the link before deactivating:
+     * while the link exists the entry is active, so no path at or below the
+     * point runs without the bind logic (EBUSY for the point itself). */
+    const char *host_link = fix_path(linux_path);
     if (!same_host) {
-        /* Create the symlink data/<linux_path> -> <host_path>, relative so
-         * it can be followed inside the iOS sandbox. */
-        const char *host_link = fix_path(linux_path);
         int err = clear_mount_point(g_fakefs_mount->root_fd, host_link);
         if (err < 0)
             return err;
-        if (create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
-            if (slot >= 0) {
-                pthread_rwlock_wrlock(&g_bind_lock);
-                bind_set_active_locked(&g_bind_mounts[slot], false);
-                pthread_rwlock_unlock(&g_bind_lock);
-            }
-            return _EINVAL;
-        }
     }
 
     pthread_rwlock_wrlock(&g_bind_lock);
@@ -1420,6 +1414,15 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     entry->read_only = read_only;
     bind_set_active_locked(entry, true);
     pthread_rwlock_unlock(&g_bind_lock);
+
+    /* Create the symlink data/<linux_path> -> <host_path>, relative so it
+     * can be followed inside the iOS sandbox. */
+    if (!same_host && create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
+        pthread_rwlock_wrlock(&g_bind_lock);
+        bind_set_active_locked(entry, false);
+        pthread_rwlock_unlock(&g_bind_lock);
+        return _EINVAL;
+    }
 
     bind_mount_set_top_mode(linux_path, top_mode);
     return 0;

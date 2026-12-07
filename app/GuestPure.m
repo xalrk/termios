@@ -735,8 +735,8 @@ bool guest_quicklook_as_text(NSString *name) {
     static NSSet<NSString *> *web;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        web = [NSSet setWithArray:@[@"htm", @"html", @"shtml", @"xht", @"xhtml", @"svg", @"svgz", @"webarchive",
-                @"mht", @"mhtml"]];
+        web = [NSSet setWithArray:@[@"htm", @"html", @"shtm", @"shtml", @"xht", @"xhtm", @"xhtml", @"svg", @"svgz",
+                @"webarchive", @"mht", @"mhtml"]];
     });
     return [web containsObject:name.pathExtension.lowercaseString];
 }

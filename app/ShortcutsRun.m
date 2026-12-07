@@ -502,22 +502,18 @@ static BOOL jobd_alive(int pid) {
     return termios_jobd_cmdline(read_guest([NSString stringWithFormat:@"/proc/%d/cmdline", pid], 64 << 10));
 }
 
-static int make_owned_dir(NSString *path, int uid, int gid) {
+// Makes the directory path, mode 0700, unless a directory is there. New
+// directories and files belong to the task's effective user (write_job).
+static int make_owned_dir(NSString *path) {
     struct statbuf info;
     if (generic_statat(AT_PWD, guest_path(path), &info, false) == 0)
         return (info.mode & S_IFMT) == S_IFDIR ? 0 : _ENOTDIR;
     int err = generic_mkdirat(AT_PWD, guest_path(path), 0700);
-    if (err < 0 && err != _EEXIST)
-        return err;
-    if (err == 0 && uid != 0) {
-        generic_setattrat(AT_PWD, guest_path(path), make_attr(uid, (uid_t_) uid), false);
-        generic_setattrat(AT_PWD, guest_path(path), make_attr(gid, (uid_t_) gid), false);
-    }
-    return 0;
+    return err < 0 && err != _EEXIST ? err : 0;
 }
 
-// Writes data to path, a new file of mode 0600 owned by uid and gid.
-static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
+// Writes data to path, a new file of mode 0600.
+static int write_owned_file(NSString *path, NSData *data) {
     struct fd *fd = generic_open(guest_path(path), O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
@@ -534,11 +530,6 @@ static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
         left -= (size_t) n;
     }
     fd_close(fd);
-    if (err == 0 && uid != 0) {
-        err = generic_setattrat(AT_PWD, guest_path(path), make_attr(uid, (uid_t_) uid), false);
-        if (err == 0)
-            generic_setattrat(AT_PWD, guest_path(path), make_attr(gid, (uid_t_) gid), false);
-    }
     if (err != 0)
         generic_unlinkat(AT_PWD, guest_path(path));
     return err;
@@ -570,7 +561,8 @@ static NSString *job_errno_text(int err) {
     return [NSString stringWithFormat:@"error %d", err];
 }
 
-// Writes the job; current must be a guest task with root's credentials.
+// Writes the job; current must be a guest task of its own with root's
+// credentials, which this may change.
 static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) {
     int uid, gid;
     NSString *home, *user;
@@ -603,26 +595,34 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
             spool = pointer_spool;
             wake = pointer[@"wake"];
             uid = pointer_uid;
+            gid = (int) info.gid;
             from_pointer = YES;
             running = jobd_alive([pointer[@"pid"] intValue]);
         }
+    }
+    // The writes below go by path. A user other than root could swap a
+    // checked directory for a link to one of root's in between, so they are
+    // made with that user's credentials: they reach only where the user can
+    // write, and what they make is the user's. The task is discarded after.
+    if (uid != 0) {
+        current->uid = current->euid = current->suid = current->fsuid = (uid_t_) uid;
+        current->gid = current->egid = current->sgid = current->fsgid = (uid_t_) gid;
+        current->ngroups = 0;
     }
     // The default spool and its incoming directory may not exist before the
     // daemon first starts; the job then waits for it.
     int err = 0;
     if (!from_pointer) {
-        err = make_owned_dir(base, uid, gid);
+        err = make_owned_dir(base);
         if (err == 0)
-            err = make_owned_dir(spool, uid, gid);
+            err = make_owned_dir(spool);
     }
     if (err == 0)
         err = generic_statat(AT_PWD, guest_path(spool), &info, false);
     if (err == 0 && ((info.mode & S_IFMT) != S_IFDIR || (int) info.uid != uid))
         err = _EACCES;
-    if (err == 0) {
-        gid = (int) info.gid;
-        err = make_owned_dir([spool stringByAppendingPathComponent:@"incoming"], uid, gid);
-    }
+    if (err == 0)
+        err = make_owned_dir([spool stringByAppendingPathComponent:@"incoming"]);
     if (err != 0) {
         *error = termios_run_error(TermiosRunErrorFailed, [NSString stringWithFormat:@"The job spool %@ cannot be "
                 "used (%@).", spool, job_errno_text(err)]);
@@ -639,7 +639,7 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
     NSString *incoming = [spool stringByAppendingPathComponent:@"incoming"];
     NSString *temporary = [incoming stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.tmp", jobID]];
     NSString *final = [incoming stringByAppendingPathComponent:[jobID stringByAppendingString:@".job"]];
-    err = write_owned_file(temporary, content, uid, gid);
+    err = write_owned_file(temporary, content);
     if (err == 0) {
         err = generic_renameat(AT_PWD, guest_path(temporary), AT_PWD, guest_path(final));
         if (err != 0)

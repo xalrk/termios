@@ -159,9 +159,12 @@ have passed since the last one it handled, `catch_up` decides what happens:
 
 Missed slots are counted in the schedule state. A slot whose previous run is
 still waiting or running is skipped and counted as missed. After more than
-three days away, `once` and `skip` count the missed `cron` slots of all but the
-last two days per day from the expression, without adjusting for
-daylight-saving changes. Each run is an
+three days away, the missed `cron` slots of all but the last two days are
+counted per day from the expression, and only the days that hold the latest
+slots are walked. A local time that a clock change skips runs that much later
+(02:30 on the night clocks go forward by an hour runs at 03:30), and one that
+occurs twice when clocks go back runs once, at its first occurrence. Each run
+is an
 ordinary job with ID `NAME.YYYYMMDDTHHMMSSZ` and idempotency key
 `schedule:NAME:YYYYMMDDTHHMMSSZ`, so two daemons cannot both create it.
 
@@ -273,7 +276,7 @@ background launches included; idle, it costs almost no processor time (see
 | `origin` | text, 200 bytes, no control characters | Who asked for the job. Logged; never trusted. |
 | `source` | `guest` or `app` | `app` marks a job written by the Termios app (see [App-side contract](#app-side-contract)). |
 | `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. A job refused on arrival, such as one from the app naming a template that does not exist, counts as a failure, and its notification gives the reason. The notification names the job by its `label`, else its template, else its ID. |
-| `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. The wrapper is a shell script, which reports a command killed by signal N as exit status 128 + N, so for wrapped jobs a status from 129 to 192 is recorded as that signal. |
+| `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. The wrapper is a shell script. A signal sent to the wrapper, as on a cancel or a timeout, is raised again and recorded as that signal. A command that a signal ends inside the wrapper is recorded as exit status 128 + N, because the shell cannot tell it from a command that exits with that status; `retry.on` then matches `exit`. |
 | `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
 | `limits` | `cpu`, `as`, `data`, `stack`, `fsize`, `nofile`, `nproc`, `core` | Soft resource limits, set with `setrlimit`. |
 | `nice` | 0 to 19 | Scheduling priority. |

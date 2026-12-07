@@ -520,20 +520,58 @@ any_warm() {
 }
 
 # A lock directory around every rewrite of /etc/inittab, shared with termios
-# service, so that two edits at once cannot lose a line. A lock older than
-# 30 s was left by an editor that is gone.
-inittab_lock() {
-    local i=0 m
-    until mkdir "$INITTAB.termios-lock" 2>/dev/null; do
-        [ -d "$INITTAB.termios-lock" ] && [ "$i" -lt 20 ] || return 1
-        m=$(stat -c %Y "$INITTAB.termios-lock" 2>/dev/null)
-        case $m in
-            '' | *[!0-9]*) ;;
-            *) [ $(($(date +%s) - m)) -gt 30 ] && rmdir "$INITTAB.termios-lock" 2>/dev/null && continue ;;
+# service, so that two edits at once cannot lose a line. Its pid file names
+# the editor and the app launch it ran in. The lock is broken only when that
+# editor is gone (without a pid file: when the lock is more than 30 s old, or
+# dated ahead of a clock set back), and only while holding a second lock
+# directory, so two waiters cannot both break it, nor break the lock that one
+# of them has just taken. Returns 1 when the lock cannot be made (the
+# directory is not writable) and 3 when another editor holds it for 20 s.
+lock_age() {
+    local m
+    m=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    case $m in '' | *[!0-9]*) return 1 ;; esac
+    echo $(($(date +%s) - m))
+}
+
+inittab_lock_stale() {
+    local l="$INITTAB.termios-lock" holder='' holder_launch='' launch='' a
+    if [ -f "$l/pid" ]; then
+        { read -r holder holder_launch < "$l/pid"; } 2>/dev/null
+        case $holder in '' | *[!0-9]* | 0) return 0 ;; esac
+        { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+        [ -n "$launch" ] && [ "$holder_launch" != "$launch" ] && return 0
+        kill -0 "$holder" 2>/dev/null || [ -d "/proc/$holder" ] || return 0
+        # Process IDs are reused after the app restarts.
+        [ -r "/proc/$holder/cmdline" ] || return 1
+        case $(tr '\000' ' ' < "/proc/$holder/cmdline" 2>/dev/null) in
+            *termios-service* | *termios-keep*) return 1 ;;
         esac
+        return 0
+    fi
+    a=$(lock_age "$l") || return 1
+    [ "$a" -gt 30 ] || [ "$a" -lt -30 ]
+}
+
+inittab_lock() {
+    local l="$INITTAB.termios-lock" i=0 a launch=''
+    until mkdir "$l" 2>/dev/null; do
+        [ -d "$l" ] && [ -w "${INITTAB%/*}/." ] || return 1
+        if inittab_lock_stale; then
+            if mkdir "$l.break" 2>/dev/null; then
+                inittab_lock_stale && rm -rf "$l"
+                rmdir "$l.break"
+                continue
+            fi
+            # A breaker that died between its two mkdirs leaves l.break.
+            a=$(lock_age "$l.break") && { [ "$a" -gt 10 ] || [ "$a" -lt -10 ]; } && rmdir "$l.break" 2>/dev/null
+        fi
         i=$((i + 1))
+        [ "$i" -ge 20 ] && return 3
         sleep 1
     done
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    printf '%s %s\n' "$$" "$launch" > "$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"
 }
 
 # boot_line on|off: the one line in /etc/inittab that starts warm programs
@@ -543,10 +581,10 @@ boot_line() {
     [ -f "$INITTAB" ] && grep -Fqx -- "$line" "$INITTAB" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
-    inittab_lock || return 1
+    inittab_lock || return
     boot_edit "$1" "$line"
     rc=$?
-    rmdir "$INITTAB.termios-lock" 2>/dev/null
+    rm -rf "$INITTAB.termios-lock"
     return $rc
 }
 
@@ -584,11 +622,23 @@ cmd_warm() {
     case $2 in
         on) r_warm=1
             write_record "$1" || exit 1
-            boot_line on || { r_warm=0; write_record "$1"; die "cannot change $INITTAB (warm start needs root)"; }
+            boot_line on
+            case $? in
+                0) ;;
+                3) r_warm=0; write_record "$1"; die "another edit of $INITTAB is in progress; try again" ;;
+                *) r_warm=0; write_record "$1"; die "cannot change $INITTAB (warm start needs root)" ;;
+            esac
             printf '%s will start, detached, whenever the guest starts.\n' "$1" ;;
         off) r_warm=0
             write_record "$1" || exit 1
-            any_warm || boot_line off || die "cannot change $INITTAB"
+            if ! any_warm; then
+                boot_line off
+                case $? in
+                    0) ;;
+                    3) die "another edit of $INITTAB is in progress; try again" ;;
+                    *) die "cannot change $INITTAB" ;;
+                esac
+            fi
             printf '%s will no longer start with the guest.\n' "$1" ;;
         *) usage_error "warm takes on or off" ;;
     esac

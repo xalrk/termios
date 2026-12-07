@@ -923,16 +923,27 @@ class Cron:
         return dom or dow
 
     def _timestamp(self, d, h, m):
+        """The moment of time h:m on day d. A local time that occurs twice
+        when clocks go back is its first occurrence; one that clocks skip
+        moves forward by the length of the skip. Decided from the zone's
+        offsets alone, so every call gives the same answer (mktime with an
+        unknown daylight-saving flag depends on the calls before it)."""
+        wall = calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
         if self.utc:
-            return calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
-        return time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
+            return wall
+        before = time.localtime(wall - 86400).tm_gmtoff
+        after = time.localtime(wall + 86400).tm_gmtoff
+        if before == after:
+            return wall - before
+        found = [wall - off for off in (before, after) if time.localtime(wall - off).tm_gmtoff == off]
+        return min(found) if found else wall - before
 
     def day_of(self, t):
         tm = time.gmtime(t) if self.utc else time.localtime(t)
         return datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
 
     def day_slots(self, d):
-        """Matching times on day d, ignoring daylight-saving shifts."""
+        """Matching times on day d, ignoring clock changes."""
         if d.month in self.sets[3] and self._day_matches(d):
             return len(self.hours) * len(self.minutes)
         return 0
@@ -945,8 +956,16 @@ class Cron:
         day = self.day_of(start) - datetime.timedelta(days=1)
         last_minute = self.minutes[-1]
         for _ in range(5 * 366 + 2):
-            if (day.month in self.sets[3] and self._day_matches(day) and
-                    self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start):
+            if not (day.month in self.sets[3] and self._day_matches(day)):
+                pass
+            elif not self.utc and self._day_length(day) != 86400:
+                # Clocks change on this day: a skipped time moved forward can
+                # come after a real one, so the day's times are sorted.
+                for ts in sorted({self._timestamp(day, h, m) for h in self.hours for m in self.minutes}):
+                    if ts >= start:
+                        yield float(ts)
+                        start = ts + 60
+            elif self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start:
                 for h in self.hours:
                     if self._timestamp(day, h, last_minute) + 3600 < start:
                         continue
@@ -956,6 +975,26 @@ class Cron:
                             yield float(ts)
                             start = ts + 60
             day += datetime.timedelta(days=1)
+
+    def _day_length(self, d):
+        return self._timestamp(d + datetime.timedelta(days=1), 0, 0) - self._timestamp(d, 0, 0)
+
+    def day_count(self, d):
+        """The number of matching times on day d."""
+        n = self.day_slots(d)
+        if n and not self.utc and self._day_length(d) != 86400:
+            n = len(self.day_times(d))
+        return n
+
+    def day_times(self, d):
+        """The matching times on day d, walked."""
+        end = self._timestamp(d + datetime.timedelta(days=1), 0, 0)
+        out = []
+        for ts in self.times_after(self._timestamp(d, 0, 0) - 60):
+            if ts >= end:
+                break
+            out.append(ts)
+        return out
 
     def next_after(self, t):
         """First matching time strictly after t, or None within five years."""
@@ -978,28 +1017,43 @@ def schedule_due(sched, state, now, limit):
     slots = []
     count = 0
     t = last
-    if limit <= 1 and now - last > 3 * 86400:
-        # Only the latest slot is used. Whole days before the last two are
-        # counted from the expression instead of one slot at a time, so a
-        # long absence costs a few conversions per day.
-        first_day = cron.day_of(last) + datetime.timedelta(days=1)
+    if now - last > 3 * 86400:
+        # Whole days before the last two are counted from the expression
+        # instead of one slot at a time, so a long absence costs a few
+        # conversions per day. Only the days that hold the latest `limit`
+        # slots among them are walked: the last two days may hold fewer.
+        one = datetime.timedelta(days=1)
+        first_day = cron.day_of(last) + one
         cut_day = cron.day_of(now - 2 * 86400)
         midnight = cron._timestamp(first_day, 0, 0)
         for ts in cron.times_after(last):
             if ts >= midnight:
                 break
             count += 1
+            slots.append(ts)
+        busy = []
         day = first_day
         while day < cut_day:
-            count += cron.day_slots(day)
-            day += datetime.timedelta(days=1)
+            n = cron.day_count(day)
+            if n:
+                count += n
+                busy.append(day)
+                del busy[:-limit]
+            day += one
+        earlier = []
+        for day in reversed(busy):
+            if len(earlier) >= limit:
+                break
+            earlier = cron.day_times(day) + earlier
+        slots = (slots + earlier)[-limit:]
         t = cron._timestamp(cut_day, 0, 0) - 60
     times = cron.times_after(t)
     walked = 0
     while True:
         t = next(times, None)
         if t is None:
-            return count, slots, None
+            # The walk ends five years after its start, which may be before now.
+            return count, slots, cron.next_after(now)
         if t > now:
             return count, slots, t
         count += 1
@@ -2167,7 +2221,7 @@ class Daemon:
             count, slots, nxt = schedule_due(sched, st, now, sched["max_catch_up"] if sched["catch_up"] == "all" else 1)
             self.schedule_next[name] = (mt, st["last_slot"], nxt)
             st["next_slot"] = nxt
-            if count == 0:
+            if count == 0 or not slots:
                 if st.get("next_slot_written") != nxt:
                     st["next_slot_written"] = nxt
                     write_json(self.spool.p("scheduled", name + ".state"), st)
@@ -2467,10 +2521,10 @@ class Daemon:
             code = os.WEXITSTATUS(status)
         elif os.WIFSIGNALED(status):
             sig = os.WTERMSIG(status)
-        if run.wrapped and code is not None and 128 < code <= 128 + 64:
-            # The keep-alive wrapper is a shell script: it reports a command
-            # killed by signal N as exit status 128 + N.
-            code, sig = None, code - 128
+        # Under the keep-alive wrapper, a status above 128 may be a signal that
+        # ended the command or a status it chose; the shell that runs it cannot
+        # tell, so it stays an exit status. A signal sent to the wrapper itself
+        # (a cancel or a timeout) is raised again and arrives as a signal.
         st = run.state
         spec = run.spec
         now_m, now_w = self.clock.both()
