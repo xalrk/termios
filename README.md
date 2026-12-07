@@ -5,7 +5,9 @@
   </picture>
 </h1>
 
-Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
+**Termios: a real Linux terminal for iPhone and iPad. Built for real work: AI agents, background sessions, iOS integration and more.**
+
+It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
 Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
 
