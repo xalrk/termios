@@ -125,11 +125,11 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `haptic` | `haptic` | always | off | | 10 per second; `-d` vibrations last at most 5 seconds. Stays on in safe mode. |
 | `say` | `say` | always | off | | `termios say`, `termios voices` and `termios media` (playing the program's own audio files). |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
-| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). |
+| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). Also `termios toast`, which shows no dialog and is only rate limited. |
 | `share` | `share` | always | off | | The system sheet is the consent. |
 | `open-in` | `open-in` | always | off | | The system menu is the consent. |
 | `open.web` | `open` | session | ask, off | hosts: always, off | One open every 3 seconds. |
-| `open.scheme` | `open` | off | | schemes: ask, always | Only listed schemes; hard-denied schemes cannot be listed. One every 3 seconds. |
+| `open.scheme` | `open` | off | | schemes: ask, always | Only listed schemes; hard-denied schemes cannot be listed. One every 3 seconds. `termios sms` asks for `sms`, as an `sms:` link does. |
 | `shortcut` | `shortcut` | ask | off | names: always, ask, off | The prompt shows the name and the first 200 characters of the input. |
 | `clipboard.read` | `clipboard` | session | ask, always, off | | iOS may also show its paste prompt. |
 | `clipboard.write` | `clipboard` | always | off | | Logged. |
@@ -158,8 +158,10 @@ subcommand's review settles them:
 | `photos` | `pick` | always | ask, session, off | `termios pick`; the system picker is the consent |
 | `camera` | `camera` | always | ask, session, off | `termios camera`, `termios scan`; the user presses the shutter |
 | `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
+| `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera` |
+| `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts` |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
-| `record` | `record` | ask | session, always, off | `termios record` |
+| `record` | `record` | ask | session, always, off | `termios record` (asked once its arguments are read; `--status` and `--stop` ask nothing), and the microphone for `termios listen` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |
 | `vision` | `vision` | always | off | `termios ocr`, `termios barcode`, `termios convert-image` (images are decoded inside the app) |
 | `torch` | `torch` | always | off | `termios torch` |
@@ -186,7 +188,17 @@ permission no longer allows it: one allowed without asking (at `always`, or by
 a session grant) once that no longer holds, one allowed once at the prompt
 when the permission is turned off or safe mode is on. `jit` is off until the user turns it on, which
 needs authentication like every raise, and safe mode turns it off; a denied
-job runs the guest's own tool instead. An approved `ssh.sign`
+job runs the guest's own tool instead. `camera.capture` and `contacts.list`
+are off until the user turns them on, which needs authentication like every
+raise; like `bluetooth` they have no `ask`, a session grant never opens them
+while they are off, and safe mode turns them off. Their commands ask
+Termios's prompt first and iOS's camera or contacts access only after it, so
+a refusal (status 5) never shows an iOS dialog; a usage error is status 2
+whatever the level. A `termios camera --capture` that is running stops,
+without a photo and with status 5, as soon as `camera.capture` no longer
+allows it, in the way of `termios ble`. The Settings page of
+`contacts.list` warns that at `always` every Linux program can read every
+contact's name and numbers without asking. An approved `ssh.sign`
 prompt allows exactly what its "Allows" row says, once: "this program may log
 in as USER to the server holding this key" (named only when Termios has that
 host key pinned), or one signature over a document in a namespace the key's
