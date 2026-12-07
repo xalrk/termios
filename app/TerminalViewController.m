@@ -1177,11 +1177,18 @@ static BOOL previousRunEndedUncleanly(void) {
 // launch inside the two days posts it at once unless it was already handled
 // for this expiry date. Read again at every launch and return to the front,
 // so a re-signed build moves it to its new date.
-static NSString *const kSigningExpiryRequest = @"termios.signing-expiry";
+static NSString *const kSigningExpiryRequest = @SIGNING_EXPIRY_REQUEST;
 static NSString *const kSigningExpiryHandledKey = @"Signing Expiry Notified";
 
+// One run at a time (launch and return to the front can come together, and
+// each window of an iPad asks), so the warning posts once.
 static void scheduleSigningExpiryNotification(void) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("termios.signing-expiry", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         NSString *path = [NSBundle.mainBundle pathForResource:@"embedded" ofType:@"mobileprovision"];
         int64_t expiry = 0;
@@ -1189,35 +1196,43 @@ static void scheduleSigningExpiryNotification(void) {
             [center removePendingNotificationRequestsWithIdentifiers:@[kSigningExpiryRequest]];
             return;
         }
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block UNAuthorizationStatus status = UNAuthorizationStatusNotDetermined;
         [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
-            UNAuthorizationStatus status = settings.authorizationStatus;
-            if (status != UNAuthorizationStatusAuthorized && status != UNAuthorizationStatusProvisional &&
-                    status != UNAuthorizationStatusEphemeral)
-                return;
-            NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-            NSTimeInterval end = (NSTimeInterval) expiry;
-            NSTimeInterval warn = end - 2 * 86400;
-            if (now >= end)
-                return;
-            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-            NSNumber *handled = [defaults objectForKey:kSigningExpiryHandledKey];
-            BOOL sameDate = [handled isKindOfClass:NSNumber.class] && handled.longLongValue == expiry;
-            UNNotificationTrigger *trigger = nil;
-            if (warn > now + 1)
-                trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:warn - now repeats:NO];
-            else if (sameDate)
-                return;
-            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-            NSString *when = [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:end]
-                    dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
-            content.title = @"Termios signing expires soon";
-            content.body = [NSString stringWithFormat:@"This build stops opening at %@, when its provisioning "
-                    "profile expires. Sign and install it again before then.", when];
-            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:kSigningExpiryRequest
-                    content:content trigger:trigger] withCompletionHandler:^(NSError *error) {
-                if (error == nil)
-                    [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
-            }];
+            status = settings.authorizationStatus;
+            dispatch_semaphore_signal(done);
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t) NSEC_PER_SEC)) != 0)
+            return;
+        if (status != UNAuthorizationStatusAuthorized && status != UNAuthorizationStatusProvisional &&
+                status != UNAuthorizationStatusEphemeral)
+            return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        NSTimeInterval end = (NSTimeInterval) expiry;
+        NSTimeInterval warn = end - 2 * 86400;
+        if (now >= end)
+            return;
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSNumber *handled = [defaults objectForKey:kSigningExpiryHandledKey];
+        BOOL sameDate = [handled isKindOfClass:NSNumber.class] && handled.longLongValue == expiry;
+        UNNotificationTrigger *trigger = nil;
+        if (warn > now + 1)
+            trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:warn - now repeats:NO];
+        else if (sameDate)
+            return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        NSString *when = [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:end]
+                dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+        content.title = @"Termios signing expires soon";
+        content.body = [NSString stringWithFormat:@"This build stops opening at %@, when its provisioning "
+                "profile expires. Sign and install it again before then.", when];
+        // Marked before it posts: a warning shows at most once per date.
+        if (trigger == nil)
+            [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:kSigningExpiryRequest
+                content:content trigger:trigger] withCompletionHandler:^(NSError *error) {
+            if (error == nil && trigger != nil)
+                [defaults setObject:@(expiry) forKey:kSigningExpiryHandledKey];
         }];
     });
 }

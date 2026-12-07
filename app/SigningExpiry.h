@@ -26,6 +26,9 @@
 
 // A profile is a few kilobytes to a few dozen; anything larger is not read.
 #define SIGNING_EXPIRY_MAX_PROFILE (256 * 1024)
+// The identifier of the app's warning notification; termios notify leaves it
+// alone.
+#define SIGNING_EXPIRY_REQUEST "termios.signing-expiry"
 
 static inline const char *signing_expiry_find(const char *start, const char *end, const char *needle) {
     size_t length = strlen(needle);
