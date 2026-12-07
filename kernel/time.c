@@ -634,9 +634,17 @@ int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old
         spec.value = timespec_subtract(spec.value, now);
     }
 
+    // The timer's thread runs timerfd_callback, which takes fd->lock, with
+    // timer->lock held: take them in that order. (fd->lock first, around
+    // timer_set, deadlocked a timerfd set again while it fired.) As on
+    // Linux, setting the timer drops the expirations not yet read.
+    struct timer *timer = fd->timerfd.timer;
+    lock(&timer->lock);
     lock(&fd->lock);
-    int err = timer_set(fd->timerfd.timer, spec, &old_spec);
+    fd->timerfd.expirations = 0;
     unlock(&fd->lock);
+    int err = timer_set_locked(timer, spec, &old_spec);
+    unlock(&timer->lock);
     if (err < 0)
         return err;
 
@@ -658,11 +666,12 @@ int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr) {
         return _EINVAL;
 
     struct timer_spec spec;
-    lock(&fd->lock);
-    spec.interval = fd->timerfd.timer->interval;
-    if (fd->timerfd.timer->active) {
-        struct timespec now = timespec_now(fd->timerfd.timer->clockid);
-        struct timespec remaining = timespec_subtract(fd->timerfd.timer->end, now);
+    struct timer *timer = fd->timerfd.timer;
+    lock(&timer->lock);
+    spec.interval = timer->interval;
+    if (timer->active) {
+        struct timespec now = timespec_now(timer->clockid);
+        struct timespec remaining = timespec_subtract(timer->end, now);
         if (timespec_positive(remaining))
             spec.value = remaining;
         else
@@ -670,7 +679,7 @@ int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr) {
     } else {
         spec.value = (struct timespec) {0, 0};
     }
-    unlock(&fd->lock);
+    unlock(&timer->lock);
 
     struct itimerspec_ value = timer_spec_from_real(spec);
     if (user_put(curr_value_addr, value))

@@ -73,6 +73,12 @@ static void *timer_thread(void *param) {
 
 int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec) {
     lock(&timer->lock);
+    int err = timer_set_locked(timer, spec, oldspec);
+    unlock(&timer->lock);
+    return err;
+}
+
+int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec) {
     struct timespec now = timespec_now(timer->clockid);
     if (oldspec != NULL) {
         oldspec->value = timespec_subtract(timer->end, now);
@@ -90,6 +96,5 @@ int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *ol
         pthread_create(&timer->thread, NULL, timer_thread, timer);
         pthread_detach(timer->thread);
     }
-    unlock(&timer->lock);
     return 0;
 }

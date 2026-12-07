@@ -461,6 +461,11 @@ check regress_setpgid_group 'setpgid-group: 0 failure(s)'
 build regress_wait_threads
 check regress_wait_threads 'wait-threads: 0 failure(s)'
 
+# timerfd_settime while the timer fires; a timer set again to an earlier
+# time fires then; setting a timerfd drops its unread expirations.
+build regress_timerfd_rearm
+check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

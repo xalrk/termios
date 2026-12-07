@@ -80,5 +80,9 @@ struct timer_spec {
     struct timespec interval;
 };
 int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec);
+// The same with timer->lock held: the callback runs under that lock, so a
+// caller can change what the callback works on (a timerfd's count) together
+// with the timer, in the callback's lock order.
+int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec);
 
 #endif
