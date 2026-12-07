@@ -103,8 +103,10 @@ for each running program. It does so only:
 
 At most one refresh starts in any 10 seconds, none while the phone is
 locked, and none unless a Termios widget is on a Home or Lock Screen or the
-Live Activity is on. The file is written only when its content changes,
-and only then are the widgets asked to reload.
+Live Activity is on. The file is written only when something a widget
+draws changes (a new output time alone does not count), and only then are
+the widgets asked to reload: iOS allows each app a limited number of widget
+reloads a day.
 
 Bounds: at most 12 programs, 12 lines per program, 60 characters per line
 and 16 KiB for the file. Control characters, escape sequences,
