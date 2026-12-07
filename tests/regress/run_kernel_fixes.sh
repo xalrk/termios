@@ -397,6 +397,11 @@ LANES='native guest guest-fakefs' check regress_fcntl_owner 'fcntl-owner: 0 fail
 build regress_epoll_exclusive
 check regress_epoll_exclusive 'epoll-exclusive: 0 failure(s)'
 
+# setsockopt and getsockopt TCP_CORK (nginx's responses); the errors on other
+# sockets are the host kernel's.
+build regress_tcp_cork
+SAME_AS_NATIVE=1 check regress_tcp_cork 'tcp-cork: 0 failure(s)'
+
 # A signalfd wakes poll, select and epoll when its signal, blocked, becomes
 # pending, also a signal whose action ignores it (PostgreSQL's SIGURG).
 build regress_signalfd_wake
