@@ -392,6 +392,12 @@ NSString *guest_ble_name(NSString *name);
 // cleaning), is exactly text: the same UTF-8 bytes, with no cleaning and no
 // Unicode normalisation, for termios ble DEVICE name:TEXT. False for nil.
 bool guest_ble_name_matches(NSString *advertised, const char *text);
+// How termios ble names DEVICE in its permission prompt: "device TEXT" for
+// an identifier, 'the device named "TEXT"' for name:TEXT, where TEXT is the
+// guest's text cleaned with guest_clean_line and cut to
+// GUEST_BLE_DETAIL_MAX characters.
+#define GUEST_BLE_DETAIL_MAX 80
+NSString *guest_ble_device_detail(const char *text, bool by_name);
 // The names of the properties (CBCharacteristicProperties bits) that
 // termios ble info prints, in this order: broadcast, read,
 // write-without-response, write, notify, indicate, signed-write, extended.

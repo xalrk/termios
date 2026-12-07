@@ -629,9 +629,7 @@ static bool parse_seconds(const char *text, double maximum, double *seconds) {
 
 // How the device is named in a prompt.
 static NSString *device_detail(const struct ble_device_spec *spec) {
-    NSString *text = guest_clean_line(guest_string(spec->text), 80);
-    return spec->by_name ? [NSString stringWithFormat:@"the device named %@", text] :
-            [NSString stringWithFormat:@"device %@", text];
+    return guest_ble_device_detail(spec->text, spec->by_name);
 }
 
 // --- Reaching a device ---

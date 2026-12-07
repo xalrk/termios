@@ -1316,6 +1316,15 @@ static void test_ble(void) {
             !guest_ble_name_matches(@"Café", "Caf\xc3\xa9") && !guest_ble_name_matches(long_name, cut.UTF8String) && !guest_ble_name_matches(nil, "Board") &&
             !guest_ble_name_matches((NSString *) (id) @5, "5") && !guest_ble_name_matches(@"Board", NULL),
             "ble: a name that only looks the same, cleaned, cut or normalised, is no match");
+    NSString *detail = guest_ble_device_detail(long_name.UTF8String, true);
+    check([guest_ble_device_detail("Strap (read only, nothing is sent)", true)
+                    isEqualToString:@"the device named \"Strap (read only, nothing is sent)\""] &&
+            [guest_ble_device_detail("Lamp\n\x1b[2J\xe2\x80\xae1", true) isEqualToString:@"the device named \"Lamp [2J1\""] &&
+            [detail hasPrefix:@"the device named \"aaa"] && [detail hasSuffix:@"…\""] &&
+            detail.length == strlen("the device named \"\"") + GUEST_BLE_DETAIL_MAX + 1 &&
+            [guest_ble_device_detail("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", false)
+                    isEqualToString:@"device 6E400001-B5A3-F393-E0A9-E50E24DCCA9E"],
+            "ble: the prompt names a device by name in quotes, cleaned and cut");
 
     check([guest_ble_properties(0x02 | 0x10) isEqual:(@[@"read", @"notify"])] &&
             [guest_ble_properties(0x04 | 0x08 | 0x20) isEqual:(@[@"write-without-response", @"write", @"indicate"])] &&

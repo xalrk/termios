@@ -1106,6 +1106,13 @@ bool guest_ble_name_matches(NSString *advertised, const char *text) {
     return bytes != nil && bytes.length == length && memcmp(bytes.bytes, text, length) == 0;
 }
 
+NSString *guest_ble_device_detail(const char *text, bool by_name) {
+    // Quoted, so a name cannot read as part of the sentence around it.
+    NSString *clean = guest_clean_line(guest_string(text != NULL ? text : ""), GUEST_BLE_DETAIL_MAX);
+    return by_name ? [NSString stringWithFormat:@"the device named \"%@\"", clean] :
+            [NSString stringWithFormat:@"device %@", clean];
+}
+
 NSArray<NSString *> *guest_ble_properties(unsigned long properties) {
     static NSString *const names[] = {
         @"broadcast", @"read", @"write-without-response", @"write", @"notify", @"indicate", @"signed-write",
