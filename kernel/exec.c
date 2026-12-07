@@ -676,7 +676,7 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
         lock(&pids_lock);
         send_signal(current, SIGTRAP_, (struct siginfo_) {
             .code = SI_USER_,
-            .kill.pid = current->pid,
+            .kill.pid = current->tgid,
             .kill.uid = current->uid,
         });
         unlock(&pids_lock);

@@ -1054,8 +1054,14 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     unlock(&current->sighand->lock);
     lock(&pids_lock);
     notify(&current->parent->group->child_exit);
-    // TODO add siginfo
-    send_process_signal_locked(current->parent, current->group->leader->exit_signal, SIGINFO_NIL);
+    // A ptrace stop, as Linux's do_notify_parent_cldstop gives it.
+    struct siginfo_ cld = {
+        .code = CLD_TRAPPED_,
+        .child.pid = current->pid,
+        .child.uid = current->uid,
+        .child.status = sig,
+    };
+    send_process_signal_locked(current->parent, current->group->leader->exit_signal, cld);
     unlock(&pids_lock);
 
     lock(&current->ptrace.lock);
@@ -1157,12 +1163,25 @@ void receive_signals() {
     if (!was_stopped) {
         lock(&current->group->lock);
         bool now_stopped = current->group->stopped;
+        dword_t stop_status = current->group->group_exit_code;
         unlock(&current->group->lock);
         if (now_stopped) {
             lock(&pids_lock);
-            notify(&current->parent->group->child_exit);
-            // TODO add siginfo
-            send_process_signal_locked(current->parent, current->group->leader->exit_signal, SIGINFO_NIL);
+            // The process's parent: a thread's own parent is the thread
+            // that made it.
+            struct task *leader = current->group->leader;
+            struct task *parent = leader->parent;
+            if (parent != NULL) {
+                notify(&parent->group->child_exit);
+                // As Linux's do_notify_parent_cldstop.
+                struct siginfo_ info = {
+                    .code = CLD_STOPPED_,
+                    .child.pid = leader->pid,
+                    .child.uid = current->uid,
+                    .child.status = (stop_status >> 8) & 0xff,
+                };
+                send_process_signal_locked(parent, leader->exit_signal, info);
+            }
             unlock(&pids_lock);
         }
     }
@@ -1783,11 +1802,12 @@ static bool kill_permitted(struct task *task) {
         current->euid == task->suid;
 }
 
-// The siginfo of kill(), tkill() and tgkill().
+// The siginfo of kill(), tkill() and tgkill(): the sender's process id, as
+// on Linux, not its thread's.
 static struct siginfo_ kill_info(int code) {
     return (struct siginfo_) {
         .code = code,
-        .kill.pid = current->pid,
+        .kill.pid = current->tgid,
         .kill.uid = current->uid,
     };
 }

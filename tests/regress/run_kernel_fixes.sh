@@ -514,6 +514,11 @@ check regress_wait_signal_race 'wait-signal-race: 0 failure(s)'
 build regress_exec_threads
 LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 failure(s)'
 
+# kill's si_pid is the sender's process; SIGCHLD has CLD_* codes, the exit
+# code or signal, and the child's process id; a stop reaches the parent.
+build regress_sigchld_info
+check regress_sigchld_info 'sigchld-info: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

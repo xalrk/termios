@@ -79,6 +79,8 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
 
 void (*exit_hook)(struct task *task, int code) = NULL;
 
+static void waitid_decode_status(struct siginfo_ *info);
+
 // The GUEST_SHUTDOWN lines are diagnostics, not guest output: the CLI's
 // printk goes to the guest's stderr, so print them only when
 // ISH_TRACE_SHUTDOWN=1 is in the host environment.
@@ -298,34 +300,43 @@ noreturn void do_exit(int status) {
                 leader->parent = parent;
         }
 
+        // The process's status, as wait reports it (reap_if_zombie): the
+        // group exit's, else its leader's. The process is its leader, also
+        // when another thread is the last to go.
+        dword_t process_status = current->group->doing_group_exit ?
+            current->group->group_exit_code : leader->exit_code;
         if (parent == NULL) {
             // init died
             if (trace_shutdown())
                 printk("GUEST_SHUTDOWN: pid=%d leader=%d status=%d (no parent)\n",
                        current->pid, leader->pid, status);
             if (exit_hook != NULL)
-                exit_hook(current, status);
+                exit_hook(leader, process_status);
             halt_system();
         } else {
             leader->zombie = true;
             notify(&parent->group->child_exit);
             // Wake any pidfd poller waiting on this pid.
             pidfd_notify_exit(leader->pid);
+            // As Linux's do_notify_parent: the process's id, and CLD_EXITED,
+            // CLD_KILLED or CLD_DUMPED with the exit code or signal, as
+            // waitid gives them (the code was SI_KERNEL, with the raw wait
+            // status, and the id the last thread's).
             struct siginfo_ info = {
-                .code = SI_KERNEL_,
-                .child.pid = current->pid,
+                .child.pid = leader->pid,
                 .child.uid = current->uid,
-                .child.status = current->exit_code,
+                .child.status = process_status,
                 .child.utime = clock_from_timeval(group_rusage.utime),
                 .child.stime = clock_from_timeval(group_rusage.stime),
             };
+            waitid_decode_status(&info);
             // To the parent's process, as Linux's do_notify_parent.
             if (leader->exit_signal != 0)
                 send_process_signal_locked(parent, leader->exit_signal, info);
         }
 
         if (parent != NULL && exit_hook != NULL)
-            exit_hook(current, status);
+            exit_hook(leader, process_status);
     skip_zombie_notify: ;
     }
 
