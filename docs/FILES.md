@@ -421,7 +421,9 @@ first a file with an execute bit. With neither, nothing runs.
   file's name stay part of the name. It always starts with `/`, so a name
   that starts with `-` is never taken as an option. The same path is in the
   environment variable `TERMIOS_INBOX_FILE`. A folder counts as one item, its
-  path the argument.
+  path the argument. An item whose name holds a line break gets no run, so
+  hooks that read paths line by line never see one split; the notice says
+  so.
 - **User and environment.** The hook runs as the user the terminal logs in
   as, in that user's home directory, with `HOME`, `USER`, `LOGNAME`,
   `PATH` (with `~/bin` first), `SHELL=/bin/sh`, `LANG=C.UTF-8`,

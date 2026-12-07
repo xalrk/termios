@@ -988,9 +988,39 @@ mount names and recent events; read it before sending.
 | N1 to N5 | | |
 | R1 to R7 | | JIT lane figures: |
 | G1 to G2 | | |
+| X1 to X12 Inbox hook, fonts, quick actions, location prompts | | Which location prompt came first (X9): |
 
 Device model and iOS version:
 
 Installer and its version, and Apple ID type (free or paid):
 
 Commit of the build:
+
+## 15. Inbox hook, imported fonts, quick actions and location prompts
+
+These checks came after the form above was laid out; their row in the form
+is `X1 to X12`. For X1 to X4, put this hook in place first:
+
+```sh
+mkdir -p ~/bin
+cat > ~/bin/termios-inbox-hook <<'HOOK'
+#!/bin/sh
+printf '%s:%s\n' "$#" "$1" >> ~/inbox-hook.log
+HOOK
+chmod 755 ~/bin/termios-inbox-hook
+```
+
+| Id | Do | Expected |
+|---|---|---|
+| X1 | With Settings > Inbox Hook > **Run the Inbox Hook** off (the default), share a PDF from Files to Termios; `cat ~/inbox-hook.log` | The file is in `~/Inbox`; the log does not exist. |
+| X2 | Turn **Run the Inbox Hook** on; share a file named `a b $(id).txt` (rename it in Files first) | The import notice says the hook will run, a second notice says `exit 0`; `~/inbox-hook.log` holds one line, `1:/root/Inbox/a b $(id).txt`, and `id` did not run. `grep inbox-hook /run/termios/events.log` shows the run. |
+| X3 | Share 20 files at once from Files | Each line added to `~/inbox-hook.log` has `1:` and one path, in the order the files arrived. Runs past the 16 waiting, if any, are named in the notice and in `events.log`. |
+| X4 | Replace the hook with `#!/bin/sh` and `sleep 120`, share a file, wait 70 seconds | The notice says `stopped after 60 s`; `ps` shows no `sleep 120`. Then turn the setting off and remove the hook. |
+| X5 | Settings > Appearance > Font > **Import Font…**, pick a `.ttf` or `.otf` font from Files (for example one from a font vendor's download), choose it | The font is listed by its family name, with a preview in it, and the terminal draws in it after the change; Settings shows its family under Font. |
+| X6 | Quit Termios from the app switcher and open it again | The terminal still draws in the imported font, before and after a new session. |
+| X7 | **Import Font…** with a file renamed from `.txt` to `.ttf`, then with a font over 20 MB if one is at hand | Refused with a message each time; nothing new is listed. |
+| X8 | Swipe the imported font, **Remove** | It leaves the list and the terminal goes back to the default font. |
+| X9 | Fresh install (or Settings > Privacy & Security > Location Services > Termios set to **Ask Next Time**), then `termios location` | The first prompt is the While Using one (**Allow While Using App**); no Always prompt follows. Note which prompt came first. |
+| X10 | `termios keepalive on location`, leave the app for 10 minutes, come back, `termios keepalive status` | The location indicator stayed in the status bar and the status shows location holding the app, with permission `when in use`. |
+| X11 | After X10, with the app on screen: set Settings > Permissions > **Background keep-alive** to **Always**, then `termios keepalive set persist on` and `termios keepalive on location` | The **Change to Always Allow** prompt appears once. Allowing it makes `termios keepalive status` show `always`. |
+| X12 | Touch and hold the Termios icon on the Home Screen: **New Session**, then later **Sessions**, both once with Termios closed from the app switcher and once with it in the background | New Session shows a new session (after a cold start, only the one session the launch opened); Sessions opens the sessions dashboard. Neither types or runs anything. |
