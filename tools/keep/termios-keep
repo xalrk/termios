@@ -318,8 +318,10 @@ cmd_keep() {
     fi
     # alive is false, so a session left is one whose program ended; one
     # without that mark is never ended here.
-    if has_session "$name" && [ ! -e "$STATE/$name.exit" ]; then
-        die "$name has a session whose program has not ended; nothing was started"
+    local ended_left=0
+    if has_session "$name"; then
+        [ -e "$STATE/$name.exit" ] || die "$name has a session whose program has not ended; nothing was started"
+        ended_left=1
     fi
 
     local how=start record=0 given=
@@ -361,7 +363,7 @@ cmd_keep() {
         rm -f "$STATE/$name.exit" 2>/dev/null
     fi
     # A session left from a program that ended (waiting for Enter) goes.
-    [ ! -e "$STATE/$name.exit" ] || ! has_session "$name" || t kill-session -t "=$name" 2>/dev/null
+    [ $ended_left = 0 ] || t kill-session -t "=$name" 2>/dev/null
     if [ $how = resume ]; then start "$name" "$r_resume"; else start "$name" "$r_cmd"; fi
     release_lock
     if [ $detached = 0 ] && [ -t 0 ] && [ -t 1 ]; then

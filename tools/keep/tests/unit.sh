@@ -246,6 +246,10 @@ echo %90 > "$STUB_SESS/demo"
 printf '1 1700000000\n' > "$STATE/demo.exit"
 case_ 'a session left by an ended program is replaced'; run demo
 expect_rc 0; expect_file "$STUB_LOG" 'kill-session'; expect_file "$STUB_LOG" 'new-session'
+echo %90 > "$STUB_SESS/demo"
+printf '1 1700000000\n' > "$STATE/demo.exit"
+case_ 'a session left by an ended program is replaced by another command'; run demo --detached -- other
+expect_rc 0; expect_file "$STUB_LOG" 'kill-session'; expect_file "$STUB_LOG" "[_run] [demo] ['other' ]"
 
 # ---------------------------------------------------------------------------
 # Damaged state: the running program is never lost.
