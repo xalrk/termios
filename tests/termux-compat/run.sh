@@ -162,7 +162,10 @@ for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo 
     t "$stub" 1 - "$stub"
 done
 t telephony-call-number 0 'termios [open] [-a] [--] [tel:+15551234567]' telephony-call '+1 555-123-4567'
-t telephony-call-codes 0 'termios [open] [-a] [--] [tel:*21%23]' telephony-call '*21#'
+t telephony-call-codes 1 - telephony-call '*21#'
+if [ "$(cat "$OUT/json/telephony-call-codes.err")" = 'termux-telephony-call: iOS does not dial service codes from a link' ]
+then echo "PASS telephony-call-codes says why"; passed=$((passed + 1))
+else echo "FAIL telephony-call-codes says why: $(head -c 200 "$OUT/json/telephony-call-codes.err")"; failed=$((failed + 1)); fi
 t telephony-call-text 1 - telephony-call '555; reboot'
 t telephony-call-inner-plus 1 - telephony-call '12+3'
 t telephony-call-no-digits 1 - telephony-call '+ -'
