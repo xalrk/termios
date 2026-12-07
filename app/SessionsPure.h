@@ -126,5 +126,9 @@ NSData *widget_snapshot_data(NSDictionary *snapshot);
 // Whether two snapshots draw the same widgets: the snapshot's time and the
 // programs' last output times are not compared.
 BOOL widget_snapshot_same(NSDictionary *_Nullable a, NSDictionary *_Nullable b);
+// A snapshot read back from its file, with every field checked as the writer
+// makes it (format, names, states, flags, times, lines and their bounds), or
+// nil when anything differs.
+NSDictionary *_Nullable widget_snapshot_checked(id _Nullable object);
 
 NS_ASSUME_NONNULL_END

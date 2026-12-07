@@ -88,9 +88,7 @@ static NSDictionary *read_snapshot(void) {
     NSData *data = url != nil ? [NSData dataWithContentsOfURL:url options:0 error:nil] : nil;
     if (data == nil || data.length > WIDGET_SNAPSHOT_BYTES)
         return nil;
-    id snapshot = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    return [snapshot isKindOfClass:NSDictionary.class] && [snapshot[@"format"] isEqual:WIDGET_SNAPSHOT_FORMAT] ?
-            snapshot : nil;
+    return widget_snapshot_checked([NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
 }
 
 // Left by the extension when it drew a widget while the phone was locked

@@ -876,3 +876,37 @@ BOOL widget_snapshot_same(NSDictionary *a, NSDictionary *b) {
         return a == b;
     return [widget_snapshot_data(widget_shown(a)) isEqualToData:widget_snapshot_data(widget_shown(b))];
 }
+
+static BOOL widget_time_valid(id value) {
+    return [value isKindOfClass:NSNumber.class] && !is_bool(value) && isfinite([value doubleValue]) &&
+            [value doubleValue] >= 0 && [value doubleValue] < 1e11;
+}
+
+NSDictionary *widget_snapshot_checked(id object) {
+    if (![object isKindOfClass:NSDictionary.class] || ![object[@"format"] isEqual:WIDGET_SNAPSHOT_FORMAT] ||
+            !widget_time_valid(object[@"generated"]) || !is_bool(object[@"text"]) ||
+            ![object[@"sessions"] isKindOfClass:NSArray.class] ||
+            [object[@"sessions"] count] > WIDGET_SNAPSHOT_SESSIONS)
+        return nil;
+    NSSet *states = [NSSet setWithArray:@[@"running", @"stopped", @"ended", @"unknown"]];
+    NSMutableSet *names = [NSMutableSet set];
+    for (NSDictionary *session in object[@"sessions"]) {
+        if (![session isKindOfClass:NSDictionary.class] || !sessions_valid_keep_name(session[@"name"]) ||
+                [names containsObject:session[@"name"]] || ![states containsObject:session[@"state"]] ||
+                !is_bool(session[@"attached"]) ||
+                (session[@"last_output"] != nil && !widget_time_valid(session[@"last_output"])))
+            return nil;
+        [names addObject:session[@"name"]];
+        id lines = session[@"lines"];
+        if (lines == nil)
+            continue;
+        if (![lines isKindOfClass:NSArray.class] || [lines count] > WIDGET_SNAPSHOT_LINES)
+            return nil;
+        for (id line in lines) {
+            if (![line isKindOfClass:NSString.class] ||
+                    ![widget_snapshot_clean_line(line, WIDGET_SNAPSHOT_LINE_CHARS) isEqualToString:line])
+                return nil;
+        }
+    }
+    return object;
+}

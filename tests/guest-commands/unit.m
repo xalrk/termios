@@ -1570,6 +1570,24 @@ static void test_widget_snapshot(void) {
     ]);
     NSArray *once = widget_snapshot(twice, nil, NO, 1797244300)[@"sessions"];
     check(once.count == 1 && [once[0][@"state"] isEqual:@"running"], "widgets: a name appears once, its first row");
+
+    // Reading the file back.
+    id read = [NSJSONSerialization JSONObjectWithData:widget_snapshot_data(snapshot) options:0 error:nil];
+    check([widget_snapshot_checked(read) isEqual:snapshot], "widgets: the writer's snapshot reads back");
+    check(widget_snapshot_checked(full) != nil && widget_snapshot_checked(stopped) != nil &&
+            widget_snapshot_checked(widget_snapshot(@[], nil, NO, 1797244300)) != nil,
+            "widgets: full, stopped and empty snapshots read back");
+    NSMutableDictionary *bad = [read mutableCopy];
+    bad[@"sessions"] = @[@{@"name": @"x y", @"state": @"running", @"attached": @NO}];
+    check(widget_snapshot_checked(bad) == nil, "widgets: a bad name makes the file unreadable");
+    bad[@"sessions"] = @[@"agent"];
+    check(widget_snapshot_checked(bad) == nil, "widgets: an entry that is not an object makes the file unreadable");
+    bad[@"sessions"] = @[@{@"name": @"agent", @"state": @"running", @"attached": @NO, @"lines": @[@"a\u202Eb"]}];
+    check(widget_snapshot_checked(bad) == nil, "widgets: an uncleaned line makes the file unreadable");
+    bad[@"sessions"] = read[@"sessions"];
+    bad[@"format"] = @"termios-widgets/0";
+    check(widget_snapshot_checked(bad) == nil && widget_snapshot_checked(@[]) == nil && widget_snapshot_checked(nil) == nil,
+            "widgets: another format, or no object, is unreadable");
 }
 
 int main(void) {
