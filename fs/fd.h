@@ -71,6 +71,9 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
+            // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
+            // is not given the option (fs/sock.c).
+            uint8_t corked;
             // Reachable from the network although net.listen, if off, would
             // not have allowed it (fs/sock.c): 1 bound or listening, 2 an
             // accepted connection on a network address. Such sockets are

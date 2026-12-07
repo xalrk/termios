@@ -332,9 +332,8 @@ static inline int sock_opt_to_real(int fake, int level) {
         } break;
         case IPPROTO_TCP: switch (fake) {
             case TCP_NODELAY_: return TCP_NODELAY;
-#if defined(__APPLE__)
-            case TCP_CORK_: return TCP_NOPUSH; // the BSD name
-#else
+#if !defined(__APPLE__)
+            // A Darwin host is not given TCP_CORK (sys_setsockopt).
             case TCP_CORK_: return TCP_CORK;
 #endif
 #if defined(__APPLE__)
