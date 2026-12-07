@@ -442,6 +442,12 @@ SAME_AS_NATIVE=1 check regress_signal_shared_race 'signal-shared-race: 0 failure
 build regress_signal_shared_kill
 SAME_AS_NATIVE=1 check regress_signal_shared_kill 'signal-shared-kill: 0 failure(s)'
 
+# sigqueue and pthread_sigqueue (rt_sigqueueinfo, rt_tgsigqueueinfo) and
+# pidfd_send_signal with a siginfo: the value reaches a handler,
+# sigtimedwait and a signalfd; the queue limit; the si_code rule.
+build regress_sigqueue
+SAME_AS_NATIVE=1 check regress_sigqueue 'sigqueue: 0 failure(s)'
+
 # sync_file_range checks its arguments as Linux does, quietly.
 build regress_sync_file_range
 CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
