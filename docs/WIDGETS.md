@@ -113,5 +113,6 @@ Every widget shows the age of the snapshot, the time of the last change
 Termios recorded. Fifteen minutes after that, the widget dims and the age
 turns yellow. iOS can stop Termios in the background at any time, so a
 widget never claims a program is running now: it shows what Termios saw at
-that time. When Termios closes normally, kept programs end with it and the
-widgets show them as ended.
+that time. When Termios closes normally, kept programs stop with it and the
+widgets show them as stopped, the state `termios keep list` gives them
+until they start again.
