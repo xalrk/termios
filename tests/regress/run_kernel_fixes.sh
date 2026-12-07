@@ -385,6 +385,10 @@ check regress_proc_vm_follow 'proc-vm-follow: 0 failure(s)'
 build regress_pidfd_signal
 check regress_pidfd_signal 'pidfd-signal: 0 failure(s)'
 
+# ioctl FIOASYNC on sockets, pipes, FIFOs and ptys; ENOTTY on other files.
+build regress_fioasync
+LANES='native guest guest-fakefs' check regress_fioasync 'fioasync: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
