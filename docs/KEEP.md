@@ -120,7 +120,7 @@ shown.
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [--prompt TEXT] [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND or `--prompt` was given (nothing was started; `send` types a line into the running program instead), 0 otherwise. See [Starting from a script](#starting-from-a-script). |
 | `termios keep NAME ... --prompt TEXT ...` | Add TEXT as the last argument of the command this one start runs (the command, the resume command or the recorded one); it is never recorded, so no later start runs it again (see [Text for one start](#text-for-one-start)). |
-| `termios keep send NAME [--no-enter] [--unless-screen ERE] [--] TEXT...`, `termios keep send NAME [--no-enter] [--unless-screen ERE] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
+| `termios keep send NAME [--no-enter] [--settle MS] [--unless-screen ERE] [--] TEXT...`, `termios keep send NAME [--no-enter] [--settle MS] [--unless-screen ERE] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
 | `termios keep screen NAME [--lines N]` | Print the text the running program NAME shows, or its last N lines (see [Reading what a kept program shows](#reading-what-a-kept-program-shows)). Exit statuses as for `send`. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
@@ -192,12 +192,13 @@ program that may or may not run with these two steps:
 
 ```sh
 termios keep agent --detached --dir ~/project --resume 'my-agent --continue' --prompt "$text" -- my-agent
-[ $? = 3 ] && printf '%s' "$text" | termios keep send agent -
+[ $? = 3 ] && printf '%s' "$text" | termios keep send agent --settle 1500 -
 ```
 
 When the other start began only a moment earlier, the program may not read
-its input yet; a caller can wait until `termios keep screen agent` shows the
-program's input line before it sends.
+its input yet; `--settle` makes `send` wait until its screen has stayed
+the same for a while (see [Waiting for a program that is still
+starting](#waiting-for-a-program-that-is-still-starting)).
 
 ## Sending a line to a kept program
 
@@ -250,7 +251,7 @@ names.
 Sends to one NAME take turns: each holds a lock (`.NAME.send` in the
 records folder, broken like the start lock) from its text until its Enter,
 so two jobs that send at the same moment type two lines, each with its own
-Enter, never one merged line. A send waits up to 15 seconds for its turn,
+Enter, never one merged line. A send waits up to 30 seconds for its turn,
 and then exits 4 without sending anything.
 
 **Whatever can run this command types into that program, with your authority
@@ -260,6 +261,24 @@ such as a job, a service, a shortcut or an SSH login, can therefore act
 through every kept program; there is no separate permission. Send only text
 you would type yourself, and keep untrusted text (a web page, a message, a
 file from elsewhere) out of a line sent to a program that can run commands.
+
+### Waiting for a program that is still starting
+
+A line sent a few seconds after a start can reach a program that is still
+starting up, which may drop or garble it. `--settle MS` makes `send` wait
+until the program's screen (as `termios keep screen` prints it) has stayed
+the same for MS milliseconds (100 to 10,000) before it types anything:
+
+```sh
+termios keep send agent --settle 1500 -- 'run the tests'
+```
+
+It reads the screen every 0.2 seconds, which costs one tmux call each
+time, and gives up after 20 seconds with exit 5 ("not ready"), sending
+nothing; a program whose screen keeps changing (a progress line, a
+spinner) is never ready. This waiting happens in the send's turn, so a
+second send waits for it. Without `--settle`, `send` types at once and
+reads no screen.
 
 ### Not while the program asks a question
 
@@ -300,6 +319,7 @@ does not change "last seen". Its exit status:
 | 2 | A usage error (text longer than 8,000 bytes included), or nothing is kept as NAME. Nothing was sent. |
 | 3 | Refused by `--unless-screen`: the screen matched. The message says whether the text was already typed (without Enter). |
 | 4 | tmux failed. The message on standard error says whether the text was already typed without Enter, so that a caller does not type it twice. |
+| 5 | Not ready: with `--settle`, the screen did not stay the same long enough within 20 seconds. Nothing was sent. |
 
 ## Reading what a kept program shows
 
@@ -434,9 +454,14 @@ across guest restarts, the login hint (none with nothing kept, once after
 a restart), `status --brief` and its time with nothing kept, auto resume in
 the console's login shell, `--snapshot` with a stand-in for
 `termios-snapshot`, `--detached` and `send` from a script without a
-terminal, and the exit codes. `unit.sh` also starts one NAME twice at once
-and breaks the start locks left behind. Where the machine running `unit.sh`
-has tmux, it also checks `--detached` and `send` against the real tmux:
-lines reaching a program that reads its terminal, the bracketed paste, the
-separate Enter, and two starts at once. The `Keep tests` workflow
+terminal, and the exit codes. `unit.sh` also starts one NAME twice at once,
+breaks the locks left behind, and checks `--prompt`, `screen` and the
+options and exit statuses of `send`. Where the machine running `unit.sh`
+has tmux, it also checks them against the real tmux: lines reaching a
+program that reads its terminal, the bracketed paste, the separate Enter,
+two starts and four sends at once, another window or pane current in the
+session, copy mode, `--prompt` as the last argument of one start only,
+`screen`, `--settle` with a program that is still starting, and
+`--unless-screen` with a question on the screen before the text and one
+that comes with it. The `Keep tests` workflow
 (`.github/workflows/keep-tests.yml`) runs both on an AArch64 runner.

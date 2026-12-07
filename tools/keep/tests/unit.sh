@@ -50,7 +50,12 @@ case $1 in
         case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
-    capture-pane) [ -z "${STUB_NO_CAPTURE:-}" ] || exit 1; cat "$STUB_SCREEN" 2>/dev/null ;;
+    capture-pane) [ -z "${STUB_NO_CAPTURE:-}" ] || exit 1
+        # STUB_BUSY: a screen that changes at every look.
+        if [ -n "${STUB_BUSY:-}" ]; then
+            n=$(($(cat "$STUB_BUSY" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STUB_BUSY"; echo "busy $n"; exit 0
+        fi
+        cat "$STUB_SCREEN" 2>/dev/null ;;
     copy-mode) [ -n "${STUB_STUCK_MODE:-}" ] || rm -f "$STUB_MODE" ;;
     send-keys) [ -z "${STUB_NO_KEYS:-}" ] || exit 1
         target=
@@ -100,7 +105,8 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NO_CAPTURE="${STUB_NO_CAPTURE:-}" STUB_PASTE_SHOWS="${STUB_PASTE_SHOWS:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NO_KEYS="${STUB_NO_KEYS:-}" STUB_STUCK_MODE="${STUB_STUCK_MODE:-}" STUB_NO_CAPTURE="${STUB_NO_CAPTURE:-}" STUB_PASTE_SHOWS="${STUB_PASTE_SHOWS:-}" STUB_BUSY="${STUB_BUSY:-}" \
+        TERMIOS_KEEP_SETTLE_MAX="${SETTLE_MAX:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
@@ -904,6 +910,21 @@ case_ 'send --unless-screen: a screen that cannot be read counts as a match'
 STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
 expect_rc 3; expect_err 'could not be read, which counts as a match for --unless-screen; nothing was sent'
 expect_nofile "$STUB_LOG" 'load-buffer'
+printf 'ready>\n' > "$STUB_SCREEN"
+case_ 'send --settle: a quiet screen'; rm -f "$TMP/buffer"; run send demo --settle 400 -- hi
+expect_rc 0; buffer_is hi
+[ "$(grep -c 'capture-pane' "$STUB_LOG")" -ge 3 ] && ok || no
+[ "$(grep -n capture-pane "$STUB_LOG" | tail -n 1 | cut -d: -f1)" -lt "$(grep -n load-buffer "$STUB_LOG" | cut -d: -f1)" ] && ok || no
+case_ 'send --settle: a screen that keeps changing is not ready'
+STUB_BUSY="$TMP/busy" SETTLE_MAX=1 run send demo --settle=400 -- hi
+expect_rc 5; expect_err 'demo is not ready'; expect_err 'nothing was sent'; expect_nofile "$STUB_LOG" 'load-buffer'
+expect_gone "$STATE/.demo.send"
+case_ 'send --settle: the screen cannot be read'; STUB_NO_CAPTURE=1 run send demo --settle 400 hi
+expect_rc 4; expect_nofile "$STUB_LOG" 'load-buffer'
+for bad in 0 99 10001 x 0400 ''; do
+    case_ "send --settle '$bad' refused"; run send demo --settle "$bad" hi; expect_rc 2
+done
+case_ 'send without --settle reads no screen'; run send demo hi; expect_rc 0; expect_nofile "$STUB_LOG" 'capture-pane'
 case_ 'screen: the pane is gone'; echo %77 > "$STATE/demo.pane"; run screen demo; expect_rc 1
 expect_err 'no longer runs'
 
@@ -967,6 +988,13 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     wait_for "$TMP/args" '<first>' && ok || no
     [ "$(tail -n 1 "$TMP/args")" = '<first>' ] && ok || no
     real stop args
+    case_ 'real tmux: --settle waits for a program that is still starting'
+    real slow --detached -- sh -c "printf 'starting'; sleep 2; printf '\\nready> '; IFS= read -r l; echo \"<\$l>\" >> '$TMP/slow'; exec sleep 60"
+    t0=$(date +%s)
+    real send slow --settle 1000 -- 'first words'
+    expect_rc 0; [ $(($(date +%s) - t0)) -ge 2 ] && ok || no
+    wait_for "$TMP/slow" '<first words>' && ok || no
+    real stop slow
     # A program that asks a question of its own: --unless-screen keeps the
     # line and its Enter from answering it.
     case_ 'real tmux: --unless-screen, a question already on the screen'
