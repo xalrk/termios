@@ -190,14 +190,20 @@ attach() {
 }
 
 # start NAME SHELL-COMMAND: a detached session in r_dir running the command
-# through this script (_run), which records how the program ends.
+# through this script (_run), which records how the program ends. NAME.pane
+# names the tmux pane that runs the program.
 start() {
+    local pane
+    [ -d "$r_dir" ] || die "directory $r_dir does not exist"
+    # First, so that a run still ending in an earlier session of NAME no
+    # longer finds its own pane there and leaves NAME.exit alone.
+    { printf 'starting\n' > "$STATE/$1.pane"; } 2>/dev/null
     # Started again: the next stop is worth a new login hint.
     rm -f "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/.hinted" 2>/dev/null
-    [ -d "$r_dir" ] || die "directory $r_dir does not exist"
     # A trailing space: tmux takes an argument ending in ';' as a separator.
-    t new-session -d -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 " ||
+    pane=$(t new-session -d -P -F '#{pane_id}' -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 ") ||
         die "could not start $1"
+    case $pane in %[0-9]*) { printf '%s\n' "$pane" > "$STATE/$1.pane"; } 2>/dev/null ;; esac
     mark_seen "$1"
     local seenf="$STATE/$1.seen"
     case $seenf in
@@ -461,14 +467,21 @@ cmd_send() {
 }
 
 # _run NAME SHELL-COMMAND: inside the session. Runs the program and records
-# how it ended, so that a later start knows it was not cut off.
+# how it ended, so that a later start knows it was not cut off; only while
+# NAME.pane still names this run's pane, since a later start of NAME
+# replaces it.
 cmd_run() {
-    local name=$1
+    local name=$1 pane=${TMUX_PANE:-} p=''
     TERMIOS_KEEP=$name
     export TERMIOS_KEEP
+    case $pane in %[0-9]*) { printf '%s\n' "$pane" > "$STATE/$name.pane"; } 2>/dev/null ;; *) pane= ;; esac
     sh -c "$2"
     local st=$?
     [ -e "$STATE/$name.stopping" ] && exit "$st"
+    if [ -n "$pane" ]; then
+        { read -r p < "$STATE/$name.pane"; } 2>/dev/null
+        [ -z "$p" ] || [ "$p" = "$pane" ] || exit "$st"
+    fi
     { printf '%s %s\n' "$st" "$(date +%s)" > "$STATE/$name.exit"; } 2>/dev/null
     mark_seen "$name"
     if [ "$st" != 0 ]; then
@@ -646,7 +659,8 @@ cmd_forget() {
         die "$1 is running; stop it first: $PROG stop $1"
     fi
     [ -e "$STATE/$1.conf" ] || [ -e "$STATE/$1.seen" ] || die "nothing is kept as $1"
-    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" || die "could not remove the record of $1"
+    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.pane" ||
+        die "could not remove the record of $1"
     any_warm || boot_line off
     printf 'Forgot %s.\n' "$1"
 }

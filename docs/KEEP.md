@@ -276,6 +276,7 @@ in a directory only its user can read:
 | `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording, and the snapshot taken before the first start |
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
+| `NAME.pane` | The tmux pane that runs the program (`%` and a number), where `send` and `screen` go; only the run in that pane marks NAME as ended |
 | `.NAME.start` | Present while a start of NAME runs: the lock described in [Starting from a script](#starting-from-a-script), with a `pid` file naming the start and its app launch |
 | `.hinted` | The app launch for which the login hint was worked out; removed when a kept program starts |
 | `auto-resume` | Present while auto resume is on |

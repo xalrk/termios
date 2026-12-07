@@ -38,12 +38,16 @@ echo "$line" >> "$STUB_LOG"
 case $1 in
     has-session) [ -e "$STUB_SESS/${3#=}" ] ;;
     new-session)
-        name=
-        while [ $# -gt 0 ]; do [ "$1" = -s ] && name=$2; shift; done
+        name= prev=
+        for a; do [ "$prev" = -s ] && name=$a; prev=$a; done
         # STUB_NEW_DELAY: a slow start, so that two starts overlap.
         [ -z "${STUB_NEW_DELAY:-}" ] || sleep "$STUB_NEW_DELAY"
         [ ! -e "$STUB_SESS/$name" ] || { echo "duplicate session: $name" >&2; exit 1; }
-        : > "$STUB_SESS/$name" ;;
+        # Each session has one pane, %N, named in its file.
+        n=$(($(cat "$STUB_SESS/.panes" 2>/dev/null || echo 0) + 1))
+        echo "$n" > "$STUB_SESS/.panes"
+        echo "%$n" > "$STUB_SESS/$name"
+        case " $* " in *' -P '*) echo "%$n" ;; esac ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
     load-buffer) cat > "$STUB_BUF" ;;
@@ -75,7 +79,7 @@ export TERMIOS_KEEP_LAUNCH="$TMP/launch-id"
 run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
-        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" \
+        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" TMUX_PANE="${IN_PANE:-}" \
         STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
         TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
@@ -163,7 +167,8 @@ reset
 case_ 'start detached'; run demo --resume 'prog --continue' -- prog 'it'\''s' two
 expect_rc 0; expect_out 'Started demo'
 expect_file "$STUB_LOG" 'socket termios-keep'
-expect_file "$STUB_LOG" "tmux [new-session] [-d] [-s] [demo] [-c] [$TMP/home/proj] [--] [$SCRIPT] [_run] [demo] ['prog' 'it'\\''s' 'two' ]"
+expect_file "$STUB_LOG" "tmux [new-session] [-d] [-P] [-F] [#{pane_id}] [-s] [demo] [-c] [$TMP/home/proj] [--] [$SCRIPT] [_run] [demo] ['prog' 'it'\\''s' 'two' ]"
+case_ 'start records the program'\''s pane'; expect_file "$STATE/demo.pane" '%1'
 expect_file "$STUB_LOG" "[set-hook] [-t] [=demo:] [client-attached] [run-shell -b \"touch '$STATE/demo.seen'\"]"
 expect_file "$STATE/demo.conf" "dir=$TMP/home/proj"
 expect_file "$STATE/demo.conf" "command='prog' 'it'\\''s' 'two'"
@@ -256,7 +261,8 @@ case_ 'forget a running program'; run forget demo; expect_rc 1; expect_err 'stop
 case_ 'stop'; run stop demo; expect_rc 0; expect_exists "$STATE/demo.stopping"; expect_file "$STUB_LOG" '[kill-session] [-t] [=demo]'
 case_ 'stop again'; run stop demo; expect_rc 1
 case_ 'status after stop'; run status demo; expect_rc 1
-case_ 'forget'; run forget demo; expect_rc 0; expect_gone "$STATE/demo.conf"; expect_gone "$STATE/demo.stopping"
+case_ 'forget'; echo %1 > "$STATE/demo.pane"; run forget demo; expect_rc 0; expect_gone "$STATE/demo.conf"
+expect_gone "$STATE/demo.stopping"; expect_gone "$STATE/demo.pane"
 case_ 'status unknown'; run status demo; expect_rc 2
 case_ 'forget unknown'; run forget demo; expect_rc 1
 case_ 'list empty'; run list; expect_rc 0; expect_out 'Nothing is kept.'
@@ -317,6 +323,16 @@ expect_file "$STATE/demo.exit" '0 '
 rm -f "$STATE/demo.exit"
 : > "$STATE/demo.stopping"
 case_ '_run after stop records nothing'; run _run demo 'exit 129'; expect_rc 129; expect_gone "$STATE/demo.exit"
+rm -f "$STATE/demo.stopping"
+case_ '_run in a tmux pane names it'; IN_PANE=%4 run _run demo 'cat ~/.local/state/termios/keep/demo.pane'
+expect_rc 0; expect_out '%4'; expect_file "$STATE/demo.exit" '0 '
+rm -f "$STATE/demo.exit"
+case_ '_run whose pane a later start replaced records nothing'
+IN_PANE=%4 run _run demo 'echo %9 > ~/.local/state/termios/keep/demo.pane; exit 1'
+expect_rc 1; expect_gone "$STATE/demo.exit"
+echo starting > "$STATE/demo.pane"
+case_ '_run while a later start begins records nothing'
+IN_PANE=%4 run _run demo 'echo starting > ~/.local/state/termios/keep/demo.pane; exit 1'; expect_gone "$STATE/demo.exit"
 
 # ---------------------------------------------------------------------------
 # Warm start: one line in the inittab while something is warm.
@@ -546,7 +562,7 @@ fi
 
 reset
 case_ 'detached start'; run demo --detached --resume 'prog --continue' -- prog
-expect_rc 0; expect_out 'Started demo'; expect_file "$STUB_LOG" '[new-session] [-d] [-s] [demo]'
+expect_rc 0; expect_out 'Started demo'; expect_file "$STUB_LOG" '[new-session] [-d] [-P] [-F] [#{pane_id}] [-s] [demo]'
 expect_file "$STATE/demo.conf" 'resume=prog --continue'; expect_nofile "$STUB_LOG" 'attach-session'
 case_ 'detached with a command while running: exit 3, nothing started'; run demo --detached -- prog
 expect_rc 3; expect_err 'demo is already running; nothing was started'; expect_err 'termios keep send demo'
