@@ -238,6 +238,75 @@ class Service(SpoolTest):
             os.chmod(inittab, 0o644)
             self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n")
 
+    def lock_held_by(self, pid, launch=""):
+        lock = os.path.join(self.dir, "inittab.termios-lock")
+        os.mkdir(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write("%d %s\n" % (pid, launch))
+        return lock
+
+    def boot_lines(self):
+        path = os.path.join(self.dir, "inittab")
+        text = read_text(path) if os.path.exists(path) else ""
+        return [l for l in text.splitlines() if l.startswith("::once:")]
+
+    def test_inittab_lock_of_an_exited_editor_is_broken_at_once(self):
+        self.svc("add", "daemon", "--", "sleep", "300")
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        lock = self.lock_held_by(gone.pid)
+        began = time.monotonic()
+        self.assertIn("when Linux starts", self.svc("enable", "daemon"))
+        self.assertLess(time.monotonic() - began, scaled(10), "waited for a lock whose editor is gone")
+        self.assertFalse(os.path.exists(lock))
+        self.assertEqual(len(self.boot_lines()), 1)
+
+    def test_inittab_lock_dated_in_the_future_is_broken(self):
+        self.svc("add", "daemon", "--", "sleep", "300")
+        lock = os.path.join(self.dir, "inittab.termios-lock")
+        os.mkdir(lock)
+        os.utime(lock, (4000000000, 4000000000))
+        self.assertIn("when Linux starts", self.svc("enable", "daemon"))
+        self.assertFalse(os.path.exists(lock))
+
+    def test_inittab_lock_of_a_live_editor_is_kept(self):
+        self.svc("add", "daemon", "--", "sleep", "300")
+        holder = subprocess.Popen(["sh", "-c", "while :; do sleep 1; done", "termios-service"])
+        try:
+            lock = self.lock_held_by(holder.pid)
+            out = self.svc("enable", "daemon")
+            self.assertIn("another edit", out)
+            self.assertTrue(os.path.isdir(lock))
+            self.assertEqual(self.boot_lines(), [])
+            # The same process ID in an earlier app launch is another process.
+            with open(self.launch_file, "w") as f:
+                f.write("B\n")
+            with open(os.path.join(lock, "pid"), "w") as f:
+                f.write("%d A\n" % holder.pid)
+            self.assertIn("when Linux starts", self.svc("enable", "daemon"))
+            self.assertFalse(os.path.exists(lock))
+        finally:
+            holder.kill()
+            holder.wait()
+
+    def test_concurrent_inittab_edits_keep_every_line(self):
+        # Several editors, each for its own services directory, start
+        # together while a lock of an exited editor is in place.
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        self.lock_held_by(gone.pid)
+        procs = []
+        for k in range(4):
+            env = dict(self.env, TERMIOS_SERVICE_DIR=os.path.join(self.dir, "services%d" % k))
+            subprocess.run([SH, SERVICE, "add", "daemon", "--", "sleep", "300"], env=env, check=True,
+                           stdout=subprocess.DEVNULL, timeout=scaled(60))
+            procs.append(subprocess.Popen([SH, SERVICE, "enable", "daemon"], env=env, stdout=subprocess.PIPE))
+        for p in procs:
+            out = p.communicate(timeout=scaled(120))[0].decode()
+            self.assertIn("when Linux starts", out)
+        self.assertEqual(len(self.boot_lines()), 4)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "inittab.termios-lock")))
+
     def test_enable_without_a_writable_inittab(self):
         self.env["TERMIOS_SERVICE_INITTAB"] = os.path.join(self.dir, "missing", "inittab")
         self.svc("add", "daemon", "--", "sleep", "300")

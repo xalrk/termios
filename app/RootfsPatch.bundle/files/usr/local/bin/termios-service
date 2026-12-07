@@ -33,6 +33,8 @@ EOF
 
 base=${TERMIOS_SERVICE_DIR:-${HOME:-/root}/.termios/services}
 inittab=${TERMIOS_SERVICE_INITTAB:-/etc/inittab}
+# One line that changes at each app launch (made by the app), or nothing.
+launch_file=${TERMIOS_SERVICE_LAUNCH:-/run/termios/launch-id}
 shell=${TERMIOS_SERVICE_SHELL:-/bin/sh}
 nl='
 '
@@ -617,22 +619,62 @@ boot_comment='# termios service: start the enabled services (termios service dis
 boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
 
 # A lock directory around every rewrite of /etc/inittab, shared with termios
-# keep, so that two edits at once cannot lose a line. A lock older than 30 s
-# was left by an editor that is gone.
-inittab_lock() {
-    i=0
-    until mkdir "$inittab.termios-lock" 2>/dev/null; do
-        [ -d "$inittab.termios-lock" ] && [ "$i" -lt 20 ] || return 1
-        a=$(age "$inittab.termios-lock") && [ "$a" -gt 30 ] && rmdir "$inittab.termios-lock" 2>/dev/null && continue
-        i=$((i + 1))
-        sleep 1
-    done
+# keep, so that two edits at once cannot lose a line. Its pid file names the
+# editor and the app launch it ran in. The lock is broken only when that
+# editor is gone (without a pid file: when the lock is more than 30 s old, or
+# dated ahead of a clock set back), and only while holding a second lock
+# directory, so two waiters cannot both break it, nor break the lock that one
+# of them has just taken. Returns 1 when the lock cannot be made (the
+# directory is not writable) and 3 when another editor holds it for 20 s.
+inittab_lock_stale() {
+    l=$inittab.termios-lock
+    if [ -f "$l/pid" ]; then
+        holder= holder_launch=
+        { read -r holder holder_launch <"$l/pid"; } 2>/dev/null
+        is_uint "$holder" && [ "$holder" -gt 0 ] || return 0
+        launch=
+        { read -r launch <"$launch_file"; } 2>/dev/null
+        [ -n "$launch" ] && [ "$holder_launch" != "$launch" ] && return 0
+        kill -0 "$holder" 2>/dev/null || [ -d "/proc/$holder" ] || return 0
+        # Process IDs are reused after the app restarts.
+        [ -r "/proc/$holder/cmdline" ] || return 1
+        case $(tr '\000' ' ' <"/proc/$holder/cmdline" 2>/dev/null) in
+            *termios-service* | *termios-keep*) return 1 ;;
+        esac
+        return 0
+    fi
+    a=$(age "$l") || return 1
+    [ "$a" -gt 30 ] || [ "$a" -lt -30 ]
 }
 
-inittab_unlock() { rmdir "$inittab.termios-lock" 2>/dev/null; }
+inittab_lock() {
+    l=$inittab.termios-lock
+    i=0
+    until mkdir "$l" 2>/dev/null; do
+        [ -d "$l" ] && [ -w "${inittab%/*}/." ] || return 1
+        if inittab_lock_stale; then
+            if mkdir "$l.break" 2>/dev/null; then
+                inittab_lock_stale && rm -rf "$l"
+                rmdir "$l.break"
+                continue
+            fi
+            # A breaker that died between its two mkdirs leaves l.break.
+            a=$(age "$l.break") && { [ "$a" -gt 10 ] || [ "$a" -lt -10 ]; } && rmdir "$l.break" 2>/dev/null
+        fi
+        i=$((i + 1))
+        [ "$i" -ge 20 ] && return 3
+        sleep 1
+    done
+    launch=
+    { read -r launch <"$launch_file"; } 2>/dev/null
+    printf '%s %s\n' "$$" "$launch" >"$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"
+}
+
+inittab_unlock() { rm -rf "$inittab.termios-lock"; }
 
 # boot_entry on|off. Returns 1 when /etc/inittab cannot be changed, 2 when a
-# path holds characters that init would split or interpret.
+# path holds characters that init would split or interpret, 3 when another
+# edit of it is in progress.
 boot_entry() {
     for p in "$self" "$base" "${HOME:-/root}"; do
         case $p in /*) ;; *) return 2 ;; esac
@@ -643,7 +685,7 @@ boot_entry() {
     [ -f "$inittab" ] && grep -Fqx -- "$line" "$inittab" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
-    inittab_lock || return 1
+    inittab_lock || return
     boot_edit "$1" "$line"
     rc=$?
     inittab_unlock
@@ -686,6 +728,7 @@ cmd_enable() {
     case $? in
         0) say "$1 enabled (started when Linux starts and when a session opens)" ;;
         2) say "$1 enabled (started when a session opens; a path holds characters $inittab cannot hold)" ;;
+        3) say "$1 enabled (started when a session opens; another edit of $inittab is in progress, so not when Linux starts: run termios service enable $1 again)" ;;
         *) say "$1 enabled (started when a session opens; $inittab is not writable, so not when Linux starts)" ;;
     esac
 }
@@ -693,7 +736,14 @@ cmd_enable() {
 cmd_disable() {
     need_service "$@"
     rm -f "$dir/enabled"
-    any_enabled || boot_entry off || err "cannot remove the line from $inittab"
+    if ! any_enabled; then
+        boot_entry off
+        case $? in
+            0) ;;
+            3) err "cannot remove the line from $inittab: another edit of it is in progress" ;;
+            *) err "cannot remove the line from $inittab" ;;
+        esac
+    fi
     say "$1 disabled"
 }
 
