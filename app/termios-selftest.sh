@@ -656,6 +656,24 @@ c_case() {
     rm -rf "$W/case"
 }
 
+# The bluetooth permission is off unless the user turned it on: then every
+# termios ble action is refused once its arguments are read, before any
+# Bluetooth use.
+c_ble_off() {
+    termios permissions > "$W/permissions" 2> "$W/cmd.err" || { fail "termios permissions failed: $(head -c 200 "$W/cmd.err")"; return; }
+    if ! grep -q '"bluetooth":{[^}]*"level":"off"' "$W/permissions"; then
+        skip "bluetooth is not off in Settings > Permissions; nothing tried"; return
+    fi
+    for action in "scan -d 1" "info name:x" "read name:x 2a19" "write name:x 2a19 --hex 01" \
+            "notify name:x 2a19" "uart name:x"; do
+        # shellcheck disable=SC2086
+        termios ble $action > "$W/cmd.out" 2> "$W/cmd.err" < /dev/null
+        got=$?
+        [ "$got" -eq 5 ] || { fail "termios ble $action: exit $got, expected 5: $(head -c 160 "$W/cmd.err")"; return; }
+    done
+    pass "every action is denied while bluetooth is off"
+}
+
 c_alloc() {  # MODE
     have_probe || { skip "native-probe is not installed"; return; }
     file=$STATE/$RUN.probe-$1.jsonl
@@ -718,6 +736,11 @@ automatic() {
     check policy.say-pitch-range 15 expect 2 termios say -p 3 hello
     check policy.haptic-duration-range 15 expect 2 termios haptic -d 0
     check commands.location-help 15 expect_text 0 'altitude' termios location -h
+    check policy.ble-usage 15 expect 2 termios ble
+    check policy.ble-scan-duration 15 expect 2 termios ble scan -d 61
+    check policy.ble-uuid 15 expect 2 termios ble read name:x 2a19x
+    check policy.ble-write-data 15 expect 2 termios ble write name:x 2a19
+    check policy.ble-off 60 c_ble_off
     check commands.camera-list 15 expect_text 0 '"cameras"' termios camera --list
     check policy.preview-needs-url 15 expect 2 termios preview
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd

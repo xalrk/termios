@@ -87,6 +87,8 @@ enum guest_capability {
     // web data kept between sessions, sign-ins included. A switch, off by
     // default; the host prompts of those commands say so as well.
     GUEST_CAP_WEB_PERSISTENT,
+    // termios ble: Bluetooth LE devices near the phone, both directions.
+    GUEST_CAP_BLUETOOTH,
     GUEST_CAP_COUNT,
 };
 

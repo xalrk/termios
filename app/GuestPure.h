@@ -285,6 +285,32 @@ enum guest_read_end { GUEST_READ_EOF, GUEST_READ_TRUNCATED, GUEST_READ_STALLED, 
 // ends it like end of file.
 NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (^cancelled)(void), enum guest_read_end *end);
 
+// --- Output for a reader that may stop reading ---
+
+// Pieces of output (whole lines, or chunks of a byte stream) waiting for the
+// reader of a host descriptor, at most a limit of them (2 or more). Adding
+// to a full queue drops the oldest piece not yet begun, so the newest are
+// kept and a piece partly written is always finished: lines are never cut.
+// flushNow never waits for the reader. Any thread; the methods lock.
+#define GUEST_PENDING_CHUNK 512
+@interface GuestPendingOutput : NSObject
+- (instancetype)initWithLimit:(NSUInteger)limit;
+// Queues a copy of data (empty data is ignored). Returns the number of
+// pieces dropped to make room: 0 or 1.
+- (NSUInteger)add:(NSData *)data;
+// Writes what fd takes now: before each write of at most
+// GUEST_PENDING_CHUNK bytes it polls with no timeout, and it stops when fd
+// is not writable. False once fd has failed (its reader is gone, or an
+// error); what waits is then discarded, and so is what is added later.
+- (bool)flushNow:(int)fd;
+// Writes everything that waits, waiting for the reader as a blocking write
+// does. False on an error, or when a write is interrupted and cancelled (if
+// not NULL) says so.
+- (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled;
+@property (readonly) NSUInteger count;      // pieces waiting, the one begun included
+@property (readonly) unsigned long dropped; // pieces dropped so far
+@end
+
 // --- The image slots (GuestImage.m) ---
 
 // One slot with a first-come, first-served line of at most
@@ -304,6 +330,84 @@ bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned
 bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_release(struct guest_image_queue *queue);
+
+// --- termios ble: Bluetooth LE devices ---
+
+#define GUEST_BLE_SCAN_DEFAULT 5          // termios ble scan -d, in seconds
+#define GUEST_BLE_SCAN_MAX 60
+#define GUEST_BLE_NAME_SCAN 4             // the scan that looks for name:TEXT, in seconds
+#define GUEST_BLE_TIMEOUT_DEFAULT 10      // -T: connecting, and each discovery, read and write
+#define GUEST_BLE_TIMEOUT_MAX 60
+#define GUEST_BLE_NOTIFY_MAX 86400        // termios ble notify -d, in seconds
+#define GUEST_BLE_COUNT_MAX 1000000       // termios ble notify --count
+#define GUEST_BLE_CONNECTIONS_MAX 4       // at a time, over all commands
+#define GUEST_BLE_WRITE_MAX 512           // bytes in one characteristic write
+#define GUEST_BLE_DEVICES_MAX 256         // devices one scan lists
+#define GUEST_BLE_SERVICES_MAX 32         // services termios ble info lists
+#define GUEST_BLE_CHARACTERISTICS_MAX 32  // characteristics it lists per service
+#define GUEST_BLE_ADVERTISED_MAX 16       // advertised services a scan lists per device
+#define GUEST_BLE_FILTERS_MAX 8           // --service options of one scan
+#define GUEST_BLE_NAME_MAX 64             // characters of a device name
+#define GUEST_BLE_QUEUE_MAX 1024          // values or chunks that wait for a slow reader
+#define GUEST_BLE_UART_INPUT_MAX 4096     // bytes of input that wait for the device
+// Exit statuses of termios ble beside the shared ones: Bluetooth is off,
+// missing, or not allowed for Termios in the iOS settings; the device was
+// not found, or it disconnected.
+#define GUEST_BLE_EXIT_UNAVAILABLE 8
+#define GUEST_BLE_EXIT_NOT_FOUND 9
+// A UUID as termios ble takes it, in either letter case: 4 hex digits (a
+// 16-bit UUID) or the 36-character form with hyphens. Writes its canonical
+// bytes to out and returns their number: 2 for a UUID on the Bluetooth Base
+// UUID (0000XXXX-0000-1000-8000-00805F9B34FB), else 16. 0 when text is not
+// such a UUID.
+size_t guest_ble_parse_uuid(const char *text, uint8_t out[16]);
+// A device identifier: the 36-character form only, in either letter case,
+// never shortened. False for anything else.
+bool guest_ble_parse_identifier(const char *text, uint8_t out[16]);
+// The canonical bytes of a UUID as CoreBluetooth gives it (CBUUID.data: 2, 4
+// or 16 bytes, the most significant first): 2 bytes when it is a 16-bit UUID
+// on the Bluetooth Base UUID, else 16 (a 32-bit UUID is written in full).
+// Returns the number written, or 0 for another length.
+size_t guest_ble_canonical_uuid(const uint8_t *bytes, size_t length, uint8_t out[16]);
+// The text of canonical UUID bytes: 4 uppercase hex digits for 2 bytes, the
+// uppercase 36-character form for 16; nil for another length.
+NSString *guest_ble_uuid_text(const uint8_t *uuid, size_t length);
+// Bytes as lowercase hex without separators.
+NSString *guest_ble_hex(NSData *data);
+// A name a device chose, for the terminal or JSON: line breaks, controls and
+// bidirectional characters removed, spaces collapsed, at most
+// GUEST_BLE_NAME_MAX characters. nil when nothing is left.
+NSString *guest_ble_name(NSString *name);
+// The names of the properties (CBCharacteristicProperties bits) that
+// termios ble info prints, in this order: broadcast, read,
+// write-without-response, write, notify, indicate, signed-write, extended.
+NSArray<NSString *> *guest_ble_properties(unsigned long properties);
+// data in pieces of at most maximum bytes, in order. maximum is at most
+// GUEST_BLE_WRITE_MAX; 0 counts as 20, the least any connection takes.
+// Empty data gives no pieces.
+NSArray<NSData *> *guest_ble_split(NSData *data, NSUInteger maximum);
+// One device a scan saw, as termios ble scan --json prints it: identifier,
+// name (cleaned with guest_ble_name, or null), rssi in dBm (null for 127,
+// which CoreBluetooth reports when it has none), services (at most
+// GUEST_BLE_ADVERTISED_MAX) and connectable (1, 0, or -1 for null when the
+// advertisement does not say).
+NSDictionary *guest_ble_device(NSString *identifier, NSString *name, long rssi, NSArray<NSString *> *services,
+        int connectable);
+// termios ble scan's output for such devices, the strongest signal first,
+// then by identifier: one JSON array with json, otherwise one line per
+// device, "IDENTIFIER RSSI CONNECTABLE NAME SERVICES" separated by tabs,
+// where RSSI is a number or "-", CONNECTABLE is connectable,
+// not-connectable or "-", and SERVICES are separated by commas ("-" for no
+// name or no service).
+NSData *guest_ble_scan_output(NSArray<NSDictionary *> *devices, bool json);
+// termios ble info's text for a device as {identifier, name, services:
+// [{uuid, characteristics: [{uuid, properties}]}]}: a line "device
+// IDENTIFIER NAME", then for each service "service UUID" and an indented
+// "characteristic UUID PROPERTIES" line (properties separated by commas)
+// for each of its characteristics.
+NSData *guest_ble_info_text(NSDictionary *device);
+// One JSON array and a newline, with the escapes of guest_json_line.
+NSData *guest_json_array_line(NSArray *array);
 
 // --- termios location: one position as JSON ---
 

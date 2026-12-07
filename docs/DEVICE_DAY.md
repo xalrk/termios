@@ -46,7 +46,9 @@ key, then **Paste** at the question about several lines.
 - For [part 8](#8-photos-text-dialogs-sound-and-midi), also a screenshot with
   some text on it, and a MIDI instrument connected to the phone: over USB, or
   over Bluetooth after connecting it in an app that pairs instruments, such
-  as GarageBand.
+  as GarageBand. For the Bluetooth checks, a Bluetooth LE device if one is at
+  hand: a heart-rate strap, a sensor, or a board running a Nordic UART
+  example.
 - For [part 5](#5-files) and [part 10](#10-terminal), a computer on the same
   Wi-Fi with an SSH client and its public key (`~/.ssh/id_ed25519.pub`); for
   the `sshfs` check it must also accept SSH logins (on a Mac, Remote Login
@@ -482,6 +484,18 @@ MIDI, first with nothing connected, then with the instrument:
 | M17 | `termios midi monitor`, play a few keys and move a control, then Ctrl-C | A prompt, then one line per message: the source's index, a tab, the bytes and a description such as `note-on channel=1 note=60 velocity=100`; Ctrl-C ends it with status 130. |
 | M18 | `termios midi send 0 --note 60 --velocity 80 --ms 500` with the destination's index; `termios midi send 0 90 3c 64 80 3c 00`; `termios midi send 0 90 3c; echo $?` | The instrument plays (or shows) middle C for half a second, then a very short one; the last exits 2 without sending anything. |
 | M19 | Settings > Permissions > **MIDI instruments** to **Session** (it asks for authentication); `termios midi monitor; echo $?` and tap **Allow All Programs for Now**; switch to another app and back | The monitor ends by itself with status 5 when Termios goes to the background. Set the level back to **Ask**. |
+
+Bluetooth LE, first with the permission as installed, then with no device
+nearby, then with the device:
+
+| Id | Do | Expected |
+|---|---|---|
+| M20 | `termios ble scan; echo $?` | No prompt and no iOS dialog; "denied by policy", status 5. |
+| M21 | Settings > Permissions > **Bluetooth devices** to **Session** (it asks for authentication); with the Bluetooth device switched off or away: `termios ble scan -d 3; echo $?`, tap **Allow All Programs for Now** | iOS asks once for Bluetooth access (allow it); then the nearby devices other phones and gadgets advertise, or none and a note on standard error; status 0. Note how many were listed. |
+| M22 | Still without the device: `termios ble info name:NoSuchDevice; echo $?`; turn Bluetooth off in Control Center, `termios ble scan; echo $?`, turn it back on | Status 9 after about 4 seconds ("no device named ..."); then status 8 with "Bluetooth is off", and no iOS dialog. |
+| M23 | Switch the device on; `termios ble scan -d 5`; `termios ble info DEVICE` with its identifier or `name:` and its name | The device among the lines; then its services and characteristics with their properties. A device that pairs shows iOS's pairing prompt within 10 seconds. |
+| M24 | A characteristic `info` showed as `read`: `termios ble read DEVICE UUID`; one showed as `notify`: `termios ble notify DEVICE UUID --count 5; echo $?`, then `termios ble notify DEVICE UUID` and switch to another app and back | A line of hex; five lines of hex and status 0; the last ends with status 3 when Termios goes to the background, and `termios ble scan` finds the device advertising again. |
+| M25 | A UART board: `printf 'hello\n' \| termios ble uart DEVICE; echo $?`; while `termios ble uart DEVICE` runs, switch the board off | The board receives `hello` and whatever it answers is printed; status 0. Switching the board off ends the second with status 9. Set **Bluetooth devices** back to **Off**. |
 
 ## 9. Clipboard and diff
 
@@ -966,6 +980,7 @@ mount names and recent events; read it before sending.
 | A1 to A3 | | |
 | M1 to M13 | | What the Live Photo became: |
 | M14 to M19 sound and MIDI | | Instrument used: |
+| M20 to M25 Bluetooth | | Device used; devices M21 listed: |
 | C1 to C6 | | Seconds until the 4 MiB diff showed: |
 | T1 to T8 | | |
 | T9 to T13 SSH | | Seconds to log in: |

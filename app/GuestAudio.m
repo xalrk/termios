@@ -18,6 +18,8 @@
 #define AUDIO_DEFAULT_SECONDS 10
 #define AUDIO_MAX_SECONDS 600
 #define LISTEN_MAX_SECONDS 60
+// Partial results that wait for a slow reader of termios listen --partial.
+#define LISTEN_PARTIALS_MAX 8
 #define AUDIO_FILE_LIMIT ((size_t) 256 << 20)
 
 // Asks for microphone access once and waits for the answer.
@@ -385,30 +387,31 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     __block SFSpeechRecognitionResult *final = nil;
     __block NSString *failure = nil;
     __block bool answered = false;
-    // With --partial, the texts reported so far, printed by this thread.
-    NSMutableArray<NSString *> *partials = [NSMutableArray array];
+    // With --partial, the partial results not yet written. This thread
+    // writes them only as far as the reader takes them without waiting, so a
+    // reader that stops reading never holds up the end of listening; beyond
+    // LISTEN_PARTIALS_MAX the oldest are dropped, as each partial result
+    // supersedes the one before it.
+    GuestPendingOutput *partials = [[GuestPendingOutput alloc] initWithLimit:LISTEN_PARTIALS_MAX];
     __block NSString *last_partial = nil;
     void (^print_partials)(void) = ^{
-        NSArray<NSString *> *texts;
-        @synchronized (partials) {
-            texts = [partials copy];
-            [partials removeAllObjects];
-        }
-        for (NSString *text in texts)
-            guest_print_json(stdout_fd, @{@"partial": @YES, @"text": text});
+        [partials flushNow:stdout_fd];
     };
     SFSpeechRecognitionTask *task = [recognizer recognitionTaskWithRequest:request
             resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         if (partial && result != nil && !result.isFinal && error == nil) {
             NSString *text = result.bestTranscription.formattedString ?: @"";
+            NSData *line = nil;
             @synchronized (partials) {
                 // The same text again (a new timing, a changed confidence) is
                 // not printed twice.
-                if (![text isEqualToString:last_partial] && partials.count < 1000) {
+                if (![text isEqualToString:last_partial]) {
                     last_partial = text;
-                    [partials addObject:text];
+                    line = guest_json_line(@{@"partial": @YES, @"text": text});
                 }
             }
+            if (line != nil)
+                [partials add:line];
         }
         if (result.isFinal || error != nil) {
             if (final == nil && failure == nil) {
@@ -455,7 +458,10 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             print_partials();
         }
     }
-    print_partials();
+    // The microphone is off: what waits may now be written as a blocking
+    // write would, before the final result.
+    if (!guest_cancelled())
+        [partials flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
     if (!finished)
         [task cancel];
     if (temporary != nil)

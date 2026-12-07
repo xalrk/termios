@@ -29,6 +29,8 @@ static const char *const download_actions[] = {"--list", "--collect", "--forget"
 // loopback works only in a self-test launch.
 static const char *const midi_actions[] = {"list", "monitor", "send", "loopback", NULL};
 static const char *const ssh_key_actions[] = {"create", "list", "public", "policy", "delete", "forget-host", NULL};
+// Each asks for bluetooth once its arguments are read.
+static const char *const ble_actions[] = {"scan", "info", "read", "write", "notify", "uart", NULL};
 
 static const struct guest_command_rule rules[] = {
     NONE("termios"),
@@ -77,6 +79,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("sensor", GUEST_CAP_SENSOR),
     // The same permission as /dev/location, off by default.
     DISPATCH("location", GUEST_CAP_LOCATION),
+    ACTIONS("ble", ble_actions),
     DISPATCH("network", GUEST_CAP_NETWORK),
     HANDLER("auth", NULL),
     HANDLER("secret", NULL),

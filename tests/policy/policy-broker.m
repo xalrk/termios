@@ -850,6 +850,46 @@ static void test_jit_requests(void) {
     free(policy);
 }
 
+// termios ble: the dispatcher asks nothing (each action asks after reading
+// its arguments); bluetooth is off by default and refuses without a prompt;
+// at the session level it asks once and a session grant covers what follows.
+static void test_bluetooth_requests(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    int null_fd = open("/dev/null", O_WRONLY);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios ble", "scan", "-d", "5", NULL};
+        return guest_policy_command_gate("ble", 4, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(guest_policy_level_now(GUEST_CAP_BLUETOOTH) == GUEST_LEVEL_OFF);
+    NSDictionary *status = guest_policy_status()[@"capabilities"][@"bluetooth"];
+    CHECK([status[@"level"] isEqual:@"off"] && [status[@"levels"] isEqual:(@[@"off", @"session", @"always"])]);
+    CHECK(on_thread(^int {
+        int result = guest_policy_check(null_fd, "termios ble", GUEST_CAP_BLUETOOTH, "", "scan for 5 s");
+        return result == GUEST_EXIT_DENIED && denial_contains("bluetooth") && denial_contains("turned off") ? 0 : 1;
+    }) == 0 && prompts == 0);
+    CHECK(!guest_policy_set_level(policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_BLUETOOTH, GUEST_LEVEL_SESSION));
+    guest_policy_apply(policy);
+    next_answer = GUEST_ANSWER_SESSION;
+    CHECK(on_thread(^int {
+        return guest_policy_check(null_fd, "termios ble", GUEST_CAP_BLUETOOTH, "", "scan for 5 s");
+    }) == 0 && prompts == 1 && seen.offer_session && strcmp(seen.detail, "scan for 5 s") == 0);
+    CHECK(on_thread(^int {
+        return guest_policy_check(null_fd, "termios ble", GUEST_CAP_BLUETOOTH, "", "read 2A37");
+    }) == 0 && prompts == 1 && guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""));
+    guest_policy_clear_session();
+    CHECK(!guest_policy_allowed_now(GUEST_CAP_BLUETOOTH, ""));
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    next_answer = GUEST_ANSWER_DENY;
+    close(null_fd);
+    free(policy);
+}
+
 // termios web sessions: "Allow Once" covers one command, also on the host the
 // session was opened for, and a session with saved sign-ins (--persistent,
 // preview -p) needs web.persistent, which is off, and says so in its prompt.
@@ -1033,6 +1073,7 @@ int main(void) {
         test_net_listen();
         test_host_bus_requests();
         test_jit_requests();
+        test_bluetooth_requests();
         test_web_sessions();
         test_web_page_devices();
         test_decode_fuzz();

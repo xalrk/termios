@@ -170,6 +170,7 @@ subcommand's review settles them:
 | `ssh.sign` | `ssh` | off | ask | the host bus `ssh-agent` service: listing keys, naming the server, and each signature ([host bus](HOST_BUS.md#ssh-key-agent)) |
 | `ssh.key` | `ssh` | off | ask | `termios ssh-key create`, `policy`, `delete`, `forget-host` |
 | `midi` | `midi` | ask | session, always, off | `termios midi list`, `monitor` and `send`, for instruments connected to the phone; none of them asks when only the self-test's loopback is involved, and `list` does not ask when no instrument is connected |
+| `bluetooth` | `bluetooth` | off | session, always | `termios ble`: scanning for Bluetooth LE devices, and connecting to, reading, writing and following them. Nearby devices can reveal where the phone is |
 | `jit` | `jit` | off | ask, session, always | `termios jit-exec`, which `termios jit` uses: JavaScript and WebAssembly the program supplies run in a hidden web view with no network ([JIT lane](JIT_LANE.md#security)) |
 
 For these, `always` on a capability whose default is not `always` needs
@@ -177,7 +178,11 @@ authentication, and the prompt offers "Allow All Programs for Now". `ssh.sign`
 and `ssh.key` are off until the user turns them on, which needs
 authentication like every raise, and have no `session` or `always`: every
 signature and every key change shows the prompt, and `ssh.key` also needs
-device owner authentication. Safe mode turns both off. `jit` is off until the user turns it on, which
+device owner authentication. Safe mode turns both off. `bluetooth` is off until the user turns it on,
+which needs authentication like every raise; like `location` it has no
+`ask`, a session grant never opens it while it is off, and safe mode turns it
+off. A running `termios ble notify` or `uart` allowed by a session grant ends
+with status 5 when the grant does. `jit` is off until the user turns it on, which
 needs authentication like every raise, and safe mode turns it off; a denied
 job runs the guest's own tool instead. An approved `ssh.sign`
 prompt allows exactly what its "Allows" row says, once: "this program may log

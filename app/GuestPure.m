@@ -207,7 +207,7 @@ NSString *guest_clean_line(NSString *text, NSUInteger limit) {
     return limit > 0 ? guest_clean_text(clean, false, limit) : clean;
 }
 
-NSData *guest_json_line(NSDictionary *object) {
+static NSData *json_line(id object) {
     NSJSONWritingOptions options = NSJSONWritingSortedKeys;
     if (@available(iOS 13.0, macOS 10.15, *))
         options |= NSJSONWritingWithoutEscapingSlashes;
@@ -236,6 +236,14 @@ NSData *guest_json_line(NSDictionary *object) {
             [data mutableCopy];
     [line appendBytes:"\n" length:1];
     return line;
+}
+
+NSData *guest_json_line(NSDictionary *object) {
+    return json_line(object);
+}
+
+NSData *guest_json_array_line(NSArray *array) {
+    return json_line(array);
 }
 
 // Loopback, private, link-local, unspecified and shared (100.64.0.0/10,
@@ -998,6 +1006,295 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
     }
     return data;
 }
+
+// --- termios ble ---
+
+static int hex_digit(char c);
+
+// The Bluetooth Base UUID after its first 4 bytes.
+static const uint8_t ble_base_tail[12] = {0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb};
+
+static bool ble_hex_bytes(const char *text, size_t count, uint8_t *out) {
+    for (size_t i = 0; i < count; i++) {
+        int high = hex_digit(text[2 * i]), low = high < 0 ? -1 : hex_digit(text[2 * i + 1]);
+        if (low < 0)
+            return false;
+        out[i] = (uint8_t) (high << 4 | low);
+    }
+    return true;
+}
+
+bool guest_ble_parse_identifier(const char *text, uint8_t out[16]) {
+    // 8-4-4-4-12 hex digits.
+    static const size_t groups[] = {4, 2, 2, 2, 6};
+    if (text == NULL || strlen(text) != 36)
+        return false;
+    size_t at = 0, written = 0;
+    for (size_t g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
+        if (g > 0 && text[at++] != '-')
+            return false;
+        if (!ble_hex_bytes(text + at, groups[g], out + written))
+            return false;
+        at += 2 * groups[g];
+        written += groups[g];
+    }
+    return written == 16 && text[at] == '\0';
+}
+
+size_t guest_ble_canonical_uuid(const uint8_t *bytes, size_t length, uint8_t out[16]) {
+    uint8_t full[16];
+    if (length == 2 || length == 4) {
+        memset(full, 0, 4);
+        memcpy(full + 4 - length, bytes, length);
+        memcpy(full + 4, ble_base_tail, sizeof(ble_base_tail));
+    } else if (length == 16) {
+        memcpy(full, bytes, 16);
+    } else {
+        return 0;
+    }
+    if (full[0] == 0 && full[1] == 0 && memcmp(full + 4, ble_base_tail, sizeof(ble_base_tail)) == 0) {
+        out[0] = full[2];
+        out[1] = full[3];
+        return 2;
+    }
+    memcpy(out, full, 16);
+    return 16;
+}
+
+size_t guest_ble_parse_uuid(const char *text, uint8_t out[16]) {
+    uint8_t bytes[16];
+    if (text != NULL && strlen(text) == 4)
+        return ble_hex_bytes(text, 2, bytes) ? guest_ble_canonical_uuid(bytes, 2, out) : 0;
+    return guest_ble_parse_identifier(text, bytes) ? guest_ble_canonical_uuid(bytes, 16, out) : 0;
+}
+
+NSString *guest_ble_uuid_text(const uint8_t *uuid, size_t length) {
+    if (length == 2)
+        return [NSString stringWithFormat:@"%02X%02X", uuid[0], uuid[1]];
+    if (length != 16)
+        return nil;
+    NSMutableString *text = [NSMutableString stringWithCapacity:36];
+    for (size_t i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10)
+            [text appendString:@"-"];
+        [text appendFormat:@"%02X", uuid[i]];
+    }
+    return text;
+}
+
+NSString *guest_ble_hex(NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSMutableString *text = [NSMutableString stringWithCapacity:data.length * 2];
+    for (NSUInteger i = 0; i < data.length; i++)
+        [text appendFormat:@"%02x", bytes[i]];
+    return text;
+}
+
+NSString *guest_ble_name(NSString *name) {
+    if (![name isKindOfClass:NSString.class])
+        return nil;
+    NSString *clean = guest_clean_line(name, GUEST_BLE_NAME_MAX);
+    return clean.length > 0 ? clean : nil;
+}
+
+NSArray<NSString *> *guest_ble_properties(unsigned long properties) {
+    static NSString *const names[] = {
+        @"broadcast", @"read", @"write-without-response", @"write", @"notify", @"indicate", @"signed-write",
+        @"extended",
+    };
+    NSMutableArray *found = [NSMutableArray array];
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (properties & (1ul << i))
+            [found addObject:names[i]];
+    }
+    return found;
+}
+
+NSArray<NSData *> *guest_ble_split(NSData *data, NSUInteger maximum) {
+    if (maximum == 0)
+        maximum = 20;
+    if (maximum > GUEST_BLE_WRITE_MAX)
+        maximum = GUEST_BLE_WRITE_MAX;
+    NSMutableArray *pieces = [NSMutableArray array];
+    for (NSUInteger at = 0; at < data.length; at += maximum)
+        [pieces addObject:[data subdataWithRange:NSMakeRange(at, MIN(maximum, data.length - at))]];
+    return pieces;
+}
+
+NSDictionary *guest_ble_device(NSString *identifier, NSString *name, long rssi, NSArray<NSString *> *services,
+        int connectable) {
+    NSArray *listed = services ?: @[];
+    if (listed.count > GUEST_BLE_ADVERTISED_MAX)
+        listed = [listed subarrayWithRange:NSMakeRange(0, GUEST_BLE_ADVERTISED_MAX)];
+    NSString *clean = guest_ble_name(name);
+    return @{@"identifier": identifier ?: @"", @"name": clean ?: [NSNull null],
+            @"rssi": rssi == 127 ? [NSNull null] : @(rssi), @"services": listed,
+            @"connectable": connectable < 0 ? [NSNull null] : connectable != 0 ? @YES : @NO};
+}
+
+NSData *guest_ble_scan_output(NSArray<NSDictionary *> *devices, bool json) {
+    NSArray *sorted = [devices sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        id x = a[@"rssi"], y = b[@"rssi"];
+        bool has_x = [x isKindOfClass:NSNumber.class], has_y = [y isKindOfClass:NSNumber.class];
+        if (has_x != has_y)
+            return has_x ? NSOrderedAscending : NSOrderedDescending;
+        if (has_x && [x longValue] != [y longValue])
+            return [x longValue] > [y longValue] ? NSOrderedAscending : NSOrderedDescending;
+        return [(NSString *) a[@"identifier"] compare:(NSString *) b[@"identifier"]];
+    }];
+    if (json)
+        return guest_json_array_line(sorted);
+    NSMutableString *text = [NSMutableString string];
+    for (NSDictionary *device in sorted) {
+        id rssi = device[@"rssi"], name = device[@"name"], connectable = device[@"connectable"];
+        NSArray *services = device[@"services"];
+        [text appendFormat:@"%@\t%@\t%@\t%@\t%@\n", device[@"identifier"],
+                [rssi isKindOfClass:NSNumber.class] ? [(NSNumber *) rssi stringValue] : @"-",
+                ![connectable isKindOfClass:NSNumber.class] ? @"-" :
+                        [connectable boolValue] ? @"connectable" : @"not-connectable",
+                [name isKindOfClass:NSString.class] ? name : @"-",
+                services.count > 0 ? [services componentsJoinedByString:@","] : @"-"];
+    }
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+NSData *guest_ble_info_text(NSDictionary *device) {
+    id name = device[@"name"];
+    NSMutableString *text = [NSMutableString stringWithFormat:@"device %@%@\n", device[@"identifier"],
+            [name isKindOfClass:NSString.class] ? [@" " stringByAppendingString:name] : @""];
+    for (NSDictionary *service in device[@"services"]) {
+        [text appendFormat:@"service %@\n", service[@"uuid"]];
+        for (NSDictionary *characteristic in service[@"characteristics"]) {
+            NSArray *properties = characteristic[@"properties"];
+            [text appendFormat:@"  characteristic %@ %@\n", characteristic[@"uuid"],
+                    properties.count > 0 ? [properties componentsJoinedByString:@","] : @"-"];
+        }
+    }
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+// --- Output for a reader that may stop reading ---
+
+@implementation GuestPendingOutput {
+    NSMutableArray<NSData *> *_pieces;
+    size_t _begun; // bytes of _pieces[0] already written
+    NSUInteger _limit;
+    unsigned long _dropped;
+    bool _failed;
+}
+
+- (instancetype)initWithLimit:(NSUInteger)limit {
+    if ((self = [super init])) {
+        _pieces = [NSMutableArray array];
+        _limit = limit < 2 ? 2 : limit;
+    }
+    return self;
+}
+
+- (NSUInteger)add:(NSData *)data {
+    if (data.length == 0)
+        return 0;
+    @synchronized (self) {
+        if (_failed)
+            return 0;
+        NSUInteger dropped = 0;
+        if (_pieces.count >= _limit) {
+            // The piece begun stays; with a limit of 2 or more there is
+            // always another to drop.
+            [_pieces removeObjectAtIndex:_begun > 0 ? 1 : 0];
+            _dropped++;
+            dropped = 1;
+        }
+        [_pieces addObject:[data copy]];
+        return dropped;
+    }
+}
+
+- (void)failLocked {
+    _failed = true;
+    [_pieces removeAllObjects];
+    _begun = 0;
+}
+
+- (bool)flushNow:(int)fd {
+    @synchronized (self) {
+        while (!_failed && _pieces.count > 0) {
+            struct pollfd ready = {.fd = fd, .events = POLLOUT};
+            int polled = poll(&ready, 1, 0);
+            if (polled < 0 && errno == EINTR)
+                break;
+            if (polled < 0 || (polled > 0 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)) {
+                [self failLocked];
+                break;
+            }
+            if (polled == 0 || (ready.revents & POLLOUT) == 0)
+                break;
+            // A pipe that polls writable takes PIPE_BUF bytes (at least 512)
+            // at once, so this write does not wait.
+            NSData *piece = _pieces[0];
+            size_t length = MIN(piece.length - _begun, (size_t) GUEST_PENDING_CHUNK);
+            ssize_t written = write(fd, (const char *) piece.bytes + _begun, length);
+            if (written < 0 && (errno == EINTR || errno == EAGAIN))
+                break;
+            if (written <= 0) {
+                [self failLocked];
+                break;
+            }
+            _begun += (size_t) written;
+            if (_begun >= piece.length) {
+                [_pieces removeObjectAtIndex:0];
+                _begun = 0;
+            }
+        }
+        return !_failed;
+    }
+}
+
+- (bool)flushAll:(int)fd cancelled:(bool (^)(void))cancelled {
+    NSMutableData *rest = [NSMutableData data];
+    @synchronized (self) {
+        if (_failed)
+            return false;
+        for (NSUInteger i = 0; i < _pieces.count; i++) {
+            NSData *piece = _pieces[i];
+            size_t skip = i == 0 ? _begun : 0;
+            [rest appendBytes:(const char *) piece.bytes + skip length:piece.length - skip];
+        }
+        [_pieces removeAllObjects];
+        _begun = 0;
+    }
+    // Written outside the lock, so other threads can still add meanwhile.
+    const char *bytes = rest.bytes;
+    size_t remaining = rest.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written < 0 && errno == EINTR && (cancelled == nil || !cancelled()))
+            continue;
+        if (written <= 0) {
+            @synchronized (self) {
+                [self failLocked];
+            }
+            return false;
+        }
+        bytes += written;
+        remaining -= (size_t) written;
+    }
+    return true;
+}
+
+- (NSUInteger)count {
+    @synchronized (self) {
+        return _pieces.count;
+    }
+}
+
+- (unsigned long)dropped {
+    @synchronized (self) {
+        return _dropped;
+    }
+}
+
+@end
 
 // --- The image slots ---
 

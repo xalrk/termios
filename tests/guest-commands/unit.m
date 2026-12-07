@@ -1115,6 +1115,219 @@ static void test_read_stream(void) {
     close(p[1]);
 }
 
+// Everything a pipe's reader can take now, without waiting.
+static NSData *drain(int fd) {
+    NSMutableData *data = [NSMutableData data];
+    int flags = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    char buffer[4096];
+    ssize_t n;
+    while ((n = read(fd, buffer, sizeof(buffer))) > 0)
+        [data appendBytes:buffer length:(size_t) n];
+    fcntl(fd, F_SETFL, flags);
+    return data;
+}
+
+// Fills a pipe through its (blocking) write end until it takes nothing more;
+// returns the number of bytes written.
+static size_t fill(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    char buffer[1024];
+    memset(buffer, 'x', sizeof(buffer));
+    size_t total = 0;
+    for (size_t size = sizeof(buffer); size > 0; size /= 2) {
+        ssize_t n;
+        while ((n = write(fd, buffer, size)) > 0)
+            total += (size_t) n;
+    }
+    fcntl(fd, F_SETFL, flags);
+    return total;
+}
+
+static NSData *text_data(NSString *text) {
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static void test_pending_output(void) {
+    int p[2];
+    pipe(p);
+    size_t filler = fill(p[1]);
+    GuestPendingOutput *output = [[GuestPendingOutput alloc] initWithLimit:8];
+    NSUInteger dropped = 0;
+    for (int i = 0; i < 20; i++)
+        dropped += [output add:text_data([NSString stringWithFormat:@"line %d\n", i])];
+    check(dropped == 12 && output.dropped == 12 && output.count == 8, "pending output: at most the limit waits");
+    NSDate *start = [NSDate date];
+    bool ok = [output flushNow:p[1]];
+    check(ok && -start.timeIntervalSinceNow < 1 && output.count == 8,
+            "pending output: a full pipe is not waited for");
+    drain(p[0]);
+    ok = [output flushNow:p[1]];
+    NSString *text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && output.count == 0 && [text isEqualToString:@"line 12\nline 13\nline 14\nline 15\nline 16\n"
+            "line 17\nline 18\nline 19\n"], "pending output: the newest lines, whole, once the reader reads");
+
+    // A long line begun before the pipe filled is finished, never dropped
+    // or cut, however many lines arrive after it.
+    fill(p[1]);
+    char some[600];
+    ssize_t taken = read(p[0], some, sizeof(some));
+    NSMutableString *long_line = [NSMutableString string];
+    for (int i = 0; i < 2000; i++)
+        [long_line appendString:@"b"];
+    [long_line appendString:@"\n"];
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(long_line)];
+    [output flushNow:p[1]];
+    NSMutableData *all = [NSMutableData dataWithData:drain(p[0])];
+    bool begun = [[[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding] containsString:@"b"];
+    for (int i = 0; i < 10; i++)
+        [output add:text_data([NSString stringWithFormat:@"n%d\n", i])];
+    for (int i = 0; i < 100 && output.count > 0; i++) {
+        [output flushNow:p[1]];
+        [all appendData:drain(p[0])];
+    }
+    text = [[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding];
+    NSRange first = [text rangeOfString:@"b"];
+    NSString *after = first.location != NSNotFound ? [text substringFromIndex:first.location] : @"";
+    check(taken == 600 && filler > 0 && begun && output.count == 0 && output.dropped == 7 &&
+            [after isEqualToString:[long_line stringByAppendingString:@"n7\nn8\nn9\n"]],
+            "pending output: a line begun is finished, then the newest");
+
+    // flushAll waits for the reader and writes everything, in order.
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"one\n")];
+    [output add:text_data(@"two\n")];
+    ok = [output flushAll:p[1] cancelled:nil];
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && output.count == 0 && [text isEqualToString:@"one\ntwo\n"], "pending output: flushAll writes it all");
+    close(p[0]);
+
+    // With the reader gone, flushing fails at once, and what is added later
+    // is discarded.
+    [output add:text_data(@"three\n")];
+    ok = [output flushNow:p[1]];
+    [output add:text_data(@"four\n")];
+    check(!ok && output.count == 0 && ![output flushAll:p[1] cancelled:nil], "pending output: a reader that is gone ends it");
+    close(p[1]);
+}
+
+static bool uuid_is(const char *text, size_t length, const uint8_t *want) {
+    uint8_t out[16];
+    size_t got = guest_ble_parse_uuid(text, out);
+    return got == length && (length == 0 || memcmp(out, want, length) == 0);
+}
+
+static NSString *string_of(NSData *data) {
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static void test_ble(void) {
+    static const uint8_t heart[] = {0x18, 0x0d};
+    static const uint8_t nus[] = {0x6e, 0x40, 0x00, 0x01, 0xb5, 0xa3, 0xf3, 0x93, 0xe0, 0xa9, 0xe5, 0x0e, 0x24, 0xdc,
+            0xca, 0x9e};
+    static const uint8_t thirty_two[] = {0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f,
+            0x9b, 0x34, 0xfb};
+    check(uuid_is("180d", 2, heart) && uuid_is("180D", 2, heart), "ble: a 16-bit UUID in either case");
+    check(uuid_is("0000180D-0000-1000-8000-00805F9B34FB", 2, heart) &&
+            uuid_is("0000180d-0000-1000-8000-00805f9b34fb", 2, heart),
+            "ble: a UUID on the Bluetooth Base UUID is the 16-bit one");
+    check(uuid_is("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", 16, nus) &&
+            uuid_is("6e400001-b5a3-f393-e0a9-e50e24dcca9e", 16, nus), "ble: a 128-bit UUID in either case");
+    check(uuid_is("12345678-0000-1000-8000-00805F9B34FB", 16, thirty_two), "ble: a 32-bit UUID stays in full");
+    const char *bad[] = {"", "180", "180dd", "18 d", "180g", "0x180d", " 180d", "180d ",
+            "6E400001B5A3F393E0A9E50E24DCCA9E", "6E400001-B5A3-F393-E0A9-E50E24DCCA9",
+            "6E400001-B5A3-F393-E0A9-E50E24DCCA9EF", "6E40000-1B5A3-F393-E0A9-E50E24DCCA9E",
+            "{6E400001-B5A3-F393-E0A9-E50E24DCCA9}", "6E400001-B5A3-F393-E0A9+E50E24DCCA9E",
+            "6E400001-B5A3-F393-E0A9-E50E24DCCA9G", "12345678"};
+    bool refused = true;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        refused = refused && uuid_is(bad[i], 0, NULL);
+    uint8_t out[16];
+    refused = refused && guest_ble_parse_uuid(NULL, out) == 0;
+    check(refused, "ble: anything else is not a UUID");
+    check(guest_ble_parse_identifier("6E400001-B5A3-F393-E0A9-E50E24DCCA9E", out) && memcmp(out, nus, 16) == 0 &&
+            guest_ble_parse_identifier("0000180D-0000-1000-8000-00805F9B34FB", out) && out[2] == 0x18 &&
+            !guest_ble_parse_identifier("180D", out) && !guest_ble_parse_identifier("6E400001B5A3F393E0A9E50E24DCCA9E", out),
+            "ble: identifiers are the 36-character form, never shortened");
+    static const uint8_t short_32[] = {0x00, 0x00, 0x2a, 0x37}, long_32[] = {0x12, 0x34, 0x56, 0x78};
+    check(guest_ble_canonical_uuid(heart, 2, out) == 2 && memcmp(out, heart, 2) == 0 &&
+            guest_ble_canonical_uuid(short_32, 4, out) == 2 && out[0] == 0x2a && out[1] == 0x37 &&
+            guest_ble_canonical_uuid(long_32, 4, out) == 16 && memcmp(out, thirty_two, 16) == 0 &&
+            guest_ble_canonical_uuid(nus, 16, out) == 16 && memcmp(out, nus, 16) == 0 &&
+            guest_ble_canonical_uuid(nus, 3, out) == 0, "ble: canonical bytes of CoreBluetooth's UUIDs");
+    check([guest_ble_uuid_text(heart, 2) isEqualToString:@"180D"] &&
+            [guest_ble_uuid_text(nus, 16) isEqualToString:@"6E400001-B5A3-F393-E0A9-E50E24DCCA9E"] &&
+            guest_ble_uuid_text(nus, 4) == nil, "ble: UUID text");
+    static const uint8_t value[] = {0x00, 0xab, 0x10, 0xff};
+    check([guest_ble_hex([NSData dataWithBytes:value length:4]) isEqualToString:@"00ab10ff"] &&
+            [guest_ble_hex([NSData data]) isEqualToString:@""], "ble: values as hex");
+
+    NSMutableString *long_name = [NSMutableString string];
+    for (int i = 0; i < 100; i++)
+        [long_name appendString:@"a"];
+    NSString *cut = guest_ble_name(long_name);
+    check([guest_ble_name(@"Heart\u202Erate\n strap\t1") isEqualToString:@"Heartrate strap 1"] &&
+            [guest_ble_name(@"\x1b[31mred\x07") isEqualToString:@"[31mred"] &&
+            [guest_ble_name(@"\u2067x\u2069\u200f") isEqualToString:@"x"] &&
+            cut.length == GUEST_BLE_NAME_MAX + 1 && [cut hasSuffix:@"…"] &&
+            guest_ble_name(@"\x01\x1b \u202e") == nil && guest_ble_name(nil) == nil &&
+            guest_ble_name((NSString *) (id) @5) == nil,
+            "ble: device names lose controls and bidirectional characters, and are cut");
+
+    check([guest_ble_properties(0x02 | 0x10) isEqual:(@[@"read", @"notify"])] &&
+            [guest_ble_properties(0x04 | 0x08 | 0x20) isEqual:(@[@"write-without-response", @"write", @"indicate"])] &&
+            [guest_ble_properties(0x01 | 0x40 | 0x80 | 0x100) isEqual:(@[@"broadcast", @"signed-write", @"extended"])] &&
+            guest_ble_properties(0).count == 0, "ble: characteristic properties");
+
+    NSMutableData *bytes = [NSMutableData dataWithLength:600];
+    ((uint8_t *) bytes.mutableBytes)[599] = 7;
+    NSArray<NSData *> *pieces = guest_ble_split([bytes subdataWithRange:NSMakeRange(0, 45)], 20);
+    check(pieces.count == 3 && pieces[0].length == 20 && pieces[1].length == 20 && pieces[2].length == 5,
+            "ble: writes split to the size the connection takes");
+    pieces = guest_ble_split([bytes subdataWithRange:NSMakeRange(0, 41)], 0);
+    check(pieces.count == 3 && pieces[2].length == 1, "ble: an unknown size counts as 20");
+    pieces = guest_ble_split(bytes, 100000);
+    check(pieces.count == 2 && pieces[0].length == 512 && pieces[1].length == 88 &&
+            ((const uint8_t *) pieces[1].bytes)[87] == 7, "ble: pieces are at most 512 bytes, in order");
+    check(guest_ble_split([NSData data], 20).count == 0, "ble: nothing to write gives no pieces");
+
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i < 20; i++)
+        [many addObject:[NSString stringWithFormat:@"%04X", i]];
+    NSDictionary *near = guest_ble_device(@"B", @"Strap\n\u202e", -40, @[@"180D", @"180F"], 1);
+    NSDictionary *far = guest_ble_device(@"A", nil, -80, many, 0);
+    NSDictionary *unknown = guest_ble_device(@"C", @"", 127, nil, -1);
+    check([near[@"name"] isEqual:@"Strap"] && [far[@"name"] isEqual:[NSNull null]] &&
+            [far[@"services"] count] == GUEST_BLE_ADVERTISED_MAX && [unknown[@"rssi"] isEqual:[NSNull null]] &&
+            [unknown[@"connectable"] isEqual:[NSNull null]] && [unknown[@"services"] isEqual:@[]] &&
+            [near[@"connectable"] isEqual:@YES], "ble: one device of a scan");
+    NSString *text = string_of(guest_ble_scan_output(@[unknown, far, near], false));
+    NSString *want = [NSString stringWithFormat:@"B\t-40\tconnectable\tStrap\t180D,180F\n"
+            "A\t-80\tnot-connectable\t-\t%@\nC\t-\t-\t-\t-\n",
+            [[many subarrayWithRange:NSMakeRange(0, GUEST_BLE_ADVERTISED_MAX)] componentsJoinedByString:@","]];
+    check([text isEqualToString:want], "ble: scan lines, strongest first");
+    NSData *json = guest_ble_scan_output(@[far, near], true);
+    NSArray *decoded = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+    check([decoded isKindOfClass:NSArray.class] && decoded.count == 2 && [decoded[0][@"identifier"] isEqual:@"B"] &&
+            [string_of(json) hasSuffix:@"]\n"] && [string_of(json) hasPrefix:@"[{\"connectable\":true"],
+            "ble: scan --json is one array with sorted keys");
+    check([string_of(guest_ble_scan_output(@[], true)) isEqualToString:@"[]\n"] &&
+            [string_of(guest_ble_scan_output(@[], false)) isEqualToString:@""], "ble: a scan that saw nothing");
+    check([string_of(guest_json_array_line(@[@"\u2028", @{@"a": @1}])) isEqualToString:@"[\"\\u2028\",{\"a\":1}]\n"],
+            "ble: JSON arrays escape as objects do");
+
+    NSDictionary *device = @{@"identifier": @"B", @"name": @"Strap", @"services": @[
+        @{@"uuid": @"180D", @"characteristics": @[@{@"uuid": @"2A37", @"properties": @[@"notify"]},
+                @{@"uuid": @"2A38", @"properties": @[@"read", @"write"]}]},
+        @{@"uuid": @"180F", @"characteristics": @[@{@"uuid": @"2A19", @"properties": @[]}]}]};
+    check([string_of(guest_ble_info_text(device)) isEqualToString:@"device B Strap\nservice 180D\n"
+            "  characteristic 2A37 notify\n  characteristic 2A38 read,write\nservice 180F\n  characteristic 2A19 -\n"] &&
+            [string_of(guest_ble_info_text(@{@"identifier": @"A", @"name": [NSNull null], @"services": @[]}))
+                    isEqualToString:@"device A\n"], "ble: info text");
+}
+
 static bool mapped_is(int argc, const char **argv, const char **want, int want_count) {
     static const struct guest_long_option table[] = {
         {"json", "-j", false}, {"lang", "-l", true}, {"fast", "-f", false}, {NULL, NULL, false},
@@ -1616,6 +1829,8 @@ int main(void) {
         test_diff_page();
         test_image_queue();
         test_read_stream();
+        test_pending_output();
+        test_ble();
         test_fault_log();
         test_location();
         test_say_and_haptic();

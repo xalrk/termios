@@ -89,7 +89,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1, @"ssh-key": @1, @"jit-exec": @1,
-        @"media": @1, @"midi": @1, @"dev": @1, @"sessions": @1, @"location": @1,
+        @"media": @1, @"midi": @1, @"dev": @1, @"sessions": @1, @"location": @1, @"ble": @1,
     };
 }
 
@@ -138,6 +138,8 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"audio": @[],
         @"sensor": @[@"-p", @"--"],
         @"location": @[@"--last", @"--watch", @"-T", @"--"],
+        @"ble": @[@"scan", @"info", @"read", @"write", @"notify", @"uart", @"-d", @"-T", @"--service", @"--json",
+                @"--raw", @"--no-response", @"--hex", @"--text", @"--count", @"--rx", @"--tx", @"stdin", @"--"],
         @"network": @[],
         @"auth": @[@"-b", @"--"],
         @"secret": @[@"get", @"set", @"delete", @"list", @"-p", @"stdin"],
@@ -215,6 +217,7 @@ static const struct {
     {"audio", guest_audio_main, "print the output volume and audio route"},
     {"sensor", guest_sensor_main, "print a motion, attitude, pressure and proximity reading"},
     {"location", guest_location_main, "print the device position with altitude, speed and course (JSON)"},
+    {"ble", guest_ble_main, "find, read, write and follow Bluetooth LE devices (scan|info|read|write|notify|uart)"},
     {"network", guest_network_main, "print network interfaces and the current path"},
     {"auth", guest_auth_main, "ask the device owner to authenticate"},
     {"secret", guest_secret_main, "store and read secrets in the Keychain"},
