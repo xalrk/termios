@@ -9,13 +9,6 @@ name: Service tests
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - work/termux-gaps
-    paths:
-      - tools/setup/ci/**
-      - tools/guest/termios-service
-      - .github/workflows/service-tests.yml
 
 permissions:
   contents: read
