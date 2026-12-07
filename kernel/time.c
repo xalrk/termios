@@ -108,7 +108,9 @@ static void itimer_notify(struct task *task) {
     struct siginfo_ info = {
         .code = SI_TIMER_,
     };
-    send_signal(task, SIGALRM_, info);
+    // SIGALRM is the process's (Linux's it_real_fn); task is a live thread
+    // of it, the timer moved on when that thread exits (exit_tgroup).
+    send_process_signal(task, SIGALRM_, info);
 }
 
 static int itimer_set(struct tgroup *group, int which, struct timer_spec spec, struct timer_spec *old_spec) {
@@ -404,8 +406,13 @@ static void posix_timer_callback(struct posix_timer *timer) {
     struct task *thread = pid_get_task(timer->thread_pid);
     // TODO: solve pid reuse. currently we have two ways of referring to a task: pid_t_ and struct task *. pids get reused. task struct pointers get freed on exit or reap. need a third option for cases like this, like a refcount layer.
     // The thread id may have been reused by another process since.
-    if (thread != NULL && thread->group == timer->tgroup)
-        send_signal(thread, timer->signal, info);
+    if (thread != NULL && thread->group == timer->tgroup) {
+        // SIGEV_THREAD_ID signals the thread, SIGEV_SIGNAL the process.
+        if (timer->to_thread)
+            send_signal(thread, timer->signal, info);
+        else
+            send_process_signal_locked(thread, timer->signal, info);
+    }
     unlock(&pids_lock);
 }
 
@@ -472,6 +479,7 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     timer->signal = sigev.signo;
     timer->sig_value = sigev.value;
     timer->tgroup = NULL;
+    timer->to_thread = sigev.method == SIGEV_THREAD_ID_;
     if (sigev.method == SIGEV_SIGNAL_) {
         timer->tgroup = group;
         // SIGEV_SIGNAL means "signal the process". posix_timer_callback

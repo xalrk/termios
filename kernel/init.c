@@ -61,6 +61,7 @@ static struct task *construct_task(struct task *parent) {
     struct tgroup *group = malloc(sizeof(struct tgroup));
     *group = (struct tgroup) {};
     list_init(&group->threads);
+    list_init(&group->shared_queue);
     lock_init(&group->lock);
     lock_init(&group->timers_lock);
     cond_init(&group->child_exit);

@@ -6,6 +6,8 @@
 #include "util/list.h"
 #include "util/sync.h"
 struct task;
+struct tgroup;
+struct sighand;
 
 typedef qword_t sigset_t_;
 
@@ -149,9 +151,16 @@ struct sigevent_ {
 #endif
 };
 
-// send a signal
+// Send a signal to one thread (Linux's PIDTYPE_PID: tkill, faults, SIGPIPE),
+// on its own queue.
 // you better make sure the task isn't gonna get freed under me (pids_lock or current)
 void send_signal(struct task *task, int sig, struct siginfo_ info);
+// Send a signal to the process task belongs to (kill, SIGCHLD, SIGALRM), on
+// the process's shared queue; any of its threads that takes it may. task
+// must be a live thread of the process that cannot exit meanwhile: current,
+// or the thread an interval timer signals. With pids_lock held, use
+// send_process_signal_locked, which takes any task of the process.
+void send_process_signal(struct task *task, int sig, struct siginfo_ info);
 // Frees an entry taken off task's queue (with task's sighand lock held, or
 // by the exiting task itself).
 void sigqueue_free(struct task *task, struct sigqueue *sigqueue);
@@ -167,9 +176,14 @@ bool try_self_signal(int sig);
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info);
 // The same, with pids_lock held.
 int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
-// Sends to the process of task, through a thread that has not exited, as
-// kill(2) does. Call with pids_lock held.
+// Sends to the process of task, as kill(2) does, also when task is a thread
+// that has exited. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
+// Empties the process's shared queue once its last thread is gone.
+void signal_group_flush(struct tgroup *group);
+// An exiting thread, its slot emptied and sighand locked: the shared
+// signals it did not block go to a thread that takes them.
+void signal_retarget_exiting(struct task *task, struct sighand *sighand);
 // kill() of the process task belongs to (permission checked), with pids_lock
 // held.
 int kill_process_locked(struct task *task, int sig);

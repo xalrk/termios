@@ -1544,7 +1544,7 @@ static int sock_wait_for(struct fd *sock, short events, int timeout_opt) {
             return _EINTR;
         if (current->sighand != NULL) {
             lock(&current->sighand->lock);
-            bool pending = !!(current->pending & ~current->blocked);
+            bool pending = task_signal_pending(current);
             unlock(&current->sighand->lock);
             if (pending)
                 return _EINTR;
@@ -3025,7 +3025,7 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
         // original realfs_read behavior for spurious EINTR).
         if (current->sighand != NULL) {
             lock(&current->sighand->lock);
-            bool pending = !!(current->pending & ~current->blocked);
+            bool pending = task_signal_pending(current);
             unlock(&current->sighand->lock);
             if (pending) { err = _EINTR; break; }
         }
@@ -3057,7 +3057,7 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
         eintr_count++;
         if (current->sighand != NULL) {
             lock(&current->sighand->lock);
-            bool pending = !!(current->pending & ~current->blocked);
+            bool pending = task_signal_pending(current);
             unlock(&current->sighand->lock);
             if (pending) { err = _EINTR; break; }
         }

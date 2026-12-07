@@ -63,6 +63,9 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->doing_group_exit = false;
     group->child_subreaper = false;
     group->rt_queued = 0;
+    // A child starts with nothing pending, as on Linux.
+    group->shared_pending = 0;
+    list_init(&group->shared_queue);
     group->children_rusage = (struct rusage_) {};
     {
         struct timespec _ts;
@@ -134,7 +137,10 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         task->group->leader = task;
         task->tgid = task->pid;
     }
+    // Signal delivery walks the threads under the sighand lock alone.
+    lock(&task->sighand->lock);
     list_add(&task->group->threads, &task->group_links);
+    unlock(&task->sighand->lock);
     unlock(&old_group->lock);
     unlock(&pids_lock);
 
