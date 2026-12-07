@@ -999,6 +999,129 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
     return data;
 }
 
+// --- Output for a reader that may stop reading ---
+
+@implementation GuestPendingOutput {
+    NSMutableArray<NSData *> *_pieces;
+    size_t _begun; // bytes of _pieces[0] already written
+    NSUInteger _limit;
+    unsigned long _dropped;
+    bool _failed;
+}
+
+- (instancetype)initWithLimit:(NSUInteger)limit {
+    if ((self = [super init])) {
+        _pieces = [NSMutableArray array];
+        _limit = limit < 2 ? 2 : limit;
+    }
+    return self;
+}
+
+- (NSUInteger)add:(NSData *)data {
+    if (data.length == 0)
+        return 0;
+    @synchronized (self) {
+        if (_failed)
+            return 0;
+        NSUInteger dropped = 0;
+        if (_pieces.count >= _limit) {
+            // The piece begun stays; with a limit of 2 or more there is
+            // always another to drop.
+            [_pieces removeObjectAtIndex:_begun > 0 ? 1 : 0];
+            _dropped++;
+            dropped = 1;
+        }
+        [_pieces addObject:[data copy]];
+        return dropped;
+    }
+}
+
+- (void)failLocked {
+    _failed = true;
+    [_pieces removeAllObjects];
+    _begun = 0;
+}
+
+- (bool)flushNow:(int)fd {
+    @synchronized (self) {
+        while (!_failed && _pieces.count > 0) {
+            struct pollfd ready = {.fd = fd, .events = POLLOUT};
+            int polled = poll(&ready, 1, 0);
+            if (polled < 0 && errno == EINTR)
+                break;
+            if (polled < 0 || (polled > 0 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)) {
+                [self failLocked];
+                break;
+            }
+            if (polled == 0 || (ready.revents & POLLOUT) == 0)
+                break;
+            // A pipe that polls writable takes PIPE_BUF bytes (at least 512)
+            // at once, so this write does not wait.
+            NSData *piece = _pieces[0];
+            size_t length = MIN(piece.length - _begun, (size_t) GUEST_PENDING_CHUNK);
+            ssize_t written = write(fd, (const char *) piece.bytes + _begun, length);
+            if (written < 0 && (errno == EINTR || errno == EAGAIN))
+                break;
+            if (written <= 0) {
+                [self failLocked];
+                break;
+            }
+            _begun += (size_t) written;
+            if (_begun >= piece.length) {
+                [_pieces removeObjectAtIndex:0];
+                _begun = 0;
+            }
+        }
+        return !_failed;
+    }
+}
+
+- (bool)flushAll:(int)fd {
+    NSMutableData *rest = [NSMutableData data];
+    @synchronized (self) {
+        if (_failed)
+            return false;
+        for (NSUInteger i = 0; i < _pieces.count; i++) {
+            NSData *piece = _pieces[i];
+            size_t skip = i == 0 ? _begun : 0;
+            [rest appendBytes:(const char *) piece.bytes + skip length:piece.length - skip];
+        }
+        [_pieces removeAllObjects];
+        _begun = 0;
+    }
+    // Written outside the lock, so other threads can still add meanwhile.
+    const char *bytes = rest.bytes;
+    size_t remaining = rest.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written <= 0) {
+            @synchronized (self) {
+                [self failLocked];
+            }
+            return false;
+        }
+        bytes += written;
+        remaining -= (size_t) written;
+    }
+    return true;
+}
+
+- (NSUInteger)count {
+    @synchronized (self) {
+        return _pieces.count;
+    }
+}
+
+- (unsigned long)dropped {
+    @synchronized (self) {
+        return _dropped;
+    }
+}
+
+@end
+
 // --- The image slots ---
 
 bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket) {

@@ -1115,6 +1115,104 @@ static void test_read_stream(void) {
     close(p[1]);
 }
 
+// Everything a pipe's reader can take now, without waiting.
+static NSData *drain(int fd) {
+    NSMutableData *data = [NSMutableData data];
+    int flags = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    char buffer[4096];
+    ssize_t n;
+    while ((n = read(fd, buffer, sizeof(buffer))) > 0)
+        [data appendBytes:buffer length:(size_t) n];
+    fcntl(fd, F_SETFL, flags);
+    return data;
+}
+
+// Fills a pipe through its (blocking) write end until it takes nothing more;
+// returns the number of bytes written.
+static size_t fill(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    char buffer[1024];
+    memset(buffer, 'x', sizeof(buffer));
+    size_t total = 0;
+    for (size_t size = sizeof(buffer); size > 0; size /= 2) {
+        ssize_t n;
+        while ((n = write(fd, buffer, size)) > 0)
+            total += (size_t) n;
+    }
+    fcntl(fd, F_SETFL, flags);
+    return total;
+}
+
+static NSData *text_data(NSString *text) {
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static void test_pending_output(void) {
+    int p[2];
+    pipe(p);
+    size_t filler = fill(p[1]);
+    GuestPendingOutput *output = [[GuestPendingOutput alloc] initWithLimit:8];
+    NSUInteger dropped = 0;
+    for (int i = 0; i < 20; i++)
+        dropped += [output add:text_data([NSString stringWithFormat:@"line %d\n", i])];
+    check(dropped == 12 && output.dropped == 12 && output.count == 8, "pending output: at most the limit waits");
+    NSDate *start = [NSDate date];
+    bool ok = [output flushNow:p[1]];
+    check(ok && -start.timeIntervalSinceNow < 1 && output.count == 8,
+            "pending output: a full pipe is not waited for");
+    drain(p[0]);
+    ok = [output flushNow:p[1]];
+    NSString *text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && output.count == 0 && [text isEqualToString:@"line 12\nline 13\nline 14\nline 15\nline 16\n"
+            "line 17\nline 18\nline 19\n"], "pending output: the newest lines, whole, once the reader reads");
+
+    // A long line begun before the pipe filled is finished, never dropped
+    // or cut, however many lines arrive after it.
+    fill(p[1]);
+    char some[600];
+    ssize_t taken = read(p[0], some, sizeof(some));
+    NSMutableString *long_line = [NSMutableString string];
+    for (int i = 0; i < 2000; i++)
+        [long_line appendString:@"b"];
+    [long_line appendString:@"\n"];
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(long_line)];
+    [output flushNow:p[1]];
+    NSMutableData *all = [NSMutableData dataWithData:drain(p[0])];
+    bool begun = [[[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding] containsString:@"b"];
+    for (int i = 0; i < 10; i++)
+        [output add:text_data([NSString stringWithFormat:@"n%d\n", i])];
+    for (int i = 0; i < 100 && output.count > 0; i++) {
+        [output flushNow:p[1]];
+        [all appendData:drain(p[0])];
+    }
+    text = [[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding];
+    NSRange first = [text rangeOfString:@"b"];
+    NSString *after = first.location != NSNotFound ? [text substringFromIndex:first.location] : @"";
+    check(taken == 600 && filler > 0 && begun && output.count == 0 && output.dropped == 7 &&
+            [after isEqualToString:[long_line stringByAppendingString:@"n7\nn8\nn9\n"]],
+            "pending output: a line begun is finished, then the newest");
+
+    // flushAll waits for the reader and writes everything, in order.
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"one\n")];
+    [output add:text_data(@"two\n")];
+    ok = [output flushAll:p[1]];
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && output.count == 0 && [text isEqualToString:@"one\ntwo\n"], "pending output: flushAll writes it all");
+    close(p[0]);
+
+    // With the reader gone, flushing fails at once, and what is added later
+    // is discarded.
+    [output add:text_data(@"three\n")];
+    ok = [output flushNow:p[1]];
+    [output add:text_data(@"four\n")];
+    check(!ok && output.count == 0 && ![output flushAll:p[1]], "pending output: a reader that is gone ends it");
+    close(p[1]);
+}
+
 static bool mapped_is(int argc, const char **argv, const char **want, int want_count) {
     static const struct guest_long_option table[] = {
         {"json", "-j", false}, {"lang", "-l", true}, {"fast", "-f", false}, {NULL, NULL, false},
@@ -1616,6 +1714,7 @@ int main(void) {
         test_diff_page();
         test_image_queue();
         test_read_stream();
+        test_pending_output();
         test_fault_log();
         test_location();
         test_say_and_haptic();
