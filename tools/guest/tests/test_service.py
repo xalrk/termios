@@ -215,6 +215,28 @@ class Service(SpoolTest):
         self.wait_until(lambda: "zone=Asia/Tokyo " in self.svc("logs", "clock"), scaled(30), "session zone not used")
         self.assertEqual(read_text(os.path.join(self.dir, "services", ".tz")), "Asia/Tokyo\n")
 
+    def test_boot_start_ignores_stale_or_path_zones(self):
+        self.svc("add", "clock", "--", "sh", "-c", 'echo "zone=$TZ"; exec sleep 300')
+        self.env["TZ"] = "Europe/Berlin"
+        self.svc("enable", "clock")
+        del self.env["TZ"]
+        sessions = os.path.join(self.dir, "sessions")
+        os.mkdir(sessions)
+        # A path to a zone file is not a zone.
+        with open(os.path.join(sessions, "session-1"), "w") as f:
+            f.write("TZ=/tmp/zone\n")
+        # A file older than the launch was left by an earlier one.
+        with open(os.path.join(sessions, "session-2"), "w") as f:
+            f.write("TZ=Asia/Tokyo\n")
+        os.utime(os.path.join(sessions, "session-2"), (1000000000, 1000000000))
+        launch = os.path.join(self.dir, "launch-now")
+        with open(launch, "w") as f:
+            f.write("L\n")
+        self.boot({"TERMIOS_SERVICE_LAUNCH": launch})
+        self.wait_until(lambda: "zone=" in self.svc("logs", "clock"), scaled(30), "the boot line did not start it")
+        self.assertIn("zone=Europe/Berlin", self.svc("logs", "clock"))
+        self.assertEqual(read_text(os.path.join(self.dir, "services", ".tz")), "Europe/Berlin\n")
+
     def test_inittab_edits_keep_the_file(self):
         inittab = os.path.join(self.dir, "inittab")
         self.svc("add", "daemon", "--", "sleep", "300")

@@ -74,10 +74,10 @@ need_service() {
 }
 
 # A time zone as TZ holds it: a zone name such as Europe/Berlin or a POSIX
-# rule such as CET-1CEST.
+# rule such as CET-1CEST. Not a path to a zone file, which could be anyone's.
 valid_tz() {
     case $1 in
-        '' | *[!A-Za-z0-9/_+:.,-]*) return 1 ;;
+        '' | *[!A-Za-z0-9/_+:.,-]* | /* | .* | *..*) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
 }
@@ -95,11 +95,17 @@ save_tz() {
 }
 
 # The zone for the boot start: the one the app has handed a session of this
-# launch (the file the login profile reads), else the recorded one.
+# launch (the file the login profile reads), else the recorded one. Any user
+# can make a file in that directory, so only files of root or of the owner of
+# HOME count, and none older than the launch.
 boot_tz() {
     zone=
+    owner=$(stat -c %u "${HOME:-/}" 2>/dev/null)
     for f in "${TERMIOS_SESSION_DIR:-/run/termios-session}"/session-*; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        u=$(stat -c %u "$f" 2>/dev/null) || continue
+        [ "$u" = 0 ] || [ "$u" = "$owner" ] || continue
+        [ -f "$launch_file" ] && [ "$f" -ot "$launch_file" ] && continue
         zone=$(sed -n 's/^TZ=//p' "$f" 2>/dev/null | head -n 1)
         valid_tz "$zone" && return 0
     done
