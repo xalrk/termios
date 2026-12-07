@@ -251,9 +251,13 @@ else
 fi
 
 # --- What happened to the edited files the app owns.
+# Each round edits both files again at its end (below), so every launch
+# shows what it does to an edit made since the one before.
+motd_edited=$(cat "$D/motd-edited" 2>/dev/null || before motd-edited)
+resolv_edited=$(cat "$D/resolv-edited" 2>/dev/null || before resolv-edited)
 now=$(sha /etc/motd)
 bundled=$(awk '$1 == "overlay" && $2 == "/etc/motd" { print $3 }' "$EXPECT")
-if [ "$now" = "$(before motd-edited)" ]; then
+if [ "$now" = "$motd_edited" ]; then
     result INFO motd "kept: the edited /etc/motd is unchanged"
 elif [ "$now" = "$bundled" ]; then
     result INFO motd "replaced: /etc/motd is the installed build's copy; the edit is gone"
@@ -261,9 +265,9 @@ else
     result INFO motd "changed otherwise: sha256 $now"
 fi
 now=$(sha /etc/resolv.conf)
-if [ "$now" = "$(before resolv-edited)" ]; then
+if [ "$now" = "$resolv_edited" ]; then
     result INFO resolv-conf "kept: the edited /etc/resolv.conf is unchanged"
-elif grep -q 'update-test: edited resolv.conf' /etc/resolv.conf 2>/dev/null; then
+elif grep -q 'update-test: edited' /etc/resolv.conf 2>/dev/null; then
     result INFO resolv-conf "changed, the added comment is still there"
 else
     result INFO resolv-conf "rewritten: the added comment is gone; now $(grep -c '^nameserver' /etc/resolv.conf) nameserver lines"
@@ -273,5 +277,9 @@ fi
 result INFO versions "app $(termios version 2>&1 | tr '\n' ' ' | head -c 200)(before: $(before app-version))"
 result INFO alpine-release "ctime $(stat -c %Z /etc/alpine-release 2>/dev/null), before $(before ctime-alpine-release); inode of / $(stat -c %i / 2>/dev/null), before $(before inode-root)"
 [ -s "$T/snap-stat.err" ] && result INFO stat-errors "$(head -c 300 "$T/snap-stat.err" | tr '\n' ' ')"
+
+echo "update-test: motd edited again after $ROUND" >>/etc/motd && sha /etc/motd >"$D/motd-edited"
+echo "# update-test: resolv.conf edited again after $ROUND" >>/etc/resolv.conf &&
+    sha /etc/resolv.conf >"$D/resolv-edited"
 
 finish
