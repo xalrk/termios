@@ -1296,6 +1296,14 @@ static void test_ble(void) {
     static const uint8_t value[] = {0x00, 0xab, 0x10, 0xff};
     check([guest_ble_hex([NSData dataWithBytes:value length:4]) isEqualToString:@"00ab10ff"] &&
             [guest_ble_hex([NSData data]) isEqualToString:@""], "ble: values as hex");
+    uint8_t every[256];
+    NSMutableString *every_hex = [NSMutableString string];
+    for (int i = 0; i < 256; i++) {
+        every[i] = (uint8_t) i;
+        [every_hex appendFormat:@"%02x", i];
+    }
+    check([guest_ble_hex([NSData dataWithBytes:every length:256]) isEqualToString:every_hex],
+            "ble: every byte value as hex");
 
     NSMutableString *long_name = [NSMutableString string];
     for (int i = 0; i < 100; i++)

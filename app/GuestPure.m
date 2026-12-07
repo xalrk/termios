@@ -1083,11 +1083,17 @@ NSString *guest_ble_uuid_text(const uint8_t *uuid, size_t length) {
 }
 
 NSString *guest_ble_hex(NSData *data) {
+    // From a table: this runs on the Bluetooth queue for every notification.
+    static const char digits[] = "0123456789abcdef";
     const uint8_t *bytes = data.bytes;
-    NSMutableString *text = [NSMutableString stringWithCapacity:data.length * 2];
-    for (NSUInteger i = 0; i < data.length; i++)
-        [text appendFormat:@"%02x", bytes[i]];
-    return text;
+    NSUInteger length = data.length;
+    NSMutableData *text = [NSMutableData dataWithLength:length * 2];
+    char *out = text.mutableBytes;
+    for (NSUInteger i = 0; i < length; i++) {
+        out[2 * i] = digits[bytes[i] >> 4];
+        out[2 * i + 1] = digits[bytes[i] & 0xf];
+    }
+    return [[NSString alloc] initWithData:text encoding:NSASCIIStringEncoding] ?: @"";
 }
 
 NSString *guest_ble_name(NSString *name) {

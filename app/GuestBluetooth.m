@@ -230,18 +230,23 @@ static bool write_all(int fd, NSData *data) {
         entry = [@{@"peripheral": peripheral, @"rssi": @127, @"connectable": @(-1),
                 @"services": [NSMutableOrderedSet orderedSet]} mutableCopy];
         self.seen[identifier] = entry;
+        // Only a new device can end a wait (name:TEXT, or an identifier
+        // looked for by a scan): later advertisements wake nobody.
+        [self poke];
     }
     // Names and services come from the device: cleaned and bounded here.
     // name:TEXT is matched against the name as advertised, so that a name
     // that only looks the same once cleaned is not a match.
     id name = advertisement[CBAdvertisementDataLocalNameKey];
+    // Cleaned again only when it changed.
     NSString *raw = [name isKindOfClass:NSString.class] ? name : peripheral.name;
-    if ([raw isKindOfClass:NSString.class] &&
-            [raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= GUEST_BLE_NAME_BYTES_MAX)
-        entry[@"raw"] = [raw copy];
-    NSString *clean = guest_ble_name(raw);
-    if (clean != nil)
-        entry[@"name"] = clean;
+    if ([raw isKindOfClass:NSString.class] && ![raw isEqualToString:entry[@"raw"]]) {
+        if ([raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= GUEST_BLE_NAME_BYTES_MAX)
+            entry[@"raw"] = [raw copy];
+        NSString *clean = guest_ble_name(raw);
+        if (clean != nil)
+            entry[@"name"] = clean;
+    }
     if ([rssi isKindOfClass:NSNumber.class] && rssi.longValue != 127)
         entry[@"rssi"] = @(rssi.longValue);
     id connectable = advertisement[CBAdvertisementDataIsConnectable];
@@ -257,7 +262,6 @@ static bool write_all(int fd, NSData *data) {
                 [services addObject:uuid_text(uuid)];
         }
     }
-    [self poke];
 }
 
 @end
