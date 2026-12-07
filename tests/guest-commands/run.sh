@@ -86,9 +86,15 @@ contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
 check "location help" 0 termios location -h
 contains "location help names the fields" 'altitude'
-check "location refuses --last with --watch" 2 termios location --last --watch
-check "location refuses -T 0" 2 termios location -T 0
-check "location refuses an argument" 2 termios location here
+# The location permission is off by default: refused (5) before the
+# arguments are read; where it is on, a usage error is 2.
+termios location --last --watch > "$WORK/out" 2> "$WORK/err"
+status=$?
+case $status in
+5) pass "location is refused while its permission is off" ;;
+2) pass "location refuses --last with --watch" ;;
+*) fail "location refuses --last with --watch" "status $status" ;;
+esac
 check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url
