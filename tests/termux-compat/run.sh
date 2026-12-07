@@ -152,6 +152,11 @@ t setup-storage 1 'termios [help]' setup-storage
 t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
 t change-repo 0 - change-repo
+t api-start 0 - api-start
+t api-stop 0 - api-stop
+t audio-info 0 'termios [audio]' audio-info
+t volume 0 'termios [audio]' volume
+t volume-set 1 - volume music 5
 for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
         sms-send contact-list call-log nfc usb; do
     t "$stub" 1 - "$stub"

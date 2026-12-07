@@ -811,6 +811,44 @@ info)
 reload-settings)
     echo "termux-reload-settings: nothing to reload; Termios applies its settings at once" >&2 ;;
 
+api-start|api-stop)
+    # Termux starts and stops a service of its API app; the termios commands
+    # need none.
+    ;;
+
+audio-info)
+    [ $# -eq 0 ] || usage ""
+    # Termux's fields from termios audio: the output's sample rate and route.
+    # iOS reports no buffer sizes (null); Termux leaves out the low-latency
+    # and power-saving fields when they equal the plain ones.
+    audio=$(termios audio) || exit $?
+    rate=$(printf '%s\n' "$audio" | value sample_rate)
+    case $rate in
+    ''|null) rate=null quoted=null ;;
+    *) rate=$(awk -v r="$rate" 'BEGIN { printf "%d", r + 0.5 }'); quoted="\"$rate\"" ;;
+    esac
+    outputs=$(printf '%s\n' "$audio" | value outputs)
+    bluetooth=false headset=false
+    case $outputs in *'"type":"BluetoothA2DPOutput"'*) bluetooth=true ;; esac
+    case $outputs in *'"type":"Headphones"'*) headset=true ;; esac
+    printf '{"PROPERTY_OUTPUT_SAMPLE_RATE":%s,"PROPERTY_OUTPUT_FRAMES_PER_BUFFER":null,' "$quoted"
+    printf '"AUDIOTRACK_SAMPLE_RATE":%s,"AUDIOTRACK_BUFFER_SIZE_IN_FRAMES":null,' "$rate"
+    printf '"BLUETOOTH_A2DP_IS_ON":%s,"WIREDHEADSET_IS_CONNECTED":%s}\n' "$bluetooth" "$headset" ;;
+
+volume)
+    # iOS has one output volume, which apps can read but not set: it is
+    # the music stream here, in percent. The other streams are left out.
+    case $# in
+    0) ;;
+    2) impossible "apps cannot set the volume (use the volume buttons or Control Center)" ;;
+    *) usage "[STREAM VOLUME]" ;;
+    esac
+    level=$(termios audio | value output_volume) || exit 1
+    case $level in
+    ''|null|-*) die "termios audio did not report the volume" ;;
+    esac
+    awk -v v="$level" 'BEGIN { printf "[{\"stream\":\"music\",\"volume\":%d,\"max_volume\":100}]\n", v * 100 + 0.5 }' ;;
+
 change-repo)
     cat <<'EOF'
 Termios uses Alpine Linux packages. The mirrors are listed in

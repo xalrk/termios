@@ -93,6 +93,16 @@ if readings:
     if len(values) != 3 or any(abs(a - b) > 1e-3 for a, b in zip(values, [4.903325, -9.80665, 0])):
         problems.append("sensor accelerometer in m/s^2: %r" % reading.get("Accelerometer"))
 
+# termios audio: 48 kHz to headphones at half volume.
+audio = load("audio-info")
+if audio != {"PROPERTY_OUTPUT_SAMPLE_RATE": "48000", "PROPERTY_OUTPUT_FRAMES_PER_BUFFER": None,
+             "AUDIOTRACK_SAMPLE_RATE": 48000, "AUDIOTRACK_BUFFER_SIZE_IN_FRAMES": None,
+             "BLUETOOTH_A2DP_IS_ON": False, "WIREDHEADSET_IS_CONNECTED": True}:
+    problems.append("audio-info: %r" % audio)
+volume = load("volume")
+if volume != [{"stream": "music", "volume": 50, "max_volume": 100}]:
+    problems.append("volume: %r" % volume)
+
 fingerprint = load("fingerprint")
 keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
 if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":

@@ -87,7 +87,7 @@ media)
         fi ;;
     *) exit 2 ;;
     esac ;;
-audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
+audio) echo '{"category":"AVAudioSessionCategoryPlayback","inputs":[],"other_audio_playing":false,"output_volume":0.5,"outputs":[{"name":"Headphones","type":"Headphones"}],"sample_rate":48000}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
 brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
 sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
