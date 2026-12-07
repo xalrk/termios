@@ -102,6 +102,7 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) BOOL fullScreen;
 @property UITapGestureRecognizer *fullScreenRecognizer;
 @property UILabel *fullScreenHint;
+@property BOOL fullScreenHintShownAtStart;
 
 @end
 
@@ -219,6 +220,10 @@ static void scheduleSigningExpiryNotification(void);
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self askAboutGuestKeys];
+    // A start in full screen says once how to leave it.
+    if (self.fullScreen && !self.fullScreenHintShownAtStart)
+        [self showFullScreenHint:@"Full screen. Two-finger double tap to leave."];
+    self.fullScreenHintShownAtStart = YES;
 }
 
 #pragma mark Sessions
@@ -1276,6 +1281,17 @@ static void scheduleSigningExpiryNotification(void) {
     [NSUserDefaults.standardUserDefaults setBool:on forKey:TerminalFullScreenKey];
     [self applyFullScreen];
     [self showFullScreenHint:on ? @"Full screen. Two-finger double tap to leave." : @"Full screen off."];
+}
+
+// With VoiceOver on, a two-finger double tap is the Magic Tap and does not
+// reach the terminal; here it leaves full screen. It never turns it on.
+- (BOOL)accessibilityPerformMagicTap {
+    if (!self.fullScreen)
+        return NO;
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:TerminalFullScreenKey];
+    [self applyFullScreen];
+    [self showFullScreenHint:@"Full screen off."];
+    return YES;
 }
 
 - (void)fullScreenSettingMayHaveChanged:(NSNotification *)notification {

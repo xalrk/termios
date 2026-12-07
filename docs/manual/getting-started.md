@@ -352,10 +352,13 @@ larger terminal size. With it on, the Settings button on the key bar is
 hidden too, and on an iPhone the keyboard has no button to hide it. Three
 ways turn it off, none of which needs a hardware keyboard:
 
-- a two-finger double tap on the terminal, which also turns it on;
+- a two-finger double tap on the terminal, which also turns it on (with
+  VoiceOver on, the same gesture, the Magic Tap, only turns it off);
 - the **Full Screen** switch for Termios in the iOS Settings app, read
   again each time Termios comes to the front;
 - Settings > Terminal > Full Screen, reached with ⌘, on a hardware keyboard.
+
+A start in full screen shows the way out for a moment.
 
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
