@@ -97,7 +97,7 @@ The subcommands are described on one page per area:
 | [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
 | [JIT lane](JIT_LANE.md#termios-jit-exec) | `jit-exec` |
 | [Log in from another computer](INBOUND_ACCESS.md) | `sshd`, `session` |
-| [Kept programs](KEEP.md) | `keep`, `keep send` |
+| [Kept programs](KEEP.md) | `keep`, `keep send`, `keep screen` |
 
 The sections below link each subcommand to its page.
 
@@ -252,6 +252,11 @@ again where it left off; `--detached` starts it without attaching. See
 
 Type a line into a running kept program, then press Enter. See [Sending a
 line to a kept program](KEEP.md#sending-a-line-to-a-kept-program).
+
+## termios keep screen
+
+Print the text a running kept program shows. See [Reading what a kept
+program shows](KEEP.md#reading-what-a-kept-program-shows).
 
 ## termios jit-exec
 

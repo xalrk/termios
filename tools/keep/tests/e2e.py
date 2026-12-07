@@ -532,6 +532,18 @@ def phase_records():
     record('send.detached-and-lines', all(s in out for s in (
         'start=0', 'again=0', 'already running', 'send=0', 'stdin=0', '<one; t wOx>', '<a b>', 'stopped=1',
         'unknown=2')), out)
+    # --prompt reaches this start only; a second detached start exits 3; the
+    # screen is read from the program's pane while another window is current.
+    rc, out = G.x('cd /root/proj && termios keep args --detached --prompt "one two" -- sh -c '
+                  '\'echo "<$*>" > /root/proj/args; echo "shown-$1"; exec sleep 600\' sh first; echo start=$?; '
+                  'i=0; while [ $i -lt 50 ] && [ ! -s /root/proj/args ]; do sleep 0.2; i=$((i+1)); done; '
+                  'cat /root/proj/args; termios keep args --detached --prompt x; echo again=$?; '
+                  'echo inrecord=$(grep -c "one two" /root/.local/state/termios/keep/args.conf); '
+                  'tmux -L termios-keep new-window -t =args: "sleep 600"; '
+                  'termios keep screen args --lines 3; echo screen=$?; '
+                  'termios keep stop args; termios keep forget args')
+    record('keep.prompt-and-screen', all(s in out for s in (
+        'start=0', '<first one two>', 'again=3', 'inrecord=0', 'shown-first', 'screen=0')), out)
     rc, out = G.x('tmux -L termios-keep kill-server 2>/dev/null; termios help | grep -E "^  keep "')
     record('termios-help-lists-keep', 'termios-keep' in out, out)
 

@@ -98,8 +98,10 @@ reports for it beside the coordinates that `/dev/location` gives:
 A field iOS has no value for is `null`: no altitude without a satellite fix,
 no speed or course while standing still. Without options the command waits
 for a position reported after it starts (not older than 10 seconds) and
-prints it; `--last` prints the latest position Termios already has at once,
-and waits only when it has none; `--watch` prints one line per new position
+prints it; `--last` prints the latest position Termios already has at once
+when it is at most 5 minutes old, and otherwise waits for a new one, so a
+position taken long before (perhaps before the permission was given) is
+never printed; `--watch` prints one line per new position
 until it is interrupted or the reader of its output is gone. `-T SECONDS`
 (default 30, at most 600) limits the wait for a position, with `--watch` the
 wait for the first one; the command exits 4 when it passes.
@@ -116,10 +118,12 @@ does not need `termios keepalive location-data on`. The first use also asks
 iOS for location access, which needs Termios in the foreground (exit 3
 otherwise); with access refused in Settings the command exits 1. Like a
 program reading `/dev/location`, it gets the best accuracy while it runs and
-never keeps Termios running in the background by itself. With the
-permission granted for the session only, `--watch` stops with status 5 when
-the session grant ends, and so does any wait when `termios keepalive
-location-data off` withdraws location data.
+never keeps Termios running in the background by itself. `--watch` stops
+with status 5 as soon as the permission no longer allows it: when the
+session grant ends, when the setting is lowered so that it would ask again,
+or, for a watch approved once, when the setting is switched off. Any wait
+stops the same way when `termios keepalive location-data off` withdraws
+location data.
 
 ## termios auth
 
