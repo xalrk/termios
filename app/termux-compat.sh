@@ -873,10 +873,15 @@ telephony-call)
     exec termios open -a -- "tel:$(printf '%s' "$number" | sed 's/#/%23/g')" ;;
 telephony-cellinfo|telephony-deviceinfo)
     impossible "apps cannot read the cellular network or device identity" ;;
-sms-list|sms-send|sms-inbox)
-    impossible "apps cannot read or send text messages" ;;
+sms-list|sms-inbox)
+    impossible "apps cannot read text messages" ;;
+sms-send)
+    # iOS allows only a prefilled message that the user sends.
+    not_provided "iOS does not let apps send text messages themselves (termux-open sms:NUMBER opens Messages)" ;;
 contact-list)
-    impossible "apps cannot list all contacts here (termios contacts returns the ones the user picks)" ;;
+    # iOS allows it with the Contacts permission; for privacy, Termios
+    # hands over only contacts the user picks.
+    not_provided "Termios does not read the whole address book (termios contacts returns the contacts the user picks)" ;;
 call-log)
     impossible "apps cannot read the call history" ;;
 media-player)

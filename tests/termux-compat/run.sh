@@ -202,7 +202,8 @@ for check in "media-info-none:No track currently!" "media-pause-none:No track to
     else echo "FAIL $label says $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
 done
 # Impossible commands explain themselves on stderr.
-if grep -q 'not possible on iOS' "$OUT/json/sms-send.err"; then echo "PASS stubs explain"; passed=$((passed + 1))
+if grep -q 'not possible on iOS' "$OUT/json/sms-list.err" && grep -q 'not provided in Termios' "$OUT/json/sms-send.err"
+then echo "PASS stubs explain"; passed=$((passed + 1))
 else echo "FAIL stubs explain"; failed=$((failed + 1)); fi
 
 echo "$passed passed, $failed failed"
