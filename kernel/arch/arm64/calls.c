@@ -16,7 +16,7 @@
 
 syscall_t syscall_table[] = {
     // I/O syscalls
-    [0]   = (syscall_t) syscall_stub, // io_setup
+    [0]   = (syscall_t) syscall_silent_stub, // io_setup: no AIO, as a kernel without it (nginx probes it)
     [1]   = (syscall_t) syscall_stub, // io_destroy
     [2]   = (syscall_t) syscall_stub, // io_submit
     [3]   = (syscall_t) syscall_stub, // io_cancel
