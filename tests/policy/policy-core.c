@@ -65,6 +65,7 @@ static void test_table(void) {
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
         {"jit", "jit", GUEST_LEVEL_OFF}, {"midi", "midi", GUEST_LEVEL_ASK},
         {"web.persistent", "web", GUEST_LEVEL_OFF}, {"bluetooth", "bluetooth", GUEST_LEVEL_OFF},
+        {"camera.capture", "camera", GUEST_LEVEL_OFF}, {"contacts.list", "contacts", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -241,6 +242,58 @@ static void test_defaults(void) {
         policy.safe_mode = true;
         expect(GUEST_CAP_BLUETOOTH, "", 3, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
         CHECK(guest_policy_effective_level(&policy, GUEST_CAP_BLUETOOTH) == GUEST_LEVEL_OFF);
+        reset();
+    }
+    // camera.capture and contacts.list: off by default with the levels of
+    // location, so a picture without the shutter or the whole address book
+    // is never one tap on a prompt away until the user, authenticated, turns
+    // the permission on; safe mode turns them off. The coarse groups keep
+    // the level of the picker and shutter permissions they sit beside.
+    {
+        const enum guest_capability caps[] = {GUEST_CAP_CAMERA_CAPTURE, GUEST_CAP_CONTACTS_LIST};
+        const char *const groups[] = {"camera", "contacts"};
+        const struct guest_capability_info *location = guest_capability_get(GUEST_CAP_LOCATION);
+        for (unsigned i = 0; i < 2; i++) {
+            enum guest_capability cap = caps[i];
+            const struct guest_capability_info *info = guest_capability_get(cap);
+            CHECK(info->default_level == GUEST_LEVEL_OFF && info->levels == location->levels && !info->safe_mode &&
+                    info->flash && info->offer_session && info->auth_always && !info->auth_every_use &&
+                    info->key_kind == GUEST_KEY_NONE && guest_policy_list_index(cap) < 0 && info->rate == 0);
+            CHECK(guest_capability_from_id(info->id) == (int) cap);
+            CHECK(guest_policy_group_level(&policy, groups[i]) == GUEST_LEVEL_ALWAYS);
+            expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+            guest_session_add_grant(&session, cap, "", 0, true);
+            expect(cap, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+            guest_session_reset(&session);
+            CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_ASK));
+            CHECK(decide(cap, "x", 0).reason == GUEST_REASON_INVALID);
+            struct guest_policy before = policy;
+            CHECK(guest_policy_set_level(&policy, cap, GUEST_LEVEL_SESSION));
+            CHECK(guest_policy_change_needs_auth(&before, &policy));
+            CHECK(!guest_policy_change_needs_auth(&policy, &before));
+            struct guest_decision asked = decide(cap, "", 0);
+            CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK_SESSION &&
+                    asked.offer_session && asked.offer_hold && !asked.needs_auth);
+            guest_session_record(&session, cap, "", true, true, GUEST_ANSWER_SESSION, 0);
+            expect(cap, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+            guest_session_end_grants(&session);
+            CHECK(decide(cap, "", 2).verdict == GUEST_VERDICT_PROMPT);
+            before = policy;
+            CHECK(guest_policy_set_level(&policy, cap, GUEST_LEVEL_ALWAYS));
+            CHECK(guest_policy_change_needs_auth(&before, &policy));
+            expect(cap, "", 3, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+            policy.safe_mode = true;
+            expect(cap, "", 3, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
+            CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+            reset();
+        }
+        // The pickers and the shutter keep their own levels: camera and
+        // contacts are unaffected by the new permissions, and the reverse.
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_CAMERA_CAPTURE, GUEST_LEVEL_ALWAYS));
+        expect(GUEST_CAP_CAMERA, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_CONTACTS, GUEST_LEVEL_OFF));
+        expect(GUEST_CAP_CONTACTS_LIST, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        CHECK(guest_policy_group_level(&policy, "contacts") == GUEST_LEVEL_OFF);
         reset();
     }
     // MIDI: asks every time by default, without a session grant until the
