@@ -826,11 +826,27 @@ NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval gen
     return stopped;
 }
 
+// What a widget draws: the snapshot without its time and without the
+// programs' last output times (which only the Live Activity uses).
+static NSDictionary *widget_shown(NSDictionary *snapshot) {
+    NSMutableDictionary *shown = [snapshot mutableCopy];
+    [shown removeObjectForKey:@"generated"];
+    NSMutableArray *sessions = [NSMutableArray array];
+    for (id session in [snapshot[@"sessions"] isKindOfClass:NSArray.class] ? snapshot[@"sessions"] : @[]) {
+        if ([session isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary *copy = [session mutableCopy];
+            [copy removeObjectForKey:@"last_output"];
+            [sessions addObject:copy];
+        } else {
+            [sessions addObject:session];
+        }
+    }
+    shown[@"sessions"] = sessions;
+    return shown;
+}
+
 BOOL widget_snapshot_same(NSDictionary *a, NSDictionary *b) {
     if (a == nil || b == nil)
         return a == b;
-    NSMutableDictionary *left = [a mutableCopy], *right = [b mutableCopy];
-    [left removeObjectForKey:@"generated"];
-    [right removeObjectForKey:@"generated"];
-    return [widget_snapshot_data(left) isEqualToData:widget_snapshot_data(right)];
+    return [widget_snapshot_data(widget_shown(a)) isEqualToData:widget_snapshot_data(widget_shown(b))];
 }

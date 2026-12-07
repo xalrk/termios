@@ -1538,6 +1538,19 @@ static void test_widget_snapshot(void) {
     check([full[@"sessions"] count] == WIDGET_SNAPSHOT_SESSIONS, "widgets: at most the session limit");
     check(widget_snapshot_data(full).length <= WIDGET_SNAPSHOT_BYTES, "widgets: the file stays within its size");
     check([full[@"sessions"][0][@"lines"] count] > 0, "widgets: the first programs keep their lines");
+
+    // Only what a widget draws counts as a change.
+    NSMutableArray *later = [kept mutableCopy];
+    NSMutableDictionary *busy = [later[0] mutableCopy];
+    busy[@"last_output"] = @1797244299;
+    later[0] = busy;
+    check(widget_snapshot_same(snapshot, widget_snapshot(later, screens, YES, 1797244300)),
+            "widgets: a new last output time alone is no change");
+    NSMutableDictionary *detached = [busy mutableCopy];
+    detached[@"attached"] = @NO;
+    later[0] = detached;
+    check(!widget_snapshot_same(snapshot, widget_snapshot(later, screens, YES, 1797244300)),
+            "widgets: a change of attachment is a change");
 }
 
 int main(void) {

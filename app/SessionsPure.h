@@ -120,7 +120,8 @@ NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSStri
 NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval generated);
 // Its file content: JSON with sorted keys.
 NSData *widget_snapshot_data(NSDictionary *snapshot);
-// Whether two snapshots say the same, their times aside.
+// Whether two snapshots draw the same widgets: the snapshot's time and the
+// programs' last output times are not compared.
 BOOL widget_snapshot_same(NSDictionary *_Nullable a, NSDictionary *_Nullable b);
 
 NS_ASSUME_NONNULL_END

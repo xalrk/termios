@@ -149,8 +149,15 @@ static void update_activity(NSDictionary *snapshot) {
 }
 
 static void publish(NSDictionary *snapshot) {
-    if (widget_snapshot_same(snapshot, lastSnapshot))
+    // Nothing a widget draws changed: no file and no reload (WidgetKit
+    // allows a few dozen a day), but the Live Activity follows the newest
+    // output times.
+    if (widget_snapshot_same(snapshot, lastSnapshot)) {
+        lastSnapshot = snapshot;
+        if (activitySetting)
+            update_activity(snapshot);
         return;
+    }
     if (!write_snapshot(snapshot))
         return;
     lastSnapshot = snapshot;
