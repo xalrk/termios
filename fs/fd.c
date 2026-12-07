@@ -561,12 +561,17 @@ dup_out:
 
         // The owner that SIGIO and SIGURG would go to. It is kept and
         // reported, and those signals are not sent for it (O_ASYNC is not
-        // kept either), as nginx needs for the channel to its workers.
+        // kept either), as nginx needs for the channel to its workers. An
+        // O_PATH descriptor has no owner: EBADF, as on Linux.
         case F_GETOWN_:
             STRACE("fcntl(%d, F_GETOWN)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
             return atomic_load(&fd->owner);
         case F_SETOWN_: {
             STRACE("fcntl(%d, F_SETOWN, %d)", f, (int) arg);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
             int who = (int) arg;
             if (who == INT_MIN)
                 return _EINVAL;
