@@ -27,6 +27,13 @@ NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *
 // or root), with uid, gid and home from the guest's /etc/passwd. Call with a
 // current task that may use the guest filesystem.
 void inbound_default_user(int *uid, int *gid, NSString **home, NSString **name);
+// Shows text in the notice at the top of the window in front, as the notice
+// after an import (the Inbox hook's result). Main thread.
+void inbound_files_show_notice(NSString *text);
+// Self-test mode only (app/SelfTest.m): imports a file the app made into
+// ~/Inbox as a file sent from another app is, the Inbox hook included, and
+// deletes it once imported.
+void inbound_files_import_for_self_test(NSURL *url);
 // Scene delegate hooks: files the scene was opened with or is later asked to
 // open. Connecting a scene also lets files be dropped on its terminal.
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) API_AVAILABLE(ios(13.0));

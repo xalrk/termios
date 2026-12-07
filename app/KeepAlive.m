@@ -387,6 +387,10 @@ static void evaluate(void) {
     keepalive_policy_update(&policy, &conditions, &decision);
     unsigned hold = decision.hold;
 
+    // With persist on, a launch in the background brings an explicit
+    // location mode back there, which needs Always permission.
+    location_keepalive_set_background_start(policy.settings.persist && !policy.settings.automatic &&
+            (policy.settings.mechanisms & KEEPALIVE_LOCATION));
     location_keepalive_set(hold & KEEPALIVE_LOCATION);
     if (hold & KEEPALIVE_AUDIO)
         [KeepAliveAudio.shared start];

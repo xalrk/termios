@@ -76,6 +76,41 @@ where the gap log shows suspensions with the reduced setting.
 location permission is denied or restricted, and prints `location: waiting
 for permission` while the prompt is open.
 
+#### Location permission
+
+Termios asks iOS for the least location permission that does the job, and
+only while it is on screen, where iOS shows its prompts:
+
+- Reading the location (`termios location`, a program reading
+  `/dev/location`) and turning on the keep-alive with location ask for
+  **While Using** (Allow While Using App).
+- The keep-alive asks for **Always** only when location is chosen explicitly
+  (not through `auto`) together with `set persist on`, and only once While
+  Using has been given. iOS shows that second prompt at most once; after that,
+  Always can only be chosen in Settings > Privacy & Security > Location
+  Services > Termios.
+
+What While Using covers, with the `location` background mode that Termios
+has, as Apple's documentation for `requestWhenInUseAuthorization`,
+`allowsBackgroundLocationUpdates` and `CLBackgroundActivitySession` describes
+it:
+
+| Use | While Using | Needs Always |
+|---|---|---|
+| `termios location` or a program reading `/dev/location` while Termios is on screen | Works | |
+| A program reading `/dev/location` while the keep-alive holds Termios in the background | Works: updates started on screen go on in the background | |
+| The location keep-alive turned on while Termios is on screen, then the app leaves the screen | Works: updates go on in the background, with the location indicator; on iOS 17 and later the background session is held | |
+| The location keep-alive started while Termios is not on screen: a launch in the background with `persist on`, `termios keepalive on location` from a Shortcuts action or a remote login while Termios is in the background, the end of a battery or thermal release in the background | Waits: iOS refuses to start location updates in the background, so they start at the next return to the foreground | Starts at once |
+
+Earlier versions asked for Always at the first use. iOS answers that request
+with its While Using prompt and treats "Allow While Using App" as a
+provisional Always, which also let the location keep-alive start in the
+background. Now a start in the background waits for the foreground unless
+Always was given; `termios keepalive status` shows the permission (`when in
+use` or `always`), and `termios keepalive doctor` counts location as
+protecting the app only while updates arrive. Audio, in mode `both` or `auto`,
+covers such a start meanwhile.
+
 ### Audio
 
 An app with the `audio` background mode keeps running while its audio
@@ -260,6 +295,15 @@ that cannot be used (wrong types, too large, not a regular file) is set
 aside as `journal.json.bad-SECONDS` in that storage, and `last-exit.json`
 then has a `problem` field saying what was wrong.
 
+On the first launch Termios unpacks the Linux system that comes with the app.
+When that fails (for example when the device is out of space), or when the
+folder that holds the Linux file systems cannot be read, Termios opens on a
+screen that says what failed, with **Try Again**, instead of a terminal that
+could not boot. Try Again removes what the failed attempt left, so no half
+unpacked file system stays behind, and unpacks the system again. Linux starts
+when the app opens, so after a successful retry the screen asks to close
+Termios (its **Close Termios** button) and open it again.
+
 `termios keepalive doctor` explains in plain words whether Termios is
 protected right now and why: the mode, permissions, battery and thermal
 releases, the audio session, continued processing, notification permission
@@ -388,6 +432,7 @@ VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
 | `continued-start`, `continued-expired`, `continued-refused` | Continued processing started, ended early, or was refused. | |
 | `suspending` | The grace period for busy jobs ran out. | |
 | `schedule-refused`, `metrickit` | A schedule request failed; MetricKit delivered a report. | |
+| `inbox-hook` | The [Inbox hook](FILES.md#the-inbox-hook) ended, did not start, or was refused because 16 runs were waiting. | The hook's name and the arrived path first, then how it ended and the start of its output. |
 
 `termios keepalive wait-event` blocks until an event arrives and prints it as
 a line of the format above, or as JSON with `--json` (keys `version`, `time`,

@@ -50,3 +50,9 @@ jobs:
             -framework Foundation -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers \
             -framework AVFoundation -framework CoreMedia -framework CoreVideo -o build/guest-image
           build/guest-image
+
+      # The Inbox hook's queue, argument vector, environment and log text
+      # (app/InboxHookPure.m), and font import (app/ImportedFonts.m)
+      # against the real Core Text: a broken font is refused and deleted.
+      - name: Build and run the Inbox hook and font tests
+        run: sh tests/guest-commands/app-extras.sh build

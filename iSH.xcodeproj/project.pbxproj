@@ -333,6 +333,10 @@
 		A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */; };
 		F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */; };
 		F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */; };
+		F11E5202B7C3D2E1F0A9B801 /* RootSetupViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5102B7C3D2E1F0A9B801 /* RootSetupViewController.m */; };
+		F11E5204B7C3D2E1F0A9B801 /* ImportedFonts.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5104B7C3D2E1F0A9B801 /* ImportedFonts.m */; };
+		F11E5206B7C3D2E1F0A9B801 /* InboxHook.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5106B7C3D2E1F0A9B801 /* InboxHook.m */; };
+		F11E5207B7C3D2E1F0A9B801 /* InboxHookPure.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5107B7C3D2E1F0A9B801 /* InboxHookPure.m */; };
 		5EC011020000000000A00001 /* GuestPolicyCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00001 /* GuestPolicyCore.c */; };
 		5EC011020000000000A00002 /* GuestPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00002 /* GuestPolicy.m */; };
 		5EC011020000000000A00003 /* GuestConsent.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00003 /* GuestConsent.m */; };
@@ -938,6 +942,13 @@
 		F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFiles.m; sourceTree = "<group>"; };
 		F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InboundFiles.h; sourceTree = "<group>"; };
 		F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InboundFiles.m; sourceTree = "<group>"; };
+		F11E5101B7C3D2E1F0A9B801 /* RootSetupViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RootSetupViewController.h; sourceTree = "<group>"; };
+		F11E5102B7C3D2E1F0A9B801 /* RootSetupViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = RootSetupViewController.m; sourceTree = "<group>"; };
+		F11E5103B7C3D2E1F0A9B801 /* ImportedFonts.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ImportedFonts.h; sourceTree = "<group>"; };
+		F11E5104B7C3D2E1F0A9B801 /* ImportedFonts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ImportedFonts.m; sourceTree = "<group>"; };
+		F11E5105B7C3D2E1F0A9B801 /* InboxHook.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InboxHook.h; sourceTree = "<group>"; };
+		F11E5106B7C3D2E1F0A9B801 /* InboxHook.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InboxHook.m; sourceTree = "<group>"; };
+		F11E5107B7C3D2E1F0A9B801 /* InboxHookPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InboxHookPure.m; sourceTree = "<group>"; };
 		5EC011010000000000A00001 /* GuestPolicyCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GuestPolicyCore.c; sourceTree = "<group>"; };
 		5EC011010000000000A00002 /* GuestPolicy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPolicy.m; sourceTree = "<group>"; };
 		5EC011010000000000A00003 /* GuestConsent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestConsent.m; sourceTree = "<group>"; };
@@ -1603,6 +1614,13 @@
 				F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */,
 				F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */,
 				F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */,
+				F11E5101B7C3D2E1F0A9B801 /* RootSetupViewController.h */,
+				F11E5102B7C3D2E1F0A9B801 /* RootSetupViewController.m */,
+				F11E5103B7C3D2E1F0A9B801 /* ImportedFonts.h */,
+				F11E5104B7C3D2E1F0A9B801 /* ImportedFonts.m */,
+				F11E5105B7C3D2E1F0A9B801 /* InboxHook.h */,
+				F11E5106B7C3D2E1F0A9B801 /* InboxHook.m */,
+				F11E5107B7C3D2E1F0A9B801 /* InboxHookPure.m */,
 				49087C14295DF0490058075B /* hook.c */,
 				49087C13295DF0490058075B /* hook.h */,
 				49087C26295DF1350058075B /* mach_exc.defs */,
@@ -2751,6 +2769,10 @@
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
 				F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */,
 				F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */,
+				F11E5202B7C3D2E1F0A9B801 /* RootSetupViewController.m in Sources */,
+				F11E5204B7C3D2E1F0A9B801 /* ImportedFonts.m in Sources */,
+				F11E5206B7C3D2E1F0A9B801 /* InboxHook.m in Sources */,
+				F11E5207B7C3D2E1F0A9B801 /* InboxHookPure.m in Sources */,
 				5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */,
 				7D6E74000000000000000011 /* KeptWidgets.m in Sources */,
 				7D6E74000000000000000013 /* WidgetBridge.swift in Sources */,

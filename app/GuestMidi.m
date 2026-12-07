@@ -17,7 +17,8 @@
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
 
-// Lines a monitor holds for a slow reader before it drops new ones.
+// Lines a monitor holds for a slow reader; past this many it drops the
+// oldest that it has not begun to write.
 #define MIDI_QUEUE_MAX 10000
 #define MIDI_NOTE_DEFAULT_MS 500
 #define MIDI_NOTE_MAX_MS 10000
@@ -324,10 +325,13 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
     bool without_asking = outside && guest_policy_allowed_now(GUEST_CAP_MIDI, "");
 
     // The read block runs on a CoreMIDI thread: it parses into the readers
-    // and queues lines; this thread writes them. Both hold the queue's lock.
-    NSMutableArray<NSString *> *queue = [NSMutableArray array];
+    // (under their lock) and queues lines; this thread writes them, only as
+    // far as the reader takes them without waiting. A program that stops
+    // reading its pipe then costs lines (counted, and reported on standard
+    // error the same way), never a thread of the app waiting in write.
+    GuestPendingOutput *output = [[GuestPendingOutput alloc] initWithLimit:MIDI_QUEUE_MAX];
+    GuestPendingOutput *notices = [[GuestPendingOutput alloc] initWithLimit:4];
     NSMutableData *readers = [NSMutableData dataWithLength:chosen.count * sizeof(struct guest_midi_reader)];
-    __block unsigned long dropped = 0;
     dispatch_semaphore_t arrived = dispatch_semaphore_create(0);
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     MIDIPortRef port = 0;
@@ -336,16 +340,12 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         if (slot >= names.count)
             return;
         double now = CFAbsoluteTimeGetCurrent() - start;
-        @synchronized (queue) {
+        @synchronized (readers) {
             struct guest_midi_reader *reader = (struct guest_midi_reader *) readers.mutableBytes + slot;
             const MIDIPacket *packet = &list->packet[0];
             for (UInt32 i = 0; i < list->numPackets; i++) {
                 guest_midi_read(reader, packet->data, packet->length,
                         ^(const uint8_t *message, size_t length, bool partial) {
-                    if (queue.count >= MIDI_QUEUE_MAX) {
-                        dropped++;
-                        return;
-                    }
                     NSDictionary *fields = guest_midi_describe(message, length);
                     if (json) {
                         NSMutableDictionary *object = [fields mutableCopy];
@@ -354,11 +354,11 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
                         object[@"time"] = @(round(now * 1000) / 1000);
                         if (partial)
                             object[@"partial"] = @YES;
-                        NSData *line = guest_json_line(object);
-                        [queue addObject:[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding] ?: @""];
+                        [output add:guest_json_line(object)];
                     } else {
-                        [queue addObject:[NSString stringWithFormat:@"%@\t%@%@\n", indexes[slot],
-                                guest_midi_line(fields), partial ? @" partial" : @""]];
+                        [output add:[[NSString stringWithFormat:@"%@\t%@%@\n", indexes[slot],
+                                guest_midi_line(fields), partial ? @" partial" : @""]
+                                dataUsingEncoding:NSUTF8StringEncoding]];
                     }
                 });
                 packet = MIDIPacketNext(packet);
@@ -398,19 +398,15 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
     unsigned long reported = 0;
     for (;;) {
         guest_wait(arrived, 0.25);
-        NSArray<NSString *> *lines;
-        unsigned long lost;
-        @synchronized (queue) {
-            lines = [queue copy];
-            [queue removeAllObjects];
-            lost = dropped;
-        }
-        if (lines.count > 0 && !write_text(stdout_fd, [lines componentsJoinedByString:@""]))
+        if (![output flushNow:stdout_fd])
             break;
+        unsigned long lost = output.dropped;
         if (lost > reported) {
-            dprintf(stderr_fd, "%s: %lu messages dropped: the output is read too slowly\n", name, lost - reported);
+            [notices add:[[NSString stringWithFormat:@"%s: %lu messages dropped: the output is read too slowly\n",
+                    name, lost - reported] dataUsingEncoding:NSUTF8StringEncoding]];
             reported = lost;
         }
+        [notices flushNow:stderr_fd];
         if (guest_cancelled())
             break;
         if (guest_stdout_reader_gone()) {

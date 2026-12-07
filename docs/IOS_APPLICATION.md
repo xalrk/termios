@@ -102,7 +102,22 @@ The build downloads from the network. Pin and review a new rootfs URL in `app/Gu
 
 Ghostty Web 0.9.3 is also bundled and available as an alternative JavaScript/Wasm frontend. To select it, pass `TERMINAL_RENDERER_DEFINES=USE_XTERM_RENDERER=0` to `xcodebuild`; this loads `app/terminal/term.html`. Both renderers use the same native bridge.
 
-Terminal preferences pass the palette, font family, font size, cursor colour, blink setting and cursor shape into the web frontend. The bundle includes JetBrains Mono and Fira Code Nerd Font Mono files. The native bridge registers `load`, `log`, `sendInput`, `resize` and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
+Terminal preferences pass the palette, font family, font size, cursor colour, blink setting and cursor shape into the web frontend. The bundle includes JetBrains Mono and Fira Code Nerd Font Mono files.
+
+Settings > Appearance > Font > **Import Font…** adds a TrueType or OpenType
+font (`.ttf`, `.otf` or `.ttc`, at most 20 MB) from the Files app. Termios
+copies the file into its own storage (Application Support/Fonts, which guest
+programs cannot reach), registers it for the app's process with
+`CTFontManagerRegisterFontsForURL` at each launch and lists it with the
+built-in fonts; swiping it removes it, and a terminal set to it goes back to
+the default font. A file that iOS cannot read as a font, whose family name
+the terminal cannot name (quotes, commas, a generic name such as
+`monospace`), whose family is already imported, or that does not register is
+refused with a message and deleted. The web view's process does not see
+fonts registered in the app's process, so the app hands the file's bytes to
+the page once per page load (`exports.addFontFace`), which adds them as a
+`FontFace` before the style that names the family. The terminal uses the
+file's first face for all text, and draws bold text by emboldening it. The native bridge registers `load`, `log`, `sendInput`, `resize` and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
 
 `app/DebugServer.c` currently implements `debug_server_start()` as a no-op. Port 1234 is not a JSON-RPC or remote-debug interface in this revision.
 

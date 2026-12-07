@@ -60,6 +60,9 @@ extern NSString *const kThemeBackgroundColor;
 // default). Not settable from Linux.
 @property BOOL convertSharedPhotosToJPEG;
 @property BOOL removeLocationFromSharedPhotos;
+// Run the Inbox hook (app/InboxHook.h) for each file that arrives in
+// ~/Inbox. Off by default; not settable from Linux.
+@property BOOL runInboxHook;
 @property (null_resettable) NSString *fontFamily;
 @property (readonly) NSString *fontFamilyUserFacingName;
 @property (readonly) UIFont *approximateFont;

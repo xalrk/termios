@@ -17,6 +17,8 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestCommandsSupport.h"
 #import "GuestConsent.h"
+#import "ImportedFonts.h"
+#define HAVE_IMPORTED_FONTS 1
 #endif
 
 #include <math.h>
@@ -289,9 +291,34 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     self.terminal.bootstrapStyleJSON = json;
     if (!self.terminal.loaded)
         return;
-    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.updateStyle(%@)", json] completionHandler:^(id result, NSError *error){
-        [self updateFloatingCursorSensitivity];
-    }];
+    WKWebView *webView = self.terminal.webView;
+    void (^update)(void) = ^{
+        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.updateStyle(%@)", json] completionHandler:^(id result, NSError *error){
+            [self updateFloatingCursorSensitivity];
+        }];
+    };
+#ifdef HAVE_IMPORTED_FONTS
+    // An imported font: its bytes go to the page once per load, before the
+    // style that names it (the page's process cannot see the app's fonts).
+    TermiosImportedFont *imported = imported_font_for_css_family(prefs.fontFamily);
+    NSData *familyJSON = imported != nil ? [NSJSONSerialization dataWithJSONObject:@[imported.family] options:0 error:nil] : nil;
+    if (familyJSON != nil) {
+        NSString *family = [[NSString alloc] initWithData:familyJSON encoding:NSUTF8StringEncoding];
+        family = [family substringWithRange:NSMakeRange(1, family.length - 2)];
+        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.hasFontFace ? exports.hasFontFace(%@) : true", family]
+                  completionHandler:^(id result, NSError *error) {
+            if ([result isKindOfClass:NSNumber.class] && ![result boolValue]) {
+                NSData *bytes = [NSData dataWithContentsOfURL:imported.url options:NSDataReadingMappedIfSafe error:nil];
+                if (bytes != nil)
+                    [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.addFontFace(%@, \"%@\")", family,
+                            [bytes base64EncodedStringWithOptions:0]] completionHandler:nil];
+            }
+            update();
+        }];
+        return;
+    }
+#endif
+    update();
 }
 
 // Pinch to change the font size for this window, in whole points so the
@@ -350,6 +377,12 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         @"FiraCode Nerd Font Mono": @"FiraCodeNerdFontMono-Regular",
     };
     NSURL *url = bundled[family] ? [NSBundle.mainBundle URLForResource:bundled[family] withExtension:@"ttf"] : nil;
+#ifdef HAVE_IMPORTED_FONTS
+    // Imported fonts are registered with the process.
+    TermiosImportedFont *imported = url == nil ? imported_font_for_css_family(familyList) : nil;
+    if (imported != nil)
+        return CTFontCreateWithName((__bridge CFStringRef) imported.postScriptName, size, NULL);
+#endif
     if (url != nil) {
         CGDataProviderRef provider = CGDataProviderCreateWithURL((__bridge CFURLRef) url);
         CGFontRef graphicsFont = provider ? CGFontCreateWithDataProvider(provider) : NULL;

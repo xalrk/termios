@@ -43,6 +43,16 @@
 //  shortcuts.jobs permission, which an unattended run cannot turn on; the job
 //  can still only name a template defined in the guest.
 //
+//  For each file NAME the script creates in the guest directory "app", the
+//  app does one thing that needs the app's side and answers in
+//  app/NAME.result (serveAppRequests below): "inbox-hook-off" and
+//  "inbox-hook-on" turn Run the Inbox Hook off or on for this launch only (the
+//  argument domain, as the launch command) and import a file named
+//  selftest-NAME.txt into ~/Inbox as a file sent from another app;
+//  "quick-actions" lists the Home Screen quick action types; "font-broken"
+//  imports a file that is not a font as Import Font… does and says whether it
+//  was refused and deleted.
+//
 //  While the script runs, its files are in the guest directory
 //  /var/tmp/termios-selftest, which the host can read at the path given in
 //  "started". With --termios-self-test-exit-after SECONDS, the app exits that
@@ -57,6 +67,11 @@
 #import "GuestPolicy.h"
 #import "ShortcutsRun.h"
 #define SELF_TEST_POLICY 1
+#if !ISH_LINUX
+#import "ImportedFonts.h"
+#import "InboundFiles.h"
+#define SELF_TEST_APP_REQUESTS 1
+#endif
 // The session grants of a self-test launch, as "capability target" text.
 #define SELF_TEST_GRANTS_TEXT "clipboard.read, sensor, download 127.0.0.1"
 #else
@@ -272,9 +287,9 @@ static void captureRequestedScreens(void) {
 }
 
 #ifdef SELF_TEST_POLICY
-// Writes GUEST_DIR/jobs/NAME.result through the guest filesystem, by way of
-// a temporary name, so the script never reads half an answer.
-static void writeJobResult(NSString *name, NSString *text) {
+// Writes GUEST_DIR/FOLDER/NAME.result through the guest filesystem, by way
+// of a temporary name, so the script never reads half an answer.
+static void writeGuestResult(NSString *folder, NSString *name, NSString *text) {
     struct task *saved = current;
     lock(&pids_lock);
     current = pid_get_task(1);
@@ -283,12 +298,16 @@ static void writeJobResult(NSString *name, NSString *text) {
         current = saved;
         return;
     }
-    NSString *path = [NSString stringWithFormat:@GUEST_DIR "/jobs/%@.result", name];
+    NSString *path = [NSString stringWithFormat:@GUEST_DIR "/%@/%@.result", folder, name];
     NSString *temporary = [path stringByAppendingString:@".tmp"];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     if (writeGuestFile(temporary.fileSystemRepresentation, data.bytes, data.length) == 0)
         generic_renameat(AT_PWD, temporary.fileSystemRepresentation, AT_PWD, path.fileSystemRepresentation);
     current = saved;
+}
+
+static void writeJobResult(NSString *name, NSString *text) {
+    writeGuestResult(@"jobs", name, text);
 }
 
 // Queue Job requests: for each file NAME (letters, digits, - and _) that the
@@ -336,10 +355,96 @@ static void serveJobRequests(void) {
 }
 #endif
 
+#ifdef SELF_TEST_APP_REQUESTS
+// Sets a preference for this launch only, as overrideLaunchCommand does.
+static void overridePreference(NSString *key, id value) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    @try {
+        NSMutableDictionary *domain = [[defaults volatileDomainForName:NSArgumentDomain] mutableCopy] ?: [NSMutableDictionary new];
+        domain[key] = value;
+        [defaults removeVolatileDomainForName:NSArgumentDomain];
+        [defaults setVolatileDomain:domain forName:NSArgumentDomain];
+    } @catch (NSException *exception) {
+        NSLog(@"SELFTEST: cannot set the argument domain: %@", exception);
+    }
+}
+
+// A file in a new temporary folder, for an import that deletes it.
+static NSURL *temporaryFile(NSString *name, NSString *text) {
+    NSURL *folder = [NSFileManager.defaultManager.temporaryDirectory
+            URLByAppendingPathComponent:[@"selftest-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *file = [folder URLByAppendingPathComponent:name];
+    return [text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil] ? file : nil;
+}
+
+static NSString *answerAppRequest(NSString *name) {
+    if ([name isEqualToString:@"inbox-hook-off"] || [name isEqualToString:@"inbox-hook-on"]) {
+        BOOL on = [name isEqualToString:@"inbox-hook-on"];
+        overridePreference(@"Run Inbox Hook", @(on));
+        if (UserPreferences.shared.runInboxHook != on)
+            return @"error the setting could not be changed for this launch\n";
+        NSURL *file = temporaryFile([NSString stringWithFormat:@"selftest-%@.txt", name], @"self-test\n");
+        if (file == nil)
+            return @"error the file could not be made\n";
+        inbound_files_import_for_self_test(file);
+        return [NSString stringWithFormat:@"importing %@ hook %@\n", file.lastPathComponent, on ? @"on" : @"off"];
+    }
+    if ([name isEqualToString:@"quick-actions"]) {
+        NSMutableArray<NSString *> *types = [NSMutableArray array];
+        for (UIApplicationShortcutItem *item in UIApplication.sharedApplication.shortcutItems)
+            [types addObject:item.type];
+        return [NSString stringWithFormat:@"%@\n", [types componentsJoinedByString:@" "]];
+    }
+    if ([name isEqualToString:@"font-broken"]) {
+        NSURL *file = temporaryFile(@"selftest-broken.ttf", @"this is not a font\n");
+        if (file == nil)
+            return @"error the file could not be made\n";
+        NSUInteger before = imported_fonts().count;
+        NSError *error = nil;
+        TermiosImportedFont *font = imported_font_import(file, &error);
+        [NSFileManager.defaultManager removeItemAtURL:file.URLByDeletingLastPathComponent error:nil];
+        BOOL left = NO;
+        for (NSString *kept in [NSFileManager.defaultManager contentsOfDirectoryAtPath:imported_fonts_directory().path
+                                                                                  error:nil])
+            left = left || [kept hasPrefix:@"selftest-broken"];
+        if (font != nil) {
+            imported_font_remove(font, nil);
+            return @"imported\n";
+        }
+        return [NSString stringWithFormat:@"refused %@ %@: %@\n", left ? @"kept" : @"deleted",
+                imported_fonts().count == before ? @"unlisted" : @"listed",
+                [error.localizedDescription stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+    }
+    return @"error unknown request\n";
+}
+
+// App requests: see the comment at the top.
+static void serveAppRequests(void) {
+    static NSMutableSet<NSString *> *served;
+    if (served == nil)
+        served = [NSMutableSet new];
+    NSURL *directory = [guestDirectory URLByAppendingPathComponent:@"app" isDirectory:YES];
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory.path error:nil];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![@[@"inbox-hook-off", @"inbox-hook-on", @"quick-actions", @"font-broken"] containsObject:name] ||
+                [served containsObject:name])
+            continue;
+        [served addObject:name];
+        NSString *answer = answerAppRequest(name);
+        NSLog(@"SELFTEST: app request %@: %@", name, answer);
+        writeGuestResult(@"app", name, answer);
+    }
+}
+#endif
+
 static void checkForStatus(void) {
     captureRequestedScreens();
 #ifdef SELF_TEST_POLICY
     serveJobRequests();
+#endif
+#ifdef SELF_TEST_APP_REQUESTS
+    serveAppRequests();
 #endif
     NSURL *status = [guestDirectory URLByAppendingPathComponent:@"status"];
     if (![NSFileManager.defaultManager fileExistsAtPath:status.path])

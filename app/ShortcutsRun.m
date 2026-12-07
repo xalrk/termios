@@ -192,10 +192,14 @@ static int input_descriptor(NSData *data) {
     return fd;
 }
 
-// Starts the command on the main thread, as terminal sessions are started.
-// Takes ownership of the three host descriptors. Returns the pid, or 0 and
-// sets *failure.
-static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRunExit *ended, NSString **failure) {
+// Starts argv (argv[0] an absolute guest path, run directly) on the main
+// thread, as terminal sessions are started, as the login user, in directory
+// (nil: the home directory) with the environment the block gives for the
+// user's home and name. Takes ownership of the three host descriptors.
+// Returns the pid, or 0 and sets *failure.
+static int spawn_command(NSArray<NSString *> *argv, NSString *working_directory,
+        NSArray<NSString *> *(^environment_for)(NSString *home, NSString *user), int host_fds[3],
+        TermiosRunExit *ended, NSString **failure) {
     __block int pid = 0;
     __block NSString *message = nil;
     on_main(^{
@@ -230,7 +234,7 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
                 ok = false; // f_install closed it
             }
         }
-        NSString *directory = request.workingDirectory.length > 0 ? request.workingDirectory : home;
+        NSString *directory = working_directory.length > 0 ? working_directory : home;
         struct statbuf info;
         if (ok && generic_statat(AT_PWD, guest_path(directory), &info, true) == 0 &&
                 (info.mode & S_IFMT) == S_IFDIR) {
@@ -240,12 +244,12 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
             struct fd *dir = generic_open(guest_path(directory), O_RDONLY_, 0);
             if (!IS_ERR(dir)) {
                 fs_chdir(task->fs, dir);
-            } else if (request.workingDirectory.length > 0) {
+            } else if (working_directory.length > 0) {
                 message = [NSString stringWithFormat:@"The working directory %@ cannot be opened in Linux (error %ld).",
                         directory, (long) PTR_ERR(dir)];
                 ok = false;
             }
-        } else if (ok && request.workingDirectory.length > 0) {
+        } else if (ok && working_directory.length > 0) {
             message = [NSString stringWithFormat:@"The working directory %@ does not exist in Linux.", directory];
             ok = false;
         }
@@ -256,13 +260,11 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
             return;
         }
 
-        NSArray<NSString *> *argv = termios_run_argv(request);
         NSData *args = termios_run_pack(argv);
-        NSData *environment = termios_run_pack(termios_run_environment(request, home, user,
-                NSTimeZone.localTimeZone.name));
+        NSData *environment = termios_run_pack(environment_for(home, user));
         err = do_execve(guest_path(argv[0]), argv.count, args.bytes, environment.bytes);
         if (err < 0) {
-            message = [NSString stringWithFormat:@"/bin/sh could not be started (error %d).", err];
+            message = [NSString stringWithFormat:@"%@ could not be started (error %d).", argv[0], err];
             task_discard_unstarted(task);
             current = saved;
             return;
@@ -378,7 +380,10 @@ static TermiosRunResult *run(TermiosRunRequest *request, bool for_app, NSError *
             close(host_fds[i]);
         failure = @"Termios could not start the command within the time iOS gives an action. Run the shortcut again.";
     } else {
-        pid = spawn_command(request, host_fds, ended, &failure);
+        pid = spawn_command(termios_run_argv(request), request.workingDirectory,
+                ^NSArray<NSString *> *(NSString *home, NSString *user) {
+            return termios_run_environment(request, home, user, NSTimeZone.localTimeZone.name);
+        }, host_fds, ended, &failure);
     }
     TermiosRunResult *result = nil;
     if (pid == 0) {
@@ -787,6 +792,73 @@ void termios_run_for_app(TermiosRunRequest *request, void (^completion)(TermiosR
     });
 }
 
+TermiosRunResult *termios_run_program(NSArray<NSString *> *argv,
+        NSArray<NSString *> *(^environment_for)(NSString *home, NSString *user), double seconds,
+        NSUInteger output_limit, NSError **error) {
+    if (argv.count == 0 || ![argv[0] hasPrefix:@"/"]) {
+        *error = termios_run_error(TermiosRunErrorInvalid, @"The program is not an absolute path.");
+        return nil;
+    }
+    if (!linux_running()) {
+        *error = termios_run_error(TermiosRunErrorNotRunning, @"Linux is not running in Termios.");
+        return nil;
+    }
+    int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int out[2] = {-1, -1};
+    int err_fd = -1;
+    if (input < 0 || pipe(out) < 0 || (err_fd = dup(out[1])) < 0) {
+        int fds[] = {input, out[0], out[1], err_fd};
+        for (size_t i = 0; i < sizeof(fds) / sizeof(fds[0]); i++) {
+            if (fds[i] >= 0)
+                close(fds[i]);
+        }
+        *error = termios_run_error(TermiosRunErrorFailed, @"The program's input and output could not be set up.");
+        return nil;
+    }
+    fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    TermiosOutputCollector *reader = [[TermiosOutputCollector alloc] initWithFileDescriptor:out[0] limit:output_limit];
+    [reader start];
+    __block UIBackgroundTaskIdentifier background = UIBackgroundTaskInvalid;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        background = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"Termios program"
+                expirationHandler:^{
+            [UIApplication.sharedApplication endBackgroundTask:background];
+            background = UIBackgroundTaskInvalid;
+        }];
+    });
+    TermiosRunExit *ended = [TermiosRunExit new];
+    ended.done = dispatch_semaphore_create(0);
+    NSString *failure = nil;
+    int host_fds[3] = {input, out[1], err_fd};
+    int pid = spawn_command(argv, nil, environment_for, host_fds, ended, &failure);
+    TermiosRunResult *result = nil;
+    if (pid == 0) {
+        [reader stop];
+        *error = termios_run_error(TermiosRunErrorFailed, failure);
+    } else {
+        bool exited = wait_for_exit(ended, pid, seconds, nil) == RUN_EXITED;
+        if (!exited) {
+            send_group_signal((dword_t) pid, SIGKILL_, SIGINFO_NIL);
+            wait_for_exit(ended, pid, RUN_KILL_WAIT, nil);
+            forget_run(pid);
+        }
+        [reader waitForEndOfFile:RUN_OUTPUT_GRACE];
+        [reader stop];
+        result = [TermiosRunResult new];
+        result.standardOutput = termios_run_text(reader.data);
+        result.standardError = @"";
+        result.exitStatus = exited && !ended.statusUnknown ? termios_run_exit_status(ended.status) : -1;
+        result.timedOut = !exited;
+        result.outputTruncated = reader.truncated;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (background != UIBackgroundTaskInvalid)
+            [UIApplication.sharedApplication endBackgroundTask:background];
+        background = UIBackgroundTaskInvalid;
+    });
+    return result;
+}
+
 @implementation TermiosShortcutRunner (QueueJob)
 
 + (void)queueJob:(TermiosJobRequest *)request
@@ -806,6 +878,13 @@ void termios_run_for_app(TermiosRunRequest *request, void (^completion)(TermiosR
 
 void termios_run_for_app(TermiosRunRequest *request, void (^completion)(TermiosRunResult *result, NSError *error)) {
     completion(nil, termios_run_error(TermiosRunErrorFailed, @"This build of Termios cannot run commands."));
+}
+
+TermiosRunResult *termios_run_program(NSArray<NSString *> *argv,
+        NSArray<NSString *> *(^environment_for)(NSString *home, NSString *user), double seconds,
+        NSUInteger output_limit, NSError **error) {
+    *error = termios_run_error(TermiosRunErrorFailed, @"This build of Termios cannot run programs.");
+    return nil;
 }
 
 @implementation TermiosShortcutRunner (QueueJob)

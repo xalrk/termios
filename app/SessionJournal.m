@@ -668,8 +668,10 @@ static void signal_watchers(bool send) {
         // The same pid under another parent is a different process.
         bool same = task != NULL && !task->zombie && !task->exiting && task->parent != NULL &&
                 task->parent->pid == [watcher[@"parent"] intValue];
+        // kill(2) of the process: on its shared queue, taken by whichever
+        // of its threads does not block the signal.
         if (same && send)
-            send_signal(task, [watcher[@"signal"] intValue], SIGINFO_NIL);
+            send_process_signal_locked(task, [watcher[@"signal"] intValue], SIGINFO_NIL);
         unlock(&pids_lock);
         if (!same)
             [gone addObject:@(pid)];

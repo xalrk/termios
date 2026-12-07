@@ -210,6 +210,15 @@ permission, which this mode leaves as it is (off), so it tests the refusal;
 `unchecked` skips that check and the locked-phone check, and tests the
 writing of the job.
 
+For each file `app/NAME` that the script creates in the guest directory, the
+app does one thing on its own side and answers in `app/NAME.result`:
+
+| NAME | What the app does | Answer |
+|---|---|---|
+| `inbox-hook-off`, `inbox-hook-on` | Turns **Run the Inbox Hook** off or on for this launch only (the argument domain, so the saved setting is unchanged) and imports `selftest-NAME.txt` into `~/Inbox` as a file sent from another app. | `importing FILE hook on` or `off`; the script then watches `~/Inbox` and its hook. |
+| `quick-actions` | Reads the Home Screen quick actions the app set. | Their types, separated by spaces. |
+| `font-broken` | Imports a file that is not a font as **Import Font…** does. | `refused deleted unlisted: MESSAGE` when it is refused, its copy deleted and the font list unchanged. |
+
 With `--termios-self-test-exit-after SECONDS` the app exits that many
 seconds after writing `done`. The workflow uses this mode to run
 [`tests/sim/selftest.sh`](../tests/sim/selftest.sh), for which it embeds
@@ -233,6 +242,7 @@ seconds after writing `done`. The workflow uses this mode to run
 | `dev` | Developer mode is off in a self-test launch and `termios dev` changes nothing. |
 | `listen` | Servers listen on this phone only while `net.listen` is off, the default. |
 | `jobs` | The job spool tools from the overlay, and jobs queued as Queue Job queues them. |
+| `app-extras` | The Inbox hook runs nothing while off and once, with the guest path as its one argument, while on; the quick actions are set; a broken font is refused and deleted. |
 | `last` | A check that ends the app if the argument limit does not hold. |
 
 The workflow runs on pushes to `integration` that change the app or the

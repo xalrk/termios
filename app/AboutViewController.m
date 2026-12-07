@@ -33,6 +33,7 @@
 @property (weak, nonatomic) IBOutlet UISwitch *disableDimmingSwitch;
 @property (weak, nonatomic) IBOutlet UISwitch *sharedPhotosJPEGSwitch;
 @property (weak, nonatomic) IBOutlet UISwitch *sharedPhotosLocationSwitch;
+@property (weak, nonatomic) IBOutlet UISwitch *inboxHookSwitch;
 @property (weak, nonatomic) IBOutlet UITextField *launchCommandField;
 @property (weak, nonatomic) IBOutlet UITextField *bootCommandField;
 
@@ -132,6 +133,7 @@
     self.disableDimmingSwitch.on = UserPreferences.shared.shouldDisableDimming;
     self.sharedPhotosJPEGSwitch.on = UserPreferences.shared.convertSharedPhotosToJPEG;
     self.sharedPhotosLocationSwitch.on = UserPreferences.shared.removeLocationFromSharedPhotos;
+    self.inboxHookSwitch.on = UserPreferences.shared.runInboxHook;
     self.launchCommandField.text = [UserPreferences.shared.launchCommand componentsJoinedByString:@" "];
     self.bootCommandField.text = [UserPreferences.shared.bootCommand componentsJoinedByString:@" "];
 #ifdef FAULT_ROW
@@ -321,6 +323,10 @@ static NSString *fault_log_path(void) {
 
 - (IBAction)sharedPhotosLocationChanged:(id)sender {
     UserPreferences.shared.removeLocationFromSharedPhotos = self.sharedPhotosLocationSwitch.on;
+}
+
+- (IBAction)inboxHookChanged:(id)sender {
+    UserPreferences.shared.runInboxHook = self.inboxHookSwitch.on;
 }
 
 - (IBAction)textBoxSubmit:(id)sender {

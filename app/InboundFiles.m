@@ -21,6 +21,7 @@
 #import "UserPreferences.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
+#import "InboxHook.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
@@ -493,6 +494,9 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                         record_failed_copy(item.url);
                 }
             } else {
+                NSMutableArray<NSString *> *hooked = [NSMutableArray array];
+                NSString *hook = nil;
+                TermiosInboxHookQueued refusal = TermiosInboxHookOff;
                 for (TermiosInboundItem *item in items) {
                     if (!linux_running()) {
                         [failures addObject:[NSString stringWithFormat:@"%@: Linux stopped before it was imported.",
@@ -519,12 +523,30 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                         [landed addObject:path];
                         if (item.owned)
                             [NSFileManager.defaultManager removeItemAtURL:item.url error:nil];
+                        NSString *queued_hook = nil;
+                        TermiosInboxHookQueued queued = inbox_hook_arrived(path, home, &queued_hook);
+                        if (queued == TermiosInboxHookWaiting) {
+                            [hooked addObject:path];
+                            hook = queued_hook;
+                        } else if (queued == TermiosInboxHookFull || queued == TermiosInboxHookSafeMode) {
+                            refusal = queued;
+                            hook = queued_hook ?: hook;
+                        }
                     } else {
                         [failures addObject:error];
                         if (item.owned)
                             record_failed_copy(item.url);
                     }
                 }
+                if (hooked.count > 0)
+                    [notes addObject:[NSString stringWithFormat:@"The Inbox hook %@ will run for %@.",
+                            hook.lastPathComponent, hooked.count == 1 ? hooked[0].lastPathComponent :
+                            [NSString stringWithFormat:@"each of the %lu items", (unsigned long) hooked.count]]];
+                if (refusal == TermiosInboxHookSafeMode)
+                    [notes addObject:@"The Inbox hook does not run in safe mode."];
+                else if (refusal == TermiosInboxHookFull)
+                    [notes addObject:[NSString stringWithFormat:@"The Inbox hook %@ did not run for some items: "
+                            "%d were already waiting.", hook.lastPathComponent, INBOX_HOOK_QUEUE_MAX]];
             }
             import_done(importer, saved);
         }
@@ -573,6 +595,14 @@ void inbound_files_open_url_contexts(NSSet<UIOpenURLContext *> *contexts) {
 }
 
 // --- Notice ---
+
+void inbound_files_import_for_self_test(NSURL *url) {
+    TermiosInboundItem *item = [TermiosInboundItem new];
+    item.url = url;
+    item.name = url.lastPathComponent;
+    item.owned = YES;
+    import_items(@[item]);
+}
 
 static UIWindow *foreground_window(void) {
     UIWindow *found = nil;
@@ -634,6 +664,13 @@ static UIWindow *foreground_window(void) {
 
 @end
 
+void inbound_files_show_notice(NSString *text) {
+    show_notice(@[], @[], @[text]);
+}
+
+// The notice on screen: a new one takes its place.
+static __weak TermiosNoticeView *shown_notice;
+
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *notes) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     NSString *pathToCopy = nil;
@@ -658,7 +695,9 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     UIWindow *window = foreground_window();
     if (window == nil || text.length == 0)
         return;
+    [shown_notice removeFromSuperview];
     TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy];
+    shown_notice = notice;
     [notice layoutInWindow:window];
     notice.alpha = 0;
     [window addSubview:notice];
