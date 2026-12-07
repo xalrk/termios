@@ -393,6 +393,10 @@ LANES='native guest guest-fakefs' check regress_fioasync 'fioasync: 0 failure(s)
 build regress_fcntl_owner
 LANES='native guest guest-fakefs' check regress_fcntl_owner 'fcntl-owner: 0 failure(s)'
 
+# epoll_ctl EPOLLEXCLUSIVE with ADD (nginx's listening sockets), EINVAL with MOD.
+build regress_epoll_exclusive
+check regress_epoll_exclusive 'epoll-exclusive: 0 failure(s)'
+
 # A signalfd wakes poll, select and epoll when its signal, blocked, becomes
 # pending, also a signal whose action ignores it (PostgreSQL's SIGURG).
 build regress_signalfd_wake
