@@ -92,6 +92,11 @@
 @property BOOL ignoreKeyboardMotion;
 @property (nonatomic) BOOL hasExternalKeyboard;
 
+// Full screen (Settings > Terminal): no key bar and no status bar.
+@property (nonatomic) BOOL fullScreen;
+@property UITapGestureRecognizer *fullScreenRecognizer;
+@property UILabel *fullScreenHint;
+
 @end
 
 @implementation TerminalViewController
@@ -131,6 +136,7 @@
                  object:nil];
     [self installExtraKeys];
     [self installSessionStrip];
+    [self installFullScreen];
     [self startPeriodicSaves];
     [self showRestoreHintIfNeeded];
 #if TERMIOS_DEV_MODE
@@ -1108,7 +1114,7 @@ static BOOL previousRunEndedUncleanly(void) {
         [self reloadSessionStrip];
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
-    if (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard) {
+    if (self.fullScreen || (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard)) {
         self.termView.inputAccessoryView = nil;
     } else {
         self.termView.inputAccessoryView = self.barView;
@@ -1130,7 +1136,98 @@ static BOOL previousRunEndedUncleanly(void) {
 }
 
 - (BOOL)prefersStatusBarHidden {
-    return UserPreferences.shared.hideStatusBar;
+    return UserPreferences.shared.hideStatusBar || self.fullScreen;
+}
+
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return self.fullScreen;
+}
+
+#pragma mark Full screen
+
+// Full screen hides the key bar (with the Settings button on it) and the
+// status bar; the terminal view grows and the guest's terminal size follows
+// it. Three ways out, none needing a hardware keyboard: a two-finger double
+// tap on the terminal, the switch in Settings > Terminal (also through ⌘,)
+// and the Full Screen switch for Termios in the iOS Settings app, which is
+// read again whenever the app comes to the front.
+- (void)installFullScreen {
+    UITapGestureRecognizer *tap = self.fullScreenRecognizer =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleFullScreen:)];
+    tap.numberOfTouchesRequired = 2;
+    tap.numberOfTapsRequired = 2;
+    tap.delegate = self;
+    [self.termView addGestureRecognizer:tap];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(fullScreenSettingMayHaveChanged:)
+                   name:NSUserDefaultsDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(fullScreenSettingMayHaveChanged:)
+                   name:UISceneWillEnterForegroundNotification object:nil];
+    _fullScreen = [NSUserDefaults.standardUserDefaults boolForKey:TerminalFullScreenKey];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return gestureRecognizer == self.fullScreenRecognizer;
+}
+
+- (void)toggleFullScreen:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateRecognized)
+        return;
+    BOOL on = !self.fullScreen;
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:TerminalFullScreenKey];
+    [self applyFullScreen];
+    [self showFullScreenHint:on ? @"Full screen. Two-finger double tap to leave." : @"Full screen off."];
+}
+
+- (void)fullScreenSettingMayHaveChanged:(NSNotification *)notification {
+    // Defaults change on any thread; the view only on the main one.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self applyFullScreen];
+    });
+}
+
+- (void)applyFullScreen {
+    BOOL on = [NSUserDefaults.standardUserDefaults boolForKey:TerminalFullScreenKey];
+    if (on == self.fullScreen)
+        return;
+    self.fullScreen = on;
+    [self setNeedsStatusBarAppearanceUpdate];
+    [self setNeedsUpdateOfHomeIndicatorAutoHidden];
+    [self _updateStyleFromPreferences:YES];
+}
+
+- (void)showFullScreenHint:(NSString *)text {
+    [self.fullScreenHint removeFromSuperview];
+    UILabel *hint = self.fullScreenHint = [UILabel new];
+    hint.text = text;
+    hint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    hint.adjustsFontForContentSizeCategory = YES;
+    hint.numberOfLines = 0;
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.textColor = UIColor.labelColor;
+    hint.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    hint.layer.cornerRadius = 8;
+    hint.layer.masksToBounds = YES;
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    hint.userInteractionEnabled = NO;
+    [self.view addSubview:hint];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [hint.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [hint.topAnchor constraintEqualToAnchor:self.termView.topAnchor constant:8],
+        [hint.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-32],
+    ]];
+    [hint.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, text);
+    __weak UILabel *weakHint = hint;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.3 animations:^{
+            weakHint.alpha = 0;
+        } completion:^(BOOL finished) {
+            [weakHint removeFromSuperview];
+        }];
+    });
 }
 
 - (void)keyboardDidSomething:(NSNotification *)notification {
