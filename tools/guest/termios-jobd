@@ -933,7 +933,9 @@ class Cron:
             return wall
         before = time.localtime(wall - 86400).tm_gmtoff
         after = time.localtime(wall + 86400).tm_gmtoff
-        found = [wall - off for off in {before, after} if time.localtime(wall - off).tm_gmtoff == off]
+        if before == after:
+            return wall - before
+        found = [wall - off for off in (before, after) if time.localtime(wall - off).tm_gmtoff == off]
         return min(found) if found else wall - before
 
     def day_of(self, t):
