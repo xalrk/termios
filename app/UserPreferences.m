@@ -26,6 +26,7 @@ static NSString *const kPreferenceAccentKey = @"Accent";
 static NSString *const kPreferenceDisableDimmingKey = @"Disable Dimming";
 static NSString *const kPreferenceConvertSharedPhotosKey = @"Convert Shared Photos";
 static NSString *const kPreferenceRemoveSharedPhotoLocationKey = @"Remove Shared Photo Location";
+static NSString *const kPreferenceRunInboxHookKey = @"Run Inbox Hook";
 NSString *const kPreferenceLaunchCommandKey = @"Init Command";
 NSString *const kPreferenceBootCommandKey = @"Boot Command";
 static NSString *const kPreferenceCursorStyleKey = @"Cursor Style";
@@ -188,6 +189,7 @@ bool (*user_default_guest_writable)(const char *name);
             kPreferenceDisableDimmingKey: @(NO),
             kPreferenceConvertSharedPhotosKey: @(NO),
             kPreferenceRemoveSharedPhotoLocationKey: @(YES),
+            kPreferenceRunInboxHookKey: @(NO),
             kPreferenceLaunchCommandKey: @[@"/bin/login", @"-f", @"root"],
             kPreferenceBootCommandKey: @[@"/sbin/init"],
             kPreferenceBlinkCursorKey: @(NO),
@@ -618,6 +620,15 @@ bool (*user_default_guest_writable)(const char *name);
 
 - (void)setRemoveLocationFromSharedPhotos:(BOOL)remove {
     [_defaults setBool:remove forKey:kPreferenceRemoveSharedPhotoLocationKey];
+}
+
+// MARK: Inbox hook
+- (BOOL)runInboxHook {
+    return [_defaults boolForKey:kPreferenceRunInboxHookKey];
+}
+
+- (void)setRunInboxHook:(BOOL)run {
+    [_defaults setBool:run forKey:kPreferenceRunInboxHookKey];
 }
 
 // MARK: launchCommand

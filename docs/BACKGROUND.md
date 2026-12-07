@@ -432,6 +432,7 @@ VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
 | `continued-start`, `continued-expired`, `continued-refused` | Continued processing started, ended early, or was refused. | |
 | `suspending` | The grace period for busy jobs ran out. | |
 | `schedule-refused`, `metrickit` | A schedule request failed; MetricKit delivered a report. | |
+| `inbox-hook` | The [Inbox hook](FILES.md#the-inbox-hook) ended, did not start, or was refused because 16 runs were waiting. | The hook's name and the arrived path first, then how it ended and the start of its output. |
 
 `termios keepalive wait-event` blocks until an event arrives and prints it as
 a line of the format above, or as JSON with `--json` (keys `version`, `time`,

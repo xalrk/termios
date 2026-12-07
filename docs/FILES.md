@@ -406,6 +406,58 @@ deleted. iOS may still refuse to let other apps write into it. Tapping a file
 in the shared folder in the Files app and choosing Termios copies it into
 `~/Inbox` as well; in the guest it is already in `/mnt/Termios`.
 
+### The Inbox hook
+
+With **Run the Inbox Hook** on (Settings > Inbox Hook; off by default, and
+guest programs cannot turn it on), Termios runs a program of the user's for
+each file or folder that arrives in `~/Inbox` this way: `~/bin/termios-inbox-hook`,
+or Termux's `~/bin/termux-file-editor` when that is missing, whichever is
+first a file with an execute bit. With neither, nothing runs.
+
+- **Argument.** The hook gets one argument, the guest path the item landed
+  at, for example `/root/Inbox/report-2.pdf`, under the name the Inbox gave
+  it. The path is an entry of the argument vector: no shell reads it and
+  nothing is typed into a terminal, so quotes, `$`, `;` or spaces in a
+  file's name stay part of the name. It always starts with `/`, so a name
+  that starts with `-` is never taken as an option. The same path is in the
+  environment variable `TERMIOS_INBOX_FILE`. A folder counts as one item, its
+  path the argument.
+- **User and environment.** The hook runs as the user the terminal logs in
+  as, in that user's home directory, with `HOME`, `USER`, `LOGNAME`,
+  `PATH` (with `~/bin` first), `SHELL=/bin/sh`, `LANG=C.UTF-8`,
+  `TERM=dumb` and `TZ`, but with no terminal: standard input is `/dev/null`.
+  A hook that is a script names its interpreter on its `#!` line.
+- **Output.** Standard output and error go to the session journal's
+  `events.log` (`/run/termios/events.log` in the guest), one `inbox-hook`
+  line per run with the arrived path, the exit status, the time and the
+  first 300 characters of output, line breaks flattened; the log is capped at
+  256 KiB (see [BACKGROUND.md](BACKGROUND.md#events)). Output past 4 KiB is
+  not kept. A hook that needs its full output writes it to a file itself.
+- **Limits.** One hook runs at a time, in the order the items arrived. At
+  most 16 wait; an item that arrives while 16 wait gets no run, and the
+  notice and `events.log` say so. A hook still running after 60 seconds is
+  stopped with `SIGKILL`, together with the programs it started in its
+  process group. iOS may suspend Termios in the background, which pauses the
+  hook with everything else; time suspended counts toward the 60 seconds.
+- **When it does not run.** Nothing runs while Linux is not running (the
+  items are not imported then either), in safe mode, or once the setting is
+  turned off, also for items that were already waiting.
+- **Notices.** The import notice says that the hook will run; when each run
+  ends, a notice names the hook, the file and how it ended (`exit 0`,
+  `stopped after 60 s`), and a new notice takes the place of the one shown.
+
+The arriving file comes from another app, so a hook should treat its content
+and name as untrusted, as any program reading a downloaded file does.
+
+A minimal hook that files PDFs into `~/Documents`:
+
+```sh
+#!/bin/sh
+case "$1" in
+*.pdf) mkdir -p "$HOME/Documents" && mv -- "$1" "$HOME/Documents/" ;;
+esac
+```
+
 ## Not yet available: the whole guest filesystem in the Files app
 
 The Files app shows the shared folder, not the guest's own filesystem (`/`,
