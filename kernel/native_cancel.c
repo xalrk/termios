@@ -31,7 +31,7 @@ bool native_cancel_begin(struct task *task, struct native_cancel *cancel) {
         // Close the before-publication race. Pending signals remain in their
         // ordinary queue; only eligible cancellation is mirrored into the token.
         for (int sig = 1; sig < NUM_SIGS; sig++)
-            if (sigset_has(task->pending, sig) && cancellable(task, sig))
+            if (sigset_has(task_pending_signals(task), sig) && cancellable(task, sig))
                 request(cancel, sig);
     }
     unlock(&task->sighand->lock);

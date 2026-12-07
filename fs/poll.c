@@ -410,7 +410,7 @@ static int poll_task_status(bool idle_check, bool *pending) {
         *pending = false;
         if (current->sighand) {
             lock(&current->sighand->lock);
-            *pending = !!(current->pending & ~current->blocked);
+            *pending = task_signal_pending(current);
             unlock(&current->sighand->lock);
         }
     }

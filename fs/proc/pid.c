@@ -280,7 +280,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     // proc_get_task, keeps the task and its group from being freed. A zombie
     // has no signal, fs, file or memory state left: as on Linux, its masks
     // are empty and Umask and the Vm lines are left out.
-    sigset_t_ pending = 0, blocked = 0, ignored = 0, caught = 0;
+    sigset_t_ pending = 0, shared = 0, blocked = 0, ignored = 0, caught = 0;
     unsigned long queued = 0;
     if (!zombie) {
         lock(&task->sighand->lock);
@@ -292,7 +292,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
             else if (task->sighand->action[sig].handler != SIG_DFL_)
                 caught |= sig_mask(sig);
         }
-        queued = list_size(&task->queue);
+        queued = list_size(&task->queue) + list_size(&task->group->shared_queue);
+        shared = __atomic_load_n(&task->group->shared_pending, __ATOMIC_RELAXED);
         unlock(&task->sighand->lock);
     }
 
@@ -389,8 +390,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "Threads:\t%lu\n", threads);
     proc_printf(buf, "SigQ:\t%lu/%llu\n", queued, (unsigned long long) sigpending_limit);
     proc_print_mask(buf, "SigPnd", pending);
-    // Signals sent to the process are queued on one of its threads.
-    proc_print_mask(buf, "ShdPnd", 0);
+    proc_print_mask(buf, "ShdPnd", shared);
     proc_print_mask(buf, "SigBlk", blocked);
     proc_print_mask(buf, "SigIgn", ignored);
     proc_print_mask(buf, "SigCgt", caught);

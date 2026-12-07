@@ -305,7 +305,11 @@ void task_discard_unstarted(struct task *task) {
     fdtable_release(files);
     fs_info_release(fs);
     lock(&pids_lock);
-    sighand_release(task->sighand);
+    // As do_exit: the slot emptied, then the queues and the list of threads
+    // (which signal delivery walks under the sighand lock) changed under it.
+    struct sighand *sighand = task_sighand_detach(task);
+    if (sighand != NULL)
+        lock(&sighand->lock);
     struct sigqueue *entry, *tmp;
     list_for_each_entry_safe(&task->queue, entry, tmp, queue) {
         list_remove(&entry->queue);
@@ -313,7 +317,15 @@ void task_discard_unstarted(struct task *task) {
     }
     struct tgroup *group = task->group;
     list_remove(&task->group_links);
-    if (list_empty(&group->threads)) {
+    bool group_dead = list_empty(&group->threads);
+    // A signal sent to a new process before it was given up.
+    if (group_dead)
+        signal_group_flush(group);
+    if (sighand != NULL) {
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+    }
+    if (group_dead) {
         task_leave_session(task);
         list_remove(&group->pgroup);
         cond_destroy(&group->child_exit);
