@@ -533,10 +533,11 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         tracker = [LocationTracker instance];
         [tracker readerOpened];
     });
-    // Allowed by a session grant, --watch ends when the grant does, as
-    // termios midi monitor does.
-    bool for_now = watch && !guest_policy_allowed_always(GUEST_CAP_LOCATION, "") &&
-            guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    // --watch ends as soon as the permission no longer allows it, however
+    // it was granted: allowed without asking (always, or for the session)
+    // while that lasts, as termios midi monitor does; approved once, until
+    // the permission is switched off.
+    bool without_asking = watch && guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
     CLLocation *printed = last ? nil : [tracker latestLocation];
     double start = NSDate.date.timeIntervalSince1970;
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
@@ -556,8 +557,9 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             status = 1;
             break;
         }
-        if (atomic_load(&data_generation) != generation ||
-                (for_now && !guest_policy_allowed_now(GUEST_CAP_LOCATION, ""))) {
+        bool withdrawn = watch && (without_asking ? !guest_policy_allowed_now(GUEST_CAP_LOCATION, "")
+                                                  : guest_policy_level_now(GUEST_CAP_LOCATION) == GUEST_LEVEL_OFF);
+        if (atomic_load(&data_generation) != generation || withdrawn) {
             dprintf(stderr_fd, "%s: the permission to read the location has ended\n", name);
             status = GUEST_EXIT_DENIED;
             break;

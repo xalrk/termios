@@ -116,10 +116,12 @@ does not need `termios keepalive location-data on`. The first use also asks
 iOS for location access, which needs Termios in the foreground (exit 3
 otherwise); with access refused in Settings the command exits 1. Like a
 program reading `/dev/location`, it gets the best accuracy while it runs and
-never keeps Termios running in the background by itself. With the
-permission granted for the session only, `--watch` stops with status 5 when
-the session grant ends, and so does any wait when `termios keepalive
-location-data off` withdraws location data.
+never keeps Termios running in the background by itself. `--watch` stops
+with status 5 as soon as the permission no longer allows it: when the
+session grant ends, when the setting is lowered so that it would ask again,
+or, for a watch approved once, when the setting is switched off. Any wait
+stops the same way when `termios keepalive location-data off` withdraws
+location data.
 
 ## termios auth
 
