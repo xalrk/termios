@@ -490,7 +490,7 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 "latest position Termios has at once when it is at most 5 minutes old (and\n"
                 "otherwise waits for a new one); --watch\n"
                 "prints one line per new position until interrupted. Needs the location\n"
-                "permission (Settings > Permissions; off by default).\n", name, LOCATION_DEFAULT_WAIT);
+                "permission (Settings > Permissions; off by default).\n", LOCATION_DEFAULT_WAIT);
         return 0;
     }
     static const struct guest_long_option long_options[] = {
