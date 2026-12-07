@@ -111,7 +111,7 @@ shown.
 |---|---|
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see [A snapshot before a run](#a-snapshot-before-a-run)). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
-| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started, and 0 with a message on standard error when NAME is already running, which is left as it is. |
+| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] --detached [-- COMMAND...]` | Start and record the program as above, without attaching and without needing a terminal (from a job or a shortcut); without COMMAND, restart the recorded one. Exit 0 when started. When NAME is already running it is left as it is, with a message on standard error: exit 3 when COMMAND was given (it was not started; `send` types a line into the running program instead), 0 without COMMAND. See [Starting from a script](#starting-from-a-script). |
 | `termios keep send NAME [--no-enter] [--] TEXT...`, `termios keep send NAME [--no-enter] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit 0 sent, 1 NAME has a record but is not running, 2 usage error or unknown NAME. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
 | `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
@@ -124,12 +124,30 @@ shown.
 
 Names use letters, digits, `_` and `-`, and are not one of the subcommands
 (`list`, `ls`, `status`, `send`, `stop`, `forget`, `warm`, `auto`, `help`).
-Exit status: 0 success, 1 failure, 2 usage error, except for `status` and
-`send`.
+Exit status: 0 success, 1 failure, 2 usage error, 3 already running
+(`--detached` with COMMAND), except for `status` and `send`.
 
 Without a terminal (a script, or `ssh` without `-t`), `termios keep NAME --
 COMMAND` starts the program detached and prints how to attach; attaching
 needs a terminal (`ssh -t phone termios keep agent`).
+
+## Starting from a script
+
+Only one start of a NAME runs at a time. A start holds a lock, the
+directory `.NAME.start` in the records folder, from the moment it finds
+NAME not running until the program has started; a second start of the same
+NAME waits for it, polling every 0.2 seconds for up to 60 seconds, and then
+looks again. So two jobs that start one stopped NAME at the same moment
+start it once: the first starts its command and exits 0, the second finds
+it running, starts nothing and, with `--detached` and a COMMAND, exits 3,
+so that it can hand its text to the running program with `send` instead.
+A lock whose holder has exited, or was taken in an earlier app launch, is
+broken at once; one without a holder named in it, after 30 seconds. When
+the wait runs out, the start exits 1 and starts nothing.
+
+A start ends an existing session of NAME only when the program in it has
+ended (the session left open until Enter is pressed); a session whose
+program still runs is never ended by a start.
 
 ## Sending a line to a kept program
 
@@ -258,6 +276,7 @@ in a directory only its user can read:
 | `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording, and the snapshot taken before the first start |
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
+| `.NAME.start` | Present while a start of NAME runs: the lock described in [Starting from a script](#starting-from-a-script), with a `pid` file naming the start and its app launch |
 | `.hinted` | The app launch for which the login hint was worked out; removed when a kept program starts |
 | `auto-resume` | Present while auto resume is on |
 
@@ -279,8 +298,9 @@ across guest restarts, the login hint (none with nothing kept, once after
 a restart), `status --brief` and its time with nothing kept, auto resume in
 the console's login shell, `--snapshot` with a stand-in for
 `termios-snapshot`, `--detached` and `send` from a script without a
-terminal, and the exit codes. Where the machine running `unit.sh` has tmux,
-it also checks `--detached` and `send` against the real tmux: lines reaching
-a program that reads its terminal, the bracketed paste and the separate
-Enter. The `Keep tests` workflow
+terminal, and the exit codes. `unit.sh` also starts one NAME twice at once
+and breaks the start locks left behind. Where the machine running `unit.sh`
+has tmux, it also checks `--detached` and `send` against the real tmux:
+lines reaching a program that reads its terminal, the bracketed paste, the
+separate Enter, and two starts at once. The `Keep tests` workflow
 (`.github/workflows/keep-tests.yml`) runs both on an AArch64 runner.

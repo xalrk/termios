@@ -48,7 +48,8 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             takes a snapshot of DIR before COMMAND first
                             starts (=require: not without one); --detached
                             starts it without attaching, and leaves a
-                            running one as it is
+                            running one as it is: exit 3 when COMMAND was
+                            given, which was not started
        $PROG send NAME [--no-enter] [--] TEXT...
        $PROG send NAME [--no-enter] -
                             type TEXT (or standard input) into the running
@@ -68,7 +69,8 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
        $PROG help
 
 Detach with Ctrl-B then D; the program keeps running. Names use letters,
-digits, '_' and '-'. Exit status: 0 success, 1 failure, 2 usage error.
+digits, '_' and '-'. Exit status: 0 success, 1 failure, 2 usage error, 3
+running already (--detached with COMMAND).
 EOF
 }
 
@@ -171,6 +173,7 @@ need_terminal() {
 # inside a kept program.
 attach() {
     need_terminal
+    release_lock
     local hint=
     [ "${2:-}" = hint ] && hint="$1 keeps running when you leave. Detach: #{prefix} then d"
     case ${TMUX:-} in
@@ -258,20 +261,7 @@ cmd_keep() {
     fi
 
     # The fast path: the program is running.
-    if [ $fresh = 0 ] && alive "$name"; then
-        if [ $have_cmd = 1 ] && read_record "$name"; then
-            local given=
-            for a; do given="$given${given:+ }$(q "$a")"; done
-            [ "$given" = "$r_cmd" ] ||
-                warn "$name is already running $r_cmd; attaching (stop it first to change the command)"
-        fi
-        mark_seen "$name"
-        if [ $detached = 1 ]; then
-            warn "$name is already running; nothing was started"
-            exit 0
-        fi
-        attach "$name"
-    fi
+    [ $fresh = 1 ] || ! alive "$name" || keep_running "$name" "$@"
     if [ $fresh = 1 ] && alive "$name"; then
         die "$name is running; stop it first: $PROG stop $name"
     fi
@@ -280,6 +270,21 @@ cmd_keep() {
     for a; do case $a in *"$NL"*) usage_error "the command must be one line" ;; esac; done
     if [ -n "$dir" ]; then
         dir=$(cd "$dir" 2>/dev/null && pwd) || die "no such directory: $dir"
+    fi
+
+    # One start of NAME at a time, from here to the end of start: another
+    # start that came first may have started it meanwhile. Without a
+    # records folder there is no lock, and write_record says so.
+    name_lock "$name" start 60
+    [ $? != 3 ] || die "another start of $name is still in progress; nothing was started"
+    if alive "$name"; then
+        [ $fresh = 0 ] || die "$name is running; stop it first: $PROG stop $name"
+        keep_running "$name" "$@"
+    fi
+    # alive is false, so a session left is one whose program ended; one
+    # without that mark is never ended here.
+    if has_session "$name" && [ ! -e "$STATE/$name.exit" ]; then
+        die "$name has a session whose program has not ended; nothing was started"
     fi
 
     local how=start record=0 given=
@@ -321,12 +326,36 @@ cmd_keep() {
         rm -f "$STATE/$name.exit" 2>/dev/null
     fi
     # A session left from a program that ended (waiting for Enter) goes.
-    has_session "$name" && t kill-session -t "=$name" 2>/dev/null
+    [ ! -e "$STATE/$name.exit" ] || ! has_session "$name" || t kill-session -t "=$name" 2>/dev/null
     if [ $how = resume ]; then start "$name" "$r_resume"; else start "$name" "$r_cmd"; fi
+    release_lock
     if [ $detached = 0 ] && [ -t 0 ] && [ -t 1 ]; then
         attach "$name" hint
     fi
     printf 'Started %s. Attach with: %s %s\n' "$name" "$PROG" "$name"
+}
+
+# keep_running NAME [COMMAND...]: NAME runs. Attach to it or, with
+# --detached, leave it as it is: exit 0 without COMMAND, and 3 with one,
+# which was not started.
+keep_running() {
+    local n=$1 given=
+    shift
+    if [ $have_cmd = 1 ] && read_record "$n"; then
+        for a; do given="$given${given:+ }$(q "$a")"; done
+        [ "$given" = "$r_cmd" ] || [ $detached = 1 ] ||
+            warn "$n is already running $r_cmd; attaching (stop it first to change the command)"
+    fi
+    mark_seen "$n"
+    if [ $detached = 1 ]; then
+        if [ $have_cmd = 1 ]; then
+            warn "$n is already running; nothing was started (to type a line into it: $PROG send $n)"
+            exit 3
+        fi
+        warn "$n is already running; nothing was started"
+        exit 0
+    fi
+    attach "$n"
 }
 
 # clean_line: standard input as one line to type: control characters (C0,
@@ -648,8 +677,8 @@ lock_age() {
     echo $(($(date +%s) - m))
 }
 
-inittab_lock_stale() {
-    local l="$INITTAB.termios-lock" holder='' holder_launch='' launch='' a
+lock_stale() {
+    local l=$1 holder='' holder_launch='' launch='' a
     if [ -f "$l/pid" ]; then
         { read -r holder holder_launch < "$l/pid"; } 2>/dev/null
         case $holder in '' | *[!0-9]* | 0) return 0 ;; esac
@@ -671,9 +700,9 @@ inittab_lock() {
     local l="$INITTAB.termios-lock" i=0 a launch=''
     until mkdir "$l" 2>/dev/null; do
         [ -d "$l" ] && [ -w "${INITTAB%/*}/." ] || return 1
-        if inittab_lock_stale; then
+        if lock_stale "$l"; then
             if mkdir "$l.break" 2>/dev/null; then
-                inittab_lock_stale && rm -rf "$l" 2>/dev/null
+                lock_stale "$l" && rm -rf "$l" 2>/dev/null
                 rmdir "$l.break"
                 # At once again only when the stale lock is gone: one that
                 # cannot be removed counts as a wait like any other.
@@ -693,6 +722,51 @@ inittab_lock() {
     done
     { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
     printf '%s %s\n' "$$" "$launch" > "$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"
+}
+
+# name_lock NAME KIND SECONDS: the lock KIND (start or send) of NAME, a
+# directory in the records folder, broken as the inittab lock is. It is
+# polled every 0.2 seconds for up to SECONDS (TERMIOS_KEEP_LOCK_WAIT, when
+# set), and held until release_lock or the end of this process. Returns 1
+# when it cannot be made (no writable records folder) and 3 when another
+# holder kept it all that time.
+HELD_LOCK=
+name_lock() {
+    local l="$STATE/.$1.$2" end a launch=''
+    ensure_state || return 1
+    end=$(($(date +%s) + ${TERMIOS_KEEP_LOCK_WAIT:-$3}))
+    until mkdir "$l" 2>/dev/null; do
+        [ -d "$l" ] && [ -w "$STATE/." ] || return 1
+        if lock_stale "$l"; then
+            if mkdir "$l.break" 2>/dev/null; then
+                lock_stale "$l" && rm -rf "$l" 2>/dev/null
+                rmdir "$l.break"
+                [ -e "$l" ] || continue
+            else
+                a=$(lock_age "$l.break") && { [ "$a" -gt 60 ] || [ "$a" -lt -60 ]; } && rmdir "$l.break" 2>/dev/null
+            fi
+        fi
+        [ "$(date +%s)" -lt "$end" ] || return 3
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+    HELD_LOCK=$l
+    trap release_lock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    { printf '%s %s\n' "$$" "$launch" > "$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"; } 2>/dev/null
+    return 0
+}
+
+# release_lock: remove the lock this process holds, unless another process
+# broke it and took it meanwhile.
+release_lock() {
+    local p=''
+    [ -n "$HELD_LOCK" ] || return 0
+    { read -r p _ < "$HELD_LOCK/pid"; } 2>/dev/null
+    if [ -z "$p" ] || [ "$p" = "$$" ]; then rm -rf "$HELD_LOCK" 2>/dev/null; fi
+    HELD_LOCK=
 }
 
 # boot_line on|off: the one line in /etc/inittab that starts warm programs
@@ -827,6 +901,9 @@ cmd_boot() {
         n=${n%.conf}
         valid_name "$n" && read_record "$n" && [ "$r_warm" = 1 ] || continue
         alive "$n" && continue
+        name_lock "$n" start 10
+        [ $? != 3 ] || continue
+        if alive "$n" || has_session "$n"; then release_lock; continue; fi
         (
             [ -z "$r_home" ] || { HOME=$r_home; export HOME; }
             [ -z "$r_path" ] || { PATH=$r_path; export PATH; }
@@ -837,6 +914,7 @@ cmd_boot() {
                 start "$n" "$r_cmd"
             fi
         ) </dev/null >/dev/null 2>&1
+        release_lock
     done
     exit 0
 }

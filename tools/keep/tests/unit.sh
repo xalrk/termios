@@ -40,6 +40,9 @@ case $1 in
     new-session)
         name=
         while [ $# -gt 0 ]; do [ "$1" = -s ] && name=$2; shift; done
+        # STUB_NEW_DELAY: a slow start, so that two starts overlap.
+        [ -z "${STUB_NEW_DELAY:-}" ] || sleep "$STUB_NEW_DELAY"
+        [ ! -e "$STUB_SESS/$name" ] || { echo "duplicate session: $name" >&2; exit 1; }
         : > "$STUB_SESS/$name" ;;
     kill-session) rm -f "$STUB_SESS/${3#=}" ;;
     list-sessions) ls "$STUB_SESS" ;;
@@ -73,11 +76,13 @@ run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
         TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" \
-        STUB_NO_PASTE="${STUB_NO_PASTE:-}" \
-        setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"
+        STUB_NO_PASTE="${STUB_NO_PASTE:-}" STUB_NEW_DELAY="${STUB_NEW_DELAY:-}" \
+        TERMIOS_KEEP_LOCK_WAIT="${LOCK_WAIT:-}" \
+        setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
     RC=$?
-    OUT=$(cat "$TMP/out")
-    ERR=$(cat "$TMP/err")
+    echo "$RC" > "$TMP/rc${TAG:-}"
+    OUT=$(cat "$TMP/out${TAG:-}")
+    ERR=$(cat "$TMP/err${TAG:-}")
 }
 
 # run_tty ARGS...: the same on a terminal from script(1).
@@ -543,9 +548,11 @@ reset
 case_ 'detached start'; run demo --detached --resume 'prog --continue' -- prog
 expect_rc 0; expect_out 'Started demo'; expect_file "$STUB_LOG" '[new-session] [-d] [-s] [demo]'
 expect_file "$STATE/demo.conf" 'resume=prog --continue'; expect_nofile "$STUB_LOG" 'attach-session'
-case_ 'detached while running: nothing started'; run demo --detached -- prog
-expect_rc 0; expect_err 'demo is already running; nothing was started'
-expect_nofile "$STUB_LOG" 'new-session'; expect_nofile "$STUB_LOG" 'attach-session'
+case_ 'detached with a command while running: exit 3, nothing started'; run demo --detached -- prog
+expect_rc 3; expect_err 'demo is already running; nothing was started'; expect_err 'termios keep send demo'
+expect_nofile "$STUB_LOG" 'new-session'; expect_nofile "$STUB_LOG" 'attach-session'; expect_nofile "$STUB_LOG" 'kill-session'
+case_ 'detached without a command while running: exit 0'; run demo --detached
+expect_rc 0; expect_err 'demo is already running; nothing was started'; expect_nofile "$STUB_LOG" 'new-session'
 case_ 'detached inside the program itself'; IN_TMUX=/tmp/tmux-0/termios-keep,1,0 IN_KEEP=demo run demo --detached
 expect_rc 0; expect_err 'already running'
 case_ 'detached --fresh while running'; run demo --detached --fresh -- prog; expect_rc 1; expect_err 'stop it first'
@@ -561,6 +568,75 @@ if [ $HAVE_SCRIPT = 1 ]; then
 else
     SKIP=$((SKIP + 1))
 fi
+
+# ---------------------------------------------------------------------------
+# One start of a NAME at a time.
+
+# Two detached starts of one stopped NAME at once: one starts, the other
+# waits for it, then finds it running and starts nothing.
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+( TAG=.a STUB_NEW_DELAY=1 run demo --detached -- prog A ) &
+a=$!
+sleep 0.3
+( TAG=.b run demo --detached -- prog B ) &
+b=$!
+wait "$a" "$b"
+case_ 'two starts at once: the first starts'; [ "$(cat "$TMP/rc.a")" = 0 ] && ok || no
+grep -q 'Started demo' "$TMP/out.a" && ok || no
+case_ 'two starts at once: the second starts nothing, exit 3'; [ "$(cat "$TMP/rc.b")" = 3 ] && ok || no
+grep -q 'already running' "$TMP/err.b" && ok || no
+case_ 'two starts at once: one session, the first one'\''s record'
+[ "$(ls "$STUB_SESS" | wc -l)" -eq 1 ] && ok || no
+expect_file "$STATE/demo.conf" "command='prog' 'A'"; expect_nofile "$STATE/demo.conf" "'B'"
+expect_nofile "$STUB_LOG" 'kill-session'
+expect_gone "$STATE/.demo.start"
+# The same with two different commands for a NAME never kept before.
+reset
+( TAG=.a STUB_NEW_DELAY=1 run fresh1 --detached -- prog A ) &
+a=$!
+sleep 0.3
+( TAG=.b run fresh1 --detached -- prog B ) &
+b=$!
+wait "$a" "$b"
+case_ 'two first starts at once'; [ "$(cat "$TMP/rc.a") $(cat "$TMP/rc.b")" = '0 3' ] && ok || no
+expect_file "$STATE/fresh1.conf" "command='prog' 'A'"
+# An ended program's session is replaced; a running program's never is.
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+: > "$STUB_SESS/demo"
+case_ 'a running program is left by a start'; run demo --detached -- prog; expect_rc 3
+expect_nofile "$STUB_LOG" 'kill-session'
+# Locks left behind are broken: a holder that exited, one from an earlier
+# app launch, one without a pid file that is old; a live holder is waited
+# for and then named.
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+sh -c 'exit 0' & dead=$!; wait "$dead"
+mkdir -p "$STATE/.demo.start"; printf '%s \n' "$dead" > "$STATE/.demo.start/pid"
+case_ 'start lock of a holder that exited is broken'; LOCK_WAIT=2 run demo --detached; expect_rc 0
+expect_out 'Started demo'; expect_gone "$STATE/.demo.start"
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+mkdir -p "$STATE/.demo.start"; touch -d '@1000000000' "$STATE/.demo.start"
+case_ 'old start lock without a pid file is broken'; LOCK_WAIT=2 run demo --detached; expect_rc 0
+expect_gone "$STATE/.demo.start"
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+sh -c 'while :; do sleep 1; done' termios-keep & holder=$!
+mkdir -p "$STATE/.demo.start"; printf '%s \n' "$holder" > "$STATE/.demo.start/pid"
+case_ 'a live start lock is waited for, then named'; LOCK_WAIT=1 run demo --detached; expect_rc 1
+expect_err 'another start of demo is still in progress'; expect_nofile "$STUB_LOG" 'new-session'
+expect_exists "$STATE/.demo.start"
+printf 'B\n' > "$TERMIOS_KEEP_LAUNCH"; printf '%s A\n' "$holder" > "$STATE/.demo.start/pid"
+case_ 'start lock from an earlier app launch is broken'; LOCK_WAIT=2 run demo --detached; expect_rc 0
+expect_gone "$STATE/.demo.start"
+rm -f "$TERMIOS_KEEP_LAUNCH"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'the start lock goes after a failed start'; run demo --dir "$TMP/nowhere" --detached; expect_rc 1
+expect_gone "$STATE/.demo.start"
 
 # ---------------------------------------------------------------------------
 # send: a line typed into a running program, as a paste, then Enter.
@@ -633,10 +709,12 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     SOCK=termios-keep-test-$$
     real() {
         env PATH="$PATH" HOME="$TMP/home" TERM=xterm TMUX= TERMIOS_KEEP= TERMIOS_KEEP_TMUX="$REAL_TMUX" \
-            TERMIOS_KEEP_SOCKET="$SOCK" setsid $RUN_SHELL "$SCRIPT" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"
+            TERMIOS_KEEP_SOCKET="$SOCK" setsid $RUN_SHELL "$SCRIPT" "$@" < "${RUN_STDIN:-/dev/null}" \
+            > "$TMP/out${TAG:-}" 2> "$TMP/err${TAG:-}"
         RC=$?
-        OUT=$(cat "$TMP/out")
-        ERR=$(cat "$TMP/err")
+        echo "$RC" > "$TMP/rc${TAG:-}"
+        OUT=$(cat "$TMP/out${TAG:-}")
+        ERR=$(cat "$TMP/err${TAG:-}")
     }
     # wait_for FILE TEXT: up to 10 s for FILE to hold TEXT.
     wait_for() {
@@ -650,7 +728,7 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     expect_rc 0; expect_out 'Started reader'
     "$REAL_TMUX" -L "$SOCK" has-session -t =reader 2>/dev/null && ok || no
     case_ 'real tmux: detached again starts nothing'; real reader --detached -- sh -c 'exit 0'
-    expect_rc 0; expect_err 'already running'
+    expect_rc 3; expect_err 'already running'
     [ "$("$REAL_TMUX" -L "$SOCK" list-sessions -F '#{session_name}' | wc -l)" -eq 1 ] && ok || no
     case_ 'real tmux: lines arrive in a program reading its terminal'
     real send reader -- 'first line;' "$(printf 'a\tb\033c')"
@@ -670,6 +748,26 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
     case_ 'real tmux: no buffer left'
     [ -z "$("$REAL_TMUX" -L "$SOCK" list-buffers 2>/dev/null)" ] && ok || no
     case_ 'real tmux: stopped program'; real stop reader; real send reader hi; expect_rc 1
+    # Two detached starts of one NAME at once, each with its own command:
+    # one runs, the other exits 3, and the record is the running one's.
+    for i in 1 2 3; do
+        ( TAG=.a real race --detached -- sh -c 'sleep 60' A ) &
+        a=$!
+        ( TAG=.b real race --detached -- sh -c 'sleep 60' B ) &
+        b=$!
+        wait "$a" "$b"
+        case_ "real tmux: two starts at once ($i)"
+        case "$(cat "$TMP/rc.a") $(cat "$TMP/rc.b")" in
+            '0 3') won=A ;;
+            '3 0') won=B ;;
+            *) won= ;;
+        esac
+        [ -n "$won" ] && ok || no
+        [ "$("$REAL_TMUX" -L "$SOCK" list-sessions -F '#{session_name}' | grep -c '^race$')" -eq 1 ] && ok || no
+        expect_file "$STATE/race.conf" "command='sh' '-c' 'sleep 60' '$won'"
+        "$REAL_TMUX" -L "$SOCK" list-panes -t =race -F '#{pane_start_command}' | grep -q "'$won'" && ok || no
+        real stop race; real forget race
+    done
     "$REAL_TMUX" -L "$SOCK" kill-server 2>/dev/null
 else
     SKIP=$((SKIP + 1))
