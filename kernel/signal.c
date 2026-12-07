@@ -295,7 +295,12 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
         sighand_release(sighand);
         return;
     }
-    if (signal_action(sighand, sig) != SIGNAL_IGNORE) {
+    // A blocked signal is queued whatever its action, as on Linux: the
+    // action may change before it is unblocked, and a signalfd, sigwait or
+    // sigpending sees it meanwhile (PostgreSQL's latch waits in epoll for a
+    // SIGURG, ignored by default, through a signalfd).
+    bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
+    if (blocked || signal_action(sighand, sig) != SIGNAL_IGNORE) {
         deliver_signal_unlocked(task, sighand, sig, info);
         // Poke the target CPU so it exits the JIT loop at the next gadget
         // boundary instead of waiting for INT_TIMER (up to 1024 cycles).
@@ -1050,8 +1055,24 @@ dword_t sys_sigaction(dword_t signum, addr_t action_addr, addr_t oldaction_addr)
     return sys_rt_sigaction(signum, action_addr, oldaction_addr, 1);
 }
 
+// Called with the sighand lock held. A signal the new mask unblocks while
+// its action ignores it is dropped now: Linux would take it at once and do
+// nothing, and left pending it would end a sleep (sigsuspend, ppoll) that
+// Linux continues. send_signal queues such signals only while blocked.
 static void sigmask_set(sigset_t_ set) {
+    sigset_t_ unblocked = current->blocked & ~set & current->pending;
     current->blocked = (set & ~UNBLOCKABLE_MASK);
+    if (unblocked == 0)
+        return;
+    struct sigqueue *sigqueue, *tmp;
+    list_for_each_entry_safe(&current->queue, sigqueue, tmp, queue) {
+        int sig = sigqueue->info.sig;
+        if (sigset_has(unblocked, sig) && signal_action(current->sighand, sig) == SIGNAL_IGNORE) {
+            list_remove(&sigqueue->queue);
+            sigset_del(&current->pending, sig);
+            free(sigqueue);
+        }
+    }
 }
 
 static void sigmask_set_temp_unlocked(sigset_t_ mask) {
