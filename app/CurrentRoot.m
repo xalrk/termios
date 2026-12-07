@@ -114,10 +114,16 @@ void FsApplyOverlay(void) {
         if (src == nil || dst == nil)
             continue;
 
-        // Ensure parent directories exist in guest fs
-        NSString *parentDir = [dst stringByDeletingLastPathComponent];
-        if (parentDir.length > 1)
+        // Create every missing parent directory in the guest fs, outermost
+        // first: /usr/local/share/termios/setup/profiles needs four levels on
+        // a fresh system.
+        NSString *parentDir = @"/";
+        for (NSString *component in [dst stringByDeletingLastPathComponent].pathComponents) {
+            if ([component isEqualToString:@"/"])
+                continue;
+            parentDir = [parentDir stringByAppendingPathComponent:component];
             create_directory(parentDir.UTF8String, 0755);
+        }
 
         // Read file from patch bundle
         NSURL *srcURL = [patchBundle.bundleURL URLByAppendingPathComponent:src];
