@@ -417,6 +417,11 @@ SAME_AS_NATIVE=1 check regress_sigwait_pending 'sigwait-pending: 0 failure(s)'
 build regress_sigaction_ignore
 SAME_AS_NATIVE=1 check regress_sigaction_ignore 'sigaction-ignore: 0 failure(s)'
 
+# Real-time signals queue in order up to RLIMIT_SIGPENDING; past it tgkill
+# fails with EAGAIN, and standard signals are never refused.
+build regress_rt_queue
+SAME_AS_NATIVE=1 check regress_rt_queue 'rt-queue: 0 failure(s)'
+
 # sync_file_range checks its arguments as Linux does, quietly.
 build regress_sync_file_range
 CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
