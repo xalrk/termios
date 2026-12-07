@@ -1907,6 +1907,13 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
 
 #define DEFAULT_TCP_CONGESTION "cubic"
 
+#if defined(__APPLE__)
+static bool sock_is_tcp(struct fd *sock) {
+    return sock->socket.type == SOCK_STREAM_ &&
+        (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_);
+}
+#endif
+
 int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_addr, dword_t value_len) {
     STRACE("setsockopt(%d, %d, %d, 0x%x, %d)", sock_fd, level, option, value_addr, value_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1959,6 +1966,14 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     // ICMP6_FILTER can only be set on real SOCK_RAW
     if (level == IPPROTO_ICMPV6 && option == ICMP6_FILTER_)
         goto out;
+#if defined(__APPLE__)
+    // Linux's answers for TCP_CORK on a socket other than TCP; Darwin has
+    // its own for TCP_NOPUSH. (A Linux host gives Linux's.)
+    if (level == IPPROTO_TCP && option == TCP_CORK_ && !sock_is_tcp(sock)) {
+        ret = sock->socket.domain == AF_LOCAL_ ? _EOPNOTSUPP : _ENOPROTOOPT;
+        goto out;
+    }
+#endif
     // IP_MTU_DISCOVER has no equivalent on Darwin
     if (level == IPPROTO_IP && option == IP_MTU_DISCOVER_)
         goto out;
@@ -2077,6 +2092,25 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         }
         *(dword_t *) value = real_error == 0 ? 0 : -err_map(real_error);
         value_len = sizeof(dword_t);
+    } else if (level == IPPROTO_TCP && option == TCP_CORK_) {
+        // Linux reports 0 or 1, in up to an int's bytes; Darwin's TCP_NOPUSH
+        // reports its flag bit.
+#if defined(__APPLE__)
+        if (!sock_is_tcp(sock)) {
+            ret = _EOPNOTSUPP;
+            goto out;
+        }
+#endif
+        int on = 0;
+        socklen_t on_len = sizeof(on);
+        if (getsockopt(sock->real_fd, IPPROTO_TCP, sock_opt_to_real(TCP_CORK_, IPPROTO_TCP), &on, &on_len) < 0) {
+            ret = errno_map();
+            goto out;
+        }
+        dword_t corked = on != 0;
+        value_len = buffer_len < sizeof(corked) ? buffer_len : sizeof(corked);
+        if (value_len != 0)
+            memcpy(value, &corked, value_len);
     } else if (level == IPPROTO_TCP && option == TCP_CONGESTION_) {
         value_len = strlen(DEFAULT_TCP_CONGESTION);
         size_t copy_len = buffer_len < value_len ? buffer_len : value_len;
