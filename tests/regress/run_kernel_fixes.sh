@@ -500,6 +500,11 @@ LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retr
 build regress_adrp_high
 SAME_AS_NATIVE=1 check regress_adrp_high 'adrp-high: 0 failure(s)'
 
+# A thread clone whose CLONE_PARENT_SETTID write fails leaves no freed task
+# in the process's list of threads.
+build regress_clone_settid_fault
+check regress_clone_settid_fault 'clone-settid-fault: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
