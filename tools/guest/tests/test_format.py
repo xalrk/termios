@@ -361,7 +361,8 @@ class SparseSchedules(unittest.TestCase):
     DAY = 86400
     # Weekly, monthly and yearly, some at local times that a daylight-saving
     # change skips (02:30 on a spring-forward Sunday) or repeats.
-    SPARSE = ("0 4 * * 0", "30 2 * * 0", "0 4 1 * *", "15 1 1,15 * *", "0 12 13 * 5", "30 2 8 3 *", "45 23 * * 6")
+    SPARSE = ("0 4 * * 0", "30 2 * * 0", "0 4 1 * *", "15 1 1,15 * *", "0 12 13 * 5", "30 2 8 3 *", "0 0 29 2 *",
+              "45 23 * * 6")
     # Denser ones whose slots sit around the hour that a change skips or repeats.
     DENSE = ("*/7 * * * *", "0,59 0-3 * * *", "15,40 2 * * *", "30 0 * * *")
     SPANS = (3 * DAY + 3600, 40 * DAY, 400 * DAY)

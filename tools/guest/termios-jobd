@@ -1050,7 +1050,8 @@ def schedule_due(sched, state, now, limit):
     while True:
         t = next(times, None)
         if t is None:
-            return count, slots, None
+            # The walk ends five years after its start, which may be before now.
+            return count, slots, cron.next_after(now)
         if t > now:
             return count, slots, t
         count += 1
