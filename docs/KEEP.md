@@ -167,7 +167,17 @@ input. It is cleaned first: control characters are removed (C0, DEL and C1,
 so escape sequences cannot be typed), each run of newlines and tabs becomes
 one space (none at the start or end), and each byte that is not part of
 valid UTF-8 becomes `?`. What is left may be at most 8,000 bytes; longer
-text is a usage error (exit 2), never cut. Empty text presses Enter only.
+text is a usage error (exit 2), never cut. Text that is left with nothing
+but spaces, and standard input that is empty, are usage errors too, so that
+a caller never presses a bare Enter by mistake; Enter alone is pressed only
+for an empty argument given on purpose: `termios keep send agent ''`.
+
+The text is typed as it is, so whatever the program makes of it applies:
+many line editors and agent programs take a backslash at the end of the
+line as "continue on the next line", so the Enter that follows starts a new
+line instead of submitting it, and some give a leading `!`, `/` or `#` a
+meaning of their own. `termios keep` cannot know these rules; a caller that
+passes on text from elsewhere removes or escapes such characters first.
 
 The text goes to the pane that runs the kept program, whichever window or
 pane is current in its session: another window opened there, by hand or by

@@ -716,8 +716,21 @@ case_ 'send: standard input without "-" when it is not a terminal'; rm -f "$TMP/
 RUN_STDIN="$TMP/input" run send demo; expect_rc 0; buffer_is "$CLEANED"
 case_ 'send: the same cleaning for arguments'; rm -f "$TMP/buffer"
 run send demo -- "$(printf 'a\tb\033c\302\233d')" "$(printf 'e\nf')"; expect_rc 0; buffer_is 'a bcd e f'
-case_ 'send: empty text presses Enter only'; rm -f "$TMP/buffer"; run send demo
+case_ 'send: an empty argument presses Enter only'; rm -f "$TMP/buffer"; run send demo ''
 expect_rc 0; expect_nofile "$STUB_LOG" 'load-buffer'; expect_file "$STUB_LOG" '[send-keys] [-t] [%90] [Enter]'
+run send demo -- ''; expect_rc 0; expect_file "$STUB_LOG" '[send-keys] [-t] [%90] [Enter]'
+case_ 'send: empty standard input is refused'; run send demo
+expect_rc 2; expect_err 'no text on standard input'; expect_nofile "$STUB_LOG" 'send-keys'
+RUN_STDIN=/dev/null run send demo -; expect_rc 2; expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: standard input of control characters only is refused'
+printf '\033\001\a\n\t\n\302\233' > "$TMP/input"; RUN_STDIN="$TMP/input" run send demo -
+expect_rc 2; expect_err 'no text on standard input'; expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: arguments of control characters only are refused'
+run send demo -- "$(printf '\033')" "$(printf '\a\t')"
+expect_rc 2; expect_err "an empty argument '' presses Enter alone"; expect_nofile "$STUB_LOG" 'send-keys'
+run send demo '' ''; expect_rc 2; expect_nofile "$STUB_LOG" 'send-keys'
+run send demo -- '   '; expect_rc 2; expect_nofile "$STUB_LOG" 'send-keys'
+case_ 'send: --no-enter with nothing to send'; run send demo --no-enter ''; expect_rc 2
 case_ 'send: "-" comes last'; run send demo - more; expect_rc 2
 case_ 'send: no text after --'; run send demo --; expect_rc 2
 case_ 'send: 8000 bytes'; head -c 8000 /dev/zero | tr '\0' x > "$TMP/input"

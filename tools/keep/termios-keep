@@ -53,7 +53,8 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
        $PROG send NAME [--no-enter] [--] TEXT...
        $PROG send NAME [--no-enter] -
                             type TEXT (or standard input) into the running
-                            program NAME as one pasted line, then Enter;
+                            program NAME as one pasted line, then Enter
+                            (Enter alone for an empty argument '');
                             exit 0 sent, 1 not running (has a record), 2
                             unknown NAME or usage error, 4 tmux failed (the
                             message says whether the text was typed)
@@ -468,6 +469,15 @@ cmd_send() {
     st=$?
     [ $st = 3 ] && usage_error "the text is longer than $SEND_MAX bytes"
     [ $st = 0 ] || send_failed "could not read the text; nothing was sent"
+    # Enter alone only for an empty argument given on purpose: never for
+    # text that was only control characters and spaces, nor for empty
+    # standard input.
+    case $text in *[!' ']*) ;; *) text= ;; esac
+    if [ -z "$text" ]; then
+        [ $stdin = 0 ] || usage_error "no text on standard input once control characters and spaces are removed; nothing was sent"
+        [ -z "$*" ] || usage_error "no text once control characters and spaces are removed; nothing was sent (an empty argument '' presses Enter alone)"
+        [ $enter = 1 ] || usage_error "nothing to send: no text, and --no-enter"
+    fi
     if ! command -v "$TMUX_BIN" >/dev/null 2>&1 || ! alive "$name"; then
         if [ -e "$STATE/$name.conf" ]; then
             if [ -e "$STATE/$name.exit" ]; then
