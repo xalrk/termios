@@ -194,6 +194,12 @@ static void test_font_import(NSURL *work) {
     check(count_files(fonts) == 1, "font import: the duplicate copy is deleted");
     check(imported_font_remove(font, &error), "font import: removed");
     check(imported_fonts().count == 0 && count_files(fonts) == 0, "font import: gone after removal");
+    // Removal unregisters it, so the same file imports again.
+    error = nil;
+    font = imported_font_import(picked, &error);
+    check(font != nil, "font import: imports again after removal");
+    if (font != nil)
+        imported_font_remove(font, &error);
 }
 
 int main(void) {

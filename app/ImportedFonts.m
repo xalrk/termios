@@ -154,18 +154,26 @@ static NSArray<TermiosImportedFont *> *read_fonts_locked(void) {
     return fonts;
 }
 
+// The same file has one key however its URL was made (/var and
+// /private/var, /tmp and /private/tmp).
+static NSString *path_key(NSURL *url) {
+    return url.URLByResolvingSymlinksInPath.path ?: url.path;
+}
+
 // With the lock held. NO and *message when Core Text refuses the file.
 static BOOL register_locked(NSURL *url, NSString **message) {
-    if ([registered_paths containsObject:url.path])
+    if ([registered_paths containsObject:path_key(url)])
         return YES;
     CFErrorRef error = NULL;
     if (!CTFontManagerRegisterFontsForURL((__bridge CFURLRef) url, kCTFontManagerScopeProcess, &error)) {
         NSError *failure = CFBridgingRelease(error);
-        if (message != NULL)
-            *message = failure.localizedDescription ?: @"unknown error";
-        return NO;
+        if (failure.code != kCTFontManagerErrorAlreadyRegistered) {
+            if (message != NULL)
+                *message = failure.localizedDescription ?: @"unknown error";
+            return NO;
+        }
     }
-    [registered_paths addObject:url.path];
+    [registered_paths addObject:path_key(url)];
     return YES;
 }
 
@@ -272,10 +280,8 @@ TermiosImportedFont *imported_font_import(NSURL *source, NSError **error) {
 
 BOOL imported_font_remove(TermiosImportedFont *font, NSError **error) {
     @synchronized (fonts_lock()) {
-        if ([registered_paths containsObject:font.url.path]) {
-            CTFontManagerUnregisterFontsForURL((__bridge CFURLRef) font.url, kCTFontManagerScopeProcess, NULL);
-            [registered_paths removeObject:font.url.path];
-        }
+        CTFontManagerUnregisterFontsForURL((__bridge CFURLRef) font.url, kCTFontManagerScopeProcess, NULL);
+        [registered_paths removeObject:path_key(font.url)];
         cached_fonts = nil;
         return [NSFileManager.defaultManager removeItemAtURL:font.url error:error];
     }
