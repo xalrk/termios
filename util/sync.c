@@ -24,19 +24,18 @@ static bool is_signal_pending(lock_t *lock) {
         return false;
     // No sighand: a group exit or an execve took the thread out of its
     // process (detach_stuck_thread), and it is being ended. (Its sighand
-    // was dereferenced, at every slice of a wait.)
-    struct sighand *sighand = current->sighand;
+    // was dereferenced, at every slice of a wait.) The one read here stays
+    // allocated even if the slot is emptied meanwhile: the reference of a
+    // thread taken out is dropped by that thread's own cleanup, and only
+    // the thread itself puts another sighand in its slot.
+    struct sighand *sighand = __atomic_load_n(&current->sighand, __ATOMIC_ACQUIRE);
     if (sighand == NULL)
         return true;
     if (lock == &sighand->lock)
         return task_signal_pending(current);
-    // With a reference: the slot may be emptied meanwhile.
-    sighand = task_sighand_lock(current);
-    if (sighand == NULL)
-        return true;
+    lock(&sighand->lock);
     bool pending = task_signal_pending(current);
     unlock(&sighand->lock);
-    sighand_release(sighand);
     return pending;
 }
 
