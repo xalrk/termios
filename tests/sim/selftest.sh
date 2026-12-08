@@ -457,6 +457,10 @@ token="selftest-$$-$(date +%s)"
 check clipboard-write 0 20 sh -c "printf '%s' '$token' > /dev/clipboard"
 check clipboard-read 0 20 cat /dev/clipboard
 expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was written"
+# A FIFO named as the output file is refused at once, never waited on.
+rm -f "$WORK/clip-fifo" && mkfifo "$WORK/clip-fifo"
+check clipboard-get-fifo 1 20 termios clipboard get -o "$WORK/clip-fifo"
+expect clipboard-get-fifo-says clipboard-get-fifo 'not a regular file' "the refusal says why"
 # A write-only descriptor needs only clipboard.write: it must not learn the
 # clipboard's length (or its text), and closing it unwritten changes nothing.
 if command -v python3 >/dev/null 2>&1; then
