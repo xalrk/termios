@@ -246,16 +246,30 @@ function preferredDevicePixelRatio() {
 }
 
 function installFocusBridge() {
+    // Only a tap brings up the keyboard: the outer scroll view's pan does not
+    // cancel the page's touch events, so the end of a swipe arrives here too.
+    let touchStart = null;
     terminalElement.addEventListener('touchstart', (event) => {
+        const touch = event.touches.length === 1 ? event.touches[0] : null;
+        touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
         if (!term.hasSelection())
             event.preventDefault();
     }, {capture: true});
     terminalElement.addEventListener('touchend', (event) => {
+        const touch = event.changedTouches[0];
+        const tap = touchStart !== null && touch !== undefined && event.touches.length === 0 &&
+            Math.hypot(touch.clientX - touchStart.x, touch.clientY - touchStart.y) <= 10 &&
+            Date.now() - touchStart.time <= 500;
+        touchStart = null;
         if (term.hasSelection())
             return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        native.focus();
+        if (tap)
+            native.focus();
+    }, {capture: true});
+    terminalElement.addEventListener('touchcancel', () => {
+        touchStart = null;
     }, {capture: true});
     terminalElement.addEventListener('mousedown', (event) => {
         event.preventDefault();
