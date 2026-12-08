@@ -240,6 +240,7 @@ seconds after writing `done`. The workflow uses this mode to run
 | `rg` | Native `rg` against the guest's own `rg`: output, interruptions, three at once and pipelines. |
 | `doctor` | `termios selftest --quick`, the app's own self-test. |
 | `cancel` | A cancelled native program: the next run waits for it to end. |
+| `waits` | Sleeps, signals, timeouts, CPU time and exits, which the kernel runs through the host's own wait and clock calls: `sleep infinity` keeps sleeping, a signal ends a sleeping program, a read on an empty pipe and a program with several threads within a second or two, `timeout` returns in time, a busy second shows as CPU time, and nothing is left behind. A result outside its bound is a warning. |
 | `web` | The web driver, secrets, downloads and installs, against a page served in the guest. |
 | `termux` | `termios toast` while the app is in front, the refusals of the additions for Termux:API that are off by default (`camera --capture`, `contacts --all`, `sms`), `record --status` and `sensor --steps`. |
 | `jit` | `termios jit-exec` is registered and off until the user turns it on. |
