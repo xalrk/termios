@@ -628,8 +628,12 @@ jobs:
           touch_problem=
           if [ ! -s "$touch_results" ]; then
             touch_problem="touch checks: no results (step ${TOUCH_OUTCOME:-none})"
-          elif [ "${touch_fails:-0}" -gt 0 ] || [ "$TOUCH_OUTCOME" != success ]; then
-            touch_problem="touch checks: ${touch_fails:-0} failed (step $TOUCH_OUTCOME): $(sed -n 's/^CHECK [F]AIL \([^:]*\):.*/\1/p' "$touch_results" | tr '\n' ' ')"
+          elif [ "${touch_fails:-0}" -gt 0 ] || ! grep -q '^SUMMARY ' "$touch_results"; then
+            # A failed check, or a test that did not run to its end (its
+            # SUMMARY line is missing). An XCUITest error is logged as a
+            # failed check of its own (test-framework).
+            ended=$(grep -q '^SUMMARY ' "$touch_results" && echo "ran to its end" || echo "did not run to its end")
+            touch_problem="touch checks: ${touch_fails:-0} failed, test $ended (step $TOUCH_OUTCOME): $(sed -n 's/^CHECK [F]AIL \([^:]*\):.*/\1/p' "$touch_results" | tr '\n' ' ')"
           fi
           [ -n "$touch_problem" ] && echo "::error::$touch_problem"
           if [ "$SELFTEST" != 1 ]; then
