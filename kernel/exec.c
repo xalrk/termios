@@ -20,7 +20,12 @@
 #include "kernel/mm.h"
 #include "kernel/native_offload.h"
 
-#define ARGV_MAX 32 * PAGE_SIZE
+// The least room Linux gives argv and envp together, and the most it gives
+// one string of them (MAX_ARG_STRLEN).
+#define ARGV_MAX (32 * PAGE_SIZE)
+#define ARG_STRLEN_MAX (32 * PAGE_SIZE)
+// Room past the guest's strings for the arguments and variables exec adds.
+#define ARGS_INJECT_ROOM PAGE_SIZE
 
 typedef struct elf_header64 exec_elf_header;
 typedef struct prg_header64 exec_prg_header;
@@ -31,6 +36,20 @@ struct exec_args {
     // series of count null-terminated strings, plus an extra null for good measure
     const char *args;
 };
+
+// Linux's room for the strings and pointers of argv and envp together: a
+// quarter of the stack limit, at most three quarters of 8 MiB, at least
+// ARGV_MAX (2 MiB with the default 8 MiB stack; xargs and find -exec size
+// their command lines from it).
+static size_t exec_args_limit(void) {
+    uint64_t stack = current->group->limits[RLIMIT_STACK_].cur;
+    size_t limit = 6 << 20;
+    if (stack / 4 < limit)
+        limit = stack / 4;
+    if (limit < ARGV_MAX)
+        limit = ARGV_MAX;
+    return limit;
+}
 
 static inline addr_t align_stack(addr_t sp);
 static inline ssize_t user_strlen(addr_t p);
@@ -573,10 +592,12 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     size_t extra_args_size = strlen(interpreter) + 1 + strlen(file) + 1;
     if (argument)
         extra_args_size += strlen(argument) + 1;
-    if (args_rest_size + extra_args_size >= ARGV_MAX)
+    if (args_rest_size + extra_args_size >= exec_args_limit())
         return _E2BIG;
 
-    char new_argv_buf[ARGV_MAX];
+    char *new_argv_buf = malloc(args_rest_size + extra_args_size);
+    if (new_argv_buf == NULL)
+        return _ENOMEM;
     struct exec_args new_argv = {.args = new_argv_buf};
     size_t n = 0;
     strcpy(new_argv_buf, interpreter);
@@ -594,9 +615,12 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     new_argv.count += argv_rest.count;
 
     struct fd *interpreter_fd = generic_open(interpreter, O_RDONLY_, 0);
-    if (IS_ERR(interpreter_fd))
+    if (IS_ERR(interpreter_fd)) {
+        free(new_argv_buf);
         return PTR_ERR(interpreter_fd);
+    }
     int err = format_exec(interpreter_fd, interpreter, new_argv, envp);
+    free(new_argv_buf);
     fd_close(interpreter_fd);
     return err;
 }
@@ -713,7 +737,10 @@ int do_execve(const char *file, size_t argc, const char *argv_p, const char *env
     return __do_execve(file, exec_args_count(argc, argv_p), exec_env_count(envp_p));
 }
 
-static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
+// Reads a NULL-ended array of strings into buf, each followed by its NUL and
+// all by one more, in at most max bytes; *used gets the bytes of the
+// strings. Returns how many there were.
+static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max, size_t *used) {
     size_t i = 0;
     size_t p = 0;
     for (;;) {
@@ -725,7 +752,7 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
             break;
         size_t str_p = 0;
         for (;;) {
-            if (p >= max)
+            if (p >= max || str_p >= ARG_STRLEN_MAX)
                 return _E2BIG;
             if (user_get(str_addr + str_p, buf[p]))
                 return _EFAULT;
@@ -739,6 +766,7 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
     if (p >= max)
         return _E2BIG;
     buf[p] = '\0';
+    *used = p;
     return i;
 }
 
@@ -821,23 +849,35 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
     if (open_err < 0)
         return open_err;
 
+    // The strings of argv and envp and their pointers share one limit, as
+    // on Linux; each buffer has room for what is injected below too.
+    size_t limit = exec_args_limit();
+    size_t argv_cap = limit + ARGS_INJECT_ROOM, envp_cap = limit + ARGS_INJECT_ROOM;
+    size_t argv_used = 0, envp_used = 0;
     int err = _ENOMEM;
-    char *argv = malloc(ARGV_MAX);
+    char *envp = NULL;
+    char *argv = malloc(argv_cap);
     if (argv == NULL)
         goto err_free_argv;
-    ssize_t argc = user_read_string_array(argv_addr, argv, ARGV_MAX);
+    ssize_t argc = user_read_string_array(argv_addr, argv, limit, &argv_used);
     if (argc < 0) {
         err = argc;
         goto err_free_argv;
     }
 
-    char *envp = malloc(ARGV_MAX);
+    envp = malloc(envp_cap);
     if (envp == NULL)
         goto err_free_envp;
     if (envp_addr != 0) {
-        err = user_read_string_array(envp_addr, envp, ARGV_MAX);
-        if (err < 0)
+        ssize_t envc = user_read_string_array(envp_addr, envp, limit - argv_used, &envp_used);
+        if (envc < 0) {
+            err = envc;
             goto err_free_envp;
+        }
+        if (argv_used + envp_used + (argc + envc) * ELF_PTR_SIZE > limit) {
+            err = _E2BIG;
+            goto err_free_envp;
+        }
     } else {
         // Do not take advantage of this nonstandard and nonportable misfeature!
         // - Michael Kerrisk, execve(2)
@@ -928,7 +968,7 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
         }
         if (found_at == NULL) {
             size_t inject_len = strlen(inject_envs[vi].kv) + 1;
-            if (total_used + inject_len + 1 <= ARGV_MAX) {
+            if (total_used + inject_len + 1 <= envp_cap) {
                 memcpy(envp + total_used - 1, inject_envs[vi].kv, inject_len);
                 envp[total_used - 1 + inject_len] = '\0';
             }
@@ -999,7 +1039,7 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
                     q += strlen(q) + 1;
                 }
 
-                if (!found && total_used + arg_len + 1 <= ARGV_MAX) {
+                if (!found && total_used + arg_len + 1 <= argv_cap) {
                     char *after_argv0 = argv + strlen(argv) + 1;
                     size_t tail = total_used - (after_argv0 - argv);
                     memmove(after_argv0 + arg_len, after_argv0, tail);
@@ -1033,7 +1073,7 @@ node_arg_injection_done: ;
                     while (*p != '\0')
                         p += strlen(p) + 1;
                     size_t total_used = (p - envp) + 1;
-                    if (total_used + env_len + 1 <= ARGV_MAX) {
+                    if (total_used + env_len + 1 <= envp_cap) {
                         memcpy(p, ld_preload, env_len);
                         p[env_len] = '\0';
                     }
@@ -1064,9 +1104,9 @@ node_arg_injection_done: ;
     if (native_path) {
         // native_offload_exec calls do_exit() on success, which unwinds via
         // pthread_exit() and skips the err_free_{argv,envp} labels below.
-        // Register pthread cleanup handlers so the ARGV_MAX-sized buffers are
+        // Register pthread cleanup handlers so the argument buffers are
         // freed on that unwind path; without them each native-offloaded exec
-        // (ffmpeg, minis-open, …) leaks ~2 × ARGV_MAX per process.
+        // (ffmpeg, minis-open, …) leaks both buffers per process.
         pthread_cleanup_push(free, envp);
         pthread_cleanup_push(free, argv);
         err = native_offload_exec(native_path, filename, argc, argv, envp);
