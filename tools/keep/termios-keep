@@ -591,7 +591,15 @@ screen_check() {
         warn "the screen of $name could not be read, which counts as a match for --unless-screen$2"
         exit 3
     fi
-    printf '%s\n' "$shown" | grep -Eq -e "$ere" || return 0
+    local st=0 err
+    # grep exits 2 (or, BusyBox grep, 1 with a message) when it cannot use
+    # the pattern: that is no answer, and counts as a match, as above.
+    err=$({ printf '%s\n' "$shown" | grep -Eq -e "$ere"; } 2>&1) || st=$?
+    if [ $st -ge 2 ] || [ -n "$err" ]; then
+        warn "the screen of $name could not be checked against the --unless-screen pattern, which counts as a match$2"
+        exit 3
+    fi
+    [ $st = 0 ] || return 0
     warn "the screen of $name matches the --unless-screen pattern$2"
     exit 3
 }
@@ -601,7 +609,7 @@ screen_check() {
 # buffer of this command's own, then press Enter separately. Starts
 # nothing, attaches nothing, and leaves last seen.
 cmd_send() {
-    local name='' enter=1 stdin=0 have_text=0 text buf st pane ere='' have_ere=0 wait_ms=''
+    local name='' enter=1 stdin=0 have_text=0 text buf st pane ere='' have_ere=0 wait_ms='' err
     while [ $# -gt 0 ]; do
         case $1 in
             --no-enter) enter=0 ;;
@@ -629,9 +637,11 @@ cmd_send() {
     esac
     if [ $have_ere = 1 ]; then
         [ -n "$ere" ] || usage_error "--unless-screen needs a pattern"
+        # A line to read: BusyBox grep compiles the pattern only then, and
+        # says so on standard error (exit 1 or 2) when it cannot.
         st=0
-        printf '' | grep -Eq -e "$ere" 2>/dev/null || st=$?
-        [ $st -le 1 ] || usage_error "--unless-screen: not an extended regular expression: $ere"
+        err=$({ printf 'x\n' | grep -Eq -e "$ere"; } 2>&1) || st=$?
+        [ $st -le 1 ] && [ -z "$err" ] || usage_error "--unless-screen: not an extended regular expression: $ere"
     fi
     if [ $stdin = 0 ] && { [ $have_text = 0 ] || [ $# = 0 ]; }; then
         [ $have_text = 1 ] && usage_error "no text after --"

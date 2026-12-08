@@ -913,6 +913,64 @@ case_ 'send --unless-screen: a screen that cannot be read counts as a match'
 STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
 expect_rc 3; expect_err 'could not be read, which counts as a match for --unless-screen; nothing was sent'
 expect_nofile "$STUB_LOG" 'load-buffer'
+
+# A grep that compiles the pattern only when it reads a line, as BusyBox
+# grep does, and one that fails on the screen itself, with status 1 and a
+# message or with status 2: neither may count as "no match".
+REAL_GREP=$(command -v grep)
+mkdir -p "$TMP/lazy" "$TMP/fail1" "$TMP/fail2"
+cat > "$TMP/lazy/grep" <<EOF
+#!/bin/sh
+for a; do case \$a in '('|'[') bad=1 ;; esac; done
+IFS= read -r line || exit 1
+[ -z "\$bad" ] || { echo 'grep: bad regex' >&2; exit 1; }
+{ printf '%s\\n' "\$line"; cat; } | "$REAL_GREP" "\$@"
+EOF
+for rc in 1 2; do
+    cat > "$TMP/fail$rc/grep" <<EOF
+#!/bin/sh
+[ "\$1" = -Eq ] || exec "$REAL_GREP" "\$@"
+IFS= read -r line || exit 1
+[ "\$line" = x ] && exit 1
+echo 'grep: out of memory' >&2
+exit $rc
+EOF
+done
+chmod +x "$TMP/lazy/grep" "$TMP/fail1/grep" "$TMP/fail2/grep"
+printf 'some output\nDo you want to proceed?\n' > "$STUB_SCREEN"
+for bad in '(' '['; do
+    case_ "send --unless-screen: '$bad' refused by a grep that compiles late"
+    RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
+    expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+done
+case_ 'send --unless-screen: a grep that compiles late still matches'
+RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
+expect_nofile "$STUB_LOG" 'load-buffer'
+for rc in 1 2; do
+    case_ "send --unless-screen: grep failing on the screen (status $rc, a message) counts as a match"
+    RUN_PATH="$TMP/fail$rc:$PATH_UNDER_TEST" run send demo --unless-screen 'no such line' hi; expect_rc 3
+    expect_err 'could not be checked against the --unless-screen pattern, which counts as a match; nothing was sent'
+    expect_nofile "$STUB_LOG" 'load-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
+done
+# BusyBox grep itself, where it has the applet.
+BUSYBOX=$(command -v busybox 2>/dev/null)
+if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
+    mkdir -p "$TMP/bbgrep"
+    printf '#!/bin/sh\nexec "%s" grep "$@"\n' "$BUSYBOX" > "$TMP/bbgrep/grep"
+    chmod +x "$TMP/bbgrep/grep"
+    for bad in '(' '[' 'a{1'; do
+        case_ "send --unless-screen: '$bad' refused under BusyBox grep"
+        RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
+        expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+    done
+    case_ 'send --unless-screen: a match under BusyBox grep'
+    RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen 'want to (proceed|go)\?' hi; expect_rc 3
+    case_ 'send --unless-screen: no match under BusyBox grep'
+    rm -f "$TMP/buffer"
+    RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen '^Allow' hi; expect_rc 0; buffer_is hi
+else
+    SKIP=$((SKIP + 1))
+fi
 printf 'ready>\n' > "$STUB_SCREEN"
 case_ 'send --settle: a quiet screen'; rm -f "$TMP/buffer"; run send demo --settle 400 -- hi
 expect_rc 0; buffer_is hi

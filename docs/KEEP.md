@@ -297,7 +297,12 @@ termios keep send agent --unless-screen 'Do you want to (proceed|make this edit)
 
 - A match at the first check sends nothing.
 - A screen that cannot be read (tmux failed, or the pane went away between
-  the checks) counts as a match: `send` refuses in the same way.
+  the checks) counts as a match: `send` refuses in the same way. So does a
+  check that `grep` cannot finish (it exits 2, or prints an error).
+- ERE is checked on one line of text before anything is read or typed: a
+  pattern `grep -E` cannot use is a usage error (exit 2). BusyBox `grep`
+  reads a pattern only once it has a line, so a check on empty input would
+  let a broken pattern through.
 - A match only at the second check (the question appeared while the text
   was being typed) leaves the text in the program's input without Enter,
   and the message on standard error says so.
