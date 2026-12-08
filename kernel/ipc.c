@@ -175,6 +175,15 @@ static lock_t shm_lock = LOCK_INITIALIZER;
 static cond_t msg_cond = COND_INITIALIZER;
 static cond_t sem_cond = COND_INITIALIZER;
 static cond_t mq_cond = COND_INITIALIZER;
+// wait_for measures its slices on the monotonic clock, which a condition
+// gets from cond_init only: on Linux the static initializer's is the wall
+// clock, so every slice ended at once and each wait spun (and a timed one
+// ended at once).
+static void __attribute__((constructor)) init_ipc_conds(void) {
+    cond_init(&msg_cond);
+    cond_init(&sem_cond);
+    cond_init(&mq_cond);
+}
 static int next_shmid = 1;
 static int next_msgid = 1;
 static int next_semid = 1;

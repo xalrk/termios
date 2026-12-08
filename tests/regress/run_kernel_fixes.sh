@@ -595,6 +595,10 @@ LANES='native guest guest-fakefs' check regress_excl_symlink 'excl-symlink: 0 fa
 build regress_futex_timespec
 check regress_futex_timespec 'futex-timespec: 0 failure(s)'
 
+# System V IPC waits sleep, and a semtimedop timeout lasts its time.
+build regress_ipc_wait
+check regress_ipc_wait 'ipc-wait: 0 failure(s)'
+
 # execve takes argv and envp up to a quarter of the stack limit together,
 # and strings up to 32 pages.
 build regress_arg_max
