@@ -596,6 +596,8 @@ build regress_proc_threads
 check regress_proc_threads 'proc-threads start: 0 failure(s)' start
 # /proc/PID while the first thread has ended and another runs.
 check regress_proc_threads 'proc-threads leader: 0 failure(s)' leader
+# /proc/PID/task lists every thread, each with its own stat and status.
+check regress_proc_threads 'proc-threads task: 0 failure(s)' task
 
 # futex waits refuse a timespec out of range with EINVAL.
 build regress_futex_timespec

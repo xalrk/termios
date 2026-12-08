@@ -177,7 +177,9 @@ static const char *proc_task_state(struct task *task) {
     return "R (running)";
 }
 
-static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+// /proc/PID/stat, or with thread set /proc/PID/task/TID/stat: the thread's
+// own CPU time and start time instead of its process's.
+static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool thread) {
     struct mem_vm_counts vm = {0};
     proc_task_vm(entry, &vm);
     bool zombie;
@@ -224,9 +226,10 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "%lu ", 0l); // major faults
     proc_printf(buf, "%lu ", 0l); // children major faults
 
-    // The CPU time of the whole process, as times() gives it, in clock
-    // ticks (pids_lock is held, from proc_get_task_or_zombie).
-    struct cpu_time self = group_cpu_time(task->group);
+    // The CPU time of the whole process, as times() gives it, or of the
+    // thread, in clock ticks (pids_lock is held, from
+    // proc_get_task_or_zombie).
+    struct cpu_time self = thread ? task_cpu_time(task) : group_cpu_time(task->group);
     struct cpu_time children = task->group->children_cpu_time;
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.user));
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.system));
@@ -239,7 +242,8 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
     // Start time in clock ticks since boot: the process's is its first
     // thread's.
-    proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(task->group->leader->start_ns));
+    uint64_t start_ns = thread ? task->start_ns : task->group->leader->start_ns;
+    proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(start_ns));
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size << PAGE_BITS); // vsize
     proc_printf(buf, "%ld ", 0l); // rss
@@ -269,6 +273,14 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     unlock(&task->general_lock);
     proc_put_task(task);
     return 0;
+}
+
+static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+    return proc_stat_show(entry, buf, false);
+}
+
+static int proc_tid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+    return proc_stat_show(entry, buf, true);
 }
 
 static void proc_print_mask(struct proc_data *buf, const char *name, sigset_t_ set) {
@@ -729,17 +741,30 @@ static void proc_pid_task_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->pid);
 }
 
-static int proc_pid_task_readlink(struct proc_entry *entry, char *buf) {
-    sprintf(buf, "/proc/%d", entry->pid);
-    return 0;
-}
-
 static struct proc_dir_entry proc_pid_task;
 
+// One directory per thread of the process, in order of thread id; *index is
+// the last id listed, so threads that come or go meanwhile are seen or
+// skipped, never listed twice.
 static bool proc_pid_task_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
-    // TODO: Expose all threads
-    *next_entry = (struct proc_entry) {&proc_pid_task, .pid = entry->pid};
-    return !(*index)++;
+    lock(&pids_lock);
+    struct task *task = pid_get_task_zombie(entry->pid);
+    pid_t_ next = 0;
+    if (task != NULL && task->group != NULL && !task->zombie) {
+        struct task *thread;
+        list_for_each_entry(&task->group->threads, thread, group_links) {
+            if (thread->exiting || (unsigned long) thread->pid <= *index)
+                continue;
+            if (next == 0 || thread->pid < next)
+                next = thread->pid;
+        }
+    }
+    unlock(&pids_lock);
+    if (next == 0)
+        return false;
+    *index = next;
+    *next_entry = (struct proc_entry) {&proc_pid_task, .pid = next};
+    return true;
 }
 
 static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
@@ -776,8 +801,20 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
 struct proc_dir_entry proc_pid = {NULL, S_IFDIR,
     .children = &proc_pid_children, .getname = proc_pid_getname};
 
+// /proc/PID/task/TID: what top -H, ps -L and debuggers read of each thread.
+static struct proc_children proc_tid_children = PROC_CHILDREN({
+    {"cmdline", .show = proc_pid_cmdline_show},
+    {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
+    {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
+    {"fd", S_IFDIR, .readdir = proc_pid_fd_readdir},
+    {"maps", .show = proc_pid_maps_show},
+    {"stat", .show = proc_tid_stat_show},
+    {"statm", .show = proc_pid_statm_show},
+    {"status", .show = proc_pid_status_show},
+});
+
 static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
     .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
 
-static struct proc_dir_entry proc_pid_task = {NULL, S_IFLNK,
-    .getname = proc_pid_task_getname, .readlink = proc_pid_task_readlink};
+static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,
+    .children = &proc_tid_children, .getname = proc_pid_task_getname};
