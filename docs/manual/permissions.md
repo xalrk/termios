@@ -2,8 +2,7 @@
 
 Part of the [Termios manual](README.md). [Guest permission policy](../GUEST_POLICY.md)
 is the reference. The policy core and broker are tested on Linux and macOS in
-CI; the settings screen, prompts and Keychain storage are not yet verified on
-a device.
+CI.
 
 ## Why there is a policy
 

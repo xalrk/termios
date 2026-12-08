@@ -1,8 +1,7 @@
 # The Linux system
 
 Part of the [Termios manual](README.md). The facts below come from the build
-configuration and the source; speeds were measured on a Linux ARM server, not
-on a phone, and are not yet verified on a device.
+configuration and the source; speeds were measured on a Linux ARM server.
 
 ## Alpine Linux
 

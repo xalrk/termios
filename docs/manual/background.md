@@ -2,8 +2,7 @@
 
 Part of the [Termios manual](README.md). [Background work](../BACKGROUND.md)
 is the reference for this chapter, including the event log format and the
-battery reasoning. Every mechanism here depends on iOS behaviour that is not
-yet verified on a device; the self-test's keep-alive step is how to find out.
+battery reasoning.
 
 ## What iOS does
 

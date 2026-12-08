@@ -1,8 +1,7 @@
 # Getting started
 
 Part of the [Termios manual](README.md). The terminal features below are
-built and checked in CI and in the simulator. The terminal has run on one
-iPhone, but most of these features are not yet verified on a device.
+built and checked in CI and in the simulator.
 
 ## Installing
 
