@@ -1825,11 +1825,11 @@ static void test_roots_import(void) {
     check([marker(existing) isEqualToString:@"mine"], "roots: the root that was there is kept, data included");
     check(![manager fileExistsAtPath:temporary.path], "roots: the unpacked copy is removed");
 
-    NSURL *link = [base URLByAppendingPathComponent:@"link"];
-    [manager createSymbolicLinkAtURL:link withDestinationURL:[base URLByAppendingPathComponent:@"nowhere"] error:nil];
+    NSURL *dangling = [base URLByAppendingPathComponent:@"link"];
+    [manager createSymbolicLinkAtURL:dangling withDestinationURL:[base URLByAppendingPathComponent:@"nowhere"] error:nil];
     temporary = unpacked(@"imported");
-    check(!roots_import_move(manager, temporary, link, NULL) &&
-            [manager destinationOfSymbolicLinkAtPath:link.path error:nil] != nil,
+    check(!roots_import_move(manager, temporary, dangling, NULL) &&
+            [manager destinationOfSymbolicLinkAtPath:dangling.path error:nil] != nil,
             "roots: a link at the name is refused and kept");
 
     NSURL *fresh = [base URLByAppendingPathComponent:@"fresh"];
