@@ -581,7 +581,7 @@ Other ways a guest program names host paths:
 | Mount options | No filesystem reads a host path from them. |
 | Bind mounts (`MS_BIND`) | Refused by `mount(2)`; the app's own bind mounts come from the document picker. |
 | Guest command arguments | Built-in commands receive guest paths and open them through the guest filesystem. |
-| Native program arguments | Bundled native programs use the legacy contract: an argument beginning with `/` becomes a host path without resolving `..`, so `/../../Library` names a folder outside the root. Normalising in `exec_handler` (`kernel/native_offload.c`) closes this. |
+| Native program arguments | A bundled native program that opens files through the guest filesystem (`NATIVE_HANDLER_GUEST_ARGS`) gets its arguments as typed. Any other gets host paths from `exec_handler` (`kernel/native_offload.c`): every argument that is a guest path, also after `--name=` or in a `file:` URL, is resolved by the guest walk, which follows guest links and `..` (so `/../../Library` is the guest's `/Library`), and then by a host walk that follows no host link and must stay inside the guest's root or a mounted folder. A path that does not resolve there, a `file://` URL naming another host, or text that names a place outright, refuses the run (`EACCES`); a single word that names nothing stays text. |
 | `ioctl` | No realfs ioctl takes a path. |
 | Unix sockets | Bound to app-chosen names under `tmp`, never to guest-supplied host paths. |
 
