@@ -52,6 +52,9 @@ noreturn void do_exit_group(int status);
 // and waits for them to be gone. _EAGAIN when the process is exiting or
 // another thread's execve is ending this one.
 int exec_end_other_threads(void);
+// Whether a group exit or another thread's execve is ending current (what
+// makes exec_end_other_threads give _EAGAIN).
+bool exec_thread_ending(void);
 dword_t sys_exit_group(dword_t status);
 dword_t sys_wait4(pid_t_ pid, addr_t status_addr, dword_t options, addr_t rusage_addr);
 dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options);

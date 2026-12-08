@@ -1129,6 +1129,12 @@ node_arg_injection_done: ;
             // Should not reach here (do_exit doesn't return), but just in case
             goto err_free_envp;
         }
+        // A group exit, or another thread's execve, under way ends this
+        // thread (the _EAGAIN of ending the other threads): an emulated exec
+        // would only meet the same, so the call ends here with it, and the
+        // thread ends on its way back.
+        if (err == _EAGAIN && exec_thread_ending())
+            goto err_free_envp;
         // Fall through to emulated exec on failure
         printk("native_offload: fallback to emulated exec for %s\n", filename);
     }

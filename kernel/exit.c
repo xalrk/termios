@@ -619,6 +619,13 @@ noreturn void do_exit_group(int status) {
 // thread stuck in a host call must not hold it for ever).
 #define EXEC_END_THREADS_MAX_MS 10000
 
+bool exec_thread_ending(void) {
+    lock(&pids_lock);
+    bool ending = current->group->doing_group_exit || current->ended_by_exec;
+    unlock(&pids_lock);
+    return ending;
+}
+
 int exec_end_other_threads(void) {
     struct tgroup *group = current->group;
     lock(&pids_lock);
