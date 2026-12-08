@@ -32,6 +32,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Each privacy usage text in the app's plists has code that asks for
+      # it, and each API that needs one has it.
+      - name: Check the usage texts against the code
+        run: python3 -I tests/guest-commands/usage_keys.py .
+
       - name: Build and run the unit tests
         run: |
           mkdir -p build
