@@ -6,6 +6,7 @@
 //
 
 #import "Roots.h"
+#import "RootsImport.h"
 #import "RootsTableViewController.h"
 #import "ProgressReportViewController.h"
 #import "UIApplication+OpenURL.h"
@@ -113,7 +114,7 @@
         fileName = fileName.stringByDeletingPathExtension;
     unsigned i = 2;
     NSString *name = fileName;
-    while ([Roots.instance.roots containsObject:name]) {
+    while (roots_name_taken(Roots.instance.roots.array, name)) {
         name = [NSString stringWithFormat:@"%@ %u", fileName, i++];
     }
 

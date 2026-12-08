@@ -16,6 +16,7 @@
 #import "GuestPure.h"
 #import "ShortcutsRun.h"
 #import "SessionsPure.h"
+#import "RootsImport.h"
 
 static int failures, checks;
 
@@ -1783,6 +1784,52 @@ static void test_sms(void) {
     check(guest_sms_text(long_text, &error) == nil && [error containsString:@"longer"], "sms: text limit");
 }
 
+// A root import never replaces a root that is there, also under a name that
+// differs only in Unicode normalization.
+static void test_roots_import(void) {
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *base = [manager.temporaryDirectory URLByAppendingPathComponent:NSProcessInfo.processInfo.globallyUniqueString];
+    [manager createDirectoryAtURL:base withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *(^unpacked)(NSString *) = ^NSURL *(NSString *text) {
+        NSURL *dir = [base URLByAppendingPathComponent:NSProcessInfo.processInfo.globallyUniqueString];
+        [manager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [[text dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[dir URLByAppendingPathComponent:@"marker"] atomically:NO];
+        return dir;
+    };
+    NSString *(^marker)(NSURL *) = ^NSString *(NSURL *dir) {
+        NSData *data = [NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"marker"]];
+        return data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    };
+
+    NSURL *existing = [base URLByAppendingPathComponent:@"alpine"];
+    [manager moveItemAtURL:unpacked(@"mine") toURL:existing error:nil];
+    NSURL *temporary = unpacked(@"imported");
+    NSError *error = nil;
+    check(!roots_import_move(manager, temporary, existing, &error) && error.code == EEXIST,
+            "roots: an import onto a root that is there is refused");
+    check([marker(existing) isEqualToString:@"mine"], "roots: the root that was there is kept, data included");
+    check(![manager fileExistsAtPath:temporary.path], "roots: the unpacked copy is removed");
+
+    NSURL *link = [base URLByAppendingPathComponent:@"link"];
+    [manager createSymbolicLinkAtURL:link withDestinationURL:[base URLByAppendingPathComponent:@"nowhere"] error:nil];
+    temporary = unpacked(@"imported");
+    check(!roots_import_move(manager, temporary, link, NULL) &&
+            [manager destinationOfSymbolicLinkAtPath:link.path error:nil] != nil,
+            "roots: a link at the name is refused and kept");
+
+    NSURL *fresh = [base URLByAppendingPathComponent:@"fresh"];
+    temporary = unpacked(@"imported");
+    check(roots_import_move(manager, temporary, fresh, &error) && [marker(fresh) isEqualToString:@"imported"] &&
+            ![manager fileExistsAtPath:temporary.path], "roots: an import under a new name is moved in place");
+    [manager removeItemAtURL:base error:nil];
+
+    NSString *composed = @"Caf\u00e9", *decomposed = @"Cafe\u0301";
+    check(![composed isEqualToString:decomposed], "roots: the two spellings differ as strings");
+    check(roots_name_taken(@[@"alpine", composed], decomposed) && roots_name_taken(@[decomposed], composed),
+            "roots: a name that differs only in normalization is taken");
+    check(!roots_name_taken(@[@"alpine", composed], @"Cafe"), "roots: another name is free");
+}
+
 static void test_contact_list(void) {
     NSArray *list = guest_contact_list([@[
         @{@"name": @"Zoë Example", @"numbers": @[@"+44 20 7946 0000", @"0161 496 0000"]},
@@ -1984,6 +2031,7 @@ int main(void) {
         test_toast();
         test_sms();
         test_contact_list();
+        test_roots_import();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();
