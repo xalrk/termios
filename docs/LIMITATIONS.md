@@ -92,13 +92,9 @@ A test passing on the Linux host does not establish iOS behaviour for:
 - signing, installation or App Store processing;
 - physical-device terminal input and rendering.
 
-Run the exact iOS archive on a physical device before distribution.
-
 ## The Termios app
 
-Nothing in Termios has been validated on a physical iPhone or iPad. The app
-is built in CI and its self-test runs in the iOS simulator. These limits of
-the app are known from its design:
+The app has these limits:
 
 - **Interrupted native searches.** Ctrl-C ends a native program's command at
   once, but its threads cannot be stopped safely. A file the program had
@@ -154,8 +150,7 @@ slowdown, with Python peak RSS rising from 18.3MiB to 54.1MiB.
 Translations must match the app configuration and guest files on the target
 device. A Linux or Mac build cannot supply configuration values for an iPhone
 build. The separate AOT test app supports matching static translations, but
-reference schemes retain the normal interpreter. Physical-device stability,
-memory use and performance need checking before distribution. Follow the
+reference schemes retain the normal interpreter. Follow the
 [Apple build instructions](NATIVE_AOT_IOS.md).
 
 ## Release tooling

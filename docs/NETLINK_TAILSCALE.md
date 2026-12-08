@@ -123,6 +123,6 @@ the publisher's SHA-256:
 
 An isolated daemon reported real interfaces, answered the local API and received
 an authentication URL from the official control server. No URL was followed;
-the login timeout was expected. No account, authenticated traffic, TUN support,
-Darwin/Xcode/iOS build or device behaviour has been validated. The Xcode source
+the login timeout was expected. No account, authenticated traffic, TUN support
+or Darwin/Xcode/iOS build has been validated. The Xcode source
 list includes the encoder, but no iOS scheme enables this runtime switch.

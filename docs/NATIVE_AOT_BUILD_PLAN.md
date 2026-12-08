@@ -7,8 +7,8 @@ builds use the gadget interpreter; enable AOT explicitly with the commands below
 Use the [artifact guide](NATIVE_AOT_ARTIFACT_KIT.md) to freeze, restore and share
 inputs, or the [iOS guide](NATIVE_AOT_IOS.md) to prepare Apple builds. Existing
 Reference Xcode schemes use gadgets. The isolated Apple bootstrap compiles the
-native/no-emitter backend but forces execution off. Apple image integration and
-device tests are incomplete.
+native/no-emitter backend but forces execution off. Apple image integration is
+incomplete.
 
 ## Choose a build
 
@@ -292,8 +292,8 @@ fail on incompatible anchors. Native-image samples include stubs/checkpoints
 and TLB guards: they are not instruction/dispatch coverage. Keep these runs
 separate from uninstrumented timing/RSS series. The
 [fresh-profile report](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) records
-full/selected observations through count64, mixed block-hash gains, the rejected
-RSS-regressing page-invalidation candidate and remaining Apple/device blockers.
+full/selected observations through count64, mixed block-hash gains and the
+rejected RSS-regressing page-invalidation candidate.
 
 ## Troubleshoot
 

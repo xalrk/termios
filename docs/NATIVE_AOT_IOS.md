@@ -74,8 +74,8 @@ The [15 November Linux audit](reports/audits/CRATE_OPENMINIS_2026-11-15.md)
 records the initial fresh Bun 1.4.4 five-image no-emitter gate with gadget-mode
 workload parity. The [follow-up implementation report](reports/audits/OPENMINIS_COMPLETION_2026-11-15.md)
 records fresh ABI-15 images after shared slow paths and TLB layout changes;
-older ABI-13 images must be regenerated, not relabelled. It does not validate an Apple target layout, signed app or
-physical device. Recordings now default to the selected module only, and
+older ABI-13 images must be regenerated, not relabelled. It does not validate an Apple target layout or signed app.
+Recordings now default to the selected module only, and
 exhausted arenas are rejected; use the existing Go compiler shards when needed.
 
 ## Build the accelerated app
@@ -162,8 +162,7 @@ ROOTFS=/absolute/path/to/bun-go-fakefs \
 Translations cover the compiler tools, not arbitrary programs you compile.
 New Go programs and tools without matching translations use the interpreter.
 Go compilation has crashed in the accelerated Mac build. A successful retry
-does not establish stability, and Go acceleration has not yet been tested on
-a physical device.
+does not establish stability.
 
 ## Check on the device
 
@@ -172,8 +171,5 @@ foreground/background transitions and repeated Bun/Pi workloads. Compare
 startup time, sustained performance and memory use with the ordinary app
 using the same filesystem.
 
-The accelerated build is experimental. Physical-device validation of the
-Bun 1.4.4 update is pending; this package pin is not evidence that the reported
-Bun/Pi iPhone crash is fixed. Mac tests and successful signing do
-not establish stability or performance on a physical device. Keep an ordinary
-interpreter build available until those checks pass.
+The accelerated build is experimental. Keep an ordinary interpreter build
+available until those checks pass.

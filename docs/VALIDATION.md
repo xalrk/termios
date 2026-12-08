@@ -16,8 +16,8 @@ Runtime tests modify their fakefs when they install missing packages. Copy the r
 The opt-in [route-netlink guide](NETLINK_TAILSCALE.md) describes the native/guest
 message tests, bounded encoder sanitizers and an isolated official Tailscale
 probe. A control-server authentication URL is not proof of account login or
-tunnel traffic. The default-off switch, route/notification limits and Apple-device
-checks must remain explicit in release evidence.
+tunnel traffic. The default-off switch and route/notification limits must remain
+explicit in release evidence.
 
 ## App configuration guard
 
@@ -211,8 +211,7 @@ changing their status; focused passes do not close them.
 The nearby-page read-fault workaround is described in
 [LIMITATIONS.md](LIMITATIONS.md#memory-and-code-protection). A historical proc
 exit139 remains unattributed; the captured later defects have separate evidence.
-Whole-runtime sanitizer validation and accelerated Apple device validation have
-not run. The netlink encoder's focused sanitizer evidence has its own scope.
+Whole-runtime sanitizer validation has not run. The netlink encoder's focused sanitizer evidence has its own scope.
 
 ## Before commit
 

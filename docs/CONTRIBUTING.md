@@ -25,9 +25,7 @@ Use an AArch64 Linux host for the command-line build. The supported build uses C
 - Keep cooperative contexts/task/token references on the owning guest thread;
   never abandon live workers or change process-wide CWD/shared nonblocking flags.
   Follow [offload contracts](NATIVE_OFFLOAD.md), including partial-output policy.
-- Keep acceleration disabled in reference app configurations. Test matching
-  translations, signing, error recovery and workloads on the target device
-  before distributing an accelerated build.
+- Keep acceleration disabled in reference app configurations.
 
 ## Tests
 

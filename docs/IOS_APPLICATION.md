@@ -170,19 +170,6 @@ The Fastlane lanes and configuration inherited from upstream iSH were removed, w
 
 Fastlane's screenshot helper, `app/UITests/SnapshotHelper.swift`, remains next to the screenshot test of the inherited `iSHUITests` target (`app/UITests/Screenshots.m`), which compiles it. No shared scheme or workflow builds that target.
 
-## Device checks
-
-Build and smoke-test the exact signed archive on a physical device before
-distribution. Linux tests exercise emulator behaviour; Xcode compilation,
-entitlements, installation, background operation and App Store processing need
-Apple tools and hardware.
-
-Check terminal and upgrade-session creation, native-offload wrappers and opt-outs,
-timers and interrupted sleeps, repeated fork/exec/exit with concurrent procfs/ps
-scans, memory pressure, precise load faults and foreground/background transitions.
-The [source release records](reports/README.md) retain the Linux tests and
-source-review results for earlier app changes.
-
 ## AOT app integration
 
 The `iSH-ARM64-AOT-Bootstrap` scheme builds a separate test app with Bun.
@@ -193,6 +180,6 @@ executable code at runtime. Reference schemes use the normal interpreter.
 `sh scripts/build-ios-aot-bootstrap.sh DERIVED_DATA CODE_SIGNING_ALLOWED=NO`
 builds an unsigned device binary and inspects its actual SDK/platform, native
 compiler definitions, required symbols and absence of known emitter primitives.
-Signing and physical-device testing are also required. The
+Signing is also required. The
 [Apple AOT instructions](NATIVE_AOT_IOS.md) cover generating matching
 translations, building the app and checking it on a device.

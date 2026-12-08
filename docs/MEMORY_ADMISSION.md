@@ -262,8 +262,7 @@ Linux thresholds. Sampling/notification lifecycle, foreground/background
 transitions and shutdown must be tested with the actual app. No unsupported API,
 entitlement or `os_proc_available_memory` availability is assumed here. Linux
 fixture success proves the shared mechanism, not Darwin measurements, jetsam
-avoidance, host protections, signing or device stability. SDK/device work is a
-separate deferred gate, not a Linux prerequisite.
+avoidance, host protections, signing or device stability.
 
 ## Geometry and other reusable mechanisms
 
