@@ -184,7 +184,12 @@ struct rowcol {
     ScrollbarView *scrollbarView = self.scrollbarView = [[ScrollbarView alloc] initWithFrame:self.bounds];
     scrollbarView.delegate = self;
     scrollbarView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scrollbarView.bounces = NO;
+    // Dragging down onto the keyboard hides it, as in Messages. The web view
+    // stays in place whatever the offset (ScrollbarView), so bouncing shows
+    // only on the scroll indicator; it lets the drag start, and so hide the
+    // keyboard, when there is no scrollback yet.
+    scrollbarView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    scrollbarView.alwaysBounceVertical = YES;
     scrollbarView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.clipsToBounds = YES;
     [self addSubview:scrollbarView];
@@ -637,6 +642,9 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
 - (void)updateApplicationScroll {
     BOOL applicationScroll = self.terminal.applicationScroll;
     self.scrollbarView.scrollEnabled = !applicationScroll;
+    // A program that takes the swipes keeps the keyboard where it is.
+    self.scrollbarView.keyboardDismissMode = applicationScroll ?
+        UIScrollViewKeyboardDismissModeNone : UIScrollViewKeyboardDismissModeInteractive;
     self.applicationScrollRecognizer.enabled = applicationScroll;
     if (!applicationScroll)
         [self stopMomentum];

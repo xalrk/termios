@@ -96,6 +96,11 @@ colour, mouse reporting, bracketed paste, window titles, OSC 8 hyperlinks,
 OSC 133 shell integration and the kitty keyboard protocol. Scrollback holds
 10,000 lines.
 
+A swipe scrolls the scrollback; in a full-screen program (one on the
+alternate screen or with mouse reporting on) it goes to the program as arrow
+keys or wheel reports. A tap brings up the keyboard; the end of a swipe does
+not.
+
 ### The key bar
 
 On an iPhone, a row of keys sits above the on-screen keyboard. From left to
@@ -110,7 +115,7 @@ right:
 | Your keys | A strip of keys that scrolls sideways. |
 | Settings | Opens Settings. |
 | Paste | Pastes the clipboard. |
-| Hide keyboard | iPhone only. |
+| Hide keyboard | iPhone only. Dragging down from the terminal onto the keyboard also hides it, as in Messages. |
 
 The strip of your own keys starts with the **Agents** preset: compose ✎,
 sessions ⧉, Shift-Tab ⇤, ⌥ (Alt, used like ⌃), Shift-Return ⇧↵, ^C, the
@@ -372,8 +377,9 @@ before that date; it never asks for the permission just for this.
 **Full Screen** (Settings > Terminal, off by default) hides the key bar and
 the status bar, so that the terminal fills the screen; programs see the
 larger terminal size. With it on, the Settings button on the key bar is
-hidden too, and on an iPhone the keyboard has no button to hide it. Three
-ways turn it off, none of which needs a hardware keyboard:
+hidden too, and on an iPhone the keyboard hides only by dragging down from the
+terminal onto it. Three ways turn it off, none of which needs a hardware
+keyboard:
 
 - a two-finger double tap on the terminal, which also turns it on (with
   VoiceOver on, the same gesture, the Magic Tap, only turns it off);
