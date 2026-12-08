@@ -265,9 +265,24 @@ static NSString *rectText(CGRect r) {
     [self settle];
 }
 
-// A two-finger double tap in the middle of the screen, which is on the
-// terminal; NO when XCUITest could not make it.
+// A two-finger double tap on the terminal; NO when XCUITest could not make
+// it. XCUITest puts the two touches 5 points inside the top and bottom edges
+// of the element tapped: on the window they land on the status bar and the
+// home indicator, and on the web view it finds no element (the page is in
+// another process). The view that holds the web view (the innermost element
+// around it) is tapped instead, when it covers no more than the terminal.
 - (BOOL)twoFingerDoubleTap {
+    XCUIElementQuery *holders = [self.app.otherElements containingType:XCUIElementTypeWebView identifier:nil];
+    NSUInteger count = holders.count;
+    XCUIElement *holder = count ? [holders elementBoundByIndex:count - 1] : nil;
+    CGRect web = self.webView.frame;
+    CGRect frame = holder.exists ? holder.frame : CGRectNull;
+    if (CGRectIsNull(frame) || CGRectGetMinY(frame) < CGRectGetMinY(web) - 4 || CGRectGetMaxY(frame) > CGRectGetMaxY(web) + 4) {
+        [self info:@"two-finger-double-tap-full-screen" detail:[NSString stringWithFormat:
+                @"no element on the terminal alone to tap (innermost around the web view %@, terminal %@)",
+                rectText(frame), rectText(web)]];
+        return NO;
+    }
     __block BOOL failed = NO;
     XCTExpectedFailureOptions *options = [XCTExpectedFailureOptions nonStrictOptions];
     options.issueMatcher = ^BOOL(XCTIssue *issue) {
@@ -278,7 +293,7 @@ static NSString *rectText(CGRect r) {
     };
     self.issueExpected = YES;
     XCTExpectFailureWithOptionsInBlock(@"XCUITest may not synthesize a two-finger tap", options, ^{
-        [[self.app.windows elementBoundByIndex:0] tapWithNumberOfTaps:2 numberOfTouches:2];
+        [holder tapWithNumberOfTaps:2 numberOfTouches:2];
     });
     self.issueExpected = NO;
     return !failed;
@@ -479,11 +494,9 @@ static NSString *rectText(CGRect r) {
     [self hideKeyboardWithButton];
     [self shot:@"doctor-keyboard-hidden"];
 
-    // XCUITest often cannot place a two-finger tap on this app (on the web
-    // view it looks for an element at the view's top edge; on the window or
-    // the app it gives up computing the touches). A tap it could not make is
-    // reported, not failed; a tap made without full screen fails. Last,
-    // since such a failure ends the test.
+    // A tap XCUITest could not make on the terminal is reported, not
+    // failed; a tap made there without full screen fails. Last, since an
+    // XCUITest error ends the test.
     BOOL tapped = [self twoFingerDoubleTap];
     XCUIElement *hint = self.app.staticTexts[@"Full screen. Two-finger double tap to leave."];
     BOOL fullScreen = tapped && [self waitUntil:^BOOL { return hint.exists; } timeout:4];
