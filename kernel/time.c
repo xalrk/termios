@@ -40,6 +40,25 @@ static struct timer_spec timer_spec_to_real(struct itimerspec_ itspec) {
     return spec;
 };
 
+// The value and interval of timer_settime and timerfd_settime, as Linux
+// takes them: EINVAL for a negative time or nanoseconds out of range; a
+// zero value disarms, with TIMER_ABSTIME too (it was 0 minus now, a time
+// gone by, and the timer fired at once); an absolute time already gone by
+// fires at once.
+static int timer_spec_from_user(struct itimerspec_ itspec, int_t flags, clockid_t clockid,
+        struct timer_spec *spec) {
+    if (itspec.value.sec < 0 || itspec.value.nsec < 0 || itspec.value.nsec >= 1000000000 ||
+            itspec.interval.sec < 0 || itspec.interval.nsec < 0 || itspec.interval.nsec >= 1000000000)
+        return _EINVAL;
+    *spec = timer_spec_to_real(itspec);
+    if ((flags & TIMER_ABSTIME_) && !timespec_is_zero(spec->value)) {
+        spec->value = timespec_subtract(spec->value, timespec_now(clockid));
+        if (!timespec_positive(spec->value))
+            spec->value = (struct timespec) {0, 1};
+    }
+    return 0;
+}
+
 static struct itimerspec_ timer_spec_from_real(struct timer_spec spec) {
     struct itimerspec_ itspec = {
         .value.sec = spec.value.tv_sec,
@@ -275,6 +294,11 @@ int_t sys_setitimer(int_t which, addr_t new_val_addr, addr_t old_val_addr) {
         (long long)val.interval.sec, (long long)val.interval.usec,
         old_val_addr);
 
+    // As Linux's setitimer: a negative time, or microseconds out of range,
+    // is EINVAL (they were taken as nanoseconds a thousand times over).
+    if (val.value.sec < 0 || val.value.usec < 0 || val.value.usec >= 1000000 ||
+            val.interval.sec < 0 || val.interval.usec < 0 || val.interval.usec >= 1000000)
+        return _EINVAL;
     struct timer_spec spec = {
         .interval.tv_sec = val.interval.sec,
         .interval.tv_nsec = val.interval.usec * 1000,
@@ -676,13 +700,14 @@ int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, ad
         unlock(&current->group->timers_lock);
         return _EINVAL;
     }
-    struct timer_spec spec = timer_spec_to_real(value);
+    struct timer_spec spec;
     struct timer_spec old_spec;
-    if (flags & TIMER_ABSTIME_) {
-        struct timespec now = timespec_now(timer->timer->clockid);
-        spec.value = timespec_subtract(spec.value, now);
+    int err = timer_spec_from_user(value, flags, timer->timer->clockid, &spec);
+    if (err < 0) {
+        unlock(&current->group->timers_lock);
+        return err;
     }
-    int err = timer_set(timer->timer, spec, &old_spec);
+    err = timer_set(timer->timer, spec, &old_spec);
     unlock(&current->group->timers_lock);
     if (err < 0)
         return err;
@@ -792,12 +817,11 @@ int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old
     struct itimerspec_ value;
     if (user_get(new_value_addr, value))
         return _EFAULT;
-    struct timer_spec spec = timer_spec_to_real(value);
+    struct timer_spec spec;
     struct timer_spec old_spec;
-    if (flags & TIMER_ABSTIME_) {
-        struct timespec now = timespec_now(fd->timerfd.timer->clockid);
-        spec.value = timespec_subtract(spec.value, now);
-    }
+    int err = timer_spec_from_user(value, flags, fd->timerfd.timer->clockid, &spec);
+    if (err < 0)
+        return err;
 
     // The timer's thread runs timerfd_callback, which takes fd->lock, with
     // timer->lock held: take them in that order. (fd->lock first, around
@@ -808,7 +832,7 @@ int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old
     lock(&fd->lock);
     fd->timerfd.expirations = 0;
     unlock(&fd->lock);
-    int err = timer_set_locked(timer, spec, &old_spec);
+    err = timer_set_locked(timer, spec, &old_spec);
     unlock(&timer->lock);
     if (err < 0)
         return err;

@@ -495,6 +495,11 @@ LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 
 build regress_mmap_hint
 check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 
+# setitimer, timer_settime and timerfd_settime refuse values out of range,
+# and an absolute zero disarms.
+build regress_timer_values
+check regress_timer_values 'timer-values: 0 failure(s)'
+
 # A pipe read gets data written before a signal; flock waits on through
 # signals other threads take; copy_file_range refuses a pipe.
 build regress_eintr_retry
