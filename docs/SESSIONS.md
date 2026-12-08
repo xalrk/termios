@@ -171,5 +171,4 @@ interpreter. `termios sessions` run by hand costs the same once.
   queued job the test made, and answers within its time limit when
   `termios keep` hangs.
 
-The screen itself is compiled by the IPA build; its look and its actions
-are checked on a phone.
+The screen itself is compiled by the IPA build.

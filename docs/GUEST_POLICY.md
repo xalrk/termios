@@ -723,8 +723,3 @@ and `termios sshd setup --listen wifi|vpn|all|ADDRESS` and `start`
   ran while Termios was suspended has already fetched it from that host.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
-
-## Not yet verified on a device
-
-The core and the broker are tested on Linux and macOS, and the app builds in
-CI; nothing here has run on an iPhone yet.

@@ -7,8 +7,7 @@ set up and started by `termios sshd`. Guest programs use the app's own
 sockets, so a server listening in the guest listens on the phone.
 
 The `Inbound access tests` workflow checks this on an AArch64 Linux runner,
-with the runner as the laptop ([Tests](#tests)). Nothing on this page has
-been measured on a phone yet.
+with the runner as the laptop ([Tests](#tests)).
 
 ## Six steps
 

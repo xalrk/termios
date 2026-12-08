@@ -282,5 +282,4 @@ simulator self-test (`tests/sim/selftest.sh`) has the app queue jobs the way
 Queue Job does, through the self-test mode in `app/SelfTest.m`, and checks
 that a job for a template defined in the guest runs, that one for an
 undefined template is refused, and that the request is refused while Allow
-Shortcuts to queue jobs is off. The actions themselves can only be tried in
-the Shortcuts app, in the simulator or on a phone.
+Shortcuts to queue jobs is off.

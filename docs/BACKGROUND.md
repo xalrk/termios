@@ -216,8 +216,7 @@ Time budget of a scheduled launch:
   charging with `--power`), but iOS can end it at any moment, which posts
   `task-expired`;
 - when the mode includes audio, a busy job also tries to start the audio
-  session from the background, which may extend the launch; whether iOS
-  allows that in a background launch is not yet confirmed on a device.
+  session from the background, which may extend the launch.
 
 Answering a notification question while Termios is suspended or not running
 launches it in the background as well. Termios then stays up for about 10

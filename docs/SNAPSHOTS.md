@@ -185,7 +185,7 @@ Periodically, from the job daemon (`termios-jobd`), as a scheduled job:
 
 ## Measurements
 
-Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Numbers in the guest are from the GitHub `ubuntu-24.04-arm` runner, not a phone.
+Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Numbers in the guest are from the GitHub `ubuntu-24.04-arm` runner.
 
 | Measurement | Native (ubuntu-latest, x86-64) | Termios guest (ubuntu-24.04-arm) |
 |---|---|---|
@@ -311,7 +311,6 @@ A clone costs only metadata until files diverge; afterwards every block written 
 
 - Linux CI (emulator): pause and resume with threads in `write`, `futex`, `poll` and a busy loop; the pause times out when a thread spins in a long native-offload call; a writer started after the pause blocks until resume.
 - Copying the database with the backup API while another connection writes produces a database that passes `PRAGMA integrity_check`.
-- On a device: clone time and space for a root of 50,000 files; restore after an app kill at each step; inode rebuild time at first mount.
 
 ## Tests
 
