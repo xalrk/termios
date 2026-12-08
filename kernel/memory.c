@@ -62,6 +62,8 @@ void mem_init(struct mem *mem) {
     lock_init(&mem->cow_lock);
     lock_init(&mem->vm_counts_lock);
     mem->vm_counts_changes = 0;
+    mem->vm_counts_first_writes = 0;
+    mem->first_writes = 0;
 }
 
 static page_t page_range_end(page_t start, pages_t pages) {
@@ -1566,10 +1568,12 @@ have_entry:
         if (type == MEM_WRITE) {
             entry = mem_pt(mem, page);
             unsigned flags = entry != NULL ? pt_entry_flags(entry) : 0;
-            if (entry != NULL && anon_page_needs_charge(flags) && P_WRITABLE(flags) &&
-                    !anon_charge_first_write(entry)) {
-                charge_refused = true;
-                return NULL;
+            if (entry != NULL && anon_page_needs_charge(flags) && P_WRITABLE(flags)) {
+                if (!anon_charge_first_write(entry)) {
+                    charge_refused = true;
+                    return NULL;
+                }
+                __atomic_fetch_add(&mem->first_writes, 1, __ATOMIC_RELEASE);
             }
         }
         // First write through a mapping to a file page charged by the page

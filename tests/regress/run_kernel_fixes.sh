@@ -476,6 +476,10 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# The resident size in /proc/PID/statm, stat and status.
+build regress_proc_rss
+check regress_proc_rss 'proc-rss: 0 failure(s)'
+
 # An execve from a thread other than the first runs as the process, with
 # its id.
 build regress_exec_thread_leader

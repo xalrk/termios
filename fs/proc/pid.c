@@ -63,9 +63,11 @@ static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zomb
 
 // Pages of the address space as Linux counts them for VmSize, VmData and
 // VmStk: mapped pages plus the whole of each lazy reservation, committed or
-// not (Linux counts MAP_NORESERVE mappings the same way). Written anonymous
-// pages are known (P_CHARGED) but resident file pages and the peak size are
-// not, so there is no VmRSS, VmHWM or VmPeak.
+// not (Linux counts MAP_NORESERVE mappings the same way). The resident count
+// (stat's rss, statm's resident, VmRSS) is the written anonymous pages
+// (P_CHARGED) and every mapped page of a file: which file pages have been
+// touched is not known, so it is high for a large file mapping little read.
+// The peak size is not known: there is no VmHWM or VmPeak.
 
 static bool proc_vm_data_flags(unsigned flags) {
     return (flags & P_WRITE) && !(flags & (P_SHARED | P_GROWSDOWN));
@@ -105,6 +107,11 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
             stretch_end = proc_vm_stretch_end(mem, page, &reserved);
         struct pt_entry *pt = mem_pt(mem, page);
         // Pages mapped inside a reservation are counted with it above.
+        if (pt != NULL) {
+            unsigned flags = pt_entry_flags(pt);
+            if (!(flags & P_ANONYMOUS) || (flags & P_CHARGED))
+                vm->resident++;
+        }
         if (pt != NULL && !reserved) {
             unsigned flags = pt_entry_flags(pt);
             vm->size++;
@@ -122,12 +129,14 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
 // takes a while in a big address space, and ps and top read stat, statm and
 // status of every process again and again, so the last counts are kept and
 // used again while mmu.changes has not moved: every change they follow is
-// made under the write lock and moves it (struct mem).
+// made under the write lock and moves it (struct mem), but for first writes
+// to anonymous pages, which move first_writes.
 static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
     read_wrlock(&mem->lock);
     uint64_t changes = __atomic_load_n(&mem->mmu.changes, __ATOMIC_ACQUIRE);
+    uint64_t first_writes = __atomic_load_n(&mem->first_writes, __ATOMIC_ACQUIRE);
     lock(&mem->vm_counts_lock);
-    bool known = mem->vm_counts_changes == changes + 1;
+    bool known = mem->vm_counts_changes == changes + 1 && mem->vm_counts_first_writes == first_writes;
     if (known)
         *vm = mem->vm_counts;
     unlock(&mem->vm_counts_lock);
@@ -137,6 +146,7 @@ static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
         lock(&mem->vm_counts_lock);
         mem->vm_counts = *vm;
         mem->vm_counts_changes = changes + 1;
+        mem->vm_counts_first_writes = first_writes;
         unlock(&mem->vm_counts_lock);
     }
     read_wrunlock(&mem->lock);
@@ -246,7 +256,7 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(start_ns));
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size << PAGE_BITS); // vsize
-    proc_printf(buf, "%ld ", 0l); // rss
+    proc_printf(buf, "%llu ", (unsigned long long) vm.resident); // rss
     proc_printf(buf, "%lu ", 0l); // rss limit
 
     // Fields that require debugger-only/kernel-internal address details.
@@ -420,6 +430,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "NSsid:\t%d\n", sid);
     if (has_mm) {
         proc_printf(buf, "VmSize:\t%8llu kB\n", ((unsigned long long) vm.size << (PAGE_BITS - 10)));
+        proc_printf(buf, "VmRSS:\t%8llu kB\n", ((unsigned long long) vm.resident << (PAGE_BITS - 10)));
         proc_printf(buf, "VmData:\t%8llu kB\n", ((unsigned long long) vm.data << (PAGE_BITS - 10)));
         proc_printf(buf, "VmStk:\t%8llu kB\n", ((unsigned long long) vm.stack << (PAGE_BITS - 10)));
     }
@@ -484,7 +495,7 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     proc_task_vm(entry, &vm);
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size); // total vm size
-    proc_printf(buf, "%lu ", 0l); // vm resident size
+    proc_printf(buf, "%llu ", (unsigned long long) vm.resident); // vm resident size
     proc_printf(buf, "%lu ", 0l); // resident shared
     proc_printf(buf, "%lu ", 0l); // text
     proc_printf(buf, "%lu ", 0l); // lib (always 0 since linux 2.6)
