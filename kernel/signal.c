@@ -349,6 +349,8 @@ void signal_group_flush(struct tgroup *group) {
 // an entry was queued; 0 when none was: a standard signal already pending
 // on that queue coalesces, as on Linux; and _EAGAIN when a refusable
 // real-time signal is past the limit.
+#define RT_QUEUE_CEILING 65536
+
 static int sigqueue_add(struct tgroup *group, sigset_t_ *pending, struct list *queue,
         int sig, struct siginfo_ info, bool refusable) {
     if (sig < SIGRTMIN_ && sigset_has(*pending, sig))
@@ -366,6 +368,11 @@ static int sigqueue_add(struct tgroup *group, sigset_t_ *pending, struct list *q
     // are never refused.
     if (sig >= SIGRTMIN_) {
         rlim_t_ limit = __atomic_load_n(&group->limits[RLIMIT_SIGPENDING_].cur, __ATOMIC_RELAXED);
+        // Each entry is host memory outside the guest's own: a process
+        // queues at most RT_QUEUE_CEILING whatever its limit (guest root may
+        // raise that to infinity).
+        if (limit > RT_QUEUE_CEILING)
+            limit = RT_QUEUE_CEILING;
         int queued = __atomic_load_n(&group->rt_queued, __ATOMIC_RELAXED);
         if (queued >= 0 && (rlim_t_) queued >= limit) {
             if (refusable)

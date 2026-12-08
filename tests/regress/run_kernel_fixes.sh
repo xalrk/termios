@@ -476,6 +476,11 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# At most 65536 queued real-time signals per process, whatever the limit
+# (beyond Linux, which bounds them only by memory: guest lanes only).
+build regress_rt_queue_ceiling
+LANES='guest guest-fakefs' check regress_rt_queue_ceiling 'rt-queue-ceiling: 0 failure(s)'
+
 # SIGKILL or a fatal SIGTERM ends a process waiting in vfork.
 build regress_vfork_kill
 check regress_vfork_kill 'vfork-kill: 0 failure(s)'
