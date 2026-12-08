@@ -121,6 +121,22 @@ struct task {
                                  // equals this, so a stale syscall_restartable
                                  // flag can't corrupt PC on a later interrupt.
     bool syscall_restartable; // this syscall returned EINTR and may restart
+    // How it restarts, as Linux's restart classes. With neither, it is
+    // ERESTARTSYS: after a handler with SA_RESTART, or when none ran.
+    // syscall_restart_nohand: only when no handler ran, never after one
+    // (ERESTARTNOHAND: poll, select, an absolute sleep).
+    // syscall_restart_block: the same, through restart_syscall, which goes
+    // on with what is left (ERESTART_RESTARTBLOCK: a relative sleep).
+    // syscall_restart_untaken: only when no signal was taken at all (an
+    // epoll wait woken for a signal another thread took).
+    bool syscall_restart_nohand;
+    bool syscall_restart_block;
+    bool syscall_restart_untaken;
+    // What restart_syscall goes on with: an interrupted relative sleep's
+    // deadline on the monotonic clock, and where its remainder goes.
+    bool restart_sleep;
+    struct timespec restart_deadline;
+    addr_t restart_rem_addr;
 
     // locked by pids_lock
     dword_t exit_code;

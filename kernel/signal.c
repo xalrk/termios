@@ -1026,7 +1026,11 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
     // is pending it would rewind PC into the middle of ordinary code. Require
     // cpu.pc to still equal the interrupted syscall's return PC (svc_addr+4), so
     // the rewind can only fire when we truly are just past that svc.
-    if ((action->flags & SA_RESTART_) && current->syscall_restartable &&
+    // The ERESTARTNOHAND and restart_syscall classes and epoll waits never
+    // restart after a handler, SA_RESTART or not.
+    bool after_handler = !current->syscall_restart_nohand && !current->syscall_restart_block &&
+        !current->syscall_restart_untaken;
+    if ((action->flags & SA_RESTART_) && current->syscall_restartable && after_handler &&
             current->cpu.pc == current->syscall_restart_pc) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
@@ -1209,7 +1213,9 @@ void receive_signals() {
     // thread may take a shared signal meanwhile. A handler's mask holds off
     // the signals after it, as on Linux, until it returns.
     struct sigqueue *sigqueue;
+    bool took_signal = false;
     while ((sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
+        took_signal = true;
         struct siginfo_ info = sigqueue->info;
         unsigned cont_gen = sigqueue->cont_gen;
         sigqueue_free(current, sigqueue);
@@ -1239,9 +1245,14 @@ void receive_signals() {
     // EINTR stands: the SIGKILL that ends the thread is on its way.
     if (current->syscall_restartable && !current->group->doing_group_exit &&
             current->cpu.pc == current->syscall_restart_pc &&
-            current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR) {
+            current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR &&
+            !(current->syscall_restart_untaken && took_signal)) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
+        // A relative sleep goes on with what is left, as restart_syscall
+        // does on Linux (x8 is the system call number).
+        if (current->syscall_restart_block)
+            current->cpu.regs[8] = 128;
         current->syscall_restartable = false;
     }
 #endif

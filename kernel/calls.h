@@ -341,6 +341,7 @@ typedef int64_t (*syscall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 
 // Stub for unimplemented syscalls
 dword_t syscall_stub(void);
+dword_t sys_restart_syscall(void);
 dword_t syscall_silent_stub(void);
 dword_t syscall_success_stub(void);
 dword_t syscall_eperm_stub(void);

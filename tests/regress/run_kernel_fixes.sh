@@ -601,6 +601,11 @@ check regress_proc_threads 'proc-threads task: 0 failure(s)' task
 # /proc lists processes, not the ids of their other threads.
 check regress_proc_threads 'proc-threads root: 0 failure(s)' root
 
+# Which waits restart after a stop or a handler: poll, select and sleeps go
+# on after a stop, epoll_wait does not, none does after a handler.
+build regress_restart_classes
+TIMEOUT_S=180 check regress_restart_classes 'restart-classes: 0 failure(s)'
+
 # futex waits refuse a timespec out of range with EINVAL.
 build regress_futex_timespec
 check regress_futex_timespec 'futex-timespec: 0 failure(s)'
