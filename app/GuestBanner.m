@@ -110,6 +110,20 @@ static void layout_banners(void) {
     }
 }
 
+double guest_banner_bottom(UIWindow *window, double top) {
+    double bottom = top;
+    for (TermiosBannerView *banner in banners.allValues) {
+        if (banner.window == window)
+            bottom = MAX(bottom, CGRectGetMaxY(banner.frame) + BANNER_MARGIN);
+    }
+    return bottom;
+}
+
+void guest_banners_to_front(void) {
+    for (TermiosBannerView *banner in banners.allValues)
+        [banner.superview bringSubviewToFront:banner];
+}
+
 long guest_banner_begin(NSString *text, void (^stop)(void)) {
     static long next;
     __block long token = 0;
@@ -184,12 +198,16 @@ static void show_toast(UIWindow *window, NSString *text, UIColor *background, UI
     }
     CGFloat height = [toast layoutInWindow:window y:0];
     UIEdgeInsets safe = window.safeAreaInsets;
-    CGFloat y = place == TOAST_TOP ? safe.top + BANNER_MARGIN :
+    // Never over a standing banner: the camera's or the microphone's must
+    // stay in sight while it runs.
+    CGFloat top = guest_banner_bottom(window, safe.top + BANNER_MARGIN);
+    CGFloat y = place == TOAST_TOP ? top :
             place == TOAST_BOTTOM ? window.bounds.size.height - safe.bottom - BANNER_MARGIN - 48 - height :
             (window.bounds.size.height - height) / 2;
-    [toast layoutInWindow:window y:MAX(y, safe.top)];
+    [toast layoutInWindow:window y:MAX(y, top)];
     toast.alpha = 0;
     [window addSubview:toast];
+    guest_banners_to_front();
     current_toast = toast;
     [UIView animateWithDuration:TOAST_FADE_SECONDS animations:^{
         toast.alpha = 1;

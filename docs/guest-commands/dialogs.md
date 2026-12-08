@@ -84,7 +84,8 @@ termios toast [-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [--] TEXT...
 Shows `TEXT` for a moment in a banner inside Termios, in the look of the
 notice for arriving files and captioned "From a Linux program": 3.5 seconds,
 or 2 with `-s`. `-g` places it at the top, in the middle (the default) or at
-the bottom; `-b` sets the background and `-c` the text colour, as `#RRGGBB`,
+the bottom, always below the banner a program using the camera or the
+microphone shows; `-b` sets the background and `-c` the text colour, as `#RRGGBB`,
 `#AARRGGBB` or one of the names Android knows (`black`, `darkgray`, `gray`,
 `lightgray`, `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`,
 `aqua`, `fuchsia`, `lime`, `maroon`, `navy`, `olive`, `purple`, `silver`,
