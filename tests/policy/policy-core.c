@@ -696,7 +696,7 @@ static void test_rates(void) {
     expect(GUEST_CAP_NOTIFY, "", 121, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
 
     // Photos without the shutter: three at once, then one every 5 seconds;
-    // every contact: two reads, then one a minute. Also at always.
+    // every contact: three reads, then one a minute. Also at always.
     reset();
     CHECK(guest_policy_set_level(&policy, GUEST_CAP_CAMERA_CAPTURE, GUEST_LEVEL_ALWAYS));
     CHECK(guest_policy_set_level(&policy, GUEST_CAP_CONTACTS_LIST, GUEST_LEVEL_ALWAYS));
@@ -706,7 +706,7 @@ static void test_rates(void) {
     }
     expect(GUEST_CAP_CAMERA_CAPTURE, "", 4, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
     expect(GUEST_CAP_CAMERA_CAPTURE, "", 5.5, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         expect(GUEST_CAP_CONTACTS_LIST, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
         guest_session_record(&session, GUEST_CAP_CONTACTS_LIST, "", true, false, GUEST_ANSWER_ONCE, 0);
     }

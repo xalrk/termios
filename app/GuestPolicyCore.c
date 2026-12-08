@@ -231,11 +231,11 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         .rate = 1.0 / 5.0, .burst = 3},
     // termios contacts --all reads every contact, where contacts gets only
     // those the user picks. Off by default, with the levels of location;
-    // two reads at once, then one a minute.
+    // three reads at once, then one a minute.
     [GUEST_CAP_CONTACTS_LIST] = {"contacts.list", "contacts", "Read all contacts",
         "Programs read the name and phone numbers of every contact, without a picker.",
         GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
-        .rate = 1.0 / 60.0, .burst = 2},
+        .rate = 1.0 / 60.0, .burst = 3},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

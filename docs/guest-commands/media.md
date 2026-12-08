@@ -196,7 +196,7 @@ raising it needs Face ID, Touch ID or the passcode; safe mode turns it off;
 its Settings page warns that at Always every Linux program can read all
 contacts), then iOS's contacts access, asked only after Termios's own
 prompt, and Termios in front (exit 3 otherwise). Refused, it exits 5 before
-iOS is asked. Two reads may follow one another, then one a minute; a read
+iOS is asked. Three reads may follow one another, then one a minute; a read
 asked for sooner exits 7 and names the wait.
 
 ## termios scan
