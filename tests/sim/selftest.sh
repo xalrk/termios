@@ -2025,6 +2025,7 @@ SH
     result INFO sessions-tmux "no tmux; a stand-in records the kept program"
 fi
 check sessions-keep-start 0 60 termios keep selftest-kept -- sleep 600
+check sessions-keep-waiting 0 30 termios keep waiting selftest-kept "self-test question"
 _job=
 if command -v python3 >/dev/null 2>&1; then
     check sessions-job-add 0 120 termios job add --label sessions-selftest -- true
@@ -2037,6 +2038,8 @@ else result FAIL sessions-json-valid "not valid JSON"; show sessions-json; fi
 expect sessions-json-format sessions-json '"format":"termios-sessions/1"'
 expect sessions-json-session sessions-json '"sessions":\[\{' "the test's own terminal session is listed"
 expect sessions-json-kept sessions-json '"name":"selftest-kept","readable":true,"state":"alive"' "the kept program, running"
+expect sessions-json-waiting sessions-json '"name":"selftest-kept"[^}]*"waiting":true[^}]*"waiting_text":"self-test question"' \
+    "marked as waiting for you, with its question"
 if [ -n "$_job" ]; then
     expect sessions-json-job sessions-json "\"id\":\"$_job\"" "the queued job"
     expect sessions-json-job-label sessions-json '"label":"sessions-selftest"' "with its label"
@@ -2045,6 +2048,7 @@ else
 fi
 check sessions-table 0 120 termios sessions --timeout 90
 expect sessions-table-kept sessions-table '^  selftest-kept +alive' "the table lists the kept program"
+expect sessions-table-waiting sessions-table '^ +waiting for you: self-test question$' "and its question"
 # termios keep that never answers: the listing still comes, within the limit.
 mkdir -p "$WORK/sessions-hang"
 printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 600\n' "$WORK/sessions-hang/pid" >"$WORK/sessions-hang/termios-keep"
