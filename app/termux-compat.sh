@@ -854,13 +854,14 @@ microphone-record)
     errors=$(mktemp "${TMPDIR:-/tmp}/termux-record.XXXXXX") || exit 1
     termios record "$@" -- "$file" > /dev/null 2> "$errors" < /dev/null &
     recorder=$!
-    # Started once termios record --status names this file; the permission
-    # prompt may come first.
+    # Started once termios record --status names this file (another
+    # program's recording is not this one); the permission prompt may come
+    # first.
     waited=0
     while kill -0 "$recorder" 2>/dev/null; do
-        case $(termios record --status 2>/dev/null) in
-        *'"recording":true'*) break ;;
-        esac
+        state=$(termios record --status 2>/dev/null)
+        [ "$(printf '%s\n' "$state" | value recording)" = true ] &&
+            [ "$(printf '%s\n' "$state" | value file)" = "$file" ] && break
         waited=$((waited + 1))
         [ "$waited" -lt 600 ] || break
         sleep 0.2

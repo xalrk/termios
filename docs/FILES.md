@@ -412,7 +412,10 @@ With **Run the Inbox Hook** on (Settings > Inbox Hook; off by default, and
 guest programs cannot turn it on), Termios runs a program of the user's for
 each file or folder that arrives in `~/Inbox` this way: `~/bin/termios-inbox-hook`,
 or Termux's `~/bin/termux-file-editor` when that is missing, whichever is
-first a file with an execute bit. With neither, nothing runs.
+first a file with an execute bit. With neither, nothing runs. In Termux
+`termux-file-editor` is often a link to an editor such as `nano` or `vim`;
+here it runs with no terminal like any hook, so an editor waits for input it
+never gets until it is stopped after 60 seconds.
 
 - **Argument.** The hook gets one argument, the guest path the item landed
   at, for example `/root/Inbox/report-2.pdf`, under the name the Inbox gave
@@ -423,7 +426,9 @@ first a file with an execute bit. With neither, nothing runs.
   environment variable `TERMIOS_INBOX_FILE`. A folder counts as one item, its
   path the argument. An item whose name holds a line break gets no run, so
   hooks that read paths line by line never see one split; the notice says
-  so.
+  so. Other characters are kept as the sending app named the file, control
+  and bidirectional formatting characters included; only the notice and
+  `events.log` show them as spaces.
 - **User and environment.** The hook runs as the user the terminal logs in
   as, in that user's home directory, with `HOME`, `USER`, `LOGNAME`,
   `PATH` (with `~/bin` first), `SHELL=/bin/sh`, `LANG=C.UTF-8`,
@@ -439,7 +444,9 @@ first a file with an execute bit. With neither, nothing runs.
   most 16 wait; an item that arrives while 16 wait gets no run, and the
   notice and `events.log` say so. A hook still running after 60 seconds is
   stopped with `SIGKILL`, together with the programs it started in its
-  process group. iOS may suspend Termios in the background, which pauses the
+  process group. A hook that ends by itself leaves programs it started in
+  the background running, as a shell script does; the next hook runs at
+  most a second later (output those programs write after that is not kept). iOS may suspend Termios in the background, which pauses the
   hook with everything else; time suspended counts toward the 60 seconds.
 - **When it does not run.** Nothing runs while Linux is not running (the
   items are not imported then either), in safe mode, or once the setting is
