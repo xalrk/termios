@@ -125,10 +125,13 @@ static void background(enum op op, int mode, int expect_stop) {
     tcsetpgrp(slave, getpgrp());
 }
 
-// In an orphaned group: the parent of the only member left has exited.
+// In an orphaned group: the parent of the only member left has exited and
+// been waited for. (The member waited only for its parent to change: on
+// Linux it is reparented before its old parent is a zombie, and until then
+// that parent still kept the group from being orphaned.)
 static void orphaned(enum op op, int tostop, int expect) {
-    int p[2];
-    if (pipe(p) < 0)
+    int p[2], go[2];
+    if (pipe(p) < 0 || pipe(go) < 0)
         exit(2);
     pid_t middle = fork();
     if (middle == 0) {
@@ -138,9 +141,11 @@ static void orphaned(enum op op, int tostop, int expect) {
             signal(SIGTTOU, SIG_DFL);
             signal(SIGTTIN, SIG_DFL);
             close(p[0]);
-            // Once the middle process has gone.
-            while (getppid() == middle)
-                sleep_ms(5);
+            close(go[1]);
+            // Once the middle process has gone and been waited for.
+            char c;
+            if (read(go[0], &c, 1) != 1)
+                _exit(4);
             int r;
             if (op == OP_WRITE && tostop < 0) {
                 char c;
@@ -155,10 +160,14 @@ static void orphaned(enum op op, int tostop, int expect) {
         _exit(0);
     }
     close(p[1]);
+    close(go[0]);
     setpgid(middle, middle);
     if (tostop > 0)
         set_tostop(1);
     waitpid(middle, NULL, 0);
+    if (write(go[1], "g", 1) != 1)
+        exit(2);
+    close(go[1]);
     int r = -1;
     // A member that stopped writes nothing: the read waits for the alarm
     // below, and a group that stops is killed.
