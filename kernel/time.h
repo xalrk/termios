@@ -40,10 +40,6 @@ struct timezone_ {
     dword_t dsttime;
 };
 
-static inline clock_t_ clock_from_timeval(struct timeval_ timeval) {
-    return timeval.sec * 100 + timeval.usec / 10000;
-}
-
 static inline struct timespec convert_timespec(struct timespec_ t) {
     struct timespec ts;
     ts.tv_sec = t.sec;
@@ -77,6 +73,9 @@ struct tms_ {
     clock_t_ tms_cutime; /* user time of children */
     clock_t_ tms_cstime; /* system time of children */
 };
+#ifdef GUEST_ARM64
+_Static_assert(sizeof(struct tms_) == 32, "struct tms on AArch64");
+#endif
 
 int_t sys_setitimer(int_t which, addr_t new_val, addr_t old_val);
 int_t sys_getitimer(int_t which, addr_t val_addr);
@@ -90,7 +89,7 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags);
 int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old_value_addr);
 int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr);
 
-dword_t sys_times(addr_t tbuf);
+int64_t sys_times(addr_t tbuf);
 dword_t sys_nanosleep(addr_t req, addr_t rem);
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req, addr_t rem);
 dword_t sys_gettimeofday(addr_t tv, addr_t tz);

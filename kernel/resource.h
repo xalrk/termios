@@ -72,10 +72,40 @@ struct rusage_ {
 _Static_assert(sizeof(struct rusage_) == 144, "struct rusage on AArch64");
 #endif
 
-struct rusage_ rusage_get_current(void);
-void rusage_add(struct rusage_ *dst, struct rusage_ *src);
+// CPU time, in nanoseconds: user and system apart as the host gives them.
+struct cpu_time {
+    uint64_t user;
+    uint64_t system;
+};
+static inline void cpu_time_add(struct cpu_time *dst, struct cpu_time src) {
+    dst->user += src.user;
+    dst->system += src.system;
+}
+struct task;
+struct tgroup;
+// Every interface that reports CPU time (the CPU-time clocks, times,
+// getrusage, wait4, the SIGCHLD siginfo, /proc/PID/stat) reads it here.
+// The CPU time of one thread so far: each guest thread runs on a host
+// thread of its own. For a thread other than the caller's, with pids_lock
+// held.
+struct cpu_time task_cpu_time(struct task *task);
+// The CPU time of a process: its live threads' and what its threads that
+// ended used. With pids_lock held, which the list of threads changes under.
+struct cpu_time group_cpu_time(struct tgroup *group);
+// With pids_lock held, as task leaves its process's list of threads (it
+// ends, or is taken out): its time so far is added to what the process's
+// ended threads used, and stays its time from then on.
+void task_end_cpu_time(struct task *task);
+struct rusage_ rusage_from_cpu_time(struct cpu_time time);
+// In clock ticks of 1/100 s (USER_HZ, AT_CLKTCK).
+#define CLOCK_TICKS_PER_SEC_ 100
+static inline clock_t_ clock_from_ns(uint64_t ns) {
+    return (clock_t_) (ns / (1000000000 / CLOCK_TICKS_PER_SEC_));
+}
+
 #define RUSAGE_SELF_ 0
 #define RUSAGE_CHILDREN_ -1
+#define RUSAGE_THREAD_ 1
 dword_t sys_getrusage(dword_t who, addr_t rusage_addr);
 
 int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr);

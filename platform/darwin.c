@@ -115,20 +115,34 @@ struct platform_sysinfo platform_get_sysinfo(void) {
     };
 }
 
-struct platform_thread_cpu_usage platform_get_thread_cpu_usage(void) {
+bool platform_thread_cpu_time(pthread_t thread, struct platform_cpu_time *out) {
+    *out = (struct platform_cpu_time) {0};
+    // Not a new right: the port pthread_mach_thread_np gives is not released.
+    mach_port_t port = pthread_mach_thread_np(thread);
     thread_basic_info_data_t info = {};
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    // mach_thread_self returns a send right owned by this caller (84770265).
-    mach_port_t thread = mach_thread_self();
-    kern_return_t status = thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&info, &count);
-    mach_port_deallocate(mach_task_self(), thread);
-    assert(status == KERN_SUCCESS);
-    return (struct platform_thread_cpu_usage) {
-        .user_sec = info.user_time.seconds,
-        .user_usec = info.user_time.microseconds,
-        .system_sec = info.system_time.seconds,
-        .system_usec = info.system_time.microseconds,
-    };
+    kern_return_t status = KERN_INVALID_ARGUMENT;
+    if (port != MACH_PORT_NULL)
+        status = thread_info(port, THREAD_BASIC_INFO, (thread_info_t) &info, &count);
+    if (status == KERN_SUCCESS) {
+        out->user_ns = (uint64_t) info.user_time.seconds * 1000000000 +
+            (uint64_t) info.user_time.microseconds * 1000;
+        out->system_ns = (uint64_t) info.system_time.seconds * 1000000000 +
+            (uint64_t) info.system_time.microseconds * 1000;
+        return true;
+    }
+    static bool reported;
+    if (!__atomic_exchange_n(&reported, true, __ATOMIC_RELAXED))
+        printk("WARNING: thread_info(THREAD_BASIC_INFO) failed (%d, port %u); CPU times may read as zero\n",
+                status, port);
+    // The caller's own thread has a clock that does not split user and
+    // system time: all of it counts as user time.
+    struct timespec ts;
+    if (pthread_equal(thread, pthread_self()) && clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+        out->user_ns = (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+        return true;
+    }
+    return false;
 }
 
 int platform_fd_get_path(int fd, char *out, size_t out_size) {
