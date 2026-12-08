@@ -127,10 +127,25 @@ cat > "$work/touch.xctestrun" <<EOF
 EOF
 plutil -lint "$work/touch.xctestrun"
 
-rm -f "$out/results.txt"
+rm -f "$out/results.txt" "$out/app-hang-sample.txt"
+# If the app stops answering (XCUITest gives up waiting for it to go idle),
+# a stack sample of it, taken on the host, for the record.
+(
+    while sleep 5; do
+        grep -q 'App event loop idle notification not received' "$out/xcodebuild-test.log" 2>/dev/null || continue
+        pid=$(xcrun simctl spawn "$udid" launchctl list 2>/dev/null | awk -v id="$bundle" 'index($3, id) {print $1; exit}')
+        if [ -n "$pid" ] && [ "$pid" != - ]; then
+            sample "$pid" 5 -file "$out/app-hang-sample.txt" > /dev/null 2>&1 || true
+        fi
+        break
+    done
+) &
+watcher=$!
 status=0
 xcodebuild test-without-building -xctestrun "$work/touch.xctestrun" -destination "id=$udid" \
     -resultBundlePath "$out/touch.xcresult" > "$out/xcodebuild-test.log" 2>&1 || status=$?
+kill "$watcher" 2>/dev/null || true
+[ -f "$out/app-hang-sample.txt" ] && { echo "the app stopped answering; its main thread:"; grep -A40 'Thread_[0-9]*.*DispatchQueue_1\|com.apple.main-thread' "$out/app-hang-sample.txt" | head -n 60; }
 grep -E '^(CHECK|SUMMARY)|Test Case|error|failed|passed|Executed' "$out/xcodebuild-test.log" | head -n 120 || true
 [ -f "$out/results.txt" ] || { echo "no results.txt: last lines of the test log"; tail -n 60 "$out/xcodebuild-test.log"; }
 exit $status
