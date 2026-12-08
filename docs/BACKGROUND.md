@@ -327,8 +327,9 @@ the process that began it exits: `run` uses its own shell, and `begin` the
 shell it was called from. A job that is never ended stops holding the app
 after 12 hours (`job begin --max-hours HOURS`, or `termios keepalive set
 job-max-hours HOURS` for the default; 0 never), which posts the `busy-expired`
-event. `termios notify --ask --wait` counts as a busy job while it waits, for
-the wait's length or at most 12 hours. Completion notifications appear only once notifications are
+event. `termios notify --ask --wait SECONDS` counts as a busy job while it
+waits, for the wait's length; a wait without a limit (`--wait 0`) or for a
+tap (`--tap`) does not, since its answer does not need the app held. Completion notifications appear only once notifications are
 allowed; the first `termios notify` asks for that permission, `termios busy`
 never does.
 

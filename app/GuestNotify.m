@@ -29,7 +29,6 @@
 #define STORE_AGE_SECONDS (7 * 24 * 3600)
 #define IMAGE_LIMIT ((size_t) 10 << 20) // iOS takes images up to 10 MB in a notification
 #define TAP_FRONT_SECONDS 5.0           // how long a tap may take to bring the app to the front
-#define TAP_HOLD_SECONDS (12 * 3600.0)  // the longest a --tap question holds the app
 #define USAGE \
     "usage: %s [-t TITLE] [OPTIONS] [--] MESSAGE...\n" \
     "       %s --ask QUESTION [--option LABEL...] [--reply] [--tap] [--wait SECONDS] [OPTIONS]\n" \
@@ -863,17 +862,19 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stdout_fd, "%s\n", identifier.UTF8String);
             return 0;
         }
-        // A waiting question counts as a busy job, so the keep-alive holds
-        // the app while the answer is outstanding.
-        // Bounded like any busy job: --wait 0 holds the app for 12 hours at most.
-        // A --tap question (an action for a tap) holds it for 12 hours at
-        // most, however long it waits.
-        double hold = o.wait > 0 ? o.wait + 5 : 12 * 3600.0;
-        if (o.tap && hold > TAP_HOLD_SECONDS)
-            hold = TAP_HOLD_SECONDS;
-        long job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0, false, hold);
+        // A question that waits for a set time counts as a busy job, so the
+        // keep-alive holds the app while the answer is outstanding. One that
+        // waits without a limit (--wait 0), or for a tap (--tap), holds
+        // nothing: it could hold the app for hours. Its answer needs no
+        // running app: a tap brings Termios to the front, and iOS starts a
+        // suspended Termios to deliver a button or a reply, which the store
+        // keeps for the waiting command when it runs again.
+        long job = 0;
+        if (o.wait > 0 && !o.tap)
+            job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0, false, o.wait + 5);
         NSDictionary *answer = wait_for_answer(identifier, nonce, o.wait);
-        keepalive_busy_end(job, -1, false);
+        if (job != 0)
+            keepalive_busy_end(job, -1, false);
         if (answer == nil) {
             // The asker gave up: take its question off the lock screen,
             // unless a newer question took the id meanwhile.
