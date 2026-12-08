@@ -1255,6 +1255,11 @@ static void test_pending_output(void) {
     NSData *whole = drain(p[0]);
     check(ok && [whole isEqualToData:reply], "reply: everything arrives while the reader reads");
     output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"six\n")];
+    ok = [output flushAll:p[1] cancelled:guest_reply_cancelled(p[1], ^bool { return true; })];
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && [text isEqualToString:@"six\n"], "pending output: the last lines of a command still arrive");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
     close(p[0]);
 
     // With the reader gone, flushing fails at once, and what is added later

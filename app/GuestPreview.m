@@ -445,15 +445,25 @@ static void preview_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL\n", name);
 }
 
-static void drain_console(TermiosPreviewRun *run, int fd) {
-    NSArray<NSDictionary *> *lines;
-    @synchronized (run) {
-        lines = [run.lines copy];
-        [run.lines removeAllObjects];
-        run.queuedBytes = 0;
+// Console lines wait in output and are written only as far as the reader
+// takes them without waiting, so a program that stops reading never holds
+// the guest thread (and with it the sheet) in write. run.lines, bounded
+// with its drops counted, moves there only when output is empty, or in full
+// before the summary (all): at most two batches and the summary wait.
+#define PREVIEW_OUTPUT_LIMIT (2 * PREVIEW_QUEUE_LIMIT + 1)
+
+static void drain_console(TermiosPreviewRun *run, GuestPendingOutput *output, bool all, int fd) {
+    if (all || output.count == 0) {
+        NSArray<NSDictionary *> *lines;
+        @synchronized (run) {
+            lines = [run.lines copy];
+            [run.lines removeAllObjects];
+            run.queuedBytes = 0;
+        }
+        for (NSDictionary *line in lines)
+            [output add:guest_json_line(line)];
     }
-    for (NSDictionary *line in lines)
-        guest_print_json(fd, line);
+    [output flushNow:fd];
 }
 
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -520,11 +530,13 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 
         // The guest thread writes everything: console lines as they are
         // queued, then the summary once the page is ready.
+        GuestPendingOutput *output = [[GuestPendingOutput alloc] initWithLimit:PREVIEW_OUTPUT_LIMIT];
         __block bool reported = false;
         __block int outcome = 0;
         void (^report)(void) = ^{
-            drain_console(run, stdout_fd);
-            if (reported || dispatch_semaphore_wait(run.ready, DISPATCH_TIME_NOW) != 0)
+            bool ready = !reported && dispatch_semaphore_wait(run.ready, DISPATCH_TIME_NOW) == 0;
+            drain_console(run, output, ready, stdout_fd);
+            if (!ready)
                 return;
             reported = true;
             NSMutableDictionary *summary = [NSMutableDictionary dictionary];
@@ -537,7 +549,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             if (run.blocked.count > 0)
                 summary[@"blocked_navigations"] = [run.blocked copy];
             if (console)
-                summary[@"console_dropped"] = @(run.dropped);
+                summary[@"console_dropped"] = @(run.dropped + output.dropped);
             if (script != NULL) {
                 summary[@"result"] = run.evaluated && run.result != nil ? run.result : [NSNull null];
                 if (run.resultError != nil)
@@ -553,7 +565,8 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
                 if (!snapshot_ok)
                     summary[@"snapshot_error"] = error ?: @"no snapshot";
             }
-            guest_print_json(stdout_fd, summary);
+            [output add:guest_json_line(summary)];
+            [output flushNow:stdout_fd];
             if (run.timedOut)
                 outcome = GUEST_EXIT_TIMEOUT;
             else if (run.closedEarly || run.error != nil || run.httpStatus >= 400 || !snapshot_ok ||
@@ -577,6 +590,13 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             return navigation;
         }, report);
         report();
+        // What still waits, in order, as a reply: for the reader until the
+        // command is cancelled.
+        bool (^cancelled)(void) = guest_reply_cancelled(stdout_fd, ^bool { return guest_cancelled(); });
+        if ([output flushAll:stdout_fd cancelled:cancelled]) {
+            drain_console(run, output, true, stdout_fd);
+            [output flushAll:stdout_fd cancelled:cancelled];
+        }
         if (status != 0)
             return status;
         return reported ? outcome : 1;

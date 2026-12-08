@@ -670,9 +670,11 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         CFRelease(owned);
     });
     // The one position, or what --watch still holds when it ends, once the
-    // tracker is let go: waits for the reader only until the command is
-    // cancelled.
-    [output flushAll:stdout_fd cancelled:^bool { return guest_cancelled(); }];
+    // tracker is let go, as a reply: waits for the reader only until the
+    // command is cancelled.
+    [output flushAll:stdout_fd cancelled:guest_reply_cancelled(stdout_fd, ^bool {
+        return guest_cancelled();
+    })];
     return status;
 }
 

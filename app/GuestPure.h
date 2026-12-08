@@ -325,6 +325,10 @@ bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^ca
 // still arrives), and a reader that stopped reading holds the command only
 // until it is cancelled. False on an error, or once given up.
 bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
+// The test guest_write_reply makes of cancelled, for flushAll of a
+// GuestPendingOutput that ends a command: true once cancelled says so and
+// fd has no room now.
+bool (^guest_reply_cancelled(int fd, bool (^cancelled)(void)))(void);
 
 // --- The image slots (GuestImage.m) ---
 

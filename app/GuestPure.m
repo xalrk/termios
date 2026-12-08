@@ -1335,17 +1335,21 @@ bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^ca
     return true;
 }
 
-bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+bool (^guest_reply_cancelled(int fd, bool (^cancelled)(void)))(void) {
     if (cancelled == nil)
-        return guest_write_cancellable(fd, bytes, length, nil);
-    return guest_write_cancellable(fd, bytes, length, ^bool {
+        return nil;
+    return ^bool {
         if (!cancelled())
             return false;
         // Cancelled: go on only while the reader takes more now.
         struct pollfd ready = {.fd = fd, .events = POLLOUT};
         return !(poll(&ready, 1, 0) == 1 && (ready.revents & POLLOUT) != 0 &&
                 (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0);
-    });
+    };
+}
+
+bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+    return guest_write_cancellable(fd, bytes, length, guest_reply_cancelled(fd, cancelled));
 }
 
 // --- The image slots ---
