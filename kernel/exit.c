@@ -170,6 +170,7 @@ static void reparent_children(struct task *task, struct task *new_parent) {
 // it (holding mem->lock in user_write).
 static void detach_stuck_thread(struct task *task) {
     task->exiting = true;
+    task_end_cpu_time(task);
     itimer_hand_on(task);
     // The list changes under the sighand lock too, which signal delivery
     // walks it with.
@@ -336,16 +337,13 @@ noreturn void do_exit(int status) {
 
     // save things that our parent might be interested in
     current->exit_code = status; // FIXME locking
-    struct rusage_ rusage = rusage_get_current();
-    lock(&current->group->lock);
-    rusage_add(&current->group->rusage, &rusage);
-    current->cpu_time = rusage;
-    current->cpu_time_counted = true;
-    struct rusage_ group_rusage = current->group->rusage;
-    unlock(&current->group->lock);
 
     // the actual freeing needs pids_lock
     lock(&pids_lock);
+    // The thread's CPU time goes to the process's count of ended threads in
+    // the same hold of pids_lock as it leaves the list of threads
+    // (exit_tgroup, below), so that a process's time counts it once.
+    task_end_cpu_time(current);
     // release the sighand (may already be NULL if another thread in the group
     // exited concurrently and released it, e.g. after safety-valve SIGUSR1)
     // A sender without pids_lock (a timer thread) may be adding to the queue
@@ -435,8 +433,9 @@ noreturn void do_exit(int status) {
                 .child.pid = leader->pid,
                 .child.uid = current->uid,
                 .child.status = process_status,
-                .child.utime = clock_from_timeval(group_rusage.utime),
-                .child.stime = clock_from_timeval(group_rusage.stime),
+                // The process's own time, every thread having ended.
+                .child.utime = clock_from_ns(current->group->ended_cpu_time.user),
+                .child.stime = clock_from_ns(current->group->ended_cpu_time.system),
             };
             waitid_decode_status(&info);
             // To the parent's process, as Linux's do_notify_parent.
@@ -770,14 +769,15 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
         exit_code = task->group->group_exit_code;
     info_out->child.status = exit_code;
 
-    struct rusage_ rusage = task->group->rusage;
-    if (!(options & WNOWAIT_)) {
-        lock(&current->group->lock);
-        rusage_add(&current->group->children_rusage, &rusage);
-        unlock(&current->group->lock);
-    }
+    // As Linux: the child's time and that of the children it waited for,
+    // which go to the children's time of the process that waits (pids_lock
+    // held, by do_wait).
+    struct cpu_time time = task->group->ended_cpu_time;
+    cpu_time_add(&time, task->group->children_cpu_time);
+    if (!(options & WNOWAIT_))
+        cpu_time_add(&current->group->children_cpu_time, time);
     if (rusage_out != NULL)
-        *rusage_out = rusage;
+        *rusage_out = rusage_from_cpu_time(time);
 
     unlock(&task->group->lock);
 

@@ -2,6 +2,7 @@
 #include <sys/sysinfo.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <errno.h>
 #include <linux/random.h>
 #include <pthread.h>
@@ -85,16 +86,34 @@ struct platform_sysinfo platform_get_sysinfo(void) {
     };
 }
 
-struct platform_thread_cpu_usage platform_get_thread_cpu_usage(void) {
-    struct rusage usage = {};
-    int err = getrusage(RUSAGE_THREAD, &usage);
-    assert(err == 0);
-    return (struct platform_thread_cpu_usage) {
-        .user_sec = usage.ru_utime.tv_sec,
-        .user_usec = usage.ru_utime.tv_usec,
-        .system_sec = usage.ru_stime.tv_sec,
-        .system_usec = usage.ru_stime.tv_usec,
-    };
+static uint64_t timespec_ns(struct timespec ts) {
+    return (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+bool platform_thread_cpu_time(pthread_t thread, struct platform_cpu_time *out) {
+    *out = (struct platform_cpu_time) {0};
+    clockid_t clock;
+    struct timespec ts;
+    if (pthread_getcpuclockid(thread, &clock) != 0 || clock_gettime(clock, &ts) != 0)
+        return false;
+    uint64_t total = timespec_ns(ts);
+    uint64_t user = total;
+    // The clock above is the precise total. Linux makes a thread's clock ids
+    // as ~tid << 3 | 4 | kind, kind 2 being that one; kind 1 is the user time
+    // and kind 0 user plus system time, both counted at scheduler ticks. The
+    // total is split in their proportion, as getrusage splits it (unlike
+    // getrusage, a later reading may move a little time from one to the
+    // other). Without them, all of it counts as user time.
+    struct timespec virt, prof;
+    if ((clock & 7) == 6 && clock_gettime((clock & ~3) | 1, &virt) == 0 &&
+            clock_gettime(clock & ~3, &prof) == 0) {
+        uint64_t virt_ns = timespec_ns(virt), prof_ns = timespec_ns(prof);
+        if (prof_ns != 0 && virt_ns <= prof_ns)
+            user = (uint64_t) ((unsigned __int128) total * virt_ns / prof_ns);
+    }
+    out->user_ns = user;
+    out->system_ns = total - user;
+    return true;
 }
 
 int platform_fd_get_path(int fd, char *out, size_t out_size) {

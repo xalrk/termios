@@ -150,45 +150,76 @@ dword_t sys_prlimit64(pid_t_ pid, dword_t resource, addr_t new_limit_addr, addr_
     return 0;
 }
 
-struct rusage_ rusage_get_current() {
-    // only the time fields are currently implemented
-    struct platform_thread_cpu_usage usage = platform_get_thread_cpu_usage();
-    return (struct rusage_) {
-        .utime.sec = usage.user_sec,
-        .utime.usec = usage.user_usec,
-        .stime.sec = usage.system_sec,
-        .stime.usec = usage.system_usec,
+struct cpu_time task_cpu_time(struct task *task) {
+    pthread_t thread = pthread_self();
+    if (task != current) {
+        if (task->cpu_time_counted)
+            return task->cpu_time;
+        // Not started: no host thread of its own yet, no time used.
+        if (!__atomic_load_n(&task->started, __ATOMIC_ACQUIRE))
+            return (struct cpu_time) {0};
+        thread = task->thread;
+    }
+    struct platform_cpu_time host;
+    platform_thread_cpu_time(thread, &host);
+    return (struct cpu_time) {.user = host.user_ns, .system = host.system_ns};
+}
+
+struct cpu_time group_cpu_time(struct tgroup *group) {
+    struct cpu_time time = group->ended_cpu_time;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (!task->cpu_time_counted)
+            cpu_time_add(&time, task_cpu_time(task));
+    }
+    return time;
+}
+
+void task_end_cpu_time(struct task *task) {
+    if (task->cpu_time_counted)
+        return;
+    task->cpu_time = task_cpu_time(task);
+    task->cpu_time_counted = true;
+    cpu_time_add(&task->group->ended_cpu_time, task->cpu_time);
+}
+
+static struct timeval_ timeval_from_ns(uint64_t ns) {
+    return (struct timeval_) {
+        .sec = ns / 1000000000,
+        .usec = ns % 1000000000 / 1000,
     };
 }
 
-static void timeval_add(struct timeval_ *dst, struct timeval_ *src) {
-    dst->sec += src->sec;
-    dst->usec += src->usec;
-    if (dst->usec >= 1000000) {
-        dst->usec -= 1000000;
-        dst->sec++;
-    }
-}
-
-void rusage_add(struct rusage_ *dst, struct rusage_ *src) {
-    timeval_add(&dst->utime, &src->utime);
-    timeval_add(&dst->stime, &src->stime);
+struct rusage_ rusage_from_cpu_time(struct cpu_time time) {
+    // Only the times are kept.
+    return (struct rusage_) {
+        .utime = timeval_from_ns(time.user),
+        .stime = timeval_from_ns(time.system),
+    };
 }
 
 dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
-    struct rusage_ rusage;
-    switch (who) {
+    STRACE("getrusage(%d, %#llx)", (int_t) who, (unsigned long long) rusage_addr);
+    struct cpu_time time;
+    switch ((int_t) who) {
         case RUSAGE_SELF_:
-            rusage = rusage_get_current();
+            lock(&pids_lock);
+            time = group_cpu_time(current->group);
+            unlock(&pids_lock);
+            break;
+        case RUSAGE_THREAD_:
+            time = task_cpu_time(current);
             break;
         case RUSAGE_CHILDREN_:
-            lock(&current->group->lock);
-            rusage = current->group->children_rusage;
-            unlock(&current->group->lock);
+            // The children waited for, and the children they waited for.
+            lock(&pids_lock);
+            time = current->group->children_cpu_time;
+            unlock(&pids_lock);
             break;
         default:
             return _EINVAL;
     }
+    struct rusage_ rusage = rusage_from_cpu_time(time);
     if (user_put(rusage_addr, rusage))
         return _EFAULT;
     return 0;

@@ -123,11 +123,11 @@ struct task {
     dword_t exit_code;
     bool zombie;
     bool exiting;
-    // Set in do_exit, with group->lock held, when the thread's CPU time is
-    // added to group->rusage; cpu_time is that time. Until then the CPU-time
-    // clocks read the running host thread's clock.
+    // Set by task_end_cpu_time, with pids_lock held, when the thread's CPU
+    // time is added to group->ended_cpu_time; cpu_time is that time. Until
+    // then its time is its running host thread's.
     bool cpu_time_counted;
-    struct rusage_ cpu_time;
+    struct cpu_time cpu_time;
     // Sent SIGKILL by another thread's execve (Linux's de_thread): the
     // SIGKILL ends this thread only, not its process. Set with pids_lock
     // held.
@@ -216,7 +216,10 @@ struct tgroup {
     // sighand lock alone).
     struct list threads;
     struct task *leader; // immutable
-    struct rusage_ rusage;
+    // The CPU time of the threads that ended (task_end_cpu_time), and of
+    // the children waited for with theirs. Locked by pids_lock.
+    struct cpu_time ended_cpu_time;
+    struct cpu_time children_cpu_time;
 
     // locked by pids_lock
     pid_t_ sid, pgid;
@@ -277,7 +280,6 @@ struct tgroup {
     bool child_subreaper;
     dword_t group_exit_code;
 
-    struct rusage_ children_rusage;
     cond_t child_exit;
     // Notified with pids_lock held when a thread leaves threads: what a
     // group exit and an execve wait on for the other threads to be gone.

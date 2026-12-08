@@ -1,5 +1,6 @@
 #ifndef PLATFORM_H
 #define PLATFORM_H
+#include <pthread.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include "misc.h"
@@ -41,13 +42,15 @@ struct platform_sysinfo {
 };
 struct platform_sysinfo platform_get_sysinfo(void);
 
-struct platform_thread_cpu_usage {
-    uint64_t user_sec;
-    uint64_t user_usec;
-    uint64_t system_sec;
-    uint64_t system_usec;
+// The CPU time a host thread has used, in nanoseconds, user and system
+// apart as the host gives them. thread is the caller's own or another
+// thread of this process that has not ended. False when the host could not
+// tell (the time is then zero), which is not the same as no time used.
+struct platform_cpu_time {
+    uint64_t user_ns;
+    uint64_t system_ns;
 };
-struct platform_thread_cpu_usage platform_get_thread_cpu_usage(void);
+bool platform_thread_cpu_time(pthread_t thread, struct platform_cpu_time *out);
 
 // Guest-visible CPU topology. Keep this deterministic instead of mirroring the
 // host CPU count: exposing all host cores makes modern runtimes (Bun/JSC/V8) fan

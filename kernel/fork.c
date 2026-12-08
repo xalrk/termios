@@ -66,9 +66,9 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     // A child starts with nothing pending, as on Linux.
     group->shared_pending = 0;
     list_init(&group->shared_queue);
-    group->children_rusage = (struct rusage_) {};
-    // The CPU time of the parent's threads that exited is the parent's.
-    group->rusage = (struct rusage_) {};
+    // A new process starts at no CPU time, and with no children's.
+    group->ended_cpu_time = (struct cpu_time) {0};
+    group->children_cpu_time = (struct cpu_time) {0};
     {
         struct timespec _ts;
         clock_gettime(CLOCK_MONOTONIC, &_ts);

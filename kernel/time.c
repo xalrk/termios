@@ -4,9 +4,6 @@
 #include <sched.h>
 #include <pthread.h>
 #include <sys/time.h>
-#ifdef __APPLE__
-#include <mach/mach.h>
-#endif
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/resource.h"
@@ -81,62 +78,25 @@ dword_t sys_stime(addr_t UNUSED(time)) {
     return _EPERM;
 }
 
-// CPU-time clocks. Each guest thread runs on a host thread of its own, so
-// a thread's clock is its host thread's, and a process's is the sum of its
-// live threads' and what the threads that exited used (group->rusage).
+// CPU-time clocks: a thread's time and a process's, as task_cpu_time and
+// group_cpu_time (kernel/resource.c) give them, user and system together.
 
-static struct timespec timespec_from_rusage(struct rusage_ usage) {
-    struct timespec ts = {
-        .tv_sec = usage.utime.sec + usage.stime.sec,
-        .tv_nsec = (usage.utime.usec + usage.stime.usec) * 1000,
+static struct timespec timespec_from_cpu_time(struct cpu_time time) {
+    uint64_t ns = time.user + time.system;
+    return (struct timespec) {
+        .tv_sec = ns / 1000000000,
+        .tv_nsec = ns % 1000000000,
     };
-    while (ts.tv_nsec >= 1000000000) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000;
-    }
-    return ts;
-}
-
-// The CPU time task's host thread has used. For another thread, with
-// task->group->lock held: until cpu_time_counted is set (in do_exit, with
-// that lock) its host thread is running.
-static struct timespec task_cpu_time(struct task *task) {
-    struct timespec ts = {0, 0};
-    if (task == current) {
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-        return ts;
-    }
-    if (task->cpu_time_counted)
-        return timespec_from_rusage(task->cpu_time);
-    if (!__atomic_load_n(&task->started, __ATOMIC_ACQUIRE))
-        return ts;
-#ifdef __APPLE__
-    // Not a new right: pthread_mach_thread_np's port is not released here.
-    mach_port_t thread = pthread_mach_thread_np(task->thread);
-    thread_basic_info_data_t info = {};
-    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(thread, THREAD_BASIC_INFO, (thread_info_t) &info, &count) == KERN_SUCCESS) {
-        ts.tv_sec = info.user_time.seconds + info.system_time.seconds;
-        ts.tv_nsec = (long) (info.user_time.microseconds + info.system_time.microseconds) * 1000;
-        while (ts.tv_nsec >= 1000000000) {
-            ts.tv_sec++;
-            ts.tv_nsec -= 1000000000;
-        }
-    }
-#else
-    clockid_t clock;
-    if (pthread_getcpuclockid(task->thread, &clock) == 0)
-        clock_gettime(clock, &ts);
-#endif
-    return ts;
 }
 
 // Clock ids as Linux makes them for clock_getcpuclockid and
 // pthread_getcpuclockid: ~pid << 3, bit 2 for a thread, the kind of time
-// in the low two bits (all three are given the same time here).
+// in the low two bits: user and system time (0), user time (1), or all
+// the time run (2, the same as 0 here).
 #define CPUCLOCK_PID_(clock) ((pid_t_) ~((clock) >> 3))
 #define CPUCLOCK_PERTHREAD_(clock) (((clock) & 4) != 0)
 #define CPUCLOCK_WHICH_(clock) ((clock) & 3)
+#define CPUCLOCK_VIRT_ 1
 #define CPUCLOCK_MAX_ 3
 
 static bool clock_is_cpu(int_t clock) {
@@ -150,7 +110,7 @@ static bool clock_is_cpu(int_t clock) {
 static int cpu_clock_get(int_t clock, struct timespec *out) {
     if (clock == CLOCK_THREAD_CPUTIME_ID_) {
         if (out != NULL)
-            *out = task_cpu_time(current);
+            *out = timespec_from_cpu_time(task_cpu_time(current));
         return 0;
     }
     lock(&pids_lock);
@@ -176,22 +136,11 @@ static int cpu_clock_get(int_t clock, struct timespec *out) {
         unlock(&pids_lock);
         return 0;
     }
-    struct tgroup *group = task->group;
-    lock(&group->lock);
-    struct timespec ts;
-    if (thread) {
-        ts = task_cpu_time(task);
-    } else {
-        ts = timespec_from_rusage(group->rusage);
-        struct task *other;
-        list_for_each_entry(&group->threads, other, group_links) {
-            if (!other->cpu_time_counted)
-                ts = timespec_add(ts, task_cpu_time(other));
-        }
-    }
-    unlock(&group->lock);
+    struct cpu_time time = thread ? task_cpu_time(task) : group_cpu_time(task->group);
     unlock(&pids_lock);
-    *out = ts;
+    if (clock < 0 && CPUCLOCK_WHICH_(clock) == CPUCLOCK_VIRT_)
+        time.system = 0;
+    *out = timespec_from_cpu_time(time);
     return 0;
 }
 
@@ -531,19 +480,27 @@ dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_
     return nanosleep_interruptible(&req, (flags & TIMER_ABSTIME_) ? 0 : rem_addr);
 }
 
-dword_t sys_times(addr_t tbuf) {
-    STRACE("times(0x%x)", tbuf);
+int64_t sys_times(addr_t tbuf) {
+    STRACE("times(%#llx)", (unsigned long long) tbuf);
     if (tbuf) {
-        struct tms_ tmp;
-        struct rusage_ rusage = rusage_get_current();
-        tmp.tms_utime = clock_from_timeval(rusage.utime);
-        tmp.tms_stime = clock_from_timeval(rusage.stime);
-        tmp.tms_cutime = tmp.tms_utime;
-        tmp.tms_cstime = tmp.tms_stime;
-        if (user_put(tbuf, tmp))
+        lock(&pids_lock);
+        struct cpu_time self = group_cpu_time(current->group);
+        struct cpu_time children = current->group->children_cpu_time;
+        unlock(&pids_lock);
+        struct tms_ tms = {
+            .tms_utime = clock_from_ns(self.user),
+            .tms_stime = clock_from_ns(self.system),
+            .tms_cutime = clock_from_ns(children.user),
+            .tms_cstime = clock_from_ns(children.system),
+        };
+        if (user_put(tbuf, tms))
             return _EFAULT;
     }
-    return 0;
+    // As Linux: clock ticks since an arbitrary point (here the host's
+    // monotonic clock's), which programs take differences of.
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t) now.tv_sec * CLOCK_TICKS_PER_SEC_ + now.tv_nsec / (1000000000 / CLOCK_TICKS_PER_SEC_);
 }
 
 dword_t sys_gettimeofday(addr_t tv, addr_t tz) {
