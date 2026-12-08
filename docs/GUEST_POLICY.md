@@ -158,8 +158,8 @@ subcommand's review settles them:
 | `photos` | `pick` | always | ask, session, off | `termios pick`; the system picker is the consent |
 | `camera` | `camera` | always | ask, session, off | `termios camera`, `termios scan`; the user presses the shutter |
 | `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
-| `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera` |
-| `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts` |
+| `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera`. Three at once, then one every 5 seconds |
+| `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts`. Two at once, then one a minute |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` (asked once its arguments are read; `--status` and `--stop` ask nothing), and the microphone for `termios listen` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |

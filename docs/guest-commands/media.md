@@ -170,6 +170,8 @@ as JPEG, whatever the name, with any location removed. Prints `file`,
 `bytes`, `width`, `height` and `camera` (the id). Stop ends it with exit 1
 and no photo, leaving the front exit 3, and the permission ending (turned
 off, or a session grant ending) exit 5; no photo is taken in either case.
+Three photos may follow one another, then one every 5 seconds; a photo
+asked for sooner exits 7 and names the wait.
 
 ## termios contacts
 
@@ -193,7 +195,8 @@ raising it needs Face ID, Touch ID or the passcode; safe mode turns it off;
 its Settings page warns that at Always every Linux program can read all
 contacts), then iOS's contacts access, asked only after Termios's own
 prompt, and Termios in front (exit 3 otherwise). Refused, it exits 5 before
-iOS is asked.
+iOS is asked. Two reads may follow one another, then one a minute; a read
+asked for sooner exits 7 and names the wait.
 
 ## termios scan
 

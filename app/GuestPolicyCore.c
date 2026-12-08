@@ -222,16 +222,20 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     // termios camera --capture takes a picture with no camera screen and no
     // shutter for the user to press, so unlike camera it is off by default,
     // with the levels of location; a banner names the program while the
-    // camera is on.
+    // camera is on. Three photos at once, then one every 5 seconds, so a
+    // program that has it cannot film whoever looks at the phone.
     [GUEST_CAP_CAMERA_CAPTURE] = {"camera.capture", "camera", "Photos without the camera screen",
         "Programs take a photo while Termios is in front, without showing the camera or waiting for the shutter; "
         "a banner in the app names the program while the camera is on.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
+        .rate = 1.0 / 5.0, .burst = 3},
     // termios contacts --all reads every contact, where contacts gets only
-    // those the user picks. Off by default, with the levels of location.
+    // those the user picks. Off by default, with the levels of location;
+    // two reads at once, then one a minute.
     [GUEST_CAP_CONTACTS_LIST] = {"contacts.list", "contacts", "Read all contacts",
         "Programs read the name and phone numbers of every contact, without a picker.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
+        .rate = 1.0 / 60.0, .burst = 2},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

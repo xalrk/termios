@@ -258,7 +258,7 @@ static void test_defaults(void) {
             const struct guest_capability_info *info = guest_capability_get(cap);
             CHECK(info->default_level == GUEST_LEVEL_OFF && info->levels == location->levels && !info->safe_mode &&
                     info->flash && info->offer_session && info->auth_always && !info->auth_every_use &&
-                    info->key_kind == GUEST_KEY_NONE && guest_policy_list_index(cap) < 0 && info->rate == 0);
+                    info->key_kind == GUEST_KEY_NONE && guest_policy_list_index(cap) < 0 && info->rate > 0);
             CHECK(guest_capability_from_id(info->id) == (int) cap);
             CHECK(guest_policy_group_level(&policy, groups[i]) == GUEST_LEVEL_ALWAYS);
             expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
@@ -694,6 +694,24 @@ static void test_rates(void) {
     // A denied request consumes nothing.
     guest_session_record(&session, GUEST_CAP_NOTIFY, "", false, false, GUEST_ANSWER_DENY, 121);
     expect(GUEST_CAP_NOTIFY, "", 121, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+
+    // Photos without the shutter: three at once, then one every 5 seconds;
+    // every contact: two reads, then one a minute. Also at always.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CAMERA_CAPTURE, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CONTACTS_LIST, GUEST_LEVEL_ALWAYS));
+    for (int i = 0; i < 3; i++) {
+        expect(GUEST_CAP_CAMERA_CAPTURE, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        guest_session_record(&session, GUEST_CAP_CAMERA_CAPTURE, "", true, false, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_CAMERA_CAPTURE, "", 4, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_CAMERA_CAPTURE, "", 5.5, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    for (int i = 0; i < 2; i++) {
+        expect(GUEST_CAP_CONTACTS_LIST, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        guest_session_record(&session, GUEST_CAP_CONTACTS_LIST, "", true, false, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_CONTACTS_LIST, "", 50, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_CONTACTS_LIST, "", 61, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
 
     // Prompts: three in a burst, then one per 10 seconds.
     reset();
