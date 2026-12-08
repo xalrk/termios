@@ -59,7 +59,7 @@ void FsInitialize(void) {
 }
 
 // Files of the overlay that could not be written at the last attempt (see
-// FsApplyOverlay). Empty when there are none: the guest file layer of the
+// FsRecordOverlayResult). Empty when there are none: the guest file layer of the
 // Linux build has no unlink.
 #define OVERLAY_PENDING "/ish/overlay-pending"
 
@@ -194,26 +194,28 @@ void FsApplyOverlay(void) {
         }
     }
 
+    FsRecordOverlayResult(patchVersion, failedFiles);
+    if (failed > 0)
+        NSLog(@"[RootfsPatch] done: %d applied, %d failed, still at v%d; the failed files are tried again at the next launch",
+              applied, failed, installedVersion);
+    else
+        NSLog(@"[RootfsPatch] done: %d applied, %d failed, now at v%d", applied, failed, patchVersion);
+}
+
+void FsRecordOverlayResult(int version, NSArray<NSString *> *failedFiles) {
     create_directory("/ish", 0755);
-    if (failed > 0) {
-        NSMutableString *pending = [NSMutableString stringWithFormat:@"version %d\n", patchVersion];
+    if (failedFiles.count > 0) {
+        NSMutableString *pending = [NSMutableString stringWithFormat:@"version %d\n", version];
         for (NSString *dst in failedFiles)
             [pending appendFormat:@"%@\n", dst];
         write_guest_text(OVERLAY_PENDING, pending);
-        NSLog(@"[RootfsPatch] done: %d applied, %d failed, still at v%d; the failed files are tried again at the next launch",
-              applied, failed, installedVersion);
         return;
     }
-
-    // Record installed version
-    NSString *versionStr = [NSString stringWithFormat:@"%d\n", patchVersion];
-    write_guest_text("/ish/overlay-version", versionStr);
+    write_guest_text("/ish/overlay-version", [NSString stringWithFormat:@"%d\n", version]);
     // Empty the list, also one left by an earlier version.
     char probe[2];
     ssize_t pending = read_file(OVERLAY_PENDING, probe, sizeof(probe));
     if (pending > 0 || pending == _ENAMETOOLONG)
         write_guest_text(OVERLAY_PENDING, @"");
-
-    NSLog(@"[RootfsPatch] done: %d applied, %d failed, now at v%d", applied, failed, patchVersion);
 }
 
