@@ -58,11 +58,24 @@ static inline addr_t copy_string(addr_t sp, const char *string);
 static inline addr_t args_copy(addr_t sp, struct exec_args args);
 static size_t args_size(struct exec_args args);
 
+// Reads the executable at off without moving its file position: an execveat
+// by descriptor (fexecve) shares it with the caller, and with the new
+// program when it is not close-on-exec.
+static ssize_t exec_pread(struct fd *fd, void *buf, size_t size, off_t_ off) {
+    if (fd->ops->pread != NULL)
+        return fd->ops->pread(fd, buf, size, off);
+    off_t_ saved = fd->ops->lseek(fd, 0, SEEK_CUR);
+    if (fd->ops->lseek(fd, off, SEEK_SET) < 0)
+        return _EIO;
+    ssize_t n = fd->ops->read(fd, buf, size);
+    if (saved >= 0)
+        fd->ops->lseek(fd, saved, SEEK_SET);
+    return n;
+}
+
 static int read_header(struct fd *fd, exec_elf_header *header) {
     int err;
-    if (fd->ops->lseek(fd, 0, SEEK_SET))
-        return _EIO;
-    if ((err = fd->ops->read(fd, header, sizeof(*header))) != sizeof(*header)) {
+    if ((err = exec_pread(fd, header, sizeof(*header), 0)) != sizeof(*header)) {
         if (err < 0)
             return _EIO;
         return _ENOEXEC;
@@ -84,15 +97,10 @@ static int read_prg_headers(struct fd *fd, exec_elf_header header, exec_prg_head
     if (ph == NULL)
         return _ENOMEM;
 
-    if (fd->ops->lseek(fd, header.prghead_off, SEEK_SET) < 0) {
+    ssize_t n = exec_pread(fd, ph, ph_size, header.prghead_off);
+    if (n != ph_size) {
         free(ph);
-        return _EIO;
-    }
-    if (fd->ops->read(fd, ph, ph_size) != ph_size) {
-        free(ph);
-        if (errno != 0)
-            return _EIO;
-        return _ENOEXEC;
+        return n < 0 ? _EIO : _ENOEXEC;
     }
 
     *ph_out = ph;
@@ -206,9 +214,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
 
         // read the interpreter name out of the file
         err = _EIO;
-        if (fd->ops->lseek(fd, ph[i].offset, SEEK_SET) < 0)
-            goto out_free_interp;
-        ssize_t interp_read = fd->ops->read(fd, interp_name, ph[i].filesize);
+        ssize_t interp_read = exec_pread(fd, interp_name, ph[i].filesize, ph[i].offset);
         if (interp_read < 0 || (uint64_t) interp_read != ph[i].filesize)
             goto out_free_interp;
         interp_name[ph[i].filesize] = '\0';
@@ -540,15 +546,20 @@ static int format_exec(struct fd *fd, const char *file, struct exec_args argv, s
     return _ENOEXEC;
 }
 
+// Set while an execveat runs a file found through a close-on-exec
+// descriptor: its /dev/fd/N name is gone in the new program, so a script
+// cannot be handed to its interpreter by it (Linux fails with ENOENT).
+static __thread bool exec_path_inaccessible;
+
 static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
     // read the first 128 bytes to get the shebang line out of
-    if (fd->ops->lseek(fd, 0, SEEK_SET))
-        return _EIO;
     char header[128];
-    int size = fd->ops->read(fd, header, sizeof(header) - 1);
+    int size = exec_pread(fd, header, sizeof(header) - 1, 0);
     if (size < 0)
         return _EIO;
     header[size] = '\0';
+    if (exec_path_inaccessible && size >= 2 && header[0] == '#' && header[1] == '!')
+        return _ENOENT;
 
     // only look at the first line
     char *newline = strchr(header, '\n');
@@ -1122,9 +1133,18 @@ node_arg_injection_done: ;
         printk("native_offload: fallback to emulated exec for %s\n", filename);
     }
 
-    if (exec_fd != NULL)
+    if (exec_fd != NULL) {
+        bool cloexec = false;
+        // A name execveat_open made from the descriptor: /dev/fd/N[/path].
+        if (strncmp(filename, "/dev/fd/", 8) == 0 && dirfd != AT_FDCWD_) {
+            lock(&current->files->lock);
+            cloexec = (unsigned) dirfd < current->files->size && bit_test(dirfd, current->files->cloexec);
+            unlock(&current->files->lock);
+        }
+        exec_path_inaccessible = cloexec;
         err = do_execve_file(exec_fd, filename, exec_args_count(argc, argv), exec_env_count(envp));
-    else
+        exec_path_inaccessible = false;
+    } else
         err = do_execve(filename, argc, argv, envp);
 
 err_free_envp:

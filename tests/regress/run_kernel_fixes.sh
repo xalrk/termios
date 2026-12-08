@@ -476,6 +476,11 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# execveat from a descriptor leaves its file position alone; a script
+# through a close-on-exec descriptor fails with ENOENT.
+build regress_execveat_fd
+LANES='native guest guest-fakefs' check regress_execveat_fd 'execveat-fd: 0 failure(s)'
+
 # CPU-time clocks of a thread, of a process (threads that exited included)
 # and of another process; clock_getres for them; getitimer; alarm's return.
 build regress_cpu_clocks
