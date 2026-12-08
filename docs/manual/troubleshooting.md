@@ -112,8 +112,9 @@ the guest.
 
 ## Limits and known problems
 
-- Not yet verified on a device. Termios builds and its Linux side is tested
-  in CI, but nothing has been run on an iPhone or iPad yet.
+- Mostly not yet verified on a device. Termios has run on one iPhone, where
+  it starts and passes its self-test; its other features are tested in CI
+  and in the simulator only.
 - Servers in Linux are reachable from other devices only while **Allow
   servers on the local network** is on, and only while Termios runs.
 - No release has been published; the app is built from source or the

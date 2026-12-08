@@ -2,8 +2,9 @@
 
 This manual takes a new user from installing Termios to working in it every
 day. It describes the app as the source code on this branch implements it.
-Nothing in Termios has yet run on a physical iPhone or iPad: each
-chapter says once what is not yet verified on a device.
+Termios has had a first run on one iPhone, where it installs, starts and
+passes its self-test: each chapter says once what is not yet verified on a
+device.
 
 ## What Termios is
 

@@ -1,6 +1,6 @@
 # Installing
 
-No Termios release has been published yet, and nothing has been checked on a physical device. This guide describes release packages and the update source as they will work once the first release is out; until then the links below return "not found" and the only builds are the workflow artifacts described in the [README](../README.md): `Termios.ipa` and `Termios-probe.ipa`, which the `IPA build` workflow makes on pushes to the `integration` and `master` branches that change the app, and when it is started from the Actions tab. Releases will be published from `master` ([Releases](RELEASES.md)).
+No Termios release has been published yet, and checks on a physical device have only begun (one iPhone: install, start-up and the self-test). This guide describes release packages and the update source as they will work once the first release is out; until then the links below return "not found" and the only builds are the workflow artifacts described in the [README](../README.md): `Termios.ipa` and `Termios-probe.ipa`, which the `IPA build` workflow makes on pushes to the `integration` and `master` branches that change the app, and when it is started from the Actions tab. Releases will be published from `master` ([Releases](RELEASES.md)).
 
 Termios is installed by sideloading: SideStore or AltStore signs the package with the Apple ID of the person installing it and installs it on the device. Both run on the phone, so no computer is needed after the installer itself is set up.
 

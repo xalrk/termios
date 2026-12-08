@@ -3,7 +3,8 @@
 No Termios release has been published yet: the repository has no release tags
 and no GitHub releases. The only builds are the workflow artifacts of the
 `IPA build` workflow (`Termios.ipa` and `Termios-probe.ipa`, described in the
-[README](../README.md)), and nothing has been checked on a physical device.
+[README](../README.md)), and checks on a physical device have only begun (one
+iPhone: install, start-up and the self-test).
 
 ## Version numbers
 

@@ -1,6 +1,6 @@
 # Documentation
 
-The maintained documentation describes the source on the same branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`. Nothing in Termios has yet been verified on a physical device; the documents say where behaviour depends on one.
+The maintained documentation describes the source on the same branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`. Termios has had a first run on one iPhone (install, start-up and the self-test); beyond that, the documents say where behaviour is not yet verified on a device.
 
 Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS changes](reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64. Apple/device qualification is blocked until the required environment is available.
 
