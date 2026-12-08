@@ -457,6 +457,11 @@ CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range '
 build regress_setpgid_group
 check regress_setpgid_group 'setpgid-group: 0 failure(s)'
 
+# setpgid and setsid from a thread other than the main one name the
+# process, and a thread id names none.
+build regress_setpgid_thread
+check regress_setpgid_thread 'setpgid-thread: 0 failure(s)'
+
 # wait() for any child finds a child another thread forked.
 build regress_wait_threads
 check regress_wait_threads 'wait-threads: 0 failure(s)'
