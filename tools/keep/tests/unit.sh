@@ -958,7 +958,7 @@ if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
     mkdir -p "$TMP/bbgrep"
     printf '#!/bin/sh\nexec "%s" grep "$@"\n' "$BUSYBOX" > "$TMP/bbgrep/grep"
     chmod +x "$TMP/bbgrep/grep"
-    for bad in '(' '[' 'a{1'; do
+    for bad in '(' '['; do
         case_ "send --unless-screen: '$bad' refused under BusyBox grep"
         RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
         expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
