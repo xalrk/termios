@@ -156,7 +156,8 @@ static NSString *key_prompt(enum guest_capability capability) {
                 "to the background."];
     if (_capability == GUEST_CAP_CAMERA_CAPTURE)
         [text appendString:@" With Always, every Linux program can take photos whenever Termios is in front, "
-                "without asking; the banner naming the program is the only sign."];
+                "without asking. A banner names the program while the camera is on, the phone gives a short tap for "
+                "each photo, and iOS plays the shutter sound unless the phone is silenced."];
     return text;
 }
 

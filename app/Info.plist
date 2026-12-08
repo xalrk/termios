@@ -75,9 +75,9 @@
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Programs running in Termios can find nearby Bluetooth devices and exchange data with them when you run a command that uses Bluetooth.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Programs running in Termios can take a photo or scan a document when you run a command that uses the camera, and a web page shown in Termios can when you choose to upload one.</string>
+	<string>Programs running in Termios can take a photo or scan a document when a command asks and the permissions you set in Termios allow it, and a web page shown in Termios can when you choose to upload one.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Programs running in Termios can read your contacts when you run a command that asks for them.</string>
+	<string>Programs running in Termios can read your contacts when a command asks and the permissions you set in Termios allow it.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Termios saves images and videos to your photo library when you choose Save in a share sheet.</string>
 	<key>NSFaceIDUsageDescription</key>
