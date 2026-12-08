@@ -48,4 +48,4 @@ A report is a security problem when guest code crosses the outer iOS sandbox, or
 
 Ordinary crashes, illegal instructions, syscall defects and compatibility failures are not security reports. Report them through the repository's [GitHub issues](https://github.com/xalrk/termios/issues), with the source revision, the iOS version and device, the rootfs, the reproduction command, the exit status and relevant diagnostics.
 
-Termios is an independent fork. Do not send reports about Termios to the ios-linuxkit or iSH maintainers. If you have confirmed the same problem in one of those projects, each maintains its own policy and contacts.
+Termios is an independent project. Do not send reports about Termios to the ios-linuxkit or iSH maintainers. If you have confirmed the same problem in one of those projects, each maintains its own policy and contacts.

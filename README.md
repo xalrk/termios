@@ -9,13 +9,13 @@ Termios is a Linux terminal for iPhone and iPad. No jailbreak is required: it ru
 
 Termios is built for real work. AI agents and other long-running programs keep going in the background and can ask for your approval from the lock screen. Linux programs also reach iOS itself, from notifications and Shortcuts to the camera and your files, each behind a permission you control.
 
-Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit). ios-linuxkit is a fork of [ish-arm64](https://github.com/OpenMinis/ish-arm64), the fork of [iSH](https://ish.app/) that added the ARM64 Linux engine.
+Termios began as a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit) and is now developed as an independent project. ios-linuxkit is a fork of [ish-arm64](https://github.com/OpenMinis/ish-arm64), the fork of [iSH](https://ish.app/) that added the ARM64 Linux engine.
 
 ## Status
 
-Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It is based on ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
-What this fork adds to ios-linuxkit, in short:
+What Termios adds to ios-linuxkit, in short:
 
 - **Linux programs connect with the phone.** Through one command, [`termios`](docs/GUEST_COMMANDS.md), programs in the terminal can ask for a set of phone features, each within the permissions described in the next point: notifications, the share sheet, dialogs, speech and dictation, the camera and photo library, text recognition, the clipboard, location, Bluetooth LE devices, MIDI and a web view. [Shortcuts](docs/SHORTCUTS.md) work in both directions: a Linux program runs a shortcut, and a shortcut or automation runs a Linux command. An [MCP server](tools/termios-mcp/README.md) offers the same commands to agent programs, the [host bus](docs/HOST_BUS.md) gives programs an SSH key agent whose keys stay in the Secure Enclave, and [widgets and a Live Activity](docs/WIDGETS.md) show what kept programs are doing.
 - **You decide what they may do.** A [permission policy](docs/GUEST_POLICY.md) in the app, outside Linux, checks every request. Sensitive ones ask in a native prompt, the risky ones are off until you turn them on, and a grant for a session ends when the app goes to the background.
@@ -26,7 +26,7 @@ What this fork adds to ios-linuxkit, in short:
 - **A terminal made for a touch screen.** A [key bar, a compose box, sessions and tabs, search](docs/manual/getting-started.md#the-terminal) and hardware keyboard support.
 - **No Mac needed to build or check it.** An [IPA build workflow](#on-github-actions) packages the app on a hosted runner, the app runs its [self-test](docs/SELFTEST.md) in the iOS simulator in CI and on a device with `termios selftest`, and [developer mode](docs/DEVELOPER_MODE.md) changes the app's own scripts on the phone without a rebuild. There is also [release tooling](docs/RELEASES.md) for an AltStore and SideStore source, and the guest can [build iOS apps](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources.
 
-[What changed since the fork](docs/manual/since-the-fork.md) in the manual lists the features one by one, with how far each has been tested.
+[What Termios adds](docs/manual/what-termios-adds.md) in the manual lists the features one by one, with how far each has been tested.
 
 The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. Nothing has been tested on a device yet.
 
@@ -133,9 +133,9 @@ Dated reports under [`docs/reports/`](docs/reports/README.md) record measurement
 
 The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to Termios.
 
-## Upstream
+## Origins
 
-Termios builds on the work of the ios-linuxkit, ish-arm64 and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by any of these projects.
+Termios builds on the work of the ios-linuxkit, ish-arm64 and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent project and is not affiliated with or endorsed by any of these projects.
 
 ## Licence
 
