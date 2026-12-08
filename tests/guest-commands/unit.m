@@ -1843,6 +1843,19 @@ static void test_roots_import(void) {
     check(roots_name_taken(@[@"alpine", composed], decomposed) && roots_name_taken(@[decomposed], composed),
             "roots: a name that differs only in normalization is taken");
     check(!roots_name_taken(@[@"alpine", composed], @"Cafe"), "roots: another name is free");
+
+    // A rename checks the new name, not the old one.
+    NSArray *roots = @[@"alpine", composed, @"work"];
+    check(roots_rename_problem(roots, @"work", @"") != nil, "roots: a rename to an empty name is refused");
+    check(roots_rename_problem(roots, @"work", @"alpine/inner") != nil, "roots: a rename into another root is refused");
+    check(roots_rename_problem(roots, @"work", @"..") != nil && roots_rename_problem(roots, @"work", @".") != nil,
+            "roots: a rename to . or .. is refused");
+    check(roots_rename_problem(roots, @"work", @"alpine") != nil, "roots: a rename onto another root is refused");
+    check(roots_rename_problem(roots, @"work", decomposed) != nil,
+            "roots: a rename onto another root's other normalization is refused");
+    check(roots_rename_problem(roots, composed, decomposed) == nil,
+            "roots: a root may take its own name in another normalization");
+    check(roots_rename_problem(roots, @"work", @"Caf\u00e9 2") == nil, "roots: a free name is accepted");
 }
 
 static void test_contact_list(void) {
