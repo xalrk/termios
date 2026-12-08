@@ -738,8 +738,20 @@ session_activity() {
 waiting_now() {
     w_since='' w_text=''
     [ -f "$STATE/$1.waiting" ] && [ ! -e "$STATE/$1.exit" ] || return 1
-    { IFS= read -r w_since; IFS= read -r w_text; } < "$STATE/$1.waiting" 2>/dev/null
-    case $w_since in ''|*[!0-9]*) return 1 ;; esac
+    # The file may have been written by any program: read a bounded start
+    # of it, and clean the text as cmd_waiting does.
+    local raw_since='' raw_text=''
+    { IFS= read -r raw_since; IFS= read -r raw_text; } <<EOF
+$(head -c 2048 "$STATE/$1.waiting" 2>/dev/null | tr -d '\000')
+EOF
+    w_text=$(printf '%s' "$raw_text" | clean_line "$WAIT_MAX" cut)
+    # Only a plain decimal time (no sign, no leading zero, at most 10
+    # digits); otherwise the mark has no time, and only send, the program's
+    # end, stop and --clear take it away.
+    case $raw_since in
+        [1-9]|[1-9]*[0-9]) case $raw_since in *[!0-9]*|???????????*) ;; *) w_since=$raw_since ;; esac ;;
+    esac
+    [ -n "$w_since" ] || return 0
     case ${2:-} in ''|*[!0-9]*) return 0 ;; esac
     [ "$2" -gt "$w_since" ] || return 0
     local att
@@ -835,6 +847,8 @@ BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i }
             b = ord[substr($0, i + k, 1)]
             if (b < (k == 1 ? lo : 128) || b > (k == 1 ? hi : 191)) ok = 0
         }
+        # U+0080 to U+009F, the C1 controls, are dropped as clean_line does.
+        if (ok && c == 194 && ord[substr($0, i + 1, 1)] < 160) { i += 2; continue }
         if (ok) { out = out substr($0, i, need + 1); i += need + 1 }
         else { out = out "?"; i++ }
     }
@@ -878,7 +892,7 @@ EOF
         if read_record "$n"; then readable=true; else readable=false r_warm=0; fi
         waiting=false since=null
         if [ $state = alive ] && [ -f "$STATE/$n.waiting" ] && waiting_now "$n" "$(session_activity "$n")"; then
-            waiting=true since=$w_since
+            waiting=true since=${w_since:-null}
         fi
         { read -r dir; read -r cmd; read -r resume; read -r wtext; } <<EOF
 $(json_lines "$r_dir" "$r_cmd" "$r_resume" "$([ $waiting = true ] && printf '%s' "$w_text")")

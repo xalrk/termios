@@ -1206,6 +1206,44 @@ case_ 'waiting: forget removes it'
 rm -f "$TMP/sessions/demo"; printf '1\nold\n' > "$STATE/demo.waiting"; run forget demo; expect_rc 0
 expect_gone "$STATE/demo.waiting"
 
+# A mark written by another program: cleaned on every read, a time only when
+# it is plain decimal, and never a reason for list --json to be invalid.
+reset
+rm -f "$STUB_ACTIVITY"
+record demo "$TMP/home/proj" "'prog'" ''
+record other "$TMP/home/proj" "'prog2'" ''
+echo %90 > "$TMP/sessions/demo"; echo %91 > "$TMP/sessions/other"
+echo %90 > "$STATE/demo.pane"; echo %91 > "$STATE/other.pane"
+printf '0123\n\033]0;title\007Q\033[2J?\302\205\n' > "$STATE/demo.waiting"
+case_ 'waiting by hand: list prints the text cleaned'; run list; expect_rc 0
+expect_out 'waiting for you: ]0;titleQ[2J?'; expect_no "$(printf '\033')"; expect_no "$(printf '\302\205')"
+case_ 'waiting by hand: status prints it cleaned'; run status demo; expect_rc 0
+expect_out 'demo is waiting for you: ]0;titleQ'; expect_no "$(printf '\033')"
+case_ 'waiting by hand: a time with a leading zero is no time'; run list --json; expect_rc 0
+expect_out '"waiting":true,"waiting_text":"]0;titleQ[2J?","waiting_since":null'
+expect_out '"name":"other"'
+for since in 0123 '+5' '-5' ' 5' 5x '' 12345678901 \
+        "$(head -c 300 /dev/zero | tr '\0' 9)"; do
+    printf '%s\nQ\n' "$since" > "$STATE/demo.waiting"
+    case_ "waiting by hand: time '$(printf '%s' "$since" | cut -c1-12)' gives valid JSON"
+    run list --json; expect_rc 0; expect_out '"waiting_since":null'
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$OUT" | python3 -c 'import json, sys; rows = json.load(sys.stdin); assert len(rows) == 2' && ok || no
+    fi
+done
+case_ 'waiting by hand: a plain time stays'; printf '1700000000\nQ\n' > "$STATE/demo.waiting"
+run list --json; expect_out '"waiting":true,"waiting_text":"Q","waiting_since":1700000000'
+case_ 'waiting by hand: a long text is cut'
+{ printf '1700000000\n'; head -c 5000 /dev/zero | tr '\0' y; printf '\n'; } > "$STATE/demo.waiting"
+run list; expect_rc 0; expect_out 'yyy...'
+[ "$(printf '%s\n' "$OUT" | awk '/waiting for you/ { print length($0) }')" -le 240 ] && ok || no
+case_ 'waiting by hand: NUL bytes and no newline'
+printf '17\000\nA\000B' > "$STATE/demo.waiting"; run list --json; expect_rc 0
+expect_out '"waiting_text":"AB","waiting_since":17'
+case_ 'list --json drops C1 controls from a record'
+record other "$TMP/home/proj" "$(printf 'a\302\205b')" ''
+run list --json; expect_out '"command":"ab"'
+
 # ---------------------------------------------------------------------------
 # Attaching, on a terminal.
 
