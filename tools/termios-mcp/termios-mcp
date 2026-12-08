@@ -235,6 +235,10 @@ class Runner:
 
     def supports(self, sub, option):
         """True when the subcommand's usage line (from -h) lists the option."""
+        return re.search(r"\[" + re.escape(option) + r"\b", self.usage(sub)) is not None
+
+    def usage(self, sub):
+        """The subcommand's usage (from -h), read once; empty when it cannot be read."""
         with self.usage_lock:
             if sub not in self.usages:
                 usage = ""
@@ -247,7 +251,7 @@ class Runner:
                     except ToolError:
                         pass
                 self.usages[sub] = usage
-            return re.search(r"\[" + re.escape(option) + r"\b", self.usages[sub]) is not None
+            return self.usages[sub]
 
     def run(self, sub, args, cancelled, timeout, stdin=None, output_limit=MAX_OUTPUT_BYTES):
         """Runs a subcommand; exit 5 (denied by policy) and 6 (busy) become tool errors."""
@@ -542,6 +546,9 @@ class Tools:
         self.runner = runner
         self.clipboard_path = clipboard_path
         self.policy = Policy(runner)
+        # Busy jobs this server began and has not ended, oldest first.
+        self.busy_jobs = []
+        self.busy_lock = threading.Lock()
         self.all = self._define()
 
     def missing(self, tool):
@@ -556,6 +563,10 @@ class Tools:
     def _ask_check(self):
         """Questions need a Termios whose termios notify has --ask (its usage lists --option)."""
         return None if self.runner.supports("notify", "--option") else "termios notify --ask"
+
+    def _busy_check(self):
+        """Busy jobs need a Termios whose termios keepalive has job begin and end."""
+        return None if "job begin" in self.runner.usage("keepalive") else "termios keepalive job"
 
     def _clipboard_check(self):
         return None if os.path.exists(self.clipboard_path) else self.clipboard_path
@@ -717,13 +728,38 @@ class Tools:
                  hints(False, True, False, True), ["preview"], "preview", self.web_preview),
             Tool("phone_keepalive", "Keep Termios running in the background",
                  "Reports or changes keep-alive. iOS suspends Termios, and every guest process, shortly after "
-                 "the user leaves the app; keep-alive keeps it running by keeping location updates active. While "
-                 "on, iOS shows the location indicator and the battery drains faster. Turning it on may make iOS "
-                 "ask for location permission. Use status to check, on before a long job the user wants to run "
-                 "while away from Termios, and off when done.",
+                 "the user leaves the app. on holds the app in the background with the user's saved mode until "
+                 "off (initially auto: a silent audio session, plus location updates only when location "
+                 "permission was already given; it never asks for it). Holding costs battery, and Termios "
+                 "releases it by itself at low battery or when the phone is hot. Busy jobs already hold the app "
+                 "while work runs, with keep-alive off: to keep Termios running for one long job, prefer "
+                 "phone_busy_job (begin before, end after), which does not leave keep-alive switched on. Use "
+                 "status to see what holds the app; turn keep-alive on only when the user asks, and off when "
+                 "done.",
                  obj({"action": {"type": "string", "enum": ["status", "on", "off"], "default": "status",
                                  "description": "status (default), on or off."}}),
                  hints(False, False, True, False), ["keepalive"], "keepalive", self.keepalive),
+            Tool("phone_busy_job", "Hold Termios while work runs",
+                 "Begins or ends a busy job, as termios busy begin and end do: while one runs, Termios stays "
+                 "running in the background (with the user's keep-alive mode; nothing when the user turned "
+                 "keep-alive off entirely), and when the last one ends it is released. Begin before long work "
+                 "the user may leave Termios during, end it when the work is done. A job also ends when this "
+                 "tool server exits, and after 12 hours. end takes only jobs this server began; without job_id "
+                 "it ends the newest. With notify, ending posts a completion notification (only once the user "
+                 "has allowed notifications).",
+                 obj({"action": {"type": "string", "enum": ["begin", "end"],
+                                 "description": "begin a busy job, or end one."},
+                      "label": string("begin: what the work is, shown in termios busy list and the "
+                                      "notification.", 200),
+                      "job_id": {"type": "integer", "minimum": 1,
+                                 "description": "end: the job, as begin returned it (default: the newest this "
+                                                "server began)."},
+                      "status": {"type": "integer", "minimum": 0, "maximum": 255,
+                                 "description": "end: the work's exit status, for the notification."},
+                      "notify": {"type": "boolean", "default": False,
+                                 "description": "end: post a completion notification (default false)."}},
+                     ["action"]),
+                 hints(False, False, False, False), ["keepalive"], "busy", self.busy_job, self._busy_check),
             Tool("phone_permissions", "Phone permission policy",
                  "Reports the user's Termios permission policy: the level of each phone capability these tools "
                  "use, and which tools it turns off. Read-only; it cannot change the policy. Use it to "
@@ -1161,6 +1197,50 @@ class Tools:
             if sep:
                 state[re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")] = value.strip()
         return Result(done.out.strip() or "keep-alive: unknown", structured=state)
+
+    def busy_job(self, call, args):
+        label = self.runner.label("keepalive")
+        if args["action"] == "begin":
+            # Without --pid the job belongs to the process that ran the
+            # command: this server, so it ends when the server exits.
+            done = self.runner.run("keepalive", ["job", "begin", "--", args.get("label", "termios mcp")],
+                                   call.cancelled, 20)
+            if done.status == 1:
+                raise ToolError("%s refused: %s" % (label, short(done.err.strip() or "too many busy jobs", 300)))
+            if done.status != 0:
+                raise unexpected(label, done)
+            job = done.out.strip()
+            if not job.isdigit() or int(job) < 1:
+                raise ToolError("%s printed something that is not a job id: %s" % (label, short(job, 100)))
+            with self.busy_lock:
+                self.busy_jobs.append(int(job))
+            return Result("Busy job %s began; Termios stays running until it ends." % job,
+                          structured={"job_id": int(job), "running": True})
+        with self.busy_lock:
+            if "job_id" in args:
+                if args["job_id"] not in self.busy_jobs:
+                    raise ToolError("Busy job %d was not begun by this server (or has ended); phone_busy_job "
+                                    "ends only its own jobs." % args["job_id"])
+                job = args["job_id"]
+            elif self.busy_jobs:
+                job = self.busy_jobs[-1]
+            else:
+                raise ToolError("This server has no busy job to end.")
+        argv = ["job", "end", str(job)]
+        if "status" in args:
+            argv += ["--status", str(args["status"])]
+        if args.get("notify", False):
+            argv.append("--notify")
+        done = self.runner.run("keepalive", argv, call.cancelled, 20)
+        if done.status not in (0, 1):
+            raise unexpected(label, done)
+        with self.busy_lock:
+            if job in self.busy_jobs:
+                self.busy_jobs.remove(job)
+        if done.status == 1:
+            return Result("Busy job %d had already ended (it reached its maximum age, or was ended elsewhere)."
+                          % job, structured={"job_id": job, "running": False, "ended_now": False})
+        return Result("Busy job %d ended." % job, structured={"job_id": job, "running": False, "ended_now": True})
 
     def permissions(self, call, args):
         data = self.policy.fetch(call.cancelled)

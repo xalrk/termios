@@ -11,6 +11,7 @@ TERMIOS_FAKE_CONTROL, keyed by hyphenated command name:
   stdout   text to print instead of the default output
   stderr   text to print on stderr
   sleep    seconds to sleep before answering
+  job_id   termios-keepalive job begin: the job id to print (default 7)
   answer   termios-dialog: the text or option to print; termios-notify
            --ask --json: the answer object to print (default: the first
            --option)
@@ -87,6 +88,10 @@ def default_output(name, argv, spec):
         return json.dumps(PERMISSIONS) + "\n"
     if name == "termios-info":
         return json.dumps(INFO) + "\n"
+    if name == "termios-keepalive" and argv[:2] == ["job", "begin"]:
+        return "%s\n" % spec.get("job_id", 7)
+    if name == "termios-keepalive" and argv[:2] == ["job", "end"]:
+        return ""
     if name == "termios-keepalive":
         return KEEPALIVE % ("on" if argv[:1] == ["on"] else "off")
     if name == "termios-shortcut":

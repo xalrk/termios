@@ -85,6 +85,7 @@ To pass options, add them to `args`, for example
 | `phone_run_shortcut` | `termios shortcut` | Runs a Shortcut and returns its text output. |
 | `phone_web_preview` | `termios preview` | Loads a page in a web view; returns the load summary, a PNG snapshot as an image, and the page title, script result and console messages. |
 | `phone_keepalive` | `termios keepalive` | Reports, enables or disables keep-alive. |
+| `phone_busy_job` | `termios keepalive job begin`, `end` | Begins or ends a busy job, which holds Termios in the background while work runs, without switching keep-alive on. |
 | `phone_permissions` | `termios permissions` | Reports the user's permission policy (read-only). |
 
 `termios install-ipa` has no tool: installing an app stays a deliberate
@@ -105,6 +106,14 @@ and the question is taken off the lock screen; a dismissed notification is
 `{"answered": false, "dismissed": true}`. The tool is listed only when
 `termios notify -h` shows the question options.
 
+`phone_busy_job` does what `termios busy begin` and `end` do, under the
+same `busy` permission. A job it begins belongs to the server's own process,
+so it also ends when the server exits, and after 12 hours; `end` takes only
+jobs the server began, the newest without `job_id`. `phone_keepalive`
+with `on` uses the saved mode (initially `auto`: audio, plus location only
+when location permission was already given) and holds the app until `off`;
+for one long job, a busy job is the better fit. The tool is listed only when `termios keepalive -h` shows `job begin`.
+
 Dialogs, share sheets, haptics, Shortcuts and web previews need Termios in the
 foreground. When it is not, the tool reports that the user has to switch back
 to Termios. Termios shows one sheet or alert at a time; a command started
@@ -124,7 +133,8 @@ clipboard device exists, are listed; `phone_device_info` is always listed.
 Options that only newer versions accept are used after checking the
 subcommand's usage line (`termios NAME -h`), read once on first use: `-T`
 for `termios share` and `termios open-in`, and the question options of
-`termios notify` for `phone_ask` (read at startup).
+`termios notify` for `phone_ask` and `job begin` of `termios keepalive` for
+`phone_busy_job` (read at startup).
 
 ## Permission policy
 
@@ -141,8 +151,8 @@ are read from `{"capabilities": {"NAME": LEVEL}}` (or the same map at the top
 level), where `LEVEL` is a string such as `off`, or an object with a `level`
 string. The capability names are the subcommand names (`notify`, `open`,
 `info`, `dialog`, `share`, `open-in`, `say`, `haptic`, `shortcut`, `preview`,
-`keepalive`), `notify.ask` for `phone_ask` and `clipboard` for the clipboard
-tools. If the policy cannot be
+`keepalive`), `notify.ask` for `phone_ask`, `busy` for `phone_busy_job` and
+`clipboard` for the clipboard tools. If the policy cannot be
 read, the server lists every tool and leaves enforcement to the commands.
 
 ## Calls, timeouts and cancellation
