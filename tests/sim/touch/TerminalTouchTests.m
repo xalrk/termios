@@ -249,6 +249,23 @@ static NSString *rectText(CGRect r) {
     [self settle];
 }
 
+// A two-finger double tap in the middle of the screen, which is on the
+// terminal; NO when XCUITest could not make it.
+- (BOOL)twoFingerDoubleTap {
+    __block BOOL failed = NO;
+    XCTExpectedFailureOptions *options = [XCTExpectedFailureOptions nonStrictOptions];
+    options.issueMatcher = ^BOOL(XCTIssue *issue) {
+        if (!failed)
+            [self info:@"two-finger-double-tap-full-screen" detail:@"XCUITest could not make the two-finger tap"];
+        failed = YES;
+        return YES;
+    };
+    XCTExpectFailureWithOptionsInBlock(@"XCUITest may not synthesize a two-finger tap", options, ^{
+        [[self.app.windows elementBoundByIndex:0] tapWithNumberOfTaps:2 numberOfTouches:2];
+    });
+    return !failed;
+}
+
 - (void)type:(NSString *)text {
     [self.app typeText:text];
 }
@@ -429,22 +446,6 @@ static NSString *rectText(CGRect r) {
     [self.webView pinchWithScale:0.55 velocity:-1.5];
     [self settle];
 
-    // On the web view itself XCUITest cannot place two touches (it looks
-    // for an element at the view's top edge); the window's centre is on the
-    // terminal too.
-    XCUIElement *window = [self.app.windows elementBoundByIndex:0];
-    [window tapWithNumberOfTaps:2 numberOfTouches:2];
-    XCUIElement *hint = self.app.staticTexts[@"Full screen. Two-finger double tap to leave."];
-    BOOL fullScreen = [self waitUntil:^BOOL { return hint.exists; } timeout:4];
-    [self shot:@"two-finger-double-tap"];
-    [self check:@"two-finger-double-tap-full-screen" ok:fullScreen detail:@"the full screen hint"];
-    if (fullScreen) {
-        [self settle];
-        [window tapWithNumberOfTaps:2 numberOfTouches:2];
-        [self waitUntil:^BOOL { return self.app.staticTexts[@"Full screen off."].exists; } timeout:4];
-        [self settle];
-    }
-
     // The terminal diagnostic, for the record (absent before it existed).
     [self showKeyboard];
     [self type:@"termios doctor terminal > /root/touch-doctor-3-end.txt 2>&1; termios doctor terminal\n"];
@@ -452,6 +453,24 @@ static NSString *rectText(CGRect r) {
     [self shot:@"doctor"];
     [self hideKeyboardWithButton];
     [self shot:@"doctor-keyboard-hidden"];
+
+    // XCUITest often cannot place a two-finger tap on this app (on the web
+    // view it looks for an element at the view's top edge; on the window or
+    // the app it gives up computing the touches). A tap it could not make is
+    // reported, not failed; a tap made without full screen fails. Last,
+    // since such a failure ends the test.
+    BOOL tapped = [self twoFingerDoubleTap];
+    XCUIElement *hint = self.app.staticTexts[@"Full screen. Two-finger double tap to leave."];
+    BOOL fullScreen = tapped && [self waitUntil:^BOOL { return hint.exists; } timeout:4];
+    [self shot:@"two-finger-double-tap"];
+    if (tapped)
+        [self check:@"two-finger-double-tap-full-screen" ok:fullScreen detail:@"the full screen hint"];
+    if (fullScreen) {
+        [self settle];
+        [self twoFingerDoubleTap];
+        [self waitUntil:^BOOL { return self.app.staticTexts[@"Full screen off."].exists; } timeout:4];
+        [self settle];
+    }
     [self log:[NSString stringWithFormat:@"SUMMARY %lu failed", (unsigned long) self.failures]];
 }
 
