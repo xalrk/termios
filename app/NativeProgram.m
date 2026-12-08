@@ -1928,7 +1928,7 @@ void native_command_install_stub(const char *name) {
         generic_mkdirat(AT_PWD, "/usr/local", 0755);
         generic_mkdirat(AT_PWD, NATIVE_STUB_DIR, 0755);
     }
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0755);
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0755);
     if (IS_ERR(fd)) {
         NSLog(@"native command: cannot create %s: %ld", path, (long) PTR_ERR(fd));
         return;

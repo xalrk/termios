@@ -241,7 +241,9 @@ static int spawn_command(NSArray<NSString *> *argv, NSString *working_directory,
             // A directory that cannot be entered is an error, never a
             // silent change to /, where the command would act on the wrong
             // files.
-            struct fd *dir = generic_open(guest_path(directory), O_RDONLY_, 0);
+            // O_DIRECTORY_: should a FIFO take the folder's place since the
+            // check, the open fails instead of waiting for a writer.
+            struct fd *dir = generic_open(guest_path(directory), O_RDONLY_ | O_DIRECTORY_, 0);
             if (!IS_ERR(dir)) {
                 fs_chdir(task->fs, dir);
             } else if (working_directory.length > 0) {

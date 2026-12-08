@@ -103,7 +103,10 @@ static int copy_file(const char *host, NSString *guest, const struct stat *st, c
     int in = open(host, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (in < 0)
         return err_map(errno);
-    struct fd *out = generic_open(guest.UTF8String, O_WRONLY_ | O_CREAT_ | O_EXCL_, (st->st_mode & 0111) ? 0755 : 0644);
+    // O_NOFOLLOW_ with O_EXCL_, as open(2) treats a link at the name: it is
+    // refused, never created through.
+    struct fd *out = generic_open(guest.UTF8String, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_,
+            (st->st_mode & 0111) ? 0755 : 0644);
     if (IS_ERR(out)) {
         close(in);
         return (int) PTR_ERR(out);

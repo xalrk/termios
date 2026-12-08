@@ -81,6 +81,7 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/path.h"
+#include "GuestRegularFile.h"
 
 #if !ISH_LINUX && (TARGET_OS_SIMULATOR || defined(TERMIOS_DEVICE_SELF_TEST))
 
@@ -144,9 +145,11 @@ static void finish(NSString *done) {
 }
 
 // Writes a file through the guest filesystem, so the guest sees it with its
-// metadata. Must be called with current set to a guest task.
+// metadata. Must be called with current set to a guest task. The files are
+// the app's own: anything else at the path, a FIFO or a link, is replaced
+// rather than waited on or written through (GuestRegularFile.h).
 static int writeGuestFile(const char *path, const void *bytes, size_t length) {
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
+    struct fd *fd = guest_regular_open_write(path, 0644, GUEST_FILE_REPLACE);
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
     int err = 0;
