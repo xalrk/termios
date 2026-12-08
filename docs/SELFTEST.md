@@ -9,6 +9,7 @@ between builds with `diff`.
 termios selftest                    # every check that needs no person, about two minutes
 termios selftest --interactive      # the guided checks that need a person
 termios selftest --resume           # continue the latest run where it stopped
+termios doctor terminal             # the terminal's layout: views, keyboard, grid and scroll position, in points
 ```
 
 | Option | Effect |

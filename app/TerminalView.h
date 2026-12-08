@@ -15,6 +15,12 @@ enum OverrideAppearance {
     OverrideAppearanceDark,
 };
 
+// A view controller holding a terminal view adds its own lines to the
+// layout report of termios doctor terminal.
+@protocol TerminalLayoutReporting
+- (NSArray<NSString *> *)terminalLayoutReportLines;
+@end
+
 @interface TerminalView : UIView <UITextInput, WKScriptMessageHandler, UIScrollViewDelegate>
 
 @property IBInspectable (nonatomic) BOOL canBecomeFirstResponder;

@@ -43,8 +43,13 @@ static void scheduleSigningExpiryNotification(void);
 }
 @end
 
-@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate, TerminalSessionsDelegate>
+@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate, TerminalSessionsDelegate, TerminalLayoutReporting>
 @property NSLayoutConstraint *terminalAboveKeyboard;
+@property NSLayoutConstraint *composeAboveKeyboard;
+// How far the key bar reaches above the keyboard layout guide's top (see
+// updateKeyBarOverlap); 0 when the guide counts the key bar.
+@property (nonatomic) CGFloat keyBarOverlap;
+@property (nonatomic) BOOL keyBarCheckPending;
 @property TerminalComposeView *composeView;
 
 @property UITapGestureRecognizer *tapRecognizer;
@@ -1368,8 +1373,15 @@ static void scheduleSigningExpiryNotification(void) {
     CGRect intersection = CGRectIntersection(keyboardFrame, self.view.bounds);
     BOOL intersects = !CGRectIsNull(intersection) && !CGRectIsEmpty(intersection);
     self.hasExternalKeyboard = !intersects || intersection.size.height < 100;
-    if (@available(iOS 15.0, *))
-        return; // UIKit's layout guide handles keyboard movement and safe areas.
+    if (@available(iOS 15.0, *)) {
+        // UIKit's layout guide handles keyboard movement and safe areas; the
+        // key bar is checked once the keyboard has settled.
+        if (!intersects)
+            self.keyBarOverlap = 0;
+        else if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification])
+            [self updateKeyBarOverlap];
+        return;
+    }
 
     keyboardFrame = intersects ? intersection : CGRectZero;
     CGFloat pad = self.view.safeAreaInsets.bottom;
@@ -1399,6 +1411,78 @@ static void scheduleSigningExpiryNotification(void) {
                          }
                          completion:nil];
     }
+}
+
+// For termios doctor terminal: what holds the terminal's bottom edge, in
+// the window's points.
+- (NSArray<NSString *> *)terminalLayoutReportLines {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSString *guide = @"none";
+    if (@available(iOS 15.0, *)) {
+        UILayoutGuide *keyboardGuide = self.view.keyboardLayoutGuide;
+        CGRect frame = [self.view convertRect:keyboardGuide.layoutFrame toView:nil];
+        guide = [NSString stringWithFormat:@"x %.1f y %.1f, %.1f x %.1f (top %.1f)", frame.origin.x, frame.origin.y,
+                frame.size.width, frame.size.height, CGRectGetMinY(frame)];
+    }
+    NSString *edge = self.composeView.superview != nil ? @"compose box" :
+            self.terminalAboveKeyboard.active ?
+                [NSString stringWithFormat:@"keyboard layout guide, raised %.1f for the key bar", self.keyBarOverlap] :
+            [NSString stringWithFormat:@"keyboard notifications (%.1f from the bottom)", self.bottomConstraint.constant];
+    [lines addObject:[NSString stringWithFormat:@"keyboard layout guide: %@", guide]];
+    [lines addObject:[NSString stringWithFormat:@"terminal bottom follows: %@; hardware keyboard: %@; full screen: %@",
+            edge, self.hasExternalKeyboard ? @"yes" : @"no", self.fullScreen ? @"yes" : @"no"]];
+    return lines;
+}
+
+// On iOS 26 the keyboard layout guide can end at the keyboard's top rather
+// than the key bar's (Apple developer forums thread 792086, with third-party
+// keyboards), which leaves the key bar over the terminal's last lines. Once
+// the keyboard has settled, the key bar's own frame says how far it reaches
+// above the guide, and the terminal ends that much higher; the distance
+// stays while the bar moves with the keyboard (an interactive dismissal). A
+// key bar narrower than the view (a floating keyboard) is left to the guide.
+// On the first keyboard of a launch on iOS 26.5 the guide started at the
+// keyboard's keys, 12 points below the key bar's bottom edge (the gap above
+// the keys), and moved up to the bar later with no keyboard notification;
+// so the distance may exceed the bar's height by that gap, and the check is
+// repeated after every layout of the view.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (@available(iOS 15.0, *)) {
+        if (self.keyBarCheckPending || !self.termView.isFirstResponder)
+            return;
+        self.keyBarCheckPending = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.keyBarCheckPending = NO;
+            [self updateKeyBarOverlap];
+        });
+    }
+}
+
+- (void)updateKeyBarOverlap API_AVAILABLE(ios(15.0)) {
+    UIView *bar = self.termView.inputAccessoryView;
+    UIScreen *screen = self.view.window.screen;
+    CGFloat overlap = 0;
+    if (bar.window != nil && !bar.hidden && screen != nil && self.termView.isFirstResponder) {
+        [self.view layoutIfNeeded];
+        CGRect onScreen = [bar convertRect:bar.bounds toCoordinateSpace:screen.coordinateSpace];
+        CGRect frame = [self.view convertRect:onScreen fromCoordinateSpace:screen.coordinateSpace];
+        CGFloat guideTop = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
+        if (frame.size.width >= self.view.bounds.size.width - 1)
+            overlap = MIN(MAX(0, guideTop - CGRectGetMinY(frame)), frame.size.height + 24);
+    }
+    if (fabs(overlap - self.keyBarOverlap) < 0.5)
+        return;
+    self.keyBarOverlap = overlap;
+    [UIView animateWithDuration:0.2 animations:^{
+        [self.view layoutIfNeeded];
+    }];
+}
+
+- (void)setKeyBarOverlap:(CGFloat)keyBarOverlap {
+    _keyBarOverlap = keyBarOverlap;
+    self.terminalAboveKeyboard.constant = -keyBarOverlap;
+    self.composeAboveKeyboard.constant = -keyBarOverlap;
 }
 
 - (void)setHasExternalKeyboard:(BOOL)hasExternalKeyboard {
@@ -1722,7 +1806,8 @@ static void scheduleSigningExpiryNotification(void) {
     [NSLayoutConstraint activateConstraints:@[
         [compose.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
         [compose.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
-        [compose.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+        self.composeAboveKeyboard = [compose.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor
+                                                                         constant:-self.keyBarOverlap],
         [self.termView.bottomAnchor constraintEqualToAnchor:compose.topAnchor],
     ]];
     [compose beginEditing];

@@ -669,6 +669,15 @@ if (typeof module === 'object' && module.exports)
         return true;
     });
 
+    // The layout report of termios doctor terminal (OSC 6973 with "?"): the
+    // page sends its part to the app, which adds the views and the keyboard
+    // and answers the program.
+    term.parser.registerOscHandler(6973, (data) => {
+        if (data === '?' && !replaying)
+            native.terminalReport(layoutReport());
+        return true;
+    });
+
     term.open(terminalElement);
     mark('opened');
     installNativeFocusAdapter();
@@ -1009,11 +1018,20 @@ if (typeof module === 'object' && module.exports)
 
     function installFocusBridge() {
         let touchStart = null;
+        // The app's own gestures (scrolling, selection, pinch, the two-finger
+        // double tap) do the work; xterm.js's touch scrolling would scroll a
+        // second time, and its preventDefault at touchstart makes WebKit fail
+        // every other gesture on the touch, the outer scroll view's included.
+        // The synthetic click is still prevented at touchend.
         terminalElement.addEventListener('touchstart', (event) => {
             const touch = event.touches.length === 1 ? event.touches[0] : null;
             touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             if (!term.hasSelection())
-                event.preventDefault();
+                event.stopPropagation();
+        }, {capture: true});
+        terminalElement.addEventListener('touchmove', (event) => {
+            if (!term.hasSelection())
+                event.stopPropagation();
         }, {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
             const touch = event.changedTouches[0];
@@ -1028,10 +1046,12 @@ if (typeof module === 'object' && module.exports)
             event.preventDefault();
             event.stopImmediatePropagation();
             // A tap on a link asks the app to confirm opening it; any other
-            // tap brings up the keyboard.
+            // tap brings up the keyboard. The end of a swipe does neither:
+            // the outer scroll view's pan does not cancel the page's touch
+            // events, so a scroll ends here too.
             if (link)
                 native.openLink(link);
-            else
+            else if (tap)
                 native.focus();
         }, {capture: true});
         terminalElement.addEventListener('touchcancel', () => {
@@ -1352,6 +1372,26 @@ if (typeof module === 'object' && module.exports)
         if (oldProps[name] !== value)
             native.propUpdate(name, value);
         oldProps[name] = value;
+    }
+
+    // Sizes in CSS pixels (points) as the page sees them.
+    function layoutReport() {
+        const buffer = term.buffer.active;
+        const cell = getCellSize();
+        const viewport = window.visualViewport;
+        const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
+        return {
+            'inner size': [window.innerWidth, window.innerHeight],
+            'visual viewport': viewport ? [viewport.width, viewport.height, viewport.offsetTop].map(round) : null,
+            'terminal element': [terminalElement.clientWidth, terminalElement.clientHeight],
+            'columns and rows': [term.cols, term.rows],
+            'cell': [cell.width, cell.height].map(round),
+            'screen': buffer.type,
+            'lines, first in scrollback, first shown': [buffer.length, buffer.baseY, buffer.viewportY],
+            'scroll height and top sent': [lastNativeScrollHeight ?? null, lastNativeScrollTop ?? null].map((v) => v === null ? null : round(v)),
+            'page scrolled by': round(document.scrollingElement?.scrollTop),
+            'renderer': styleState.renderer,
+        };
     }
 
     function getCellSize() {

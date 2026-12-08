@@ -277,6 +277,49 @@ async function main() {
             await settle();
         });
 
+        await check('only a tap brings up the keyboard, not the end of a swipe', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const [x, y] = await cellPoint(4, 2);
+            for (const dy of [120, -120]) {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y: y + 150}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x, y: y + 150 + dy / 2}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x, y: y + 150 + dy}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            }
+            expectEqual((await named('focus')).length, 0, 'no keyboard after a swipe');
+            await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+            await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+            await settle();
+            expectEqual((await named('focus')).length, 1, 'keyboard after a tap');
+        });
+
+        await check('a touch leaves scrolling and other gestures to the app', async () => {
+            // WebKit fails the app's own gestures (the scroll view's pan,
+            // selection, pinch) on a touch whose touchstart is prevented.
+            await devtools.evaluate(`window.__prevented = [];
+                if (!window.__preventWrapped) {
+                    window.__preventWrapped = true;
+                    const preventDefault = Event.prototype.preventDefault;
+                    Event.prototype.preventDefault = function () {
+                        window.__prevented.push(this.type);
+                        return preventDefault.call(this);
+                    };
+                }`);
+            await write(Array.from({length: 120}, (_, i) => `line ${i}`).join('\r\n'));
+            await settle();
+            await clear();
+            const [x, y] = await cellPoint(4, 2);
+            await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+            for (let dy = 20; dy <= 200; dy += 20)
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x, y: y + dy}]});
+            await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+            await sleep(600);
+            const prevented = await devtools.evaluate('window.__prevented');
+            expectEqual(prevented.filter((type) => type !== 'touchend'), [], 'events prevented before the touch ended');
+            expectEqual((await named('newScrollTop')).length, 0, 'scroll positions the page moved to itself');
+        });
+
         await check('the screen serializes and restores with a marker line', async () => {
             await write(`${ESC}[2J${ESC}[H${ESC}[31mred line${ESC}[0m\r\nplain line\r\n`);
             await settle();

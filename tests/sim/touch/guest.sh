@@ -1,0 +1,36 @@
+# The first terminal session of the touch checks (tests/sim/touch). The test
+# passes it in the launch command. It writes two helper scripts and starts an
+# interactive shell whose prompt starts with a magenta block, which the test
+# finds in screenshots:
+#   sh t   a red block, then 300 numbered lines (scrollback to swipe through)
+#   sh a   a full-screen program on the alternate screen: it waits for the
+#          first key and shows a blue block if that key is an arrow, which is
+#          what a swipe there turns into
+# The input the program received goes to /root/touch-alt-input.txt.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
+cd /root || exit 1
+cat > /root/t <<'EOF'
+printf '\033[48;2;230;0;0m        \033[0m top\n'
+seq 300
+EOF
+cat > /root/a <<'EOF'
+printf '\033[?1049h\033[2J\033[Hfull screen: waiting for a swipe\r\n'
+old=$(stty -g)
+stty raw -echo
+got=$(timeout 40 dd bs=1 count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')
+printf '%s\n' "$got" > /root/touch-alt-input.txt
+case $got in
+1b5b41|1b5b42|1b4f41|1b4f42) printf '\033[3;1H\033[48;2;0;150;235m        \033[0m arrow received' ;;
+*) printf '\033[3;1Hno arrow: %s' "$got" ;;
+esac
+sleep 6
+# The rest of a swipe arrives as more arrows: drop it before the shell reads.
+stty raw -echo min 0 time 3
+while [ "$(dd bs=256 count=1 2>/dev/null | wc -c)" -gt 0 ]; do :; done
+stty "$old"
+printf '\033[?1049l'
+EOF
+PS1="$(printf '\033[48;2;220;0;220m')>>>>$(printf '\033[0m') "
+export PS1
+echo ready > /root/.touch-ready
+exec /bin/sh -i
