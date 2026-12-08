@@ -69,9 +69,10 @@ int main(void) {
     snprintf(what, sizeof(what), "statm gives a resident size (%ld pages)", before);
     check(before > 0, what);
     long rss = stat_rss();
-    // (Linux's stat may lag behind statm, its counts being kept per thread.)
+    // Linux's stat may lag behind statm, down to 0 for a small process: its
+    // counts are kept per CPU and summed only roughly there.
     snprintf(what, sizeof(what), "and stat one no larger (%ld pages)", rss);
-    check(rss > 0 && rss <= before + 8, what);
+    check(rss >= 0 && rss <= before + 8, what);
     long kb = status_rss_kb();
     snprintf(what, sizeof(what), "and status as VmRSS (%ld kB)", kb);
     check(kb > 0 && labs(kb - before * page / 1024) <= 8 * page / 1024, what);
