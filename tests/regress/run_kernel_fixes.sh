@@ -476,6 +476,11 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# An execve from a thread other than the first runs as the process, with
+# its id.
+build regress_exec_thread_leader
+check regress_exec_thread_leader 'exec-thread-leader: 0 failure(s)'
+
 # At most 65536 queued real-time signals per process, whatever the limit
 # (beyond Linux, which bounds them only by memory: guest lanes only).
 build regress_rt_queue_ceiling

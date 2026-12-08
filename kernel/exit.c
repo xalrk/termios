@@ -626,6 +626,51 @@ bool exec_thread_ending(void) {
     return ending;
 }
 
+// pids_lock held, the other threads gone: an execve from a thread other
+// than the first makes it the process's leader, with the process's id, as
+// Linux's de_thread does. (It kept its own id, gettid() differed from
+// getpid() in the new program, and the process went on as its first
+// thread's, which had exited: /proc/PID refused it, and kill() checked that
+// thread's ids.) Not for a leader that was taken out of the process while
+// stuck in a host call, whose host thread may still use its task, nor a
+// traced one.
+static void exec_take_leader(void) {
+    struct tgroup *group = current->group;
+    struct task *leader = group->leader;
+    if (leader == NULL || leader == current || !leader->exiting || leader->zombie ||
+            leader->mm_release_deferred || leader->mm != NULL ||
+            leader->ptrace.traced || current->ptrace.traced)
+        return;
+    pid_t_ tgid = leader->pid;
+    pid_t_ tid = current->pid;
+    struct pid *tgid_slot = pid_get(tgid);
+    struct pid *tid_slot = pid_get(tid);
+    if (tgid_slot == NULL || tid_slot == NULL || tgid_slot->task != leader || tid_slot->task != current)
+        return;
+    // Its children went to a thread that stays when it exited.
+    if (!list_empty(&leader->children))
+        reparent_children(leader, current);
+    // The ids change hands: the process's id is this thread's, and the
+    // thread's own goes with the old leader.
+    tgid_slot->task = current;
+    tid_slot->task = leader;
+    current->pid = tgid;
+    leader->pid = tid;
+    // The leader's place among its parent's children.
+    list_remove(&current->siblings);
+    list_init(&current->siblings);
+    current->parent = leader->parent;
+    if (leader->parent != NULL)
+        list_add(&leader->parent->children, &current->siblings);
+    list_remove(&leader->siblings);
+    list_init(&leader->siblings);
+    leader->parent = NULL;
+    current->exit_signal = SIGCHLD_;
+    current->start_ns = leader->start_ns;
+    group->leader = current;
+    task_destroy(leader);
+}
+
 int exec_end_other_threads(void) {
     struct tgroup *group = current->group;
     lock(&pids_lock);
@@ -636,6 +681,7 @@ int exec_end_other_threads(void) {
         return _EAGAIN;
     }
     if (other_threads_locked(group) == 0) {
+        exec_take_leader();
         unlock(&pids_lock);
         return 0;
     }
@@ -687,6 +733,8 @@ int exec_end_other_threads(void) {
     }
     group->exec_ending_threads = false;
     bool exiting = group->doing_group_exit;
+    if (!exiting)
+        exec_take_leader();
     unlock(&pids_lock);
     if (exiting)
         return _EAGAIN;
