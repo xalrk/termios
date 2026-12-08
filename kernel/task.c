@@ -229,6 +229,11 @@ void task_run_current() {
             // Exit the host thread silently; cleanup handler frees tlb.
             pthread_exit(NULL);
         }
+        // Taken out of its process by a group exit or an execve that could
+        // not wait for it any longer (detach_stuck_thread): it must not run
+        // the old program on. The cleanup handler releases its mm.
+        if (self->exiting)
+            pthread_exit(NULL);
         if (self->group->doing_group_exit) {
             do_exit(self->group->group_exit_code);
         }
@@ -246,6 +251,9 @@ void task_run_current() {
         tlb_detach(tlb);
 #endif
         read_wrunlock(&mem->lock);
+        // Nor start a system call with the files it gave up.
+        if (self->exiting)
+            pthread_exit(NULL);
         handle_interrupt(interrupt);
         // Files whose last mapping went in this call or fault.
         mem_close_unmapped_files();

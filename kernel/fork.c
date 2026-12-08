@@ -163,6 +163,18 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     struct tgroup *old_group = task->group;
     lock(&pids_lock);
     lock(&old_group->lock);
+    // A caller that a group exit or another thread's execve is ending makes
+    // nothing: a thread joining now would be missed by the SIGKILL that
+    // ends the others, and run the old program on after the execve. As
+    // Linux's copy_process with a fatal signal pending; the caller dies of
+    // its SIGKILL on the way out.
+    if (old_group->doing_group_exit || old_group->exec_ending_threads ||
+            current->ended_by_exec || current->exiting) {
+        unlock(&old_group->lock);
+        unlock(&pids_lock);
+        err = _EINTR;
+        goto fail_free_sighand;
+    }
     if (!(flags & CLONE_THREAD_)) {
         task->group = tgroup_copy(old_group);
         task->group->leader = task;
@@ -281,10 +293,9 @@ static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, add
         while (!vfork.done)
             // FIXME this should stop waiting if a fatal signal is received
             wait_for_ignore_signals(&vfork.cond, &vfork.lock, NULL);
+        // The child let go of vfork when it set done (vfork_notify), and it
+        // is not looked at again: by now the child may have been reaped.
         unlock(&vfork.lock);
-        lock(&task->general_lock);
-        task->vfork = NULL;
-        unlock(&task->general_lock);
         cond_destroy(&vfork.cond);
     }
 
@@ -390,6 +401,10 @@ void vfork_notify(struct task *task) {
         task->vfork->done = true;
         notify(&task->vfork->cond);
         unlock(&task->vfork->lock);
+        // The parent goes on as soon as it sees done, and the structure is
+        // on its stack: drop it here, so that the parent need not touch this
+        // task again.
+        task->vfork = NULL;
     }
     unlock(&task->general_lock);
 }

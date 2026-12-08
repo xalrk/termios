@@ -189,11 +189,32 @@ struct sighand *task_sighand_lock(struct task *task) {
 
 int sighand_unshare(void) {
     struct sighand *old = current->sighand;
-    // Also counts senders holding it for a moment: a copy then is not
-    // needed, but is no harm.
+    // The count also takes in senders holding it for a moment.
     if (old->refcount == 1)
         return 0;
     lock(&pids_lock);
+    // Every thread of a process uses its sighand, whose lock guards the
+    // process's shared signal queue and its list of threads: a copy for
+    // one thread while another is still there would leave them under two
+    // locks. The caller has ended the others (exec_end_other_threads).
+    struct task *task;
+    list_for_each_entry(&current->group->threads, task, group_links) {
+        if (task != current) {
+            unlock(&pids_lock);
+            return _EAGAIN;
+        }
+    }
+    // A copy is needed only when another process shares it (CLONE_SIGHAND
+    // without CLONE_THREAD); the other references are senders'.
+    bool shared = false;
+    for (dword_t id = 1; id <= MAX_PID && !shared; id++) {
+        task = pid_get_task_zombie(id);
+        shared = task != NULL && task->group != current->group && task->sighand == old;
+    }
+    if (!shared) {
+        unlock(&pids_lock);
+        return 0;
+    }
     lock(&old->lock);
     struct sighand *new = sighand_copy(old);
     if (new == NULL) {

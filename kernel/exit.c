@@ -127,6 +127,121 @@ static struct task *find_new_parent(struct task *task) {
     return pid_get_task(1);
 }
 
+// Caller holds pids_lock: the children of task, a thread that has ended or
+// is taken out of its process, go to new_parent.
+static void reparent_children(struct task *task, struct task *new_parent) {
+    struct task *child, *tmp;
+    list_for_each_entry_safe(&task->children, child, tmp, siblings) {
+        child->parent = new_parent;
+        list_remove(&child->siblings);
+        list_add(&new_parent->children, &child->siblings);
+        // As on Linux: the parent thread is gone, whoever adopts the child.
+        if (child->pdeathsig != 0)
+            send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
+        // PTRACE_O_EXITKILL: a tracee does not outlive its tracer. One held
+        // in a signal-delivery stop is let go, to take the SIGKILL.
+        if (child->ptrace.traced && (child->ptrace.options & PTRACE_O_EXITKILL_)) {
+            lock(&child->ptrace.lock);
+            child->ptrace.stopped = false;
+            notify(&child->ptrace.cond);
+            unlock(&child->ptrace.lock);
+            send_process_signal_locked(child, SIGKILL_, SIGINFO_NIL);
+        }
+    }
+}
+
+// Caller holds pids_lock, and is a thread of task's process that stays for
+// now. Takes a thread that was told to end and did not
+// (stuck in a host call, or in a wait no signal ends) out of its process,
+// so that a group exit or an execve can go on without it: it leaves the
+// list of threads and its sighand, gives up its files, and its children go
+// to a thread that stays. Its host thread ends by itself when it next comes
+// back from the kernel or into the run loop (it is marked exiting). Its mm
+// is released by that host thread's cleanup, not here: it may still be using
+// it (holding mem->lock in user_write).
+static void detach_stuck_thread(struct task *task) {
+    task->exiting = true;
+    // The list changes under the sighand lock too, which signal delivery
+    // walks it with.
+    struct sighand *stuck_sighand = task_sighand_detach(task);
+    if (stuck_sighand != NULL)
+        lock(&stuck_sighand->lock);
+    list_remove(&task->group_links);
+    if (stuck_sighand != NULL) {
+        unlock(&stuck_sighand->lock);
+        sighand_release(stuck_sighand);
+    }
+    notify(&task->group->thread_left);
+    // [T-ish-mem-uaf-user-write / T-ish-mm-leak-refcount-handoff]
+    // DO NOT mm_release() a stuck thread's mm HERE. This thread
+    // is, by definition, still running inside an uninterruptible
+    // host syscall (e.g. sys_read → user_write blocked on a
+    // pipe) and may still hold mem->lock and be about to
+    // dereference task->mem. Freeing the mm now is a
+    // use-after-free (EXC_BAD_ACCESS at 0x38 = offsetof(struct
+    // mem, lock)). So keep task->mm/task->mem intact for now, but
+    // DEFER the release to this thread's own pthread cleanup
+    // handler (task_run_current), which runs only after the
+    // thread has left the read_wrlock critical section — so it
+    // both avoids the UAF and, unlike the old "accept the leak"
+    // path, actually reclaims the whole guest address space once
+    // the host pthread finally terminates. If the thread instead
+    // unblocks and re-enters do_exit(), that mm_release()s and
+    // clears the flag, so cleanup won't double-free.
+    task->mm_release_deferred = true;
+    if (task->files != NULL) {
+        fdtable_release(task->files);
+        task->files = NULL;
+    }
+    if (task->fs != NULL) {
+        fs_info_release(task->fs);
+        task->fs = NULL;
+    }
+    // Its children would otherwise wait as zombies for a parent that no
+    // wait() of the process looks at any more. The caller is the thread of
+    // the process that stays (an execve's, or a group exit's, which passes
+    // them on as it exits).
+    reparent_children(task, current);
+}
+
+// Wakes the threads of group other than the caller that have not started
+// their exit, three times 50 ms apart, so that one in a host call leaves
+// it; then detaches those still there (detach_stuck_thread). Returns how
+// many were detached. Called and returns with pids_lock held; drops it
+// while it waits. Stops early, detaching nothing, when stop is set.
+static int end_stuck_threads(struct tgroup *group, bool *stop) {
+    struct task *task, *task_tmp;
+    // Don't use pthread_cancel: it can corrupt malloc state if the thread
+    // is cancelled inside malloc/free.
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int still_alive = 0;
+        list_for_each_entry(&group->threads, task, group_links) {
+            if (task != current && !task->exiting) {
+                still_alive++;
+                cpu_poke(&task->cpu);
+                if (task->thread)
+                    pthread_kill(task->thread, SIGUSR1);
+            }
+        }
+        if (still_alive == 0)
+            return 0;
+        unlock(&pids_lock);
+        struct timespec ts = {0, 50 * 1000000L};  // 50ms
+        nanosleep(&ts, NULL);
+        lock(&pids_lock);
+        if (stop != NULL && *stop)
+            return 0;
+    }
+    int detached = 0;
+    list_for_each_entry_safe(&group->threads, task, task_tmp, group_links) {
+        if (task != current && !task->exiting) {
+            detach_stuck_thread(task);
+            detached++;
+        }
+    }
+    return detached;
+}
+
 noreturn void do_exit(int status) {
     // Files whose last mapping went in the call or fault that ends here:
     // this thread never returns to task_run_current, which closes them.
@@ -245,26 +360,7 @@ noreturn void do_exit(int status) {
         unlock(&exit_sighand->lock);
     struct task *leader = current->group->leader;
 
-    // reparent children
-    struct task *new_parent = find_new_parent(current);
-    struct task *child, *tmp;
-    list_for_each_entry_safe(&current->children, child, tmp, siblings) {
-        child->parent = new_parent;
-        list_remove(&child->siblings);
-        list_add(&new_parent->children, &child->siblings);
-        // As on Linux: the parent thread is gone, whoever adopts the child.
-        if (child->pdeathsig != 0)
-            send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
-        // PTRACE_O_EXITKILL: a tracee does not outlive its tracer. One held
-        // in a signal-delivery stop is let go, to take the SIGKILL.
-        if (child->ptrace.traced && (child->ptrace.options & PTRACE_O_EXITKILL_)) {
-            lock(&child->ptrace.lock);
-            child->ptrace.stopped = false;
-            notify(&child->ptrace.cond);
-            unlock(&child->ptrace.lock);
-            send_process_signal_locked(child, SIGKILL_, SIGINFO_NIL);
-        }
-    }
+    reparent_children(current, find_new_parent(current));
 
     bool group_dead = exit_tgroup(current, exit_sighand);
     if (exit_sighand != NULL)
@@ -432,7 +528,6 @@ noreturn void do_exit_group(int status) {
                 break;
             wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
         }
-        unlock(&pids_lock);
         struct timespec end_time;
         clock_gettime(CLOCK_MONOTONIC, &end_time);
         struct timespec waited = timespec_subtract(end_time, start_time);
@@ -442,85 +537,17 @@ noreturn void do_exit_group(int status) {
             // Threads are stuck in blocking syscalls and won't exit.
             printk("SAFETY-VALVE[exit]: pid=%d do_exit_group waited %dms, %d threads still stuck → force kill\n",
                    current->pid, waited_ms, last_remaining);
-
-            // Signal stuck threads with SIGUSR1 repeatedly.
-            // Don't use pthread_cancel — it can corrupt malloc state if the
-            // thread is cancelled inside malloc/free.
-            for (int attempt = 0; attempt < 3; attempt++) {
-                lock(&pids_lock);
-                lock(&group->lock);
-                int still_alive = 0;
-                list_for_each_entry(&group->threads, task, group_links) {
-                    if (task != current && !task->exiting) {
-                        still_alive++;
-                        cpu_poke(&task->cpu);
-                        if (task->thread)
-                            pthread_kill(task->thread, SIGUSR1);
-                    }
-                }
-                unlock(&group->lock);
-                unlock(&pids_lock);
-                if (still_alive == 0) break;
-                struct timespec ts2 = {0, 50 * 1000000L};  // 50ms
-                nanosleep(&ts2, NULL);
-            }
-
             // If threads are truly stuck in uninterruptible host syscalls,
-            // we accept the leak rather than risking heap corruption.
-            // Mark them as exiting and remove from the thread group list so
-            // that exit_tgroup() sees the group as dead and notifies the parent.
-            lock(&pids_lock);
-            lock(&group->lock);
-            int leaked = 0;
-            struct task *task_tmp;
-            list_for_each_entry_safe(&group->threads, task, task_tmp, group_links) {
-                if (task != current && !task->exiting) {
-                    task->exiting = true;
-                    // Release resources so pipes get EOF and memory is freed.
-                    // The list changes under the sighand lock too, which
-                    // signal delivery walks it with.
-                    struct sighand *stuck_sighand = task_sighand_detach(task);
-                    if (stuck_sighand != NULL)
-                        lock(&stuck_sighand->lock);
-                    list_remove(&task->group_links);
-                    if (stuck_sighand != NULL) {
-                        unlock(&stuck_sighand->lock);
-                        sighand_release(stuck_sighand);
-                    }
-                    // [T-ish-mem-uaf-user-write / T-ish-mm-leak-refcount-handoff]
-                    // DO NOT mm_release() a stuck thread's mm HERE. This thread
-                    // is, by definition, still running inside an uninterruptible
-                    // host syscall (e.g. sys_read → user_write blocked on a
-                    // pipe) and may still hold mem->lock and be about to
-                    // dereference task->mem. Freeing the mm now is a
-                    // use-after-free (EXC_BAD_ACCESS at 0x38 = offsetof(struct
-                    // mem, lock)). So keep task->mm/task->mem intact for now, but
-                    // DEFER the release to this thread's own pthread cleanup
-                    // handler (task_run_current), which runs only after the
-                    // thread has left the read_wrlock critical section — so it
-                    // both avoids the UAF and, unlike the old "accept the leak"
-                    // path, actually reclaims the whole guest address space once
-                    // the host pthread finally terminates. If the thread instead
-                    // unblocks and re-enters do_exit(), that mm_release()s and
-                    // clears the flag, so cleanup won't double-free.
-                    task->mm_release_deferred = true;
-                    if (task->files != NULL) {
-                        fdtable_release(task->files);
-                        task->files = NULL;
-                    }
-                    if (task->fs != NULL) {
-                        fs_info_release(task->fs);
-                        task->fs = NULL;
-                    }
-                    leaked++;
-                }
-            }
-            unlock(&group->lock);
+            // we accept the leak rather than risking heap corruption: they
+            // leave the thread group list, so that exit_tgroup() sees the
+            // group as dead and notifies the parent.
+            int leaked = end_stuck_threads(group, NULL);
             unlock(&pids_lock);
             if (leaked > 0)
                 printk("SAFETY-VALVE[exit]: pid=%d leaked %d stuck host threads\n",
                        current->pid, leaked);
         } else {
+            unlock(&pids_lock);
 #if __APPLE__
             // The threads have left the group, and touch nothing of it or of
             // the process any more (their remaining host teardown is their
@@ -545,8 +572,9 @@ noreturn void do_exit_group(int status) {
     do_exit(status);
 }
 
-// How long an execve waits for the threads it ends: as long as a group exit
-// waits, at most (a thread stuck in a host call must not hold it for ever).
+// How long an execve waits for the threads it ends before it takes those
+// still there out of the process: as long as a group exit waits, at most (a
+// thread stuck in a host call must not hold it for ever).
 #define EXEC_END_THREADS_MAX_MS 10000
 
 int exec_end_other_threads(void) {
@@ -576,27 +604,43 @@ int exec_end_other_threads(void) {
     unlock(&group->lock);
 
     // Each thread that leaves notifies thread_left under pids_lock, as does
-    // a group exit starting.
+    // a group exit starting. No thread joins meanwhile: copy_task refuses
+    // while exec_ending_threads is set.
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
     deadline.tv_sec += EXEC_END_THREADS_MAX_MS / 1000;
-    int remaining;
-    while ((remaining = other_threads_locked(group)) > 0 && !group->doing_group_exit) {
+    bool stuck_ended = false;
+    while (other_threads_locked(group) > 0 && !group->doing_group_exit) {
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         struct timespec left = timespec_subtract(deadline, now);
-        if (!timespec_positive(left))
-            break;
-        wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+        if (timespec_positive(left)) {
+            wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+            continue;
+        }
+        if (!stuck_ended) {
+            // The new program must never share the process with a thread of
+            // the old one (it would run on under another sighand, and the
+            // process's shared signal queue and thread list would be changed
+            // under two locks). Those that did not end are taken out of the
+            // process, as a group exit does with its stuck threads.
+            int detached = end_stuck_threads(group, &group->doing_group_exit);
+            if (detached > 0)
+                printk("exec: pid=%d: %d thread(s) did not end in %d ms, detached\n",
+                        current->pid, detached, EXEC_END_THREADS_MAX_MS);
+            stuck_ended = true;
+            continue;
+        }
+        // Those left had started their exit, which ends without waiting
+        // for anything the guest does.
+        struct timespec slice = {1, 0};
+        wait_for_ignore_signals(&group->thread_left, &pids_lock, &slice);
     }
     group->exec_ending_threads = false;
     bool exiting = group->doing_group_exit;
     unlock(&pids_lock);
     if (exiting)
         return _EAGAIN;
-    if (remaining > 0)
-        printk("exec: pid=%d: %d thread(s) did not end in %d ms\n", current->pid, remaining,
-                EXEC_END_THREADS_MAX_MS);
     return 0;
 }
 

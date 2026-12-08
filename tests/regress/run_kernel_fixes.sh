@@ -514,6 +514,11 @@ check regress_wait_signal_race 'wait-signal-race: 0 failure(s)'
 build regress_exec_threads
 LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 failure(s)'
 
+# The same while other threads create threads as fast as they can, 200
+# times, and while a thread waits in vfork for a child that sleeps on.
+build regress_exec_clone_race
+TIMEOUT_S=180 SAME_AS_NATIVE=1 check regress_exec_clone_race 'exec-clone-race: 0 failure(s)'
+
 # kill's si_pid is the sender's process; SIGCHLD has CLD_* codes, the exit
 # code or signal, and the child's process id; a stop reaches the parent.
 build regress_sigchld_info

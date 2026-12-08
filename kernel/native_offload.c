@@ -1067,6 +1067,19 @@ static int prepare_offload_pipe(struct offload_pipe *out, struct fd *guest,
 
 // --- Exec semantics (shared by posix_spawn and in-process handler) ---
 
+// The part of an execve that can fail, called while the caller can still
+// give up: as a guest execve, the other threads end (before the
+// close-on-exec descriptors close), and the signal actions become the
+// process's own. A group exit or another thread's execve already under way
+// is _EAGAIN: this thread is being ended, and nothing has changed.
+static int begin_exec_semantics(void) {
+    int err = exec_end_other_threads();
+    if (err < 0)
+        return err;
+    return sighand_unshare();
+}
+
+// The rest, once begin_exec_semantics has succeeded.
 static void apply_exec_semantics(const char *guest_file) {
     lock(&current->general_lock);
     const char *base = strrchr(guest_file, '/');
@@ -1075,10 +1088,6 @@ static void apply_exec_semantics(const char *guest_file) {
     unlock(&current->general_lock);
     update_thread_name();
 
-    // As a guest execve: the other threads end before the close-on-exec
-    // descriptors close. A process exiting meanwhile ends anyway.
-    (void) exec_end_other_threads();
-    (void) sighand_unshare();
     current->did_exec = true;
     vfork_notify(current);
     fdtable_do_cloexec(current->files);
@@ -1546,6 +1555,8 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     if (err < 0) goto rollback;
     err = prepare_offload_pipe(&output[1], stdio[2], true);
     if (err < 0) goto rollback;
+    err = begin_exec_semantics();
+    if (err < 0) goto rollback;
     if (cwd_fd >= 0) {
         if (thread_cwd_enter(cwd_fd, &saved_cwd) < 0) { err = errno_map(); goto rollback; }
         close(cwd_fd);
@@ -1633,6 +1644,8 @@ static int exec_cooperative(native_cooperative_handler_func handler,
     }
     err = native_io_init(&context);
     if (err < 0) goto rollback;
+    err = begin_exec_semantics();
+    if (err < 0) goto rollback;
     // Publish before exec action reset so ignored/blocked pending signals keep
     // their original admission meaning. No further fallible setup remains.
     if (!native_cancel_begin(current, &context.cancel)) { err = _EBUSY; goto rollback; }
@@ -1711,6 +1724,9 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
         }
     }
     if (host_cwd) SPAWN_CHECK(posix_spawn_file_actions_addchdir(&actions, host_cwd));
+    // Before the native program exists: past here nothing gives up.
+    err = begin_exec_semantics();
+    if (err < 0) goto spawn_rollback;
     pid_t native_pid;
     SPAWN_CHECK(posix_spawn(&native_pid, native_path, &actions, &attrs, native_argv, native_envp));
 #undef SPAWN_CHECK
