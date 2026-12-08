@@ -111,20 +111,17 @@ bool guest_stdout_reader_gone(void) {
     return gone;
 }
 
+// A guest signal never interrupts a host write (it only marks the command
+// cancelled), so a plain blocking write to a reader that stopped reading
+// would hold the guest thread for good, Ctrl-C and kill included.
+bool guest_print_data(int fd, NSData *data) {
+    return guest_write_reply(fd, data.bytes, data.length, ^bool { return guest_cancelled(); });
+}
+
 void guest_print_json(int fd, NSDictionary *object) {
-    // One write per line, so lines from different threads do not interleave.
-    NSData *line = guest_json_line(object);
-    const char *bytes = line.bytes;
-    size_t remaining = line.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR)
-            continue;
-        if (written <= 0)
-            return;
-        bytes += written;
-        remaining -= (size_t) written;
-    }
+    // A line of up to GUEST_PENDING_CHUNK bytes is one write, so short lines
+    // from different threads do not interleave.
+    guest_print_data(fd, guest_json_line(object));
 }
 
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;

@@ -1335,6 +1335,19 @@ bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^ca
     return true;
 }
 
+bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+    if (cancelled == nil)
+        return guest_write_cancellable(fd, bytes, length, nil);
+    return guest_write_cancellable(fd, bytes, length, ^bool {
+        if (!cancelled())
+            return false;
+        // Cancelled: go on only while the reader takes more now.
+        struct pollfd ready = {.fd = fd, .events = POLLOUT};
+        return !(poll(&ready, 1, 0) == 1 && (ready.revents & POLLOUT) != 0 &&
+                (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0);
+    });
+}
+
 // --- The image slots ---
 
 bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket) {

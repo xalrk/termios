@@ -19,18 +19,6 @@
 // The limit of the clipboard device, so both routes accept the same text.
 #define CLIPBOARD_TEXT_LIMIT ((size_t) 8 << 20)
 
-static void write_all(int fd, const char *bytes, size_t length) {
-    while (length > 0) {
-        ssize_t written = write(fd, bytes, length);
-        if (written < 0 && errno == EINTR)
-            continue;
-        if (written <= 0)
-            return;
-        bytes += written;
-        length -= (size_t) written;
-    }
-}
-
 // An image pasted from the clipboard is at most this many pixels on its
 // longer edge, and a PNG of at most CLIPBOARD_IMAGE_BYTES.
 #define CLIPBOARD_IMAGE_EDGE 4096
@@ -51,7 +39,7 @@ static int write_output(const char *file, int stdout_fd, NSData *bytes, int stde
         }
         return 0;
     }
-    write_all(stdout_fd, bytes.bytes, bytes.length);
+    guest_print_data(stdout_fd, bytes);
     return 0;
 }
 

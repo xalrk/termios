@@ -319,6 +319,12 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
 // reader that stopped reading. False on an error, or once cancelled says so.
 #define GUEST_WRITE_SLICE_MS 100
 bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
+// A command's reply: written as guest_write_cancellable writes, but
+// cancelled is asked only while fd has no room. What the reader takes is
+// written also after the command was cancelled (a last line after Ctrl-C
+// still arrives), and a reader that stopped reading holds the command only
+// until it is cancelled. False on an error, or once given up.
+bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
 
 // --- The image slots (GuestImage.m) ---
 

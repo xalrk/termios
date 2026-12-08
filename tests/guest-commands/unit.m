@@ -1234,6 +1234,26 @@ static void test_pending_output(void) {
     ok = guest_write_cancellable(p[1], big.bytes, big.length, nil);
     dispatch_semaphore_wait(read_all, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
     check(ok && [got isEqualToData:big], "cancellable write: everything arrives, in order");
+
+    // A reply is written also once the command is cancelled, while the
+    // reader takes it; a reader that stopped reading holds it only until
+    // the command is cancelled.
+    ok = guest_write_reply(p[1], "last\n", 5, ^bool { return true; });
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && [text isEqualToString:@"last\n"], "reply: written once cancelled while the reader takes it");
+    NSMutableData *reply = [NSMutableData dataWithLength:5000];
+    memset(reply.mutableBytes, 'r', reply.length);
+    fill(p[1]);
+    asked = 0;
+    start = [NSDate date];
+    ok = guest_write_reply(p[1], reply.bytes, reply.length, ^bool { return ++asked >= 3; });
+    waited = -start.timeIntervalSinceNow;
+    check(!ok && asked == 3 && waited >= 0.15 && waited < 2, "reply: a full pipe is left once cancelled");
+    drain(p[0]);
+    asked = 0;
+    ok = guest_write_reply(p[1], reply.bytes, reply.length, ^bool { asked++; return false; });
+    NSData *whole = drain(p[0]);
+    check(ok && [whole isEqualToData:reply], "reply: everything arrives while the reader reads");
     output = [[GuestPendingOutput alloc] initWithLimit:4];
     close(p[0]);
 

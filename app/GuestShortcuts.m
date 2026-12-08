@@ -155,7 +155,8 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             if (guest_stdout_is_terminal())
                 result = guest_clean_text(result, false, 0);
             if (result.length > 0)
-                dprintf(stdout_fd, "%s\n", result.UTF8String);
+                guest_print_data(stdout_fd, [[result stringByAppendingString:@"\n"]
+                        dataUsingEncoding:NSUTF8StringEncoding]);
             return 0;
         }
         if ([outcome isEqualToString:@"cancel"])

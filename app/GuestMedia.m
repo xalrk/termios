@@ -1189,18 +1189,7 @@ static int ocr_run(const char *path, struct ocr_options options, NSArray<NSStrin
         NSData *text = [[texts componentsJoinedByString:@""] length] == 0 ? [NSData data] :
                 [[[texts componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
                         dataUsingEncoding:NSUTF8StringEncoding];
-        const char *bytes = text.bytes;
-        size_t remaining = text.length;
-        while (remaining > 0) {
-            ssize_t written = write(stdout_fd, bytes, remaining);
-            if (written < 0 && errno == EINTR)
-                continue;
-            if (written <= 0)
-                return 1;
-            bytes += written;
-            remaining -= (size_t) written;
-        }
-        return 0;
+        return guest_print_data(stdout_fd, text) ? 0 : 1;
     }
 }
 
