@@ -545,6 +545,7 @@ static CFAbsoluteTime spareCreated;
         @"cursorShape": prefs.htermCursorShape,
         @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
         @"inlineImages": @([NSUserDefaults.standardUserDefaults boolForKey:@"Show Inline Images"]),
+        @"wrapAtWords": @([([NSUserDefaults.standardUserDefaults objectForKey:@"Wrap at Words"] ?: @YES) boolValue]),
     } mutableCopy];
     if (palette.colorPaletteOverrides)
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;

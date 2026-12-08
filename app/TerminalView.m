@@ -367,6 +367,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         @"cursorShape": prefs.htermCursorShape,
         @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
         @"inlineImages": @([NSUserDefaults.standardUserDefaults boolForKey:@"Show Inline Images"]),
+        @"wrapAtWords": @([([NSUserDefaults.standardUserDefaults objectForKey:@"Wrap at Words"] ?: @YES) boolValue]),
     } mutableCopy];
     if (palette.colorPaletteOverrides) {
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
@@ -419,7 +420,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (NSString *)terminalSettingsSignature {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    return [NSString stringWithFormat:@"%d%d", [defaults boolForKey:@"Use WebGL Renderer"], [defaults boolForKey:@"Show Inline Images"]];
+    return [NSString stringWithFormat:@"%d%d%@", [defaults boolForKey:@"Use WebGL Renderer"], [defaults boolForKey:@"Show Inline Images"],
+            [defaults objectForKey:@"Wrap at Words"] ?: @YES];
 }
 
 - (void)terminalDefaultsChanged:(NSNotification *)notification {

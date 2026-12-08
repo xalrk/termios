@@ -43,6 +43,7 @@ extern NSString *const TerminalRestoreScreensKey;      // BOOL, default NO
 extern NSString *const TerminalAllowClipboardReadsKey; // BOOL, default NO
 extern NSString *const TerminalWebGLRendererKey;       // BOOL, default NO
 extern NSString *const TerminalInlineImagesKey;        // BOOL, default NO
+extern NSString *const TerminalWrapAtWordsKey;         // BOOL, default YES
 extern NSString *const TerminalBellNotificationsKey;   // BOOL, default NO
 extern NSString *const TerminalBellHapticKey;          // BOOL, default NO
 extern NSString *const TerminalConfirmPasteKey;        // BOOL, default YES
