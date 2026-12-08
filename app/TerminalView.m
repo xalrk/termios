@@ -627,8 +627,9 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    // Terminal output updates the indicator, not the user's scroll position.
-    if (self.updatingTerminalScroll)
+    // Terminal output updates the indicator, not the user's scroll position;
+    // neither does UIKit keeping the offset in range while the view resizes.
+    if (self.updatingTerminalScroll || self.scrollbarView.adjustingLayout)
         return;
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }

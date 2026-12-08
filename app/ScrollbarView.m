@@ -13,6 +13,7 @@
 
 @property CGPoint contentViewOrigin;
 @property ScrollbarViewDelegate *outerDelegate;
+@property (nonatomic, readwrite) BOOL adjustingLayout;
 
 @end
 
@@ -52,8 +53,28 @@
     self.contentViewOrigin = contentView.frame.origin;
 }
 
+// A larger view (the keyboard hiding) makes UIKit pull the offset back
+// within the old content height before the terminal has refitted; the
+// terminal keeps its own position then and reports the new one itself.
+- (void)setFrame:(CGRect)frame {
+    BOOL adjusting = self.adjustingLayout;
+    self.adjustingLayout = YES;
+    [super setFrame:frame];
+    self.adjustingLayout = adjusting;
+}
+
+- (void)setContentSize:(CGSize)contentSize {
+    BOOL adjusting = self.adjustingLayout;
+    self.adjustingLayout = YES;
+    [super setContentSize:contentSize];
+    self.adjustingLayout = adjusting;
+}
+
 - (void)layoutSubviews {
+    BOOL adjusting = self.adjustingLayout;
+    self.adjustingLayout = YES;
     [super layoutSubviews];
+    self.adjustingLayout = adjusting;
     // The terminal renders its own scrollback. Keep its web view at the
     // visible viewport size, including while the keyboard resizes this view.
     self.contentView.frame = (CGRect) {
