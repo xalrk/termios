@@ -1763,6 +1763,21 @@ static void test_toast(void) {
     check(!guest_parse_color("#ff00", &color) && !guest_parse_color("#gg0000", &color) &&
             !guest_parse_color("orange", &color) && !guest_parse_color("", &color) && !guest_parse_color(NULL, &color),
             "color: anything else is refused");
+    check(fabs(guest_contrast_ratio(0x000000, 0xffffff) - 21) < 0.01 && guest_contrast_ratio(0x123456, 0x123456) == 1 &&
+            guest_contrast_ratio(0xff000000u, 0x00000000u) == 1, "contrast: 21 for black on white, 1 for one colour, alpha ignored");
+    bool ignored = true;
+    check(guest_toast_text_color(0x000000, true, 0xffff00, &ignored) == 0xffff00 && !ignored,
+            "toast: a readable text colour is kept");
+    check(guest_toast_text_color(0x000000, true, 0x000000, &ignored) == 0xffffff && ignored,
+            "toast: text in the background colour is replaced by white on black");
+    check(guest_toast_text_color(0xffffff, true, 0xffffff, &ignored) == 0x000000 && ignored,
+            "toast: and by black on white");
+    check(guest_toast_text_color(0x202020, true, 0x303030, &ignored) == 0xffffff && ignored,
+            "toast: a colour close to the background is replaced");
+    check(guest_toast_text_color(0xffff00, false, 0, &ignored) == 0x000000 && !ignored,
+            "toast: without a text colour, the one that reads on the background");
+    check(guest_toast_text_color(0x000000, true, 0x00ffffffu, &ignored) == 0xffffff && !ignored,
+            "toast: the text's alpha is ignored, so a transparent colour shows opaque");
 }
 
 static void test_sms(void) {

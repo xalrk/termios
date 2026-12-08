@@ -90,12 +90,18 @@ microphone shows; `-b` sets the background and `-c` the text colour, as `#RRGGBB
 `lightgray`, `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`,
 `aqua`, `fuchsia`, `lime`, `maroon`, `navy`, `olive`, `purple`, `silver`,
 `teal`, and the `grey` spellings); another value keeps the default, with a
-note on standard error. The text loses control and bidirectional formatting
-characters and is cut to 6 lines and 300 characters. A newer toast replaces
-one still shown; the banner takes no taps and is read out by VoiceOver.
-It needs the `dialog` permission, like `termios dialog`, and Termios in
-front: otherwise the command exits 3 and shows nothing. Exit 2 for a usage
-error (no text, an unknown `-g`).
+note on standard error. Both colours are drawn opaque, whatever alpha
+`#AARRGGBB` gives, and a text colour whose contrast with the background is
+below 3:1 gives way to black or white, whichever reads better, with a note.
+The caption keeps the system's colours on a strip of its own. The text
+loses control and bidirectional formatting characters and is cut to 6 lines
+and 300 characters. A newer toast replaces one still shown; the banner takes
+no taps, and VoiceOver reads it with its caption. It needs the `dialog`
+permission, like `termios dialog`, and Termios in front: otherwise the
+command exits 3 and shows nothing. While a sheet, an alert or a permission
+prompt is showing it exits 6 and shows nothing, so a toast never covers what
+the person is asked to confirm. Exit 2 for a usage error (no text, an
+unknown `-g`).
 
 ## termios haptic
 

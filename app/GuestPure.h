@@ -509,6 +509,15 @@ NSString *guest_toast_text(NSString *text);
 // fuchsia, darkgrey, grey, lightgrey, lime, maroon, navy, olive, purple,
 // silver, teal), in any case. False for anything else.
 bool guest_parse_color(const char *text, uint32_t *argb);
+// The contrast ratio of two colours (0xRRGGBB; any alpha byte is ignored),
+// as WCAG defines it: 1 for the same colour, 21 for black on white.
+double guest_contrast_ratio(uint32_t a, uint32_t b);
+#define GUEST_TOAST_MIN_CONTRAST 3.0
+// The colour of a toast's text on background (0xRRGGBB, drawn opaque): the
+// one asked for when it has a contrast of at least GUEST_TOAST_MIN_CONTRAST
+// with the background (*ignored false), otherwise black or white, whichever
+// reads better (*ignored true when one was asked for).
+uint32_t guest_toast_text_color(uint32_t background, bool asked, uint32_t foreground, bool *ignored);
 
 // --- termios sms (GuestShare.m) ---
 

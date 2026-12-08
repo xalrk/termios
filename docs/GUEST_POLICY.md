@@ -125,7 +125,7 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `haptic` | `haptic` | always | off | | 10 per second; `-d` vibrations last at most 5 seconds. Stays on in safe mode. |
 | `say` | `say` | always | off | | `termios say`, `termios voices` and `termios media` (playing the program's own audio files). |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
-| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). Also `termios toast`, which shows no dialog and is only rate limited. |
+| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). Also `termios toast`, which shows no dialog but is refused in the same way: status 6 while a dialog is open, status 7 during the back-off, and the same rates. |
 | `share` | `share` | always | off | | The system sheet is the consent. |
 | `open-in` | `open-in` | always | off | | The system menu is the consent. |
 | `open.web` | `open` | session | ask, off | hosts: always, off | One open every 3 seconds. |

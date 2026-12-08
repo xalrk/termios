@@ -5,10 +5,12 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #import "GuestBanner.h"
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 
 #define BANNER_MAX_WIDTH 560
 #define BANNER_MARGIN 8
@@ -176,26 +178,50 @@ void guest_banner_end(long token) {
 
 enum toast_place { TOAST_TOP, TOAST_MIDDLE, TOAST_BOTTOM };
 
-static UIColor *color_from_argb(uint32_t argb) {
-    return [UIColor colorWithRed:((argb >> 16) & 0xff) / 255.0 green:((argb >> 8) & 0xff) / 255.0
-            blue:(argb & 0xff) / 255.0 alpha:((argb >> 24) & 0xff) / 255.0];
+// Always opaque: a transparent box would show what lies under it as if it
+// were part of the toast.
+static UIColor *color_from_rgb(uint32_t rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xff) / 255.0 green:((rgb >> 8) & 0xff) / 255.0
+            blue:(rgb & 0xff) / 255.0 alpha:1];
+}
+
+static uint32_t rgb_from_color(UIColor *color, UITraitCollection *traits) {
+    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
+    [[color resolvedColorWithTraitCollection:traits] getRed:&red green:&green blue:&blue alpha:&alpha];
+    uint32_t channels[3];
+    CGFloat values[3] = {red, green, blue};
+    for (int i = 0; i < 3; i++)
+        channels[i] = (uint32_t) lround(MIN(MAX(values[i], 0), 1) * 255);
+    return channels[0] << 16 | channels[1] << 8 | channels[2];
 }
 
 // Main thread: the newest toast replaces the one shown.
 static TermiosBannerView *current_toast;
 
-static void show_toast(UIWindow *window, NSString *text, UIColor *background, UIColor *foreground,
-        enum toast_place place, double seconds) {
+#define TOAST_CAPTION @"From a Linux program"
+
+// The colours a program asked for (0xRRGGBB; has_* false for the default).
+// Returns whether -c was set aside for too little contrast.
+static bool show_toast(UIWindow *window, NSString *text, bool has_background, uint32_t background,
+        bool has_foreground, uint32_t foreground, enum toast_place place, double seconds) {
     if (current_toast != nil)
         [current_toast removeFromSuperview];
-    TermiosBannerView *toast = [[TermiosBannerView alloc] initWithCaption:@"From a Linux program" text:text stop:nil];
+    TermiosBannerView *toast = [[TermiosBannerView alloc] initWithCaption:TOAST_CAPTION text:text stop:nil];
     toast.userInteractionEnabled = NO;
-    if (background != nil)
-        toast.backgroundColor = background;
-    if (foreground != nil) {
-        toast.label.textColor = foreground;
-        toast.caption.textColor = [foreground colorWithAlphaComponent:0.75 * CGColorGetAlpha(foreground.CGColor)];
+    toast.clipsToBounds = YES;
+    bool ignored = false;
+    if (has_background || has_foreground) {
+        uint32_t box = has_background ? background : rgb_from_color(toast.backgroundColor, window.traitCollection);
+        if (has_background)
+            toast.backgroundColor = color_from_rgb(box);
+        toast.label.textColor = color_from_rgb(guest_toast_text_color(box, has_foreground, foreground, &ignored));
     }
+    // The caption keeps the system's colours on a strip of its own, so no
+    // choice of colours can hide where the text comes from.
+    UIView *strip = [UIView new];
+    strip.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    [toast insertSubview:strip atIndex:0];
+    toast.caption.textColor = UIColor.secondaryLabelColor;
     CGFloat height = [toast layoutInWindow:window y:0];
     UIEdgeInsets safe = window.safeAreaInsets;
     // Never over a standing banner: the camera's or the microphone's must
@@ -205,6 +231,7 @@ static void show_toast(UIWindow *window, NSString *text, UIColor *background, UI
             place == TOAST_BOTTOM ? window.bounds.size.height - safe.bottom - BANNER_MARGIN - 48 - height :
             (window.bounds.size.height - height) / 2;
     [toast layoutInWindow:window y:MAX(y, top)];
+    strip.frame = CGRectMake(0, 0, toast.bounds.size.width, CGRectGetMaxY(toast.caption.frame) + 1);
     toast.alpha = 0;
     [window addSubview:toast];
     guest_banners_to_front();
@@ -212,7 +239,8 @@ static void show_toast(UIWindow *window, NSString *text, UIColor *background, UI
     [UIView animateWithDuration:TOAST_FADE_SECONDS animations:^{
         toast.alpha = 1;
     }];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, text);
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+            [NSString stringWithFormat:@"%@: %@", TOAST_CAPTION, text]);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [UIView animateWithDuration:TOAST_FADE_SECONDS animations:^{
             toast.alpha = 0;
@@ -222,6 +250,7 @@ static void show_toast(UIWindow *window, NSString *text, UIColor *background, UI
                 current_toast = nil;
         }];
     });
+    return ignored;
 }
 
 int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -231,8 +260,9 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stdout_fd, TOAST_USAGE
                 "Shows TEXT for a moment in a banner inside Termios, marked as coming from a Linux\n"
                 "program: %.1f s, or %.0f s with -s. Only while Termios is in front (else exit 3).\n"
-                "  -b COLOR   background, -c COLOR text: #RRGGBB, #AARRGGBB or a name such as red;\n"
-                "             any other value keeps the default, with a note\n"
+                "  -b COLOR   background, -c COLOR text: #RRGGBB, #AARRGGBB or a name such as red,\n"
+                "             always drawn opaque; any other value keeps the default, with a note,\n"
+                "             and a text colour too close to the background gives way to black or white\n"
                 "  -g WHERE   top, middle (the default) or bottom\n"
                 "The text loses control characters and is cut to %d lines and %d characters.\n",
                 name, TOAST_LONG_SECONDS, TOAST_SHORT_SECONDS, GUEST_TOAST_MAX_LINES, GUEST_TOAST_MAX_CHARS);
@@ -272,18 +302,18 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "%s: nothing to show\n", name);
         return GUEST_EXIT_USAGE;
     }
-    UIColor *background = nil, *foreground = nil;
-    uint32_t argb = 0;
+    bool has_background = false, has_foreground = false;
+    uint32_t background = 0, foreground = 0;
     if (background_text != NULL) {
-        if (guest_parse_color(background_text, &argb))
-            background = color_from_argb(argb);
+        if (guest_parse_color(background_text, &background))
+            has_background = true;
         else
             dprintf(stderr_fd, "%s: -b %s is not a colour; the default is used\n", name,
                     guest_clean_line(guest_string(background_text), 40).UTF8String);
     }
     if (foreground_text != NULL) {
-        if (guest_parse_color(foreground_text, &argb))
-            foreground = color_from_argb(argb);
+        if (guest_parse_color(foreground_text, &foreground))
+            has_foreground = true;
         else
             dprintf(stderr_fd, "%s: -c %s is not a colour; the default is used\n", name,
                     guest_clean_line(guest_string(foreground_text), 40).UTF8String);
@@ -292,15 +322,33 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
-    __block bool shown = false;
+    // Never over a sheet, an alert or a prompt: a box there could hide
+    // what the person is asked to confirm.
+    if (guest_ui_busy() || guest_consent_showing()) {
+        dprintf(stderr_fd, "%s: another sheet or alert is showing\n", name);
+        return GUEST_EXIT_BUSY;
+    }
+    __block bool shown = false, busy = false, ignored = false;
     double seconds = short_toast ? TOAST_SHORT_SECONDS : TOAST_LONG_SECONDS;
     guest_on_main(5, ^{
         UIWindow *window = guest_presenter().view.window;
         if (window == nil)
             return;
-        show_toast(window, text, background, foreground, place, seconds);
+        if (window.rootViewController.presentedViewController != nil || guest_consent_showing()) {
+            busy = true;
+            return;
+        }
+        ignored = show_toast(window, text, has_background, background & 0xffffff, has_foreground,
+                foreground & 0xffffff, place, seconds);
         shown = true;
     });
+    if (busy) {
+        dprintf(stderr_fd, "%s: another sheet or alert is showing\n", name);
+        return GUEST_EXIT_BUSY;
+    }
+    if (ignored)
+        dprintf(stderr_fd, "%s: -c %s is too close to the background; black or white text is used\n", name,
+                guest_clean_line(guest_string(foreground_text), 40).UTF8String);
     if (!shown) {
         dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
