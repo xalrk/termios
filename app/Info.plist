@@ -93,7 +93,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Programs running in Termios can record audio or transcribe speech when you run a command that uses the microphone.</string>
 	<key>NSMotionUsageDescription</key>
-	<string>Programs running in Termios can read the barometric pressure when you run a command that asks for it.</string>
+	<string>Programs running in Termios can read the barometric pressure and your step count when you run a command that asks for them.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Programs running in Termios can transcribe speech when you run a command that asks for it.</string>
 	<key>NSLocalNetworkUsageDescription</key>

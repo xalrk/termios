@@ -147,6 +147,13 @@ int guest_policy_check_file(int fd, const char *name, enum guest_capability capa
         unsigned long long size);
 #endif
 
+#ifdef __OBJC__
+// The program on the calling guest thread as the consent prompt names it
+// ("NAME (pid N), started by PARENT (pid M)"), for a banner that says who
+// uses the camera or the microphone. Cleaned for display.
+NSString *guest_policy_program(void);
+#endif
+
 // --- For the prompt UI ---
 
 struct guest_prompt {

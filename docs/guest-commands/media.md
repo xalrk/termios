@@ -122,6 +122,7 @@ termios convert-image --max-edge 1600 --strip-location photo.jpg small.jpg
 
 ```sh
 termios camera [-c] [-f] [-T SECONDS] [FILE.jpg | FILE.png]
+termios camera --capture [-f | --device ID] [-T SECONDS] FILE
 termios camera --list
 ```
 
@@ -137,24 +138,62 @@ front camera instead of the back one (the user can still switch in the view);
 without a front camera the command exits 1.
 
 `termios camera --list` prints the cameras as
-`{"cameras":[{"id":...,"position":"back","type":"wide-angle","name":"Back Camera"},...]}`
+`{"cameras":[{"id":...,"position":"back","type":"wide-angle","name":"Back Camera",...},...]}`
 without opening the camera or asking for camera access: `id` is the device's
 unique identifier, `position` is `back`, `front` or `unspecified`, and
 `type` is `wide-angle`, `ultra-wide`, `telephoto`, `dual`, `dual-wide`,
 `triple` or `true-depth` (the combined `dual` and `triple` devices switch
-lenses by themselves). The camera view itself offers only the back and the
-front camera.
+lenses by themselves). Each camera also has `photo_sizes` (the photo sizes
+its formats offer, each once, largest first, as `{"width":W,"height":H}`),
+`exposure_modes` (of `locked`, `auto`, `continuous` and `custom`, the last
+one manual exposure), `flash`, `virtual` (a device made of several cameras),
+`depth` (gives depth data), `aperture` (the f-number) and `field_of_view`
+(of its current format, in degrees). iOS reports no focal length in
+millimetres and no sensor size. The back wide-angle camera comes first and
+the front one second, then the others in the order iOS gives them. The
+camera view itself offers only the back and the front camera.
+
+`termios camera --capture FILE` takes a photo with no camera view and no
+shutter to press: with the back wide-angle camera, the front one (`-f`) or
+the camera whose `id` `--device` gives. It needs the `camera.capture`
+permission, which is off by default (Off, Session or Always; raising it
+needs Face ID, Touch ID or the passcode; safe mode turns it off), and
+Termios in front (exit 3 otherwise). Termios's own prompt comes first and
+iOS's camera access request after it, so a refused or turned-off permission
+(exit 5) never reaches iOS; a usage error is exit 2 whatever the
+permission. While the camera is on, a banner at the top of Termios names
+the program (`NAME (pid N), started by PARENT (pid M)`) with a Stop button,
+and once the photo is taken the phone gives a short haptic tap besides the
+shutter sound iOS plays unless the phone is silenced. The camera settles its
+exposure and focus for up to 2 seconds, then the photo is written to `FILE`
+as JPEG, whatever the name, with any location removed. Prints `file`,
+`bytes`, `width`, `height` and `camera` (the id). Stop ends it with exit 1
+and no photo, leaving the front exit 3, and the permission ending (turned
+off, or a session grant ending) exit 5; no photo is taken in either case.
 
 ## termios contacts
 
 ```sh
 termios contacts [-m] [-T SECONDS]
+termios contacts --all
 ```
 
 Shows the system contact picker and prints the contact the user picks (several
 with `-m`) as JSON: names, organisation, phone numbers and email addresses. The
 picker runs outside Termios, so no contacts permission is involved and only
 the chosen contacts are returned.
+
+`termios contacts --all` prints every contact that has a phone number, as
+`{"contacts":[{"name":"...","number":"..."},...]}`: the full name (or the
+organisation), the first phone number, sorted by name as the Contacts app
+sorts, names and numbers without control characters and at most 200
+characters each; at most 50,000 contacts are read. It needs the
+`contacts.list` permission, which is off by default (Off, Session or Always;
+raising it needs Face ID, Touch ID or the passcode; safe mode turns it off;
+its Settings page warns that at Always every Linux program can read all
+contacts), then iOS's contacts access, asked only after Termios's own
+prompt, and Termios in front (exit 3 otherwise). Refused, it exits 5 before
+iOS is asked.
 
 ## termios scan
 
@@ -331,7 +370,8 @@ exits 5.
 ## termios record, termios listen, termios voices
 
 ```sh
-termios record [-d SECONDS] FILE.m4a | FILE.wav
+termios record [-d SECONDS] [--banner] [--bitrate KBPS] [--rate HZ] [--channels N] FILE.m4a | FILE.wav
+termios record --status | --stop
 termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]
 termios voices [-l LANGUAGE]
 ```
@@ -340,7 +380,27 @@ termios voices [-l LANGUAGE]
 into an AAC (`.m4a`) or PCM (`.wav`) file, and prints `file`, `seconds` (the
 length actually recorded), `requested_seconds`, `stopped` (Stop was tapped),
 `interrupted` (the recording ended early on its own, for example because of a
-call or a move to the background) and `bytes`.
+call or a move to the background) and `bytes`. `--bitrate` sets the AAC bit
+rate (16 to 320 kbit/s; not for `.wav`), `--rate` the sample rate (8000 to
+48000 Hz, default 44100) and `--channels` 1 (the default) or 2; settings the
+microphone cannot record with end in exit 1.
+
+Recording needs the `record` permission (Ask by default), which `record` asks
+for once its arguments are read, so a usage error is exit 2 whatever the
+permission; it is also the permission `listen` needs for the microphone.
+With `--banner`, a banner at the top of Termios names the program with a Stop
+button instead of the alert below, so the terminal stays usable while the
+recording runs (in the background of the shell, for example). Such a
+recording ends when Termios leaves the front: it keeps what was recorded,
+prints it as usual and exits 3; it also ends, discarding the recording, with
+exit 5 when the permission no longer allows it. `termios record --status`
+prints `{"recording":false}`, or `recording`, `file`, `seconds` (so far),
+`limit` and `banner` while one runs; `termios record --stop` ends it as Stop
+does, waits up to 5 seconds for the file and prints `stopped` and `file`.
+Neither needs a permission. Whatever ends a recording (its limit, Stop,
+`--stop`, the command being killed, the app leaving the front), the
+microphone is released, and iOS's recording indicator goes out, before
+anything is written for the caller.
 
 `listen` transcribes speech from the microphone for up to `SECONDS` (default
 10, at most 60), or from an audio file in the guest of at most 256 MiB, and
@@ -357,8 +417,8 @@ no `partial` field, follows as before:
 termios listen --partial -d 20 | while read -r line; do echo "$line" | jq -r .text; done
 ```
 
-While the microphone is open, both commands show an alert titled "A Linux
-program is recording" with a Stop button, which ends the recording early and
+While the microphone is open, both commands (`record` without `--banner`)
+show an alert titled "A Linux program is recording" with a Stop button, which ends the recording early and
 keeps what was recorded. Because of that alert they take part in the
 one-at-a-time rule for sheets and alerts (exit 6 while another is shown), and
 only one command uses audio at a time: `record`, `listen` from the

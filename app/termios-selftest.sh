@@ -780,7 +780,7 @@ automatic() {
     check compat.sensor-list 15 expect_text 0 '"sensors"' termux-sensor -l
     check compat.reload-settings 15 expect 0 termux-reload-settings
     check compat.pkg-help 15 expect_text 0 'apk' pkg help
-    check compat.impossible-stub 15 expect 1 termux-sms-send -n 0 x
+    check compat.impossible-stub 15 expect 1 termux-sms-list
     check compat.usage-error 15 expect 1 termux-torch maybe
 
     check io.pipe-exact 30 c_pipe_exact

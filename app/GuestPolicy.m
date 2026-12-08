@@ -511,6 +511,10 @@ static NSString *claimed_process(void) {
 #endif
 }
 
+NSString *guest_policy_program(void) {
+    return claimed_process();
+}
+
 static void deny_text(enum guest_capability capability, const char *key, const char *why) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     snprintf(last_denial, sizeof(last_denial), "%s%s%.200s: %s", info != NULL ? info->id : "unknown",

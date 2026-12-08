@@ -30,6 +30,25 @@ same rules as `termios open` without `-a`. The command returns 0 when the system
 declines (for example when no app handles the scheme), and 0 with a message
 when the system gives no answer within 10 seconds.
 
+## termios sms
+
+```sh
+termios sms -n NUMBER[,NUMBER...] [-T SECONDS] [--] [TEXT...]
+```
+
+Opens the Messages sheet with the numbers and `TEXT` (or, without `TEXT`,
+standard input) filled in, for the user to send or cancel. The numbers follow
+the rules of `termux-telephony-call`: digits with an optional leading `+`,
+spaces and hyphens dropped, at most 32 digits each, no `*` or `#` (service
+codes), at most 10 numbers; the text loses control characters except
+newlines and tabs and has at most 2000 characters. Anything else is a usage
+error (2). It needs the same permission as opening an `sms:` link with
+`termios open -a`: `open.scheme` with `sms` in its list, which is off until
+the user adds it; refused, it exits 5 before anything is shown. Exit 0 when
+the message was sent, 1 when it was cancelled, could not be sent, or the
+device cannot send text messages (as in the simulator), with one line on
+standard error saying which.
+
 ## termios share
 
 ```sh

@@ -112,7 +112,39 @@ check "listen help names --partial" 0 termios listen -h
 contains "listen help has --partial" "--partial"
 check "camera --list" 0 termios camera --list
 contains "camera --list prints cameras" '"cameras"'
+if grep -q '"id"' "$WORK/out"; then
+    contains "camera --list names the photo sizes" '"photo_sizes"'
+else
+    skip "camera --list names the photo sizes" "no camera here"
+fi
 check "camera --list takes nothing else" 2 termios camera --list -f
+# camera.capture and contacts.list are off by default: a usage error is 2,
+# a valid request is refused (5) before any camera, contact or iOS dialog.
+check "camera --capture needs a file" 2 termios camera --capture
+check "camera --capture takes -f or --device, not both" 2 termios camera --capture -f --device x photo.jpg
+check "camera --capture is refused while camera.capture is off" 5 termios camera --capture photo.jpg
+check "contacts --all takes nothing else" 2 termios contacts --all -m
+check "contacts --all is refused while contacts.list is off" 5 termios contacts --all
+# termios sms: the numbers are checked first; sms links are off unless
+# listed in open.scheme.
+check "sms needs -n" 2 termios sms hello
+check "sms refuses a service code" 2 termios sms -n '*21#' hello
+check "sms refuses more than ten numbers" 2 termios sms -n 1,2,3,4,5,6,7,8,9,10,11 hello
+check "sms is refused while sms links are off" 5 termios sms -n 5550100 hello
+# termios record: --status and --stop need no permission.
+check "record --status" 0 termios record --status
+contains "record --status says nothing records" '"recording":false'
+check "record --stop with nothing recording" 0 termios record --stop
+contains "record --stop says nothing stopped" '"stopped":false'
+check "record --status takes nothing else" 2 termios record --status x.m4a
+check "record refuses a rate out of range" 2 termios record --rate 100 x.m4a
+check "record refuses a bitrate for WAV" 2 termios record --bitrate 64 x.wav
+check "record refuses three channels" 2 termios record --channels 3 x.m4a
+check "toast help names -g" 0 termios toast -h
+contains "toast help has -g" "-g WHERE"
+check "notify help names --tap and --image" 0 termios notify -h
+contains "notify help has --tap" "--tap"
+contains "notify help has --image" "--image FILE"
 check "location help" 0 termios location -h
 contains "location help names the fields" 'altitude'
 # The location permission is off by default: refused (5) before the

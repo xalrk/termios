@@ -89,6 +89,10 @@ enum guest_capability {
     GUEST_CAP_WEB_PERSISTENT,
     // termios ble: Bluetooth LE devices near the phone, both directions.
     GUEST_CAP_BLUETOOTH,
+    // termios camera --capture: a photo with no camera screen and no tap.
+    GUEST_CAP_CAMERA_CAPTURE,
+    // termios contacts --all: the whole address book, without a picker.
+    GUEST_CAP_CONTACTS_LIST,
     GUEST_CAP_COUNT,
 };
 

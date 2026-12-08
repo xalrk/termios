@@ -302,6 +302,17 @@ int main(int argc, char **argv) {
         {"diff", {"-"}, GUEST_CAP_PREVIEW_LOOPBACK},
         {"ssh-key", {"create", "github"}, GUEST_CAP_COUNT},                          // handler-checked
         {"ssh-key", {"list"}, GUEST_CAP_COUNT},
+        // Recording asks for record in the handler once its arguments are
+        // read, so a usage error says so while record is off; --status and
+        // --stop ask nothing.
+        {"record", {"-d", "5", "out.m4a"}, GUEST_CAP_COUNT},
+        {"record", {"--stop"}, GUEST_CAP_COUNT},
+        // camera and contacts stay dispatcher-checked; --capture and --all
+        // ask for camera.capture and contacts.list in the handler as well.
+        {"camera", {"--capture", "photo.jpg"}, GUEST_CAP_CAMERA},
+        {"contacts", {"--all"}, GUEST_CAP_CONTACTS},
+        {"toast", {"-g", "top", "hello"}, GUEST_CAP_DIALOG},
+        {"sms", {"-n", "5550100", "hello"}, GUEST_CAP_COUNT},                       // handler-checked
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char *args[8] = {(char *) cases[i].command};

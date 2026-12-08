@@ -1785,3 +1785,185 @@ NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, lon
     NSString *where = position == 1 ? @"back" : position == 2 ? @"front" : @"unspecified";
     return @{@"id": identifier ?: @"", @"position": where, @"type": type, @"name": name ?: @""};
 }
+
+// The helpers below use guest_clean_text and guest_clean_line, which exist in
+// the guest builds only.
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+
+NSArray<NSDictionary *> *guest_camera_sizes(NSArray<NSArray<NSNumber *> *> *sizes) {
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSArray *size in sizes) {
+        if (![size isKindOfClass:NSArray.class] || size.count != 2 || ![size[0] isKindOfClass:NSNumber.class] ||
+                ![size[1] isKindOfClass:NSNumber.class])
+            continue;
+        double width = [size[0] doubleValue], height = [size[1] doubleValue];
+        if (!(width >= 1 && height >= 1 && width <= 1e6 && height <= 1e6) || width != floor(width) ||
+                height != floor(height))
+            continue;
+        NSString *key = [NSString stringWithFormat:@"%.0fx%.0f", width, height];
+        if ([seen containsObject:key])
+            continue;
+        [seen addObject:key];
+        [out addObject:@{@"width": @((long) width), @"height": @((long) height)}];
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        double area_a = [a[@"width"] doubleValue] * [a[@"height"] doubleValue];
+        double area_b = [b[@"width"] doubleValue] * [b[@"height"] doubleValue];
+        if (area_a != area_b)
+            return area_a > area_b ? NSOrderedAscending : NSOrderedDescending;
+        return [b[@"width"] compare:a[@"width"]];
+    }];
+    return out;
+}
+
+// --- termios toast ---
+
+NSString *guest_toast_text(NSString *text) {
+    NSString *clean = [guest_clean_text(text ?: @"", true, 0) stringByReplacingOccurrencesOfString:@"\t"
+            withString:@" "];
+    // Line and paragraph separators count as line breaks.
+    clean = [[clean componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"\r\u2028\u2029"]] componentsJoinedByString:@"\n"];
+    clean = [clean stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray<NSString *> *lines = [clean componentsSeparatedByString:@"\n"];
+    bool cut = false;
+    if (lines.count > GUEST_TOAST_MAX_LINES) {
+        lines = [lines subarrayWithRange:NSMakeRange(0, GUEST_TOAST_MAX_LINES)];
+        cut = true;
+    }
+    clean = [lines componentsJoinedByString:@"\n"];
+    if (clean.length > GUEST_TOAST_MAX_CHARS) {
+        clean = [clean substringToIndex:[clean rangeOfComposedCharacterSequenceAtIndex:GUEST_TOAST_MAX_CHARS].location];
+        cut = true;
+    }
+    if (cut)
+        clean = [[clean stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                stringByAppendingString:@"…"];
+    return clean;
+}
+
+bool guest_parse_color(const char *text, uint32_t *argb) {
+    if (text == NULL)
+        return false;
+    size_t length = strlen(text);
+    if (text[0] == '#') {
+        if (length != 7 && length != 9)
+            return false;
+        uint32_t value = 0;
+        for (size_t i = 1; i < length; i++) {
+            int c = (unsigned char) text[i];
+            if (!isxdigit(c))
+                return false;
+            value = value << 4 | (uint32_t) (isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+        }
+        *argb = length == 7 ? 0xff000000u | value : value;
+        return true;
+    }
+    static const struct {
+        const char *name;
+        uint32_t argb;
+    } names[] = {
+        {"black", 0xff000000}, {"darkgray", 0xff444444}, {"gray", 0xff888888}, {"lightgray", 0xffcccccc},
+        {"white", 0xffffffff}, {"red", 0xffff0000}, {"green", 0xff00ff00}, {"blue", 0xff0000ff},
+        {"yellow", 0xffffff00}, {"cyan", 0xff00ffff}, {"magenta", 0xffff00ff}, {"aqua", 0xff00ffff},
+        {"fuchsia", 0xffff00ff}, {"darkgrey", 0xff444444}, {"grey", 0xff888888}, {"lightgrey", 0xffcccccc},
+        {"lime", 0xff00ff00}, {"maroon", 0xff800000}, {"navy", 0xff000080}, {"olive", 0xff808000},
+        {"purple", 0xff800080}, {"silver", 0xffc0c0c0}, {"teal", 0xff008080},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcasecmp(text, names[i].name) == 0) {
+            *argb = names[i].argb;
+            return true;
+        }
+    }
+    return false;
+}
+
+// --- termios sms ---
+
+NSArray<NSString *> *guest_sms_recipients(const char *text, NSString **error) {
+    NSMutableArray<NSString *> *numbers = [NSMutableArray array];
+    NSString *list = text != NULL ? [NSString stringWithUTF8String:text] : nil;
+    if (list == nil) {
+        *error = @"no recipient";
+        return nil;
+    }
+    for (NSString *entry in [list componentsSeparatedByString:@","]) {
+        NSString *number = [[entry stringByReplacingOccurrencesOfString:@" " withString:@""]
+                stringByReplacingOccurrencesOfString:@"-" withString:@""];
+        if (number.length == 0) {
+            *error = @"an empty recipient";
+            return nil;
+        }
+        if ([number rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*#"]].location !=
+                NSNotFound) {
+            *error = @"a service code (* or #) is not a recipient";
+            return nil;
+        }
+        bool digits = false, valid = true;
+        for (NSUInteger i = 0; i < number.length && valid; i++) {
+            unichar c = [number characterAtIndex:i];
+            if (c >= '0' && c <= '9')
+                digits = true;
+            else if (!(c == '+' && i == 0))
+                valid = false;
+        }
+        if (!valid || !digits) {
+            *error = @"not a phone number: digits, a leading +, spaces and hyphens";
+            return nil;
+        }
+        if (number.length > GUEST_SMS_NUMBER_MAX || entry.length > GUEST_SMS_NUMBER_MAX + 16) {
+            *error = @"not a phone number: too long";
+            return nil;
+        }
+        if (numbers.count >= GUEST_SMS_MAX_RECIPIENTS) {
+            *error = [NSString stringWithFormat:@"at most %d recipients", GUEST_SMS_MAX_RECIPIENTS];
+            return nil;
+        }
+        [numbers addObject:number];
+    }
+    return numbers;
+}
+
+NSString *guest_sms_text(NSString *text, NSString **error) {
+    NSString *clean = guest_clean_text(text ?: @"", false, 0);
+    if (clean.length > GUEST_SMS_TEXT_MAX) {
+        *error = [NSString stringWithFormat:@"the text is longer than %d characters", GUEST_SMS_TEXT_MAX];
+        return nil;
+    }
+    if ([clean stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
+        *error = @"no text to send";
+        return nil;
+    }
+    return clean;
+}
+
+// --- termios contacts --all ---
+
+NSArray<NSDictionary *> *guest_contact_list(NSArray<NSDictionary *> *contacts) {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSDictionary *contact in contacts) {
+        if (![contact isKindOfClass:NSDictionary.class])
+            continue;
+        NSString *name = [contact[@"name"] isKindOfClass:NSString.class] ? contact[@"name"] : @"";
+        NSArray *numbers = [contact[@"numbers"] isKindOfClass:NSArray.class] ? contact[@"numbers"] : @[];
+        NSString *number = nil;
+        for (id candidate in numbers) {
+            if ([candidate isKindOfClass:NSString.class] && guest_clean_line(candidate, 200).length > 0) {
+                number = guest_clean_line(candidate, 200);
+                break;
+            }
+        }
+        if (number == nil)
+            continue;
+        [out addObject:@{@"name": guest_clean_line(name, 200), @"number": number}];
+    }
+    [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] compare:b[@"name"]
+                options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSNumericSearch];
+    }];
+    return out;
+}
+
+#endif

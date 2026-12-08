@@ -478,6 +478,53 @@ bool guest_parse_haptic_ms(const char *text, long *ms);
 // iOS names it) and name.
 NSDictionary *guest_camera_entry(NSString *identifier, NSString *deviceType, long position, NSString *name);
 
+// The photo sizes a camera's formats offer, as termios camera --list
+// prints them: each size given as a two-number array (width, height) once,
+// as {"width": W, "height": H}, largest area first; sizes that are not
+// positive whole numbers are left out.
+NSArray<NSDictionary *> *guest_camera_sizes(NSArray<NSArray<NSNumber *> *> *sizes);
+
+// --- termios toast (GuestBanner.m) ---
+
+#define GUEST_TOAST_MAX_CHARS 300
+#define GUEST_TOAST_MAX_LINES 6
+// The text a toast shows: control and bidirectional formatting characters
+// removed, tabs as spaces, white space trimmed at both ends, at most
+// GUEST_TOAST_MAX_LINES lines and GUEST_TOAST_MAX_CHARS characters, a cut
+// marked with "…". Empty when nothing is left.
+NSString *guest_toast_text(NSString *text);
+// A colour as Android's Color.parseColor reads it, as termux-toast takes it:
+// #RRGGBB, #AARRGGBB, or one of the names Android knows (black, darkgray,
+// gray, lightgray, white, red, green, blue, yellow, cyan, magenta, aqua,
+// fuchsia, darkgrey, grey, lightgrey, lime, maroon, navy, olive, purple,
+// silver, teal), in any case. False for anything else.
+bool guest_parse_color(const char *text, uint32_t *argb);
+
+// --- termios sms (GuestShare.m) ---
+
+#define GUEST_SMS_MAX_RECIPIENTS 10
+#define GUEST_SMS_NUMBER_MAX 32
+#define GUEST_SMS_TEXT_MAX 2000
+// The recipients of termios sms -n: phone numbers separated by commas, each
+// as termux-telephony-call takes one: digits with an optional leading +,
+// spaces and hyphens dropped, at most GUEST_SMS_NUMBER_MAX characters without
+// them; no * or # (service codes), no empty entry, at most
+// GUEST_SMS_MAX_RECIPIENTS. nil with *error saying what is wrong.
+NSArray<NSString *> *guest_sms_recipients(const char *text, NSString **error);
+// The message text: control characters removed except newline and tab, at
+// most GUEST_SMS_TEXT_MAX characters. nil with *error when it is longer or
+// nothing is left.
+NSString *guest_sms_text(NSString *text, NSString **error);
+
+// --- termios contacts --all (GuestMedia.m) ---
+
+// The list termios contacts --all prints, in the form termux-contact-list
+// prints: one {"name", "number"} per contact that has a phone number (its
+// first), sorted by name as the Contacts app sorts (case and diacritics
+// ignored), names and numbers cleaned of control characters and cut to 200
+// characters. Each input entry has name (a string) and numbers (strings).
+NSArray<NSDictionary *> *guest_contact_list(NSArray<NSDictionary *> *contacts);
+
 // --- The host fault log, for the About screen (AboutViewController.m) ---
 
 // The last line of host-faults.log (platform/native_fault_app.c: seconds

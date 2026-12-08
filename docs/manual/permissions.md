@@ -64,7 +64,9 @@ defaults:
 | `location` | off | Reading `/dev/location` and `termios location`. |
 | `install.link` | ask | Installing through an installer's link; always needs authentication. |
 | `photos`, `camera`, `contacts` | always | The system picker, or the shutter the user presses, is the consent. |
-| `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |
+| `camera.capture` | off | Photos taken with no camera view and no shutter to press (`termios camera --capture`, `termux-camera-photo`), only while Termios is in front; a banner names the program while the camera is on. |
+| `contacts.list` | off | The name and first phone number of every contact, without a picker (`termios contacts --all`, `termux-contact-list`). At `always`, every Linux program can read all your contacts without asking. |
+| `record`, `speech`, `secret`, `auth` | ask | Recording (`termios record`, `termux-microphone-record`, and the microphone for `termios listen`), speech recognition, stored secrets, authentication requests. |
 | `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
 | `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
 | `web.persistent` | off | `termios web open --persistent` and `termios preview -p`, whose pages have the sign-ins Termios keeps between sessions. |

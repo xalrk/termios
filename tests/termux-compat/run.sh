@@ -62,6 +62,18 @@ t notification-buttons 0 'termios [*]' notification -c 'Deploy?' --button1 Yes -
 sleep 1
 if [ -f "$HOME/pressed" ]; then echo "PASS notification button runs its action"; passed=$((passed + 1))
 else echo "FAIL notification button runs its action"; failed=$((failed + 1)); fi
+# --action: a question answered by a tap (--tap), which the stub answers; the
+# action itself never reaches termios.
+t notification-action 0 'termios [*]' notification -c Hi -i 9 --action "touch $HOME/tapped"
+sleep 1
+if grep -qxF 'termios [notify] [--ask] [Hi] [--sound] [none] [--id] [9] [--tap] [--wait] [86400]' "$STUB_STATE/calls"
+then echo "PASS notification --action asks with --tap"; passed=$((passed + 1))
+else echo "FAIL notification --action asks with --tap: $(tail -n 1 "$STUB_STATE/calls")"; failed=$((failed + 1)); fi
+if [ -f "$HOME/tapped" ]; then echo "PASS notification tap runs its action"; passed=$((passed + 1))
+else echo "FAIL notification tap runs its action"; failed=$((failed + 1)); fi
+if ! grep -q tapped "$STUB_STATE/calls"; then echo "PASS the action stays in the shell"; passed=$((passed + 1))
+else echo "FAIL the action stays in the shell"; failed=$((failed + 1)); fi
+t notification-image 0 'termios [notify] [--sound] [none] [--image] [pic.png] [--] [x]' notification -c x --image-path pic.png
 unset STUB_NOTIFY_V2
 t wake-lock 0 'termios [keepalive] [on]' wake-lock
 t wake-unlock 0 'termios [keepalive] [off]' wake-unlock
@@ -69,7 +81,14 @@ mkdir -p "$HOME/wake-bin"
 printf '#!/bin/sh\necho termios-wake-lock >> "%s/calls"\n' "$STUB_STATE" > "$HOME/wake-bin/termios-wake-lock"
 chmod +x "$HOME/wake-bin/termios-wake-lock"
 PATH="$HOME/wake-bin:$PATH" t wake-lock-shipped 0 'termios-wake-lock' wake-lock
-t toast 0 - toast -g top hello
+t toast 0 'termios [toast] [-g] [top] [--] [hello]' toast -g top hello
+t toast-options 0 'termios [toast] [-g] [middle] [-s] [-b] [#80ff0000] [-c] [white] [--] [hi there]' \
+    toast -s -b '#80ff0000' -c white -g sideways hi there
+STUB_BACKGROUND=1 t toast-background 0 'termios [toast] [-g] [middle] [--] [later]' toast later
+if [ "$(cat "$OUT/json/toast-background.err")" = later ]; then echo "PASS toast in the background is a line on stderr"
+    passed=$((passed + 1))
+else echo "FAIL toast in the background is a line on stderr: $(head -c 200 "$OUT/json/toast-background.err")"
+    failed=$((failed + 1)); fi
 t open-url 0 'termios [open] [--] [https://example.com/]' open-url https://example.com/
 t open-scheme 0 'termios [open] [-a] [--] [mailto:a@example.com]' open mailto:a@example.com
 echo hi > "$HOME/note.txt"
@@ -115,9 +134,21 @@ t location-updates 0 'termios [location] [--watch]' location -r updates
 t location-bad-request 1 - location -r sometimes
 t sensor-list 0 - sensor -l
 t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity -n 1
+t sensor-new 0 'termios [sensor] [-s]' sensor -s 'gravity,linear,ROTATION,step' -n 1
+t sensor-shortest 0 'termios [sensor]' sensor -s acc -n 1
+t sensor-all 0 'termios [sensor] [-p] [-s]' sensor -a -n 1
+t sensor-bad-count 1 - sensor -s acc -n x
 t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
 t camera-photo-front 0 'termios [camera] [-f] [--] [selfie.jpg]' camera-photo -c 1 selfie.jpg
 t camera-photo-other 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 2 shot.jpg
+STUB_CAPTURE=session t camera-photo-capture 0 'termios [camera] [--capture] [--device] [b0] [--] [shot.jpg]' \
+    camera-photo shot.jpg
+STUB_CAPTURE=always t camera-photo-capture-front 0 'termios [camera] [--capture] [--device] [f0] [--] [selfie.jpg]' \
+    camera-photo -c 1 selfie.jpg
+STUB_CAPTURE=always t camera-photo-capture-third 0 'termios [camera] [--capture] [--device] [b2] [--] [wide.jpg]' \
+    camera-photo -c 2 wide.jpg
+STUB_CAPTURE=always t camera-photo-capture-none 1 'termios [camera] [--list]' camera-photo -c 3 none.jpg
+t camera-photo-bad-id 1 - camera-photo -c back shot.jpg
 t camera-info 0 'termios [camera] [--list]' camera-info
 printf 'echo hi\n' > "$HOME/job.sh"
 t job-periodic 0 "termios [job] [schedule] [add] [termux-job-7] [--every] [900] [--replace] [--] [/bin/sh] [$HOME/job.sh]" \
@@ -138,8 +169,26 @@ t job-cancel-none 1 'termios [job] [list] [--state] [submitted,queued,waiting]' 
 t job-cancel-all 0 'termios [job] [cancel] [termux-job-3-1765000000]' job-scheduler --cancel-all
 t camera-info-args 1 - camera-info extra
 t camera-photo-name 0 'termios [camera] [--] [shot]' camera-photo shot
-t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5
-t microphone-quit 1 - microphone-record -q
+t microphone-record 0 'termios [record] [--status]' microphone-record -f memo.m4a -l 5 -b 128 -r 48000 -c 2
+if grep -qxF 'termios [record] [--banner] [-d] [5] [--bitrate] [128] [--rate] [48000] [--channels] [2] [--] [memo.m4a]' \
+        "$STUB_STATE/calls" && grep -qxF 'Recording started: memo.m4a' "$OUT/json/microphone-record.out"
+then echo "PASS microphone-record starts termios record with a banner"; passed=$((passed + 1))
+else echo "FAIL microphone-record starts termios record with a banner: $(head -c 200 "$OUT/json/microphone-record.out")"
+    failed=$((failed + 1)); fi
+t microphone-info 0 'termios [record] [--status]' microphone-record -i
+t microphone-again 0 'termios [record] [--status]' microphone-record -d
+t microphone-quit 0 'termios [record] [--stop]' microphone-record -q
+t microphone-quit-none 0 'termios [record] [--status]' microphone-record -q
+t microphone-info-none 0 'termios [record] [--status]' microphone-record -i
+t microphone-opus 1 'termios [record] [--status]' microphone-record -f x.opus -e opus
+t microphone-usage 1 - microphone-record
+for check in "microphone-info:{\"isRecording\":true,\"outputFile\":\"memo.m4a\"}" \
+        "microphone-again:Recording already in progress!" "microphone-quit:Recording finished: memo.m4a" \
+        "microphone-quit-none:No recording to stop" "microphone-info-none:{\"isRecording\":false}"; do
+    label=${check%%:*} text=${check#*:}
+    if [ "$(cat "$OUT/json/$label.out")" = "$text" ]; then echo "PASS $label prints $text"; passed=$((passed + 1))
+    else echo "FAIL $label prints $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
+done
 t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/file.tar.gz?x=1]' \
     download https://example.com/file.tar.gz?x=1
 t download-path 0 'termios [download] [-o] [/tmp/f.bin] [--] [https://example.com/x]' download -p /tmp/f.bin https://example.com/x
@@ -158,9 +207,16 @@ t audio-info 0 'termios [audio]' audio-info
 t volume 0 'termios [audio]' volume
 t volume-set 1 - volume music 5
 for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
-        sms-send contact-list call-log nfc usb wallpaper notification-channel notification-list keystore media-scan; do
+        sms-send call-log nfc usb wallpaper notification-channel notification-list keystore media-scan; do
     t "$stub" 1 - "$stub"
 done
+t sms-send-text 0 'termios [sms] [-n] [+1 555-123-4567,555 0100] [--] [hello there]' \
+    sms-send -n '+1 555-123-4567,555 0100' -s 1 hello there
+STDIN=$HOME/content
+t sms-send-stdin 0 'termios [sms] [-n] [5550100] [--] [from stdin]' sms-send -n 5550100
+STDIN=
+t contact-list 0 'termios [contacts] [--all]' contact-list
+t contact-list-args 1 - contact-list -x
 t telephony-call-number 0 'termios [open] [-a] [--] [tel:+15551234567]' telephony-call '+1 555-123-4567'
 t telephony-call-codes 1 - telephony-call '*21#'
 if [ "$(cat "$OUT/json/telephony-call-codes.err")" = 'termux-telephony-call: iOS does not dial service codes from a link' ]
@@ -339,7 +395,7 @@ for check in "media-info-none:No track currently!" "media-pause-none:No track to
     else echo "FAIL $label says $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
 done
 # Impossible commands explain themselves on stderr.
-if grep -q 'not possible on iOS' "$OUT/json/sms-list.err" && grep -q 'not provided in Termios' "$OUT/json/sms-send.err"
+if grep -q 'not possible on iOS' "$OUT/json/sms-list.err" && grep -q 'not provided in Termios' "$OUT/json/keystore.err"
 then echo "PASS stubs explain"; passed=$((passed + 1))
 else echo "FAIL stubs explain"; failed=$((failed + 1)); fi
 

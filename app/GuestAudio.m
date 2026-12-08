@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#import "GuestBanner.h"
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
 #import "GuestPolicy.h"
@@ -158,23 +159,185 @@ static double audio_file_seconds(NSURL *url) {
 
 @end
 
+// The recording termios record is making, for --status and --stop. One at
+// a time: guest_audio_claim refuses a second.
+static NSObject *recording_lock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    return lock;
+}
+static NSString *recording_path;       // the guest path, nil when none
+static CFAbsoluteTime recording_start;
+static double recording_limit;
+static bool recording_banner;
+static _Atomic bool recording_stop;    // --stop or the banner's Stop
+static dispatch_semaphore_t recording_ended;
+
+static void recording_begin(NSString *path, double limit, bool banner) {
+    @synchronized (recording_lock()) {
+        recording_path = path;
+        recording_start = CFAbsoluteTimeGetCurrent();
+        recording_limit = limit;
+        recording_banner = banner;
+        recording_stop = false;
+        recording_ended = dispatch_semaphore_create(0);
+    }
+}
+
+static void recording_end(void) {
+    @synchronized (recording_lock()) {
+        recording_path = nil;
+        if (recording_ended != nil)
+            dispatch_semaphore_signal(recording_ended);
+        recording_ended = nil;
+    }
+}
+
+// termios record --status: whether a recording runs, into which file.
+static int record_status(int stdout_fd) {
+    NSDictionary *state;
+    @synchronized (recording_lock()) {
+        state = recording_path == nil ? @{@"recording": @NO} : @{@"recording": @YES, @"file": recording_path,
+                @"seconds": @(CFAbsoluteTimeGetCurrent() - recording_start), @"limit": @(recording_limit),
+                @"banner": @(recording_banner)};
+    }
+    guest_print_json(stdout_fd, state);
+    return 0;
+}
+
+// termios record --stop: ends the recording as Stop does (the file is kept),
+// and waits up to 5 s for it to be written.
+static int record_stop(int stdout_fd) {
+    NSString *path;
+    dispatch_semaphore_t ended;
+    @synchronized (recording_lock()) {
+        path = recording_path;
+        ended = recording_ended;
+        if (path != nil)
+            recording_stop = true;
+    }
+    if (path == nil) {
+        guest_print_json(stdout_fd, @{@"stopped": @NO});
+        return 0;
+    }
+    if (ended != nil && guest_wait(ended, 5))
+        dispatch_semaphore_signal(ended); // for another waiter
+    guest_print_json(stdout_fd, @{@"stopped": @YES, @"file": path});
+    return 0;
+}
+
+#define RECORD_USAGE "usage: %s [-d SECONDS] [--banner] [--bitrate KBPS] [--rate HZ] [--channels N] FILE.m4a|FILE.wav\n" \
+        "       %s --status | --stop\n"
+
+// Waits while a recording runs with a banner instead of the alert. Returns
+// 0 when it ended by itself or by Stop (then *stopped), GUEST_EXIT_BACKGROUND
+// when Termios left the front, GUEST_EXIT_DENIED when the permission no
+// longer allows it, -1 when the command was cancelled.
+static int wait_with_banner(TermiosRecorderDelegate *delegate, bool without_asking, bool *stopped) {
+    __block volatile bool left = false;
+    NSMutableArray *observers = [NSMutableArray array];
+    for (NSNotificationName notification in @[UIApplicationDidEnterBackgroundNotification,
+            AVAudioSessionInterruptionNotification]) {
+        [observers addObject:[NSNotificationCenter.defaultCenter addObserverForName:notification object:nil queue:nil
+                usingBlock:^(NSNotification *note) {
+            left = true;
+        }]];
+    }
+    __block bool background = false;
+    guest_on_main(3, ^{
+        background = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+    });
+    int status = 0;
+    while (!delegate.ended) {
+        if (guest_cancelled()) {
+            status = -1;
+            break;
+        }
+        if (recording_stop) {
+            *stopped = true;
+            break;
+        }
+        if (left || background) {
+            status = GUEST_EXIT_BACKGROUND;
+            break;
+        }
+        if (!guest_policy_still_allowed(GUEST_CAP_RECORD, without_asking)) {
+            status = GUEST_EXIT_DENIED;
+            break;
+        }
+        guest_wait(delegate.done, 0.1);
+    }
+    for (id observer in observers)
+        [NSNotificationCenter.defaultCenter removeObserver:observer];
+    return status;
+}
+
+static bool parse_whole(const char *text, long minimum, long maximum, long *value) {
+    if (text == NULL || *text < '0' || *text > '9')
+        return false;
+    char *end = NULL;
+    long parsed = strtol(text, &end, 10);
+    if (*end != '\0' || parsed < minimum || parsed > maximum)
+        return false;
+    *value = parsed;
+    return true;
+}
+
 int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-d SECONDS] FILE.m4a|FILE.wav\nRecords from the microphone (default %d s, "
-                "at most %d) while an alert with Stop is shown.\n", name, AUDIO_DEFAULT_SECONDS, AUDIO_MAX_SECONDS);
+        dprintf(stdout_fd, RECORD_USAGE
+                "Records from the microphone (default %d s, at most %d) while an alert with Stop is\n"
+                "shown, or with --banner a banner naming the program with Stop, which leaves the\n"
+                "terminal free; a recording with --banner ends with status 3 when Termios leaves the\n"
+                "front, keeping what was recorded. --bitrate (16 to 320 kbps), --rate (8000 to 48000\n"
+                "Hz) and --channels (1 or 2) set the encoding. --status prints whether a recording\n"
+                "runs and into which file; --stop ends it as Stop does, keeping the file.\n",
+                name, name, AUDIO_DEFAULT_SECONDS, AUDIO_MAX_SECONDS);
         return 0;
     }
+    static const struct guest_long_option long_options[] = {
+        {"banner", "-B", false}, {"bitrate", "-b", true}, {"rate", "-r", true}, {"channels", "-c", true},
+        {"status", "-S", false}, {"stop", "-Q", false}, {NULL, NULL, false},
+    };
+    char *mapped[2 * (argc > 0 ? argc : 1) + 1];
+    argc = guest_map_long_options(argc, argv, "d:", long_options, mapped);
     __block double seconds = AUDIO_DEFAULT_SECONDS;
+    __block bool banner = false, status_only = false, stop_only = false;
+    __block long bitrate = 0, rate = 44100, channels = 1;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "d:", ^bool(char option, const char *value) {
-        return parse_duration(value, AUDIO_MAX_SECONDS, &seconds);
+    int count = guest_parse_options(argc, mapped, "d:Bb:r:c:SQ", ^bool(char option, const char *value) {
+        switch (option) {
+            case 'd': return parse_duration(value, AUDIO_MAX_SECONDS, &seconds);
+            case 'B': banner = true; return true;
+            case 'b': return parse_whole(value, 16, 320, &bitrate);
+            case 'r': return parse_whole(value, 8000, 48000, &rate);
+            case 'c': return parse_whole(value, 1, 2, &channels);
+            case 'S': status_only = true; return true;
+            case 'Q': stop_only = true; return true;
+        }
+        return false;
     }, positional);
+    // --status and --stop stand alone and need no permission: they only
+    // report on, or end, a recording already allowed.
+    if (status_only || stop_only) {
+        if (count != 0 || argc != 2) {
+            dprintf(stderr_fd, RECORD_USAGE, name, name);
+            return GUEST_EXIT_USAGE;
+        }
+        return status_only ? record_status(stdout_fd) : record_stop(stdout_fd);
+    }
     NSString *path = count == 1 ? guest_string(positional[0]) : nil;
     NSString *extension = path.pathExtension.lowercaseString;
-    if (count != 1 || !([extension isEqualToString:@"m4a"] || [extension isEqualToString:@"wav"])) {
-        dprintf(stderr_fd, "usage: %s [-d SECONDS] FILE.m4a|FILE.wav\n", name);
+    bool wav = [extension isEqualToString:@"wav"];
+    if (count != 1 || !([extension isEqualToString:@"m4a"] || wav) || (wav && bitrate != 0)) {
+        if (wav && bitrate != 0)
+            dprintf(stderr_fd, "%s: --bitrate applies to AAC (.m4a) only\n", name);
+        dprintf(stderr_fd, RECORD_USAGE, name, name);
         return GUEST_EXIT_USAGE;
     }
     NSString *parent = path.stringByDeletingLastPathComponent;
@@ -182,6 +345,13 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
+    // Termios's own permission first, then iOS's microphone access.
+    NSString *detail = [NSString stringWithFormat:@"Microphone: up to %g s" GUEST_POLICY_ROW "Recording to: %@",
+            seconds, guest_clean_line(path, 200)];
+    int denied = guest_policy_check_rows(stderr_fd, name, GUEST_CAP_RECORD, "", detail.UTF8String);
+    if (denied)
+        return denied;
+    bool without_asking = guest_policy_allowed_now(GUEST_CAP_RECORD, "");
     if (!guest_foreground(3)) {
         dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
@@ -202,11 +372,14 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
     NSURL *temporary = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"termios-%@.%@", NSUUID.UUID.UUIDString, extension]]];
-    NSDictionary *settings = [extension isEqualToString:@"wav"] ?
-            @{AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @44100, AVNumberOfChannelsKey: @1,
-              AVLinearPCMBitDepthKey: @16, AVLinearPCMIsFloatKey: @NO, AVLinearPCMIsBigEndianKey: @NO} :
-            @{AVFormatIDKey: @(kAudioFormatMPEG4AAC), AVSampleRateKey: @44100, AVNumberOfChannelsKey: @1,
-              AVEncoderAudioQualityKey: @(AVAudioQualityHigh)};
+    NSMutableDictionary *settings = wav ?
+            [@{AVFormatIDKey: @(kAudioFormatLinearPCM), AVLinearPCMBitDepthKey: @16, AVLinearPCMIsFloatKey: @NO,
+              AVLinearPCMIsBigEndianKey: @NO} mutableCopy] :
+            [@{AVFormatIDKey: @(kAudioFormatMPEG4AAC), AVEncoderAudioQualityKey: @(AVAudioQualityHigh)} mutableCopy];
+    settings[AVSampleRateKey] = @(rate);
+    settings[AVNumberOfChannelsKey] = @(channels);
+    if (bitrate > 0)
+        settings[AVEncoderBitRateKey] = @(bitrate * 1000);
     NSError *failure = nil;
     AVAudioRecorder *recorder = [[AVAudioRecorder alloc] initWithURL:temporary settings:settings error:&failure];
     TermiosRecorderDelegate *delegate = [TermiosRecorderDelegate new];
@@ -215,29 +388,63 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (recorder == nil || ![recorder recordForDuration:seconds]) {
         deactivate_recording();
         guest_audio_release();
-        dprintf(stderr_fd, "%s: cannot record: %s\n", name, failure.localizedDescription.UTF8String ?: "unknown error");
+        [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
+        dprintf(stderr_fd, "%s: cannot record: %s\n", name, failure.localizedDescription.UTF8String ?:
+                "these settings are not supported");
         return 1;
     }
+    recording_begin(path, seconds, banner);
     bool stopped = false;
-    int status = show_recording(seconds, stderr_fd, name,
-            [NSString stringWithFormat:@"Audio from the microphone, for up to %g s. Stop ends the recording.", seconds],
-            ^bool { return delegate.ended; }, &stopped);
-    // A call, Siri or a move to the background stops the recorder without a
-    // delegate call, so the end is not waited for indefinitely.
-    if (!delegate.ended)
-        [recorder stop];
-    guest_wait(delegate.done, 2);
+    int status;
+    if (banner) {
+        long shown = guest_banner_begin([NSString stringWithFormat:@"%@ is recording from the microphone, for up "
+                "to %g s.", guest_policy_program(), seconds], ^{
+            recording_stop = true;
+        });
+        status = shown == 0 ? GUEST_EXIT_BACKGROUND : wait_with_banner(delegate, without_asking, &stopped);
+        if (!delegate.ended) {
+            [recorder stop];
+            guest_wait(delegate.done, 2);
+        }
+        guest_banner_end(shown);
+    } else {
+        __block bool withdrawn = false;
+        status = show_recording(seconds, stderr_fd, name,
+                [NSString stringWithFormat:@"Audio from the microphone, for up to %g s. Stop ends the recording.",
+                        seconds],
+                ^bool {
+                    if (!withdrawn && !guest_policy_still_allowed(GUEST_CAP_RECORD, without_asking))
+                        withdrawn = true;
+                    return delegate.ended || recording_stop || withdrawn;
+                }, &stopped);
+        stopped = stopped || recording_stop;
+        if (withdrawn && status == 0)
+            status = GUEST_EXIT_DENIED;
+        // A call, Siri or a move to the background stops the recorder
+        // without a delegate call, so the end is not waited for
+        // indefinitely.
+        if (!delegate.ended)
+            [recorder stop];
+        guest_wait(delegate.done, 2);
+    }
+    // The microphone is released here whatever ended the recording, before
+    // anything is written for the caller.
     deactivate_recording();
     guest_audio_release();
-    if (guest_cancelled() || status != 0) {
+    bool cancelled = guest_cancelled() || status == -1;
+    if (cancelled || (status != 0 && status != GUEST_EXIT_BACKGROUND) || (status == GUEST_EXIT_BACKGROUND && !banner)) {
+        recording_end();
         [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
-        return guest_cancelled() ? 1 : status;
+        if (status == GUEST_EXIT_DENIED)
+            dprintf(stderr_fd, "%s: the permission to record has ended; the recording was discarded\n", name);
+        return cancelled ? 1 : status;
     }
     double recorded = audio_file_seconds(temporary);
     bool ok = guest_copy_into_guest(temporary, positional[0], &error);
     NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:temporary.path error:nil]
             objectForKey:NSFileSize];
     [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
+    recording_end();
     if (!ok) {
         dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return 1;
@@ -245,6 +452,10 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     bool interrupted = !stopped && recorded + 0.5 < seconds;
     guest_print_json(stdout_fd, @{@"file": path, @"seconds": @(recorded), @"requested_seconds": @(seconds),
             @"stopped": @(stopped), @"interrupted": @(interrupted), @"bytes": size ?: @0});
+    if (status == GUEST_EXIT_BACKGROUND) {
+        dprintf(stderr_fd, "%s: Termios left the front; the recording ended there\n", name);
+        return GUEST_EXIT_BACKGROUND;
+    }
     return 0;
 }
 

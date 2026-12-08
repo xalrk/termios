@@ -219,6 +219,19 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_BLUETOOTH] = {"bluetooth", "bluetooth", "Bluetooth devices",
         "Programs see nearby Bluetooth devices, which can reveal where the phone is, and exchange data with them.",
         GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+    // termios camera --capture takes a picture with no camera screen and no
+    // shutter for the user to press, so unlike camera it is off by default,
+    // with the levels of location; a banner names the program while the
+    // camera is on.
+    [GUEST_CAP_CAMERA_CAPTURE] = {"camera.capture", "camera", "Photos without the camera screen",
+        "Programs take a photo while Termios is in front, without showing the camera or waiting for the shutter; "
+        "a banner in the app names the program while the camera is on.",
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+    // termios contacts --all reads every contact, where contacts gets only
+    // those the user picks. Off by default, with the levels of location.
+    [GUEST_CAP_CONTACTS_LIST] = {"contacts.list", "contacts", "Read all contacts",
+        "Programs read the name and phone numbers of every contact, without a picker.",
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

@@ -34,9 +34,25 @@ def keys(name, value, wanted):
         problems.append("%s: missing %s" % (name, missing))
 
 
+# Termux's fields, from termios camera --list in its order; what iOS does not
+# give (focal lengths in mm, the sensor size) is null.
 cameras = load("camera-info")
-if cameras != [{"id": "0", "facing": "back"}, {"id": "1", "facing": "front"}]:
+if cameras != [
+        {"id": "0", "facing": "back", "jpeg_output_sizes": [{"width": 4032, "height": 3024}, {"width": 1920, "height": 1080}],
+         "focal_lengths": None,
+         "auto_exposure_modes": ["CONTROL_AE_MODE_OFF", "CONTROL_AE_MODE_ON", "CONTROL_AE_MODE_ON_AUTO_FLASH",
+                                 "CONTROL_AE_MODE_ON_ALWAYS_FLASH"],
+         "physical_size": None, "capabilities": ["backward_compatible", "manual_sensor"]},
+        {"id": "1", "facing": "front", "jpeg_output_sizes": [{"width": 4032, "height": 3024}], "focal_lengths": None,
+         "auto_exposure_modes": ["CONTROL_AE_MODE_ON"], "physical_size": None,
+         "capabilities": ["backward_compatible", "depth_output"]},
+        {"id": "2", "facing": "back", "jpeg_output_sizes": [], "focal_lengths": None,
+         "auto_exposure_modes": ["CONTROL_AE_MODE_ON", "CONTROL_AE_MODE_ON_AUTO_FLASH", "CONTROL_AE_MODE_ON_ALWAYS_FLASH"],
+         "physical_size": None, "capabilities": ["backward_compatible", "logical_multi_camera"]}]:
     problems.append("camera-info: %r" % cameras)
+
+if load("contact-list") != [{"name": "Ada Example", "number": "+44 20 7946 0000"}, {"name": "Bob", "number": "555 0100"}]:
+    problems.append("contact-list: %r" % load("contact-list"))
 
 # Termux leaves out battery fields it has no value for; so does Termios.
 battery = load("battery-status")
@@ -94,9 +110,36 @@ readings = load("sensor", lines=True)
 if readings:
     reading = readings[0]
     keys("sensor", reading, ["Accelerometer", "Gyroscope", "Proximity"])
+    # Android's sign: lying flat, +9.81 on z; iOS's gravity there is -1 g.
     values = reading.get("Accelerometer", {}).get("values") or []
-    if len(values) != 3 or any(abs(a - b) > 1e-3 for a, b in zip(values, [4.903325, -9.80665, 0])):
+    if len(values) != 3 or any(abs(a - b) > 1e-3 for a, b in zip(values, [-4.903325, 9.80665, 0])):
         problems.append("sensor accelerometer in m/s^2: %r" % reading.get("Accelerometer"))
+    if set(reading) != {"Accelerometer", "Gyroscope", "Proximity"}:
+        problems.append("sensor: only the sensors asked for: %r" % sorted(reading))
+readings = load("sensor-new", lines=True)
+if readings:
+    reading = readings[0]
+    if set(reading) != {"Gravity", "Linear Acceleration", "Rotation Vector", "Step Counter"}:
+        problems.append("sensor-new: %r" % sorted(reading))
+    close = lambda got, want: len(got) == len(want) and all(abs(a - b) < 1e-6 for a, b in zip(got, want))
+    if not close(reading.get("Gravity", {}).get("values", []), [0, 9.80665, 0]):
+        problems.append("sensor Gravity: %r" % reading.get("Gravity"))
+    if not close(reading.get("Linear Acceleration", {}).get("values", []), [-4.903325, 0, 0]):
+        problems.append("sensor Linear Acceleration: %r" % reading.get("Linear Acceleration"))
+    # iOS's identity attitude (x to magnetic north) is a quarter turn about
+    # z from Android's (y to north): x, y, z, w.
+    half = 0.5 ** 0.5
+    if not close(reading.get("Rotation Vector", {}).get("values", []), [0, 0, half, half]):
+        problems.append("sensor Rotation Vector: %r" % reading.get("Rotation Vector"))
+    if reading.get("Step Counter") != {"values": [4200]}:
+        problems.append("sensor Step Counter: %r" % reading.get("Step Counter"))
+shortest = load("sensor-shortest", lines=True)
+if shortest and set(shortest[0]) != {"Accelerometer"}:
+    problems.append("sensor -s acc: the shortest name that contains it: %r" % sorted(shortest[0]))
+everything = load("sensor-all", lines=True)
+if everything and set(everything[0]) != {"Accelerometer", "Gyroscope", "Gravity", "Linear Acceleration",
+                                         "Rotation Vector", "Step Counter", "Proximity"}:
+    problems.append("sensor -a: %r" % sorted(everything[0]))
 
 # termios audio: 48 kHz to headphones at half volume.
 audio = load("audio-info")
