@@ -62,19 +62,28 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
         // because fish tries to set the pgid to that of an exited but not reaped
         // task.
         // https://github.com/Microsoft/WSL/issues/2786
-    } else if (group->itimer != NULL) {
-        // The interval timer signals the thread that called setitimer. That
-        // thread going first, with the process living on, left the timer
-        // firing into this task after it was freed. Hand it to a thread that
-        // stays (SIGALRM is a process signal: any will do).
-        struct task *heir = NULL, *other;
-        list_for_each_entry(&group->threads, other, group_links) {
-            if (heir == NULL || (heir->exiting && !other->exiting))
-                heir = other;
-        }
-        timer_retarget(group->itimer, task, heir);
     }
     return group_dead;
+}
+
+// The interval timer signals the thread that called setitimer. That thread
+// going first, with the process living on, left the timer firing into it
+// after it was freed. Before the thread empties its sighand slot, hand the
+// timer to a thread that stays (SIGALRM is a process signal: any will do):
+// a SIGALRM sent through the emptied slot was dropped. pids_lock held.
+static void itimer_hand_on(struct task *task) {
+    struct tgroup *group = task->group;
+    if (group->itimer == NULL)
+        return;
+    struct task *heir = NULL, *other;
+    list_for_each_entry(&group->threads, other, group_links) {
+        if (other == task)
+            continue;
+        if (heir == NULL || (heir->exiting && !other->exiting))
+            heir = other;
+    }
+    if (heir != NULL)
+        timer_retarget(group->itimer, task, heir);
 }
 
 void (*exit_hook)(struct task *task, int code) = NULL;
@@ -161,6 +170,7 @@ static void reparent_children(struct task *task, struct task *new_parent) {
 // it (holding mem->lock in user_write).
 static void detach_stuck_thread(struct task *task) {
     task->exiting = true;
+    itimer_hand_on(task);
     // The list changes under the sighand lock too, which signal delivery
     // walks it with.
     struct sighand *stuck_sighand = task_sighand_detach(task);
@@ -344,6 +354,7 @@ noreturn void do_exit(int status) {
     // pids_lock -> sighand->lock is the order kill and /proc already use. An
     // exit that starts while this very thread holds the lock (the owner field
     // is only ever set to the locking thread) does not wait for itself.
+    itimer_hand_on(current);
     struct sighand *exit_sighand = task_sighand_detach(current);
     bool exit_sighand_locked = exit_sighand != NULL &&
         !pthread_equal(exit_sighand->lock.owner, pthread_self());

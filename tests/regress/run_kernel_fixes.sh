@@ -495,6 +495,11 @@ LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 
 build regress_mmap_hint
 check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 
+# A one-shot ITIMER_REAL that fires as the thread that set it ends still
+# reaches the process.
+build regress_itimer_exit_race
+check regress_itimer_exit_race 'itimer-exit-race: 0 failure(s)'
+
 # setitimer, timer_settime and timerfd_settime refuse values out of range,
 # and an absolute zero disarms.
 build regress_timer_values
