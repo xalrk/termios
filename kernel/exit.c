@@ -847,8 +847,18 @@ static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, in
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
     if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
-        (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options)) ||
-        (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options))) {
+        (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options))) {
+        // As Linux's getrusage(RUSAGE_BOTH) of the child: its time so far
+        // and its waited-for children's (pids_lock held, by do_wait).
+        if (rusage_out != NULL) {
+            struct cpu_time time = group_cpu_time(task->group);
+            cpu_time_add(&time, task->group->children_cpu_time);
+            *rusage_out = rusage_from_cpu_time(time);
+        }
+        info_out->sig = SIGCHLD_;
+        return true;
+    }
+    if (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options)) {
         info_out->sig = SIGCHLD_;
         return true;
     }
@@ -1043,8 +1053,8 @@ dword_t sys_wait4(pid_t_ id, addr_t status_addr, dword_t options, addr_t rusage_
     }
 
     struct siginfo_ info = {.child.pid = 0xbaba};
-    // Only a reaped zombie fills this in; a stopped or traced child leaves it
-    // as it is, and it is copied out either way.
+    // A reaped, stopped or continued child fills this in; a traced one
+    // leaves it as it is, and it is copied out either way.
     struct rusage_ rusage = {};
     int_t res = do_wait(idtype, id, &info, &rusage, options | WEXITED_);
     if (res < 0 || (res == 0 && info.child.pid == 0))

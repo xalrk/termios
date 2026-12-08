@@ -556,6 +556,11 @@ check regress_sigchld_info 'sigchld-info: 0 failure(s)'
 build regress_sigchld_flags
 check regress_sigchld_flags 'sigchld-flags: 0 failure(s)'
 
+# wait4 for a stopped or continued child, and the SIGCHLD of a stop, carry
+# the child's CPU time so far.
+build regress_wait_stopped_rusage
+check regress_wait_stopped_rusage 'wait-stopped-rusage: 0 failure(s)'
+
 # A background read of the terminal stops the reader's whole process group.
 # It needs a pty, which the bare root of the guest lane has not.
 build regress_ttin_group
