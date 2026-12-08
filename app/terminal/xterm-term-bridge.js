@@ -1028,10 +1028,12 @@ if (typeof module === 'object' && module.exports)
             event.preventDefault();
             event.stopImmediatePropagation();
             // A tap on a link asks the app to confirm opening it; any other
-            // tap brings up the keyboard.
+            // tap brings up the keyboard. The end of a swipe does neither:
+            // the outer scroll view's pan does not cancel the page's touch
+            // events, so a scroll ends here too.
             if (link)
                 native.openLink(link);
-            else
+            else if (tap)
                 native.focus();
         }, {capture: true});
         terminalElement.addEventListener('touchcancel', () => {
