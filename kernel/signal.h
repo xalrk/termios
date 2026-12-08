@@ -179,6 +179,11 @@ void send_process_signal(struct task *task, int sig, struct siginfo_ info);
 // Frees an entry taken off task's queue (with task's sighand lock held, or
 // by the exiting task itself).
 void sigqueue_free(struct task *task, struct sigqueue *sigqueue);
+// Whether current has a signal pending that will end its process: SIGKILL,
+// a group exit, or one it neither blocks nor handles whose default action
+// ends it (Linux's fatal_signal_pending, which complete_signal makes of
+// those).
+bool signal_fatal_pending(void);
 // send a signal without regard for whether the signal is blocked or ignored
 void deliver_signal(struct task *task, int sig, struct siginfo_ info);
 // Deliver a fault signal; if the task blocks or ignores it, unblock it and

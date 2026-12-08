@@ -476,6 +476,10 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# SIGKILL or a fatal SIGTERM ends a process waiting in vfork.
+build regress_vfork_kill
+check regress_vfork_kill 'vfork-kill: 0 failure(s)'
+
 # execveat from a descriptor leaves its file position alone; a script
 # through a close-on-exec descriptor fails with ENOENT.
 build regress_execveat_fd

@@ -626,6 +626,24 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
     send_signal_status(task, sig, info, false);
 }
 
+bool signal_fatal_pending(void) {
+    if (current->group->doing_group_exit)
+        return true;
+    struct sighand *sighand = current->sighand;
+    if (sighand == NULL)
+        return true;
+    lock(&sighand->lock);
+    sigset_t_ pending = task_pending_signals(current);
+    bool fatal = sigset_has(pending, SIGKILL_);
+    for (int sig = 1; !fatal && sig < NUM_SIGS; sig++) {
+        if (sigset_has(pending, sig) && !sigset_has(current->blocked, sig) &&
+                signal_action(sighand, sig) == SIGNAL_KILL)
+            fatal = true;
+    }
+    unlock(&sighand->lock);
+    return fatal;
+}
+
 // A process-directed signal to the process of task (send_process_signal).
 // With pids_locked, the caller holds pids_lock and task may be any task of
 // the process, also an exited thread or a zombie; without, task is a live
