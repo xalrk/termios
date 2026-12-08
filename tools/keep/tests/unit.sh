@@ -69,6 +69,8 @@ case $1 in
         for a; do [ "$prev" = -t ] && target=$a; prev=$a; done
         # STUB_MODE: a file holding 1 while the pane is in a mode.
         if [ "$a" = '#{pane_in_mode}' ]; then cat "$STUB_MODE" 2>/dev/null || echo 0; exit 0; fi
+        # STUB_ACTIVITY: a file holding the session's last activity.
+        if [ "$a" = '#{session_activity}' ]; then cat "$STUB_ACTIVITY" 2>/dev/null; exit 0; fi
         for f in "$STUB_SESS"/*; do
             [ "$(cat "$f" 2>/dev/null)" = "$target" ] && { echo "${f##*/}"; exit 0; }
         done
@@ -92,6 +94,7 @@ done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
 SCRIPT=$KIT/termios-keep
 export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions" STUB_BUF="$TMP/buffer" STUB_MODE="$TMP/mode" STUB_SCREEN="$TMP/screen"
+export STUB_ACTIVITY="$TMP/activity"
 STATE=$TMP/home/.local/state/termios/keep
 INITTAB=$TMP/inittab
 # The app's launch id: none (an older app) unless a case writes it.
@@ -195,7 +198,7 @@ expect_rc 0; expect_out 'Started demo'
 expect_file "$STUB_LOG" 'socket termios-keep'
 expect_file "$STUB_LOG" "tmux [new-session] [-d] [-P] [-F] [#{pane_id}] [-s] [demo] [-c] [$TMP/home/proj] [--] [$SCRIPT] [_run] [demo] ['prog' 'it'\\''s' 'two' ]"
 case_ 'start records the program'\''s pane'; expect_file "$STATE/demo.pane" '%1'
-expect_file "$STUB_LOG" "[set-hook] [-t] [=demo:] [client-attached] [run-shell -b \"touch '$STATE/demo.seen'\"]"
+expect_file "$STUB_LOG" "[set-hook] [-t] [=demo:] [client-attached] [run-shell -b \"touch '$STATE/demo.seen' '$STATE/demo.attached'\"]"
 expect_file "$STATE/demo.conf" "dir=$TMP/home/proj"
 expect_file "$STATE/demo.conf" "command='prog' 'it'\\''s' 'two'"
 expect_file "$STATE/demo.conf" 'resume=prog --continue'
@@ -657,7 +660,7 @@ case_ '--prompt: not in the record, nor in list'
 expect_file "$STATE/demo.conf" "command='prog' '-x'"; expect_nofile "$STATE/demo.conf" 'one'
 run list; expect_rc 0; expect_no 'one'; run list --json; expect_no 'one'
 case_ '--prompt: list --json shows the command as given after --'
-expect_out '"command":"'"'prog' '-x'"'","resume":"prog --continue"}'
+expect_out '"command":"'"'prog' '-x'"'","resume":"prog --continue",'
 rm -f "$STUB_SESS/demo"
 case_ '--prompt: a later start from the record runs without it'; run demo --detached
 expect_rc 0; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'; expect_no 'one'
@@ -910,6 +913,64 @@ case_ 'send --unless-screen: a screen that cannot be read counts as a match'
 STUB_NO_CAPTURE=1 run send demo --unless-screen x hi
 expect_rc 3; expect_err 'could not be read, which counts as a match for --unless-screen; nothing was sent'
 expect_nofile "$STUB_LOG" 'load-buffer'
+
+# A grep that compiles the pattern only when it reads a line, as BusyBox
+# grep does, and one that fails on the screen itself, with status 1 and a
+# message or with status 2: neither may count as "no match".
+REAL_GREP=$(command -v grep)
+mkdir -p "$TMP/lazy" "$TMP/fail1" "$TMP/fail2"
+cat > "$TMP/lazy/grep" <<EOF
+#!/bin/sh
+for a; do case \$a in '('|'[') bad=1 ;; esac; done
+IFS= read -r line || exit 1
+[ -z "\$bad" ] || { echo 'grep: bad regex' >&2; exit 1; }
+{ printf '%s\\n' "\$line"; cat; } | "$REAL_GREP" "\$@"
+EOF
+for rc in 1 2; do
+    cat > "$TMP/fail$rc/grep" <<EOF
+#!/bin/sh
+[ "\$1" = -Eq ] || exec "$REAL_GREP" "\$@"
+IFS= read -r line || exit 1
+[ "\$line" = x ] && exit 1
+echo 'grep: out of memory' >&2
+exit $rc
+EOF
+done
+chmod +x "$TMP/lazy/grep" "$TMP/fail1/grep" "$TMP/fail2/grep"
+printf 'some output\nDo you want to proceed?\n' > "$STUB_SCREEN"
+for bad in '(' '['; do
+    case_ "send --unless-screen: '$bad' refused by a grep that compiles late"
+    RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
+    expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+done
+case_ 'send --unless-screen: a grep that compiles late still matches'
+RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
+expect_nofile "$STUB_LOG" 'load-buffer'
+for rc in 1 2; do
+    case_ "send --unless-screen: grep failing on the screen (status $rc, a message) counts as a match"
+    RUN_PATH="$TMP/fail$rc:$PATH_UNDER_TEST" run send demo --unless-screen 'no such line' hi; expect_rc 3
+    expect_err 'could not be checked against the --unless-screen pattern, which counts as a match; nothing was sent'
+    expect_nofile "$STUB_LOG" 'load-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
+done
+# BusyBox grep itself, where it has the applet.
+BUSYBOX=$(command -v busybox 2>/dev/null)
+if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
+    mkdir -p "$TMP/bbgrep"
+    printf '#!/bin/sh\nexec "%s" grep "$@"\n' "$BUSYBOX" > "$TMP/bbgrep/grep"
+    chmod +x "$TMP/bbgrep/grep"
+    for bad in '(' '['; do
+        case_ "send --unless-screen: '$bad' refused under BusyBox grep"
+        RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
+        expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+    done
+    case_ 'send --unless-screen: a match under BusyBox grep'
+    RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen 'want to (proceed|go)\?' hi; expect_rc 3
+    case_ 'send --unless-screen: no match under BusyBox grep'
+    rm -f "$TMP/buffer"
+    RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen '^Allow' hi; expect_rc 0; buffer_is hi
+else
+    SKIP=$((SKIP + 1))
+fi
 printf 'ready>\n' > "$STUB_SCREEN"
 case_ 'send --settle: a quiet screen'; rm -f "$TMP/buffer"; run send demo --settle 400 -- hi
 expect_rc 0; buffer_is hi
@@ -1074,6 +1135,76 @@ if [ -n "$REAL_TMUX" ] && command -v stty >/dev/null 2>&1 && command -v od >/dev
 else
     SKIP=$((SKIP + 1))
 fi
+
+# ---------------------------------------------------------------------------
+# waiting: a running program marked as waiting for an answer, shown by list,
+# list --json and status, and gone after input, its end, a stop or --clear.
+
+reset
+rm -f "$STUB_ACTIVITY"
+case_ 'waiting: a name is needed'; run waiting; expect_rc 2
+case_ 'waiting: "waiting" is not a name'; run waiting -- x; expect_rc 2
+case_ 'waiting: unknown NAME'; run waiting demo 'Approve?'; expect_rc 2; expect_err 'nothing is kept as demo'
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'waiting: not running'; run waiting demo 'Approve?'; expect_rc 1; expect_err 'demo is not running'
+expect_gone "$STATE/demo.waiting"
+echo %90 > "$TMP/sessions/demo"
+echo %90 > "$STATE/demo.pane"
+case_ 'waiting: marked, the text cleaned'
+run waiting demo -- "$(printf 'Approve\tthe \033[1mplan?')"; expect_rc 0; expect_quiet
+[ "$(sed -n 2p "$STATE/demo.waiting")" = 'Approve the [1mplan?' ] && ok || no
+case_ 'waiting: list shows it'; run list; expect_rc 0; expect_out 'waiting for you: Approve the [1mplan?'
+case_ 'waiting: status shows it'; run status demo; expect_rc 0; expect_out 'demo is waiting for you: Approve the'
+case_ 'waiting: list --json'; run list --json; expect_rc 0
+expect_out '"waiting":true,"waiting_text":"Approve the [1mplan?","waiting_since":'
+case_ 'waiting: without text'; run waiting demo; expect_rc 0; run list --json
+expect_out '"waiting":true,"waiting_text":"","waiting_since":'
+case_ 'waiting: 201 bytes is a usage error'; run waiting demo "$(head -c 201 /dev/zero | tr '\0' x)"
+expect_rc 2; expect_err 'longer than 200 bytes'
+case_ 'waiting: --clear'; run waiting demo --clear; expect_rc 0; expect_gone "$STATE/demo.waiting"
+run list --json; expect_out '"waiting":false,"waiting_text":"","waiting_since":null'
+case_ 'waiting: --clear takes nothing more'; run waiting demo --clear x; expect_rc 2
+
+case_ 'waiting: keys typed after the mark end it'
+run waiting demo 'Q?'; since=$(sed -n 1p "$STATE/demo.waiting")
+echo $((since + 5)) > "$STUB_ACTIVITY"
+run list --json; expect_out '"waiting":false'
+run status demo; expect_no 'waiting for you'
+case_ 'waiting: activity before the mark leaves it'
+echo $((since - 5)) > "$STUB_ACTIVITY"
+run list --json; expect_out '"waiting":true'
+case_ 'waiting: an attach after the mark leaves it'
+echo $((since + 5)) > "$STUB_ACTIVITY"
+touch -d "@$((since + 5))" "$STATE/demo.attached" 2>/dev/null ||
+    touch -t "$(date -d "@$((since + 5))" +%Y%m%d%H%M.%S 2>/dev/null)" "$STATE/demo.attached"
+run list --json; expect_out '"waiting":true'
+case_ 'waiting: keys typed after that attach end it'
+echo $((since + 10)) > "$STUB_ACTIVITY"
+run list --json; expect_out '"waiting":false'
+rm -f "$STUB_ACTIVITY" "$STATE/demo.attached"
+
+case_ 'waiting: send ends it'; run waiting demo 'Q?'; run send demo -- yes; expect_rc 0
+expect_gone "$STATE/demo.waiting"
+case_ 'waiting: Enter alone ends it'; run waiting demo 'Q?'; run send demo ''; expect_rc 0
+expect_gone "$STATE/demo.waiting"
+case_ 'waiting: --no-enter text ends it'; run waiting demo 'Q?'; run send demo --no-enter -- y; expect_rc 0
+expect_gone "$STATE/demo.waiting"
+case_ 'waiting: a send that failed leaves it'; run waiting demo 'Q?'
+STUB_NO_PASTE=1 run send demo -- yes; expect_rc 4; expect_exists "$STATE/demo.waiting"
+case_ 'waiting: the end of the program ends it'; run _run demo true; expect_rc 0
+expect_gone "$STATE/demo.waiting"
+rm -f "$STATE/demo.exit"
+case_ 'waiting: an ended program is not waiting'; run waiting demo 'Q?'
+printf '0 1700000000\n' > "$STATE/demo.exit"
+run list --json; expect_out '"state":"ended"'; expect_out '"waiting":false'
+rm -f "$STATE/demo.exit"
+case_ 'waiting: stop ends it'; run waiting demo 'Q?'; run stop demo; expect_rc 0
+expect_gone "$STATE/demo.waiting"
+case_ 'waiting: a start removes an old mark'; printf '1\nold\n' > "$STATE/demo.waiting"
+run demo --detached; expect_rc 0; expect_gone "$STATE/demo.waiting"
+case_ 'waiting: forget removes it'
+rm -f "$TMP/sessions/demo"; printf '1\nold\n' > "$STATE/demo.waiting"; run forget demo; expect_rc 0
+expect_gone "$STATE/demo.waiting"
 
 # ---------------------------------------------------------------------------
 # Attaching, on a terminal.

@@ -57,7 +57,7 @@ BOOL guest_commands_handle_url(NSURL *url) {
 }
 
 static void shortcut_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME\n", name);
+    guest_printf(fd, "usage: %s [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME\n", name);
 }
 
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -65,7 +65,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         shortcut_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Runs a shortcut in the Shortcuts app and prints its text result.\n"
+        guest_printf(stdout_fd, "Runs a shortcut in the Shortcuts app and prints its text result.\n"
                 "  -i TEXT     give the shortcut TEXT as input\n"
                 "  -f FILE     give it the contents of FILE (up to 64 KiB)\n"
                 "  -p          give it the clipboard\n"
@@ -88,14 +88,14 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             NSString *error = nil;
             NSData *data = guest_read_file(file, SHORTCUT_INPUT_LIMIT, &error);
             if (data == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 return GUEST_EXIT_USAGE;
             }
             input = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?:
                     [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         }
         if (input != nil && [input lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > SHORTCUT_INPUT_LIMIT) {
-            dprintf(stderr_fd, "%s: input larger than 64 KiB; write it to /dev/clipboard and use -p\n", name);
+            guest_printf(stderr_fd, "%s: input larger than 64 KiB; write it to /dev/clipboard and use -p\n", name);
             return GUEST_EXIT_USAGE;
         }
         int denied = guest_policy_check_shortcut(stderr_fd, name, guest_string(shortcut), input);
@@ -134,13 +134,13 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             if (dispatch_semaphore_wait(wait.done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC)) != 0) {
                 if (guest_cancelled())
                     return 1;
-                dprintf(stderr_fd, "%s: no answer from Shortcuts within %g s\n", name, seconds);
+                guest_printf(stderr_fd, "%s: no answer from Shortcuts within %g s\n", name, seconds);
                 return GUEST_EXIT_TIMEOUT;
             }
         }
         NSString *outcome = wait.outcome;
         if ([outcome isEqualToString:@"background"]) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         if ([outcome isEqualToString:@"success"]) {
@@ -151,7 +151,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             bool cut = false;
             NSString *result = guest_utf8_prefix(wait.result ?: @"", SHORTCUT_RESULT_LIMIT, &cut);
             if (cut)
-                dprintf(stderr_fd, "%s: result larger than 1 MiB; printing the first 1 MiB\n", name);
+                guest_printf(stderr_fd, "%s: result larger than 1 MiB; printing the first 1 MiB\n", name);
             if (guest_stdout_is_terminal())
                 result = guest_clean_text(result, false, 0);
             if (result.length > 0)
@@ -162,9 +162,9 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         if ([outcome isEqualToString:@"cancel"])
             return 1;
         if ([outcome isEqualToString:@"launch"])
-            dprintf(stderr_fd, "%s: cannot open the Shortcuts app\n", name);
+            guest_printf(stderr_fd, "%s: cannot open the Shortcuts app\n", name);
         else
-            dprintf(stderr_fd, "%s: %s\n", name, wait.errorMessage.length > 0 ?
+            guest_printf(stderr_fd, "%s: %s\n", name, wait.errorMessage.length > 0 ?
                     guest_clean_text(wait.errorMessage, true, 500).UTF8String : "the shortcut failed");
         return 2;
     }

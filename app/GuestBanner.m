@@ -258,7 +258,7 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, TOAST_USAGE
+        guest_printf(stdout_fd, TOAST_USAGE
                 "Shows TEXT for a moment in a banner inside Termios, marked as coming from a Linux\n"
                 "program: %.1f s, or %.0f s with -s. Only while Termios is in front (else exit 3).\n"
                 "  -b COLOR   background, -c COLOR text: #RRGGBB, #AARRGGBB or a name such as red,\n"
@@ -292,7 +292,7 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         return false;
     }, positional);
     if (count < 1) {
-        dprintf(stderr_fd, TOAST_USAGE, name);
+        guest_printf(stderr_fd, TOAST_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableArray<NSString *> *words = [NSMutableArray array];
@@ -300,7 +300,7 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         [words addObject:guest_string(positional[i])];
     NSString *text = guest_toast_text([words componentsJoinedByString:@" "]);
     if (text.length == 0) {
-        dprintf(stderr_fd, "%s: nothing to show\n", name);
+        guest_printf(stderr_fd, "%s: nothing to show\n", name);
         return GUEST_EXIT_USAGE;
     }
     bool has_background = false, has_foreground = false;
@@ -309,24 +309,24 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         if (guest_parse_color(background_text, &background))
             has_background = true;
         else
-            dprintf(stderr_fd, "%s: -b %s is not a colour; the default is used\n", name,
+            guest_printf(stderr_fd, "%s: -b %s is not a colour; the default is used\n", name,
                     guest_clean_line(guest_string(background_text), 40).UTF8String);
     }
     if (foreground_text != NULL) {
         if (guest_parse_color(foreground_text, &foreground))
             has_foreground = true;
         else
-            dprintf(stderr_fd, "%s: -c %s is not a colour; the default is used\n", name,
+            guest_printf(stderr_fd, "%s: -c %s is not a colour; the default is used\n", name,
                     guest_clean_line(guest_string(foreground_text), 40).UTF8String);
     }
     if (!guest_foreground(1)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     // Never over a sheet, an alert or a prompt: a box there could hide
     // what the person is asked to confirm.
     if (guest_ui_busy() || guest_consent_showing()) {
-        dprintf(stderr_fd, "%s: another sheet or alert is showing\n", name);
+        guest_printf(stderr_fd, "%s: another sheet or alert is showing\n", name);
         return GUEST_EXIT_BUSY;
     }
     __block bool shown = false, busy = false, ignored = false;
@@ -346,14 +346,14 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         shown = true;
     });
     if (busy) {
-        dprintf(stderr_fd, "%s: another sheet or alert is showing\n", name);
+        guest_printf(stderr_fd, "%s: another sheet or alert is showing\n", name);
         return GUEST_EXIT_BUSY;
     }
     if (ignored)
-        dprintf(stderr_fd, "%s: -c %s is too close to the background; black or white text is used\n", name,
+        guest_printf(stderr_fd, "%s: -c %s is too close to the background; black or white text is used\n", name,
                 guest_clean_line(guest_string(foreground_text), 40).UTF8String);
     if (!shown) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;

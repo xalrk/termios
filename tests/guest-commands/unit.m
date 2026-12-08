@@ -900,6 +900,22 @@ static void test_sessions_rows(void) {
     NSDictionary *other = rows.lastObject;
     check([other[@"state"] isEqual:@"unknown"] && [other[@"warm"] isEqual:@NO] && other[@"last_seen"] == nil &&
             [other[@"directory"] isEqual:@""], "sessions: wrong types in a kept row become safe values");
+    check(agent[@"waiting"] == nil && agent[@"waiting_text"] == nil, "sessions: no waiting mark without one");
+    NSArray *marked = sessions_kept_rows(bytes_of(@"[{\"name\":\"a\",\"state\":\"alive\",\"waiting\":true,"
+            "\"waiting_text\":\"Apply\\u0007 it?\\u202e\",\"waiting_since\":1764537800},"
+            "{\"name\":\"b\",\"state\":\"stopped\",\"waiting\":true,\"waiting_text\":\"old\"},"
+            "{\"name\":\"c\",\"state\":\"alive\",\"waiting\":\"yes\",\"waiting_text\":\"x\"},"
+            "{\"name\":\"d\",\"state\":\"alive\",\"waiting\":true,\"waiting_text\":7}]"), &problem);
+    check(marked.count == 4 && [marked[0][@"waiting"] isEqual:@YES] &&
+            [marked[0][@"waiting_text"] isEqual:sessions_clean_text(@"Apply\a it?\u202e", SESSIONS_WAITING_CHARS)] &&
+            ![marked[0][@"waiting_text"] containsString:@"\a"] && [marked[0][@"waiting_since"] isEqual:@1764537800],
+            "sessions: a waiting mark is read and its text cleaned");
+    check(marked[1][@"waiting"] == nil && marked[2][@"waiting"] == nil,
+            "sessions: a waiting mark counts only for a running program and as a boolean");
+    check([marked[3][@"waiting"] isEqual:@YES] && [marked[3][@"waiting_text"] isEqual:@""],
+            "sessions: a waiting text that is not text is empty");
+    NSString *table = sessions_table(@{@"sources": @{@"keep": @{@"state": @"ok"}}, @"kept": marked});
+    check([table containsString:@"waiting for you: Apply"], "sessions: the table shows the waiting mark");
     check(sessions_kept_rows(bytes_of(@"{\"name\":\"x\"}"), &problem) == nil && problem.length > 0,
             "sessions: a kept list that is not an array is refused");
     check(sessions_kept_rows(bytes_of(@"nonsense"), &problem) == nil, "sessions: output that is not JSON is refused");
@@ -1843,6 +1859,19 @@ static void test_roots_import(void) {
     check(roots_name_taken(@[@"alpine", composed], decomposed) && roots_name_taken(@[decomposed], composed),
             "roots: a name that differs only in normalization is taken");
     check(!roots_name_taken(@[@"alpine", composed], @"Cafe"), "roots: another name is free");
+
+    // A rename checks the new name, not the old one.
+    NSArray *roots = @[@"alpine", composed, @"work"];
+    check(roots_rename_problem(roots, @"work", @"") != nil, "roots: a rename to an empty name is refused");
+    check(roots_rename_problem(roots, @"work", @"alpine/inner") != nil, "roots: a rename into another root is refused");
+    check(roots_rename_problem(roots, @"work", @"..") != nil && roots_rename_problem(roots, @"work", @".") != nil,
+            "roots: a rename to . or .. is refused");
+    check(roots_rename_problem(roots, @"work", @"alpine") != nil, "roots: a rename onto another root is refused");
+    check(roots_rename_problem(roots, @"work", decomposed) != nil,
+            "roots: a rename onto another root's other normalization is refused");
+    check(roots_rename_problem(roots, composed, decomposed) == nil,
+            "roots: a root may take its own name in another normalization");
+    check(roots_rename_problem(roots, @"work", @"Caf\u00e9 2") == nil, "roots: a free name is accepted");
 }
 
 static void test_contact_list(void) {
@@ -1982,6 +2011,48 @@ static void test_widget_snapshot(void) {
             "widgets: combining marks are bounded per character");
     check([widget_snapshot_clean_line(@"e\u0301\u0323", 5) isEqual:@"e\u0301\u0323"],
             "widgets: a few combining marks stay");
+
+    // Waiting for you: the mark always, the question only with text on.
+    NSArray *asking = sessions_kept_list(@[
+        @{@"name": @"agent", @"state": @"alive", @"directory": @"/", @"command": @"a", @"waiting": @YES,
+          @"waiting_text": [@"Apply the migration? " stringByPaddingToLength:100 withString:@"x" startingAtIndex:0]},
+        @{@"name": @"quiet", @"state": @"alive", @"directory": @"/", @"command": @"b", @"waiting": @YES},
+    ]);
+    NSDictionary *ask = widget_snapshot(asking, nil, YES, 1797244300);
+    NSDictionary *first = ask[@"sessions"][0], *second = ask[@"sessions"][1];
+    check([first[@"waiting"] isEqual:@YES] && [first[@"waiting_text"] hasPrefix:@"Apply the migration? "] &&
+            [first[@"waiting_text"] length] == WIDGET_SNAPSHOT_LINE_CHARS,
+            "widgets: a waiting program with its question, cut to the width");
+    check([second[@"waiting"] isEqual:@YES] && second[@"waiting_text"] == nil,
+            "widgets: a waiting program without a question");
+    NSDictionary *askPlain = widget_snapshot(asking, nil, NO, 1797244300);
+    check([askPlain[@"sessions"][0][@"waiting"] isEqual:@YES] && askPlain[@"sessions"][0][@"waiting_text"] == nil,
+            "widgets: the question only with the text setting on");
+    check(!widget_snapshot_same(ask, widget_snapshot(sessions_kept_list(@[asking[0]]), nil, YES, 1797244300)) &&
+            !widget_snapshot_same(widget_snapshot(asking, nil, NO, 1), widget_snapshot(@[@{@"name": @"agent",
+            @"state": @"alive"}, asking[1]], nil, NO, 1)), "widgets: a new or ended mark is a change");
+    NSDictionary *askStopped = widget_snapshot_stopped(ask, 1797244400);
+    check(askStopped[@"sessions"][0][@"waiting"] == nil && askStopped[@"sessions"][0][@"waiting_text"] == nil,
+            "widgets: when the app ends, no program waits");
+    id askRead = [NSJSONSerialization JSONObjectWithData:widget_snapshot_data(ask) options:0 error:nil];
+    check([widget_snapshot_checked(askRead) isEqual:ask], "widgets: a snapshot with waiting programs reads back");
+    NSMutableDictionary *badAsk = [ask mutableCopy];
+    NSMutableDictionary *badSession = [first mutableCopy];
+    badSession[@"waiting_text"] = @"a\nb";
+    badAsk[@"sessions"] = @[badSession];
+    check(widget_snapshot_checked(badAsk) == nil, "widgets: a question with a control character is refused");
+    badSession = [first mutableCopy];
+    badSession[@"state"] = @"stopped";
+    badAsk[@"sessions"] = @[badSession];
+    check(widget_snapshot_checked(badAsk) == nil, "widgets: a stopped program that waits is refused");
+    badSession = [second mutableCopy];
+    badSession[@"waiting"] = @1;
+    badAsk[@"sessions"] = @[badSession];
+    check(widget_snapshot_checked(badAsk) == nil, "widgets: a waiting mark that is not a boolean is refused");
+    badSession = [first mutableCopy];
+    [badSession removeObjectForKey:@"waiting"];
+    badAsk[@"sessions"] = @[badSession];
+    check(widget_snapshot_checked(badAsk) == nil, "widgets: a question without the mark is refused");
 
     // The guest's list may name a program twice: the first row counts.
     NSArray *twice = sessions_kept_list(@[

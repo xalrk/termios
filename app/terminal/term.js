@@ -77,26 +77,19 @@ const native = new Proxy({}, {
 });
 
 // Fonts imported in the font picker: as in xterm-term-bridge.js, the app
-// hands each one's bytes (base64) to the page once per load.
+// hands each one's termios-font URL to the page once per load.
 const importedFontFaces = new Map();
 
-function hasFontFace(family) {
-    return importedFontFaces.has(String(family));
-}
-
-function addFontFace(family, base64) {
+function addFontFace(family, url) {
     family = String(family);
     if (importedFontFaces.has(family) || typeof FontFace !== 'function')
         return true;
     const loaded = (async () => {
         try {
-            const binary = atob(String(base64));
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++)
-                bytes[i] = binary.charCodeAt(i);
             // Quoted: a family such as "3270 Nerd Font" is no CSS identifier.
-            // Quotes and backslashes never reach here (ImportedFonts.m).
-            const face = await new FontFace(`"${family}"`, bytes.buffer).load();
+            // Quotes and backslashes never reach here (ImportedFonts.m); the
+            // URL is percent-encoded, so it has neither.
+            const face = await new FontFace(`"${family}"`, `url("${String(url)}")`).load();
             document.fonts.add(face);
         } catch (error) {
             native.log(`imported font ${family} not loaded: ${error}`);
@@ -164,7 +157,6 @@ window.addEventListener('load', async () => {
 });
 
 function installBridgeExports() {
-    window.exports.hasFontFace = hasFontFace;
     window.exports.addFontFace = addFontFace;
     window.exports.write = (data) => {
         const bytes = latin1StringToBytes(data);

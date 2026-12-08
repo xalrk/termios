@@ -442,7 +442,7 @@ static NSString *const console_script =
 // --- Command ---
 
 static void preview_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL\n", name);
+    guest_printf(fd, "usage: %s [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL\n", name);
 }
 
 // Console lines wait in output and are written only as far as the reader
@@ -471,7 +471,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         preview_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Shows an http or https page in a sheet and prints a JSON summary.\n"
+        guest_printf(stdout_fd, "Shows an http or https page in a sheet and prints a JSON summary.\n"
                 "  -s FILE   save a PNG snapshot of the visible page\n"
                 "  -e JS     evaluate JavaScript after the load and report the result\n"
                 "  -w SEC    wait this long after the load before -e and -s\n"
@@ -507,7 +507,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         NSString *scheme = url.scheme.lowercaseString;
         if (url == nil || url.host.length == 0 ||
                 !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
-            dprintf(stderr_fd, "%s: an http or https URL is required\n", name);
+            guest_printf(stderr_fd, "%s: an http or https URL is required\n", name);
             preview_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
         }
@@ -726,7 +726,7 @@ static NSDictionary *diff_theme(void) {
 }
 
 static void diff_usage(int fd, const char *name) {
-    dprintf(fd, "usage: termios diff [GIT-DIFF-ARGUMENTS...]\n"
+    guest_printf(fd, "usage: termios diff [GIT-DIFF-ARGUMENTS...]\n"
             "       termios diff - < FILE.diff\n"
             "       %s < FILE.diff\n", name);
 }
@@ -743,7 +743,7 @@ int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         diff_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Shows a diff in a view made for the phone: a file list, word highlights,\n"
+        guest_printf(stdout_fd, "Shows a diff in a view made for the phone: a file list, word highlights,\n"
                 "unchanged lines folded, side by side on a wide screen. With git arguments it shows\n"
                 "git diff with them; with - (or as termios-diff) it reads a unified diff from stdin\n"
                 "(at most 4 MiB are shown).\n");
@@ -755,11 +755,11 @@ int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     }
     // Refused before anything is read or built.
     if (guest_ui_busy()) {
-        dprintf(stderr_fd, "%s: another sheet is open; close it first\n", name);
+        guest_printf(stderr_fd, "%s: another sheet is open; close it first\n", name);
         return GUEST_EXIT_BUSY;
     }
     if (atomic_flag_test_and_set(&diff_running)) {
-        dprintf(stderr_fd, "%s: another termios diff is reading its input or showing its view\n", name);
+        guest_printf(stderr_fd, "%s: another termios diff is reading its input or showing its view\n", name);
         return GUEST_EXIT_BUSY;
     }
     int status = diff_show(stdin_fd, stderr_fd, name);
@@ -778,7 +778,7 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
         if (end == GUEST_READ_CANCELLED)
             return 1;
         if (end == GUEST_READ_STALLED) {
-            dprintf(stderr_fd, "%s: no input for %d seconds; nothing was shown\n", name, DIFF_STALL_SECONDS);
+            guest_printf(stderr_fd, "%s: no input for %d seconds; nothing was shown\n", name, DIFF_STALL_SECONDS);
             return GUEST_EXIT_TIMEOUT;
         }
         bool truncated = end == GUEST_READ_TRUNCATED;
@@ -788,7 +788,7 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
             while (end > 0 && bytes[end - 1] != '\n')
                 end--;
             if (end == 0) {
-                dprintf(stderr_fd, "%s: more than 4 MiB without a line break; not a diff that can be shown\n", name);
+                guest_printf(stderr_fd, "%s: more than 4 MiB without a line break; not a diff that can be shown\n", name);
                 return 1;
             }
             input.length = end;
@@ -796,7 +796,7 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
         NSString *diff = guest_utf8_lossy(input);
         input = nil;
         if ([diff stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
-            dprintf(stderr_fd, "%s: no changes\n", name);
+            guest_printf(stderr_fd, "%s: no changes\n", name);
             return 0;
         }
         NSString *path = [NSBundle.mainBundle pathForResource:@"GuestDiffView" ofType:@"js"];
@@ -810,12 +810,12 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
         if (!guest_on_main(5, ^{
             theme = diff_theme();
         }) || theme == nil) {
-            dprintf(stderr_fd, "%s: the diff view is not available\n", name);
+            guest_printf(stderr_fd, "%s: the diff view is not available\n", name);
             return 1;
         }
         page = guest_diff_page(script, diff, truncated, theme, nonce);
         if (page == nil) {
-            dprintf(stderr_fd, "%s: the diff view is not available\n", name);
+            guest_printf(stderr_fd, "%s: the diff view is not available\n", name);
             return 1;
         }
     }

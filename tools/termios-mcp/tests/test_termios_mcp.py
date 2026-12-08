@@ -32,6 +32,10 @@ ALL_TOOLS = [
     "phone_haptic", "phone_run_shortcut", "phone_web_preview", "phone_keepalive", "phone_permissions",
 ]
 DENIED = "Denied by the user's Termios permission policy"
+# The usage of a termios notify that asks questions; with the fake's generic
+# usage, phone_ask is not listed (as with a Termios without --ask).
+NOTIFY_USAGE = ("usage: %s [-t TITLE] [OPTIONS] [--] MESSAGE...\n"
+                "       %s --ask QUESTION [--option LABEL...] [--reply] [--tap] [--wait SECONDS] [OPTIONS]\n")
 
 
 def server_env(tmp, bin_dir, extra=None):
@@ -704,6 +708,185 @@ class InvocationTests(unittest.TestCase):
             self.assertFalse([name for name in names if "install" in name])
         finally:
             self.assertEqual(client.close(), 0)
+
+
+class AskTests(ServerTestCase):
+    client_args = {"control": {"termios-notify": {"usage": NOTIFY_USAGE}}}
+    check_schema = ToolListTests.check_schema
+
+    def ask(self, arguments, spec=None):
+        control = {"usage": NOTIFY_USAGE}
+        control.update(spec or {})
+        self.client.control({"termios-notify": control})
+        return self.client.call("phone_ask", arguments)
+
+    def test_listed_after_the_other_questions(self):
+        tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
+        names = list(tools)
+        self.assertEqual(names.index("phone_ask"), names.index("phone_ask_choice") + 1)
+        self.check_schema(tools["phone_ask"]["inputSchema"], "phone_ask", top=True)
+        self.assertTrue(tools["phone_ask"]["annotations"]["readOnlyHint"])
+        self.assertEqual(tools["phone_ask"]["inputSchema"]["properties"]["choices"]["maxItems"], 4)
+
+    def test_choice(self):
+        result = self.ask({"question": "Deploy now?", "choices": ["Yes", "-n"], "title": "deploy"},
+                          {"answer": {"kind": "option", "value": "-n"}})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"], {"answered": True, "timed_out": False, "choice": "-n"})
+        self.assertEqual(self.argv_of("termios-notify"),
+                         ["-t", "deploy", "--ask", "Deploy now?", "--option", "Yes", "--option", "-n",
+                          "--wait", "300", "--json"])
+
+    def test_reply(self):
+        result = self.ask({"question": "Which branch?", "reply": True, "timeout_seconds": 60},
+                          {"answer": {"kind": "reply", "value": "main"}})
+        self.assertEqual(result["structuredContent"], {"answered": True, "timed_out": False, "reply": "main"})
+        self.assertIn("main", text_of(result))
+        self.assertEqual(self.argv_of("termios-notify"),
+                         ["--ask", "Which branch?", "--reply", "--wait", "60", "--json"])
+
+    def test_no_answer_is_not_an_error(self):
+        result = self.ask({"question": "Still there?", "choices": ["Yes"], "timeout_seconds": 5},
+                          {"exit": 4, "stdout": "", "stderr": "termios notify: no answer within 5 s\n"})
+        self.assertToolOk(result)
+        self.assertEqual(text_of(result), "No answer in 5 s; the question was taken off the lock screen.")
+        self.assertEqual(result["structuredContent"], {"answered": False, "timed_out": True})
+
+    def test_dismissed(self):
+        result = self.ask({"question": "Q?", "choices": ["A"]},
+                          {"exit": 1, "answer": {"kind": "dismiss", "value": ""}})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"], {"answered": False, "timed_out": False, "dismissed": True})
+
+    def test_refusals(self):
+        result = self.ask({"question": "Q?", "choices": ["A"]},
+                          {"exit": 1, "stdout": "", "stderr": "termios notify: notifications are not allowed"})
+        self.assertToolError(result, "not allowed")
+        result = self.ask({"question": "Q?", "choices": ["A"]}, {"exit": 5, "stdout": "", "stderr": "denied"})
+        self.assertToolError(result, DENIED)
+        self.assertIn("termios notify", text_of(result))
+        result = self.ask({"question": "Q?", "choices": ["A"]}, {"answer": {"kind": "option", "value": "B"}})
+        self.assertToolError(result, "not one of the choices")
+
+    def test_validation(self):
+        self.assertToolError(self.ask({"question": "Q?"}), "choices, reply or both")
+        self.assertToolError(self.ask({"question": "Q?", "choices": ["a", "b", "c", "d", "e"]}), "limit of 4")
+        self.assertToolError(self.ask({"question": "Q?", "choices": ["a"], "timeout_seconds": 0}))
+        self.assertNotRun("termios-notify")
+
+
+class AskUnsupportedTests(ServerTestCase):
+    def test_not_listed_without_ask(self):
+        names = [tool["name"] for tool in self.client.request("tools/list")["result"]["tools"]]
+        self.assertNotIn("phone_ask", names)
+        self.assertIn("phone_notify", names)
+        response = self.client.request("tools/call", {"name": "phone_ask",
+                                                      "arguments": {"question": "Q?", "choices": ["A"]}})
+        self.assertIn("Unknown tool", response["error"]["message"])
+        self.assertNotRun("termios-notify")
+
+
+KEEPALIVE_USAGE = ("usage: %s on [MODE] [--for MINUTES] | off | status [--json] | doctor | mode MODE [--while-busy]\n"
+                   "       %s job begin|end|progress|list ... | gaps [--json] [--clear] | last-exit\n")
+
+
+class BusyJobTests(ServerTestCase):
+    client_args = {"control": {"termios-keepalive": {"usage": KEEPALIVE_USAGE}}}
+    check_schema = ToolListTests.check_schema
+
+    def busy(self, arguments, spec=None):
+        control = {"usage": KEEPALIVE_USAGE}
+        control.update(spec or {})
+        self.client.control({"termios-keepalive": control})
+        return self.client.call("phone_busy_job", arguments)
+
+    def test_listed_after_keepalive(self):
+        tools = {tool["name"]: tool for tool in self.client.request("tools/list")["result"]["tools"]}
+        names = list(tools)
+        self.assertEqual(names.index("phone_busy_job"), names.index("phone_keepalive") + 1)
+        self.check_schema(tools["phone_busy_job"]["inputSchema"], "phone_busy_job", top=True)
+        self.assertNotIn("location updates active", tools["phone_keepalive"]["description"])
+        self.assertIn("phone_busy_job", tools["phone_keepalive"]["description"])
+
+    def test_begin_and_end(self):
+        result = self.busy({"action": "begin", "label": "nightly build"}, {"job_id": 12})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"], {"job_id": 12, "running": True})
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "begin", "--", "nightly build"])
+        result = self.busy({"action": "end", "status": 3, "notify": True})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"], {"job_id": 12, "running": False, "ended_now": True})
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "end", "12", "--status", "3", "--notify"])
+        self.assertToolError(self.busy({"action": "end"}), "no busy job to end")
+
+    def test_end_by_id_and_newest(self):
+        self.busy({"action": "begin"}, {"job_id": 4})
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "begin", "--", "termios mcp"])
+        self.busy({"action": "begin"}, {"job_id": 5})
+        self.assertToolOk(self.busy({"action": "end", "job_id": 4}))
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "end", "4"])
+        self.assertToolOk(self.busy({"action": "end"}))
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "end", "5"])
+
+    def test_only_its_own_jobs(self):
+        self.client.control({})
+        before = len(self.client.invocations())
+        self.assertToolError(self.busy({"action": "end", "job_id": 99}), "not begun by this server")
+        self.assertEqual(len(self.client.invocations()), before)
+
+    def test_already_ended(self):
+        self.busy({"action": "begin"}, {"job_id": 8})
+        result = self.busy({"action": "end"}, {"exit": 1, "stderr": "termios keepalive: no busy job 8"})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"], {"job_id": 8, "running": False, "ended_now": False})
+        self.assertToolError(self.busy({"action": "end"}), "no busy job to end")
+
+    def test_refusals(self):
+        self.assertToolError(self.busy({"action": "begin"}, {"exit": 1, "stderr": "too many busy jobs"}),
+                             "too many busy jobs")
+        self.assertToolError(self.busy({"action": "begin"}, {"stdout": "x\n"}), "not a job id")
+        result = self.busy({"action": "begin"}, {"exit": 5, "stderr": "denied by policy"})
+        self.assertToolError(result, DENIED)
+        self.assertToolError(self.busy({"action": "begin"}, {"exit": 2}), "exit 2")
+
+    def test_validation(self):
+        for arguments in ({}, {"action": "pause"}, {"action": "end", "job_id": 0},
+                          {"action": "end", "status": 256}, {"action": "begin", "label": "x" * 201}):
+            response = self.client.request("tools/call", {"name": "phone_busy_job", "arguments": arguments})
+            self.assertTrue("error" in response or response["result"]["isError"], arguments)
+
+
+class BusyJobUnsupportedTests(ServerTestCase):
+    def test_not_listed_without_job(self):
+        names = [tool["name"] for tool in self.client.request("tools/list")["result"]["tools"]]
+        self.assertNotIn("phone_busy_job", names)
+        self.assertIn("phone_keepalive", names)
+
+
+class BusyJobOffTests(ServerTestCase):
+    client_args = {"control": {
+        "termios-keepalive": {"usage": KEEPALIVE_USAGE},
+        "termios-permissions": {"stdout": json.dumps({"capabilities": {"keepalive": "always", "busy": "off"}})}}}
+
+    def test_off_is_hidden_and_refused(self):
+        names = [tool["name"] for tool in self.client.request("tools/list")["result"]["tools"]]
+        self.assertNotIn("phone_busy_job", names)
+        self.assertIn("phone_keepalive", names)
+        self.assertToolError(self.client.call("phone_busy_job", {"action": "begin"}), DENIED)
+        self.assertNotRun("termios-keepalive")
+
+
+class AskOffTests(ServerTestCase):
+    client_args = {"control": {
+        "termios-notify": {"usage": NOTIFY_USAGE},
+        "termios-permissions": {"stdout": json.dumps({"capabilities": {"notify": "always", "notify.ask": "off"}})}}}
+
+    def test_off_is_hidden_and_refused(self):
+        names = [tool["name"] for tool in self.client.request("tools/list")["result"]["tools"]]
+        self.assertNotIn("phone_ask", names)
+        self.assertIn("phone_notify", names)
+        self.assertToolError(self.client.call("phone_ask", {"question": "Q?", "choices": ["A"]}), DENIED)
+        self.assertNotRun("termios-notify")
 
 
 class PolicyTests(ServerTestCase):

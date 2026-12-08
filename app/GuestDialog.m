@@ -18,7 +18,7 @@
 #define DIALOG_CHECKBOX_MAX 100
 
 static void dialog_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s confirm [-T SECONDS] MESSAGE...\n"
+    guest_printf(fd, "usage: %s confirm [-T SECONDS] MESSAGE...\n"
             "       %s input [-T SECONDS] [-d DEFAULT] MESSAGE...\n"
             "       %s choose [-T SECONDS] MESSAGE OPTION...\n"
             "       %s checkbox [-T SECONDS] MESSAGE OPTION...\n"
@@ -299,7 +299,7 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dialog_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Shows a native alert or sheet. confirm exits 0 for yes; the others print the\n"
+        guest_printf(stdout_fd, "Shows a native alert or sheet. confirm exits 0 for yes; the others print the\n"
                 "answer (checkbox: the chosen options, one per line; date YYYY-MM-DD; time HH:MM).\n"
                 "Exit 1 for no or cancel, 3 when Termios is not in the foreground, 4 on timeout\n"
                 "(default %d s), 6 when another command is showing a sheet or alert.\n", GUEST_UI_DEFAULT_TIMEOUT);
@@ -392,9 +392,9 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         guest_policy_dialog_end((status == 1 && kind != KIND_CONFIRM) || status == GUEST_EXIT_TIMEOUT);
         if (status == 0 && answer != nil) {
             if (kind == KIND_INPUT || kind == KIND_CHOOSE)
-                dprintf(stdout_fd, "%s\n", answer.UTF8String);
+                guest_printf(stdout_fd, "%s\n", answer.UTF8String);
             else
-                dprintf(stdout_fd, "%s", answer.UTF8String);
+                guest_printf(stdout_fd, "%s", answer.UTF8String);
         }
         return status;
     }

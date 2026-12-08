@@ -52,3 +52,7 @@ enum OverrideAppearance {
 @property (nonatomic) Terminal *terminal;
 
 @end
+
+// Lets a terminal web view load the fonts imported in the font picker from
+// the termios-font scheme (nothing in builds without imported fonts).
+void terminal_fonts_configure(WKWebViewConfiguration *configuration);

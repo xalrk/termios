@@ -683,7 +683,7 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
 static NSString *const content_policy = @"default-src 'none'; "
         "script-src " DEV_SCHEME ": 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
         "style-src " DEV_SCHEME ": 'unsafe-inline'; img-src " DEV_SCHEME ": data: blob:; "
-        "font-src " DEV_SCHEME ": data:; connect-src " DEV_SCHEME ":; media-src 'none'; frame-src 'none'; "
+        "font-src " DEV_SCHEME ": termios-font: data:; connect-src " DEV_SCHEME ":; media-src 'none'; frame-src 'none'; "
         "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 @implementation DevFrontEndServer
@@ -898,7 +898,7 @@ static void reload_pages(void) {
 // --- termios dev ---
 
 static void usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s status\n"
+    guest_printf(fd, "usage: %s status\n"
             "       %s diff FILE\n"
             "       %s reset FILE... | --all\n"
             "       %s export DIRECTORY\n"
@@ -912,18 +912,7 @@ static void usage(int fd, const char *name) {
 }
 
 static int write_all(int fd, NSData *data) {
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
-    while (remaining > 0) {
-        ssize_t n = write(fd, bytes, remaining);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return 1;
-        bytes += n;
-        remaining -= (size_t) n;
-    }
-    return 0;
+    return guest_print_data(fd, data) ? 0 : 1;
 }
 
 static const char *state_word(enum dev_file_state state) {
@@ -945,9 +934,9 @@ static DevTrackedFile *find_file(NSArray<DevTrackedFile *> *files, const char *a
         paths[i] = files[i].path.UTF8String;
     int index = dev_match_file(argument, paths, files.count);
     if (index == -2)
-        dprintf(stderr_fd, "%s: more than one file is called %s; give its full path\n", name, argument);
+        guest_printf(stderr_fd, "%s: more than one file is called %s; give its full path\n", name, argument);
     else if (index < 0)
-        dprintf(stderr_fd, "%s: %s is not one of the app's guest files (termios dev status lists them)\n", name,
+        guest_printf(stderr_fd, "%s: %s is not one of the app's guest files (termios dev status lists them)\n", name,
                 argument);
     return index >= 0 ? files[(NSUInteger) index] : nil;
 }
@@ -985,7 +974,7 @@ static NSString *page_description(void) {
 }
 
 static int status_main(int stdout_fd) {
-    dprintf(stdout_fd, "developer mode: on\nterminal page: %s\n", page_description().UTF8String);
+    guest_printf(stdout_fd, "developer mode: on\nterminal page: %s\n", page_description().UTF8String);
     NSArray<DevTrackedFile *> *files = tracked_files();
     unsigned edited = 0;
     for (DevTrackedFile *file in files) {
@@ -993,17 +982,17 @@ static int status_main(int stdout_fd) {
         if (!dev_file_edited(state))
             continue;
         if (edited++ == 0)
-            dprintf(stdout_fd, "edited files (the next launch keeps them; turning developer mode off restores them):\n");
-        dprintf(stdout_fd, "  %-8s %s\n", state_word(state), file.path.UTF8String);
+            guest_printf(stdout_fd, "edited files (the next launch keeps them; turning developer mode off restores them):\n");
+        guest_printf(stdout_fd, "  %-8s %s\n", state_word(state), file.path.UTF8String);
     }
     if (edited == 0)
-        dprintf(stdout_fd, "edited files: none of %lu\n", (unsigned long) files.count);
+        guest_printf(stdout_fd, "edited files: none of %lu\n", (unsigned long) files.count);
     NSString *error = nil;
     NSDictionary<NSString *, NSString *> *page = frontend_edits(&error);
     if (page.count > 0) {
-        dprintf(stdout_fd, "terminal page files in %s:\n", DEV_FRONTEND_DIR);
+        guest_printf(stdout_fd, "terminal page files in %s:\n", DEV_FRONTEND_DIR);
         for (NSString *name in [page.allKeys sortedArrayUsingSelector:@selector(compare:)])
-            dprintf(stdout_fd, "  %-8s %s\n", page[name].UTF8String, name.UTF8String);
+            guest_printf(stdout_fd, "  %-8s %s\n", page[name].UTF8String, name.UTF8String);
     }
     return 0;
 }
@@ -1022,7 +1011,7 @@ static int reset_main(int argc, char **argv, int stdout_fd, int stderr_fd, const
         }
     }
     if (chosen.count == 0) {
-        dprintf(stderr_fd, "usage: %s reset FILE... | --all\n", name);
+        guest_printf(stderr_fd, "usage: %s reset FILE... | --all\n", name);
         return GUEST_EXIT_USAGE;
     }
     int status = 0;
@@ -1032,11 +1021,11 @@ static int reset_main(int argc, char **argv, int stdout_fd, int stderr_fd, const
             continue;
         int err = put_guest_file(file.path.UTF8String, data, file.mode);
         if (err < 0) {
-            dprintf(stderr_fd, "%s: cannot restore %s (error %d)\n", name, file.path.UTF8String, err);
+            guest_printf(stderr_fd, "%s: cannot restore %s (error %d)\n", name, file.path.UTF8String, err);
             status = 1;
         } else {
             note_installed(file.path.UTF8String, data);
-            dprintf(stdout_fd, "restored %s\n", file.path.UTF8String);
+            guest_printf(stdout_fd, "restored %s\n", file.path.UTF8String);
         }
     }
     return status;
@@ -1056,18 +1045,18 @@ static bool export_one(const char *directory, NSString *relative, NSData *data, 
     }
     NSString *error = nil;
     if (!guest_write_file(path.UTF8String, data, &error)) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return false;
     }
     if (mode & 0111)
         generic_setattrat(AT_PWD, path.UTF8String, make_attr(mode, (mode_t_) 0755), true);
-    dprintf(stdout_fd, "wrote %s\n", path.UTF8String);
+    guest_printf(stdout_fd, "wrote %s\n", path.UTF8String);
     return true;
 }
 
 static int export_main(const char *directory, int stdout_fd, int stderr_fd, const char *name) {
     if (!guest_is_directory(directory)) {
-        dprintf(stderr_fd, "%s: %s is not a directory\n", name, directory);
+        guest_printf(stderr_fd, "%s: %s is not a directory\n", name, directory);
         return GUEST_EXIT_USAGE;
     }
     int status = 0;
@@ -1078,7 +1067,7 @@ static int export_main(const char *directory, int stdout_fd, int stderr_fd, cons
         if (!dev_file_edited(state))
             continue;
         if (state != DEV_FILE_DIFFERENT || content == nil) {
-            dprintf(stderr_fd, "%s: %s is %s; not exported\n", name, file.path.UTF8String, state_word(state));
+            guest_printf(stderr_fd, "%s: %s is %s; not exported\n", name, file.path.UTF8String, state_word(state));
             continue;
         }
         char source[512];
@@ -1098,7 +1087,7 @@ static int export_main(const char *directory, int stdout_fd, int stderr_fd, cons
             if (!export_one(directory, [@"generated" stringByAppendingString:file.path], content, file.mode, stdout_fd,
                     stderr_fd, name))
                 status = 1;
-            dprintf(stdout_fd, "  %s is generated from app/TermiosDispatch.h: carry the change over by hand\n",
+            guest_printf(stdout_fd, "  %s is generated from app/TermiosDispatch.h: carry the change over by hand\n",
                     file.path.UTF8String);
             written++;
         }
@@ -1116,7 +1105,7 @@ static int export_main(const char *directory, int stdout_fd, int stderr_fd, cons
         written++;
     }
     if (written == 0)
-        dprintf(stdout_fd, "nothing to export: no file differs from the bundled copy\n");
+        guest_printf(stdout_fd, "nothing to export: no file differs from the bundled copy\n");
     return status;
 }
 
@@ -1144,12 +1133,12 @@ static int frontend_init(int stdout_fd, int stderr_fd, const char *name) {
         NSData *data = [NSData dataWithContentsOfURL:bundled_frontend_url(file)];
         int err = data != nil ? put_guest_file(path.UTF8String, data, 0644) : _ENOENT;
         if (err < 0) {
-            dprintf(stderr_fd, "%s: cannot write %s (error %d)\n", name, path.UTF8String, err);
+            guest_printf(stderr_fd, "%s: cannot write %s (error %d)\n", name, path.UTF8String, err);
             return 1;
         }
         copied++;
     }
-    dprintf(stdout_fd, "%u files copied to %s, %u already there (the fonts come from the app)\n", copied,
+    guest_printf(stdout_fd, "%u files copied to %s, %u already there (the fonts come from the app)\n", copied,
             DEV_FRONTEND_DIR, present);
     return 0;
 }
@@ -1157,17 +1146,17 @@ static int frontend_init(int stdout_fd, int stderr_fd, const char *name) {
 static int frontend_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "status";
     if (argc > 3) {
-        dprintf(stderr_fd, "usage: %s frontend [status | init | reload | off | on]\n", name);
+        guest_printf(stderr_fd, "usage: %s frontend [status | init | reload | off | on]\n", name);
         return GUEST_EXIT_USAGE;
     }
     if (strcmp(action, "status") == 0) {
-        dprintf(stdout_fd, "terminal page: %s\n", page_description().UTF8String);
+        guest_printf(stdout_fd, "terminal page: %s\n", page_description().UTF8String);
         return 0;
     }
     if (strcmp(action, "init") == 0)
         return frontend_init(stdout_fd, stderr_fd, name);
     if (strcmp(action, "on") == 0) {
-        dprintf(stderr_fd, "%s: a program cannot turn this on; turn on Settings > Permissions > Terminal Page from "
+        guest_printf(stderr_fd, "%s: a program cannot turn this on; turn on Settings > Permissions > Terminal Page from "
                 "the Guest, which asks for Face ID, Touch ID or the passcode\n", name);
         return 1;
     }
@@ -1175,7 +1164,7 @@ static int frontend_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
         guest_on_main(5, ^{
             dev_mode_use_bundled_page();
         });
-        dprintf(stdout_fd, "terminal page: bundled\n");
+        guest_printf(stdout_fd, "terminal page: bundled\n");
         return 0;
     }
     if (strcmp(action, "reload") == 0) {
@@ -1195,15 +1184,15 @@ static int frontend_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
             post_changed();
         });
         if (files == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
-        dprintf(stdout_fd, on ? "terminal pages reloaded from %s (%lu files)\n" :
+        guest_printf(stdout_fd, on ? "terminal pages reloaded from %s (%lu files)\n" :
                 "%s read (%lu files); turn on Settings > Permissions > Terminal Page from the Guest to use it\n",
                 DEV_FRONTEND_DIR, (unsigned long) files.count);
         return 0;
     }
-    dprintf(stderr_fd, "usage: %s frontend [status | init | reload | off | on]\n", name);
+    guest_printf(stderr_fd, "usage: %s frontend [status | init | reload | off | on]\n", name);
     return GUEST_EXIT_USAGE;
 }
 
@@ -1223,10 +1212,10 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     // The same answer whatever turned it off, and nothing else happens.
     if (!active) {
         if (strcmp(action, "status") == 0 && argc == 2) {
-            dprintf(stdout_fd, "developer mode: off\n");
+            guest_printf(stdout_fd, "developer mode: off\n");
             return 0;
         }
-        dprintf(stderr_fd, "%s: developer mode is off (Settings > Permissions > Developer Mode)\n", name);
+        guest_printf(stderr_fd, "%s: developer mode is off (Settings > Permissions > Developer Mode)\n", name);
         return 1;
     }
     @autoreleasepool {
@@ -1237,14 +1226,14 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
             if (file == nil)
                 return GUEST_EXIT_USAGE;
             if (strcmp(action, "path") == 0) {
-                dprintf(stdout_fd, "%s\n", file.path.UTF8String);
+                guest_printf(stdout_fd, "%s\n", file.path.UTF8String);
                 return 0;
             }
             NSData *data = bundled_copy(file);
             return data != nil ? write_all(stdout_fd, data) : 1;
         }
         if (strcmp(action, "diff") == 0) {
-            dprintf(stderr_fd, "%s: run termios dev diff FILE (it compares termios dev bundled FILE with the file)\n",
+            guest_printf(stderr_fd, "%s: run termios dev diff FILE (it compares termios dev bundled FILE with the file)\n",
                     name);
             return GUEST_EXIT_USAGE;
         }

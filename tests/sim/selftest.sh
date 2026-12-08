@@ -461,6 +461,9 @@ expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was writte
 rm -f "$WORK/clip-fifo" && mkfifo "$WORK/clip-fifo"
 check clipboard-get-fifo 1 20 termios clipboard get -o "$WORK/clip-fifo"
 expect clipboard-get-fifo-says clipboard-get-fifo 'not a regular file' "the refusal says why"
+# The null device takes the output (known by its device number) and stays.
+check clipboard-get-null 0 20 termios clipboard get -o /dev/null
+assert clipboard-get-null-stays "/dev/null is still a character device" test -c /dev/null
 # A write-only descriptor needs only clipboard.write: it must not learn the
 # clipboard's length (or its text), and closing it unwritten changes nothing.
 if command -v python3 >/dev/null 2>&1; then
@@ -2022,6 +2025,7 @@ SH
     result INFO sessions-tmux "no tmux; a stand-in records the kept program"
 fi
 check sessions-keep-start 0 60 termios keep selftest-kept -- sleep 600
+check sessions-keep-waiting 0 30 termios keep waiting selftest-kept "self-test question"
 _job=
 if command -v python3 >/dev/null 2>&1; then
     check sessions-job-add 0 120 termios job add --label sessions-selftest -- true
@@ -2034,6 +2038,8 @@ else result FAIL sessions-json-valid "not valid JSON"; show sessions-json; fi
 expect sessions-json-format sessions-json '"format":"termios-sessions/1"'
 expect sessions-json-session sessions-json '"sessions":\[\{' "the test's own terminal session is listed"
 expect sessions-json-kept sessions-json '"name":"selftest-kept","readable":true,"state":"alive"' "the kept program, running"
+expect sessions-json-waiting sessions-json '"name":"selftest-kept"[^}]*"waiting":true[^}]*"waiting_text":"self-test question"' \
+    "marked as waiting for you, with its question"
 if [ -n "$_job" ]; then
     expect sessions-json-job sessions-json "\"id\":\"$_job\"" "the queued job"
     expect sessions-json-job-label sessions-json '"label":"sessions-selftest"' "with its label"
@@ -2042,6 +2048,7 @@ else
 fi
 check sessions-table 0 120 termios sessions --timeout 90
 expect sessions-table-kept sessions-table '^  selftest-kept +alive' "the table lists the kept program"
+expect sessions-table-waiting sessions-table '^ +waiting for you: self-test question$' "and its question"
 # termios keep that never answers: the listing still comes, within the limit.
 mkdir -p "$WORK/sessions-hang"
 printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 600\n' "$WORK/sessions-hang/pid" >"$WORK/sessions-hang/termios-keep"
@@ -2178,6 +2185,24 @@ case $rc in
     1) notify_soft notify-image "exit 1: not allowed or the attachment was refused" ; show notify-image ;;
     143|124) notify_soft notify-image "the image was taken; still waiting after 25 s (permission alert unanswered), cancelled" ;;
     *) result FAIL notify-image "exit $rc"; show notify-image ;;
+esac
+
+# A question nobody answers (what phone_ask of termios mcp runs): no answer
+# in 3 s is exit 4 with nothing on stdout. Exit 5 is the notification rate
+# (5 at once), which the checks above may have used up.
+timeout 40 termios notify -t "Termios self-test" --ask "unanswered question" --option Yes --option No \
+    --wait 3 --json </dev/null >"$LOGS/notify-ask.out" 2>"$LOGS/notify-ask.err"
+rc=$?
+cat "$LOGS/notify-ask.err" >>"$LOGS/notify-ask.out"
+case $rc in
+    4)
+        if grep -q '^{' "$LOGS/notify-ask.out"; then result FAIL notify-ask-no-answer "exit 4 but an answer was printed"
+        else result PASS notify-ask-no-answer "no answer in 3 s: exit 4"; fi
+        expect notify-ask-no-answer-says notify-ask 'no answer within 3 s' "the timeout is reported on stderr" ;;
+    5) result WARN notify-ask-no-answer "exit 5: refused (the notification rate)"; show notify-ask ;;
+    1) notify_soft notify-ask-no-answer "exit 1: not allowed"; show notify-ask ;;
+    143|124) notify_soft notify-ask-no-answer "still waiting after 40 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify-ask-no-answer "exit $rc"; show notify-ask ;;
 esac
 
 # ---------------------------------------------------------------------------

@@ -271,13 +271,13 @@ struct notify_options {
 };
 
 static int usage(int fd, const char *name) {
-    dprintf(fd, USAGE, name, name, name, name);
+    guest_printf(fd, USAGE, name, name, name, name);
     return GUEST_EXIT_USAGE;
 }
 
 static void print_help(int fd, const char *name) {
-    dprintf(fd, USAGE, name, name, name, name);
-    dprintf(fd, "Posts a local notification, or asks a question answered from the lock screen.\n"
+    guest_printf(fd, USAGE, name, name, name, name);
+    guest_printf(fd, "Posts a local notification, or asks a question answered from the lock screen.\n"
             "  -t, --title TITLE      title (default Termios)\n"
             "  --subtitle TEXT        subtitle, after the fixed \"From a Linux program\"\n"
             "  --id ID                replace the notification with this id, or name a question\n"
@@ -306,7 +306,7 @@ static void print_help(int fd, const char *name) {
 static bool needs_value(int i, int argc, int fd, const char *name, const char *option) {
     if (i + 1 < argc)
         return true;
-    dprintf(fd, "%s: %s needs a value\n", name, option);
+    guest_printf(fd, "%s: %s needs a value\n", name, option);
     return false;
 }
 
@@ -345,7 +345,7 @@ static int parse(int argc, char **argv, struct notify_options *o, int stderr_fd,
             if (!needs_value(i, argc, stderr_fd, name, a))
                 return -1;
             if (o->option_count >= MAX_OPTIONS) {
-                dprintf(stderr_fd, "%s: at most %d options\n", name, MAX_OPTIONS);
+                guest_printf(stderr_fd, "%s: at most %d options\n", name, MAX_OPTIONS);
                 return -1;
             }
             o->options[o->option_count++] = argv[++i];
@@ -353,7 +353,7 @@ static int parse(int argc, char **argv, struct notify_options *o, int stderr_fd,
             if (!needs_value(i, argc, stderr_fd, name, a))
                 return -1;
             if (!guest_parse_seconds(argv[++i], &o->wait)) {
-                dprintf(stderr_fd, "%s: --wait needs a number of seconds: %s\n", name, argv[i]);
+                guest_printf(stderr_fd, "%s: --wait needs a number of seconds: %s\n", name, argv[i]);
                 return -1;
             }
             o->wait_given = true;
@@ -363,11 +363,11 @@ static int parse(int argc, char **argv, struct notify_options *o, int stderr_fd,
             char *end = NULL;
             o->badge = strtol(argv[++i], &end, 10);
             if (end == argv[i] || *end != '\0' || o->badge < 0 || o->badge > 99999) {
-                dprintf(stderr_fd, "%s: --badge needs a number from 0: %s\n", name, argv[i]);
+                guest_printf(stderr_fd, "%s: --badge needs a number from 0: %s\n", name, argv[i]);
                 return -1;
             }
         } else {
-            dprintf(stderr_fd, "%s: unknown option %s\n", name, a);
+            guest_printf(stderr_fd, "%s: unknown option %s\n", name, a);
             return -1;
         }
 #undef VALUE
@@ -389,11 +389,11 @@ static int authorize(int stderr_fd, const char *name) {
     }];
     if (!guest_wait(done, AUTHORIZATION_TIMEOUT_SECONDS)) {
         if (!guest_cancelled())
-            dprintf(stderr_fd, "%s: no answer to the notification permission request\n", name);
+            guest_printf(stderr_fd, "%s: no answer to the notification permission request\n", name);
         return 1;
     }
     if (!granted) {
-        dprintf(stderr_fd, "%s: notifications are not allowed for this app%s%s; enable them in Settings\n", name,
+        guest_printf(stderr_fd, "%s: notifications are not allowed for this app%s%s; enable them in Settings\n", name,
                 failure != nil ? ": " : "", failure != nil ? failure.UTF8String : "");
         return 1;
     }
@@ -454,11 +454,11 @@ static int post(UNNotificationRequest *request, int stderr_fd, const char *name)
     }];
     if (!guest_wait(done, SYSTEM_TIMEOUT_SECONDS)) {
         if (!guest_cancelled())
-            dprintf(stderr_fd, "%s: no answer from the notification system\n", name);
+            guest_printf(stderr_fd, "%s: no answer from the notification system\n", name);
         return 1;
     }
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
         return 1;
     }
     return 0;
@@ -512,7 +512,7 @@ static void print_answer(int fd, NSDictionary *answer, bool json) {
         return;
     }
     if ([answer[@"kind"] isEqualToString:NotifyAnswerOption] || [answer[@"kind"] isEqualToString:NotifyAnswerReply])
-        dprintf(fd, "%s\n", [answer[@"value"] UTF8String]);
+        guest_printf(fd, "%s\n", [answer[@"value"] UTF8String]);
 }
 
 static NSString *const AnswerReplaced = @"replaced";
@@ -543,7 +543,7 @@ static int finish_answer(NSString *identifier, NSString *nonce, NSDictionary *an
         int stdout_fd, int stderr_fd, const char *name) {
     NSString *kind = answer[@"kind"];
     if ([kind isEqualToString:AnswerReplaced]) {
-        dprintf(stderr_fd, "%s: another question with the id %s replaced this one\n", name, identifier.UTF8String);
+        guest_printf(stderr_fd, "%s: another question with the id %s replaced this one\n", name, identifier.UTF8String);
         return 1;
     }
     if (o->tap && [kind isEqualToString:NotifyAnswerOpen]) {
@@ -556,7 +556,7 @@ static int finish_answer(NSString *identifier, NSString *nonce, NSDictionary *an
             usleep(200 * 1000);
         if (!front) {
             if (!guest_cancelled())
-                dprintf(stderr_fd, "%s: the notification was opened, but Termios did not come to the front\n", name);
+                guest_printf(stderr_fd, "%s: the notification was opened, but Termios did not come to the front\n", name);
             return 1;
         }
         if (o->json)
@@ -566,21 +566,21 @@ static int finish_answer(NSString *identifier, NSString *nonce, NSDictionary *an
     print_answer(stdout_fd, answer, o->json);
     [store() remove:identifier nonce:nonce];
     if ([kind isEqualToString:NotifyAnswerDismiss])
-        dprintf(stderr_fd, "%s: the notification was dismissed\n", name);
+        guest_printf(stderr_fd, "%s: the notification was dismissed\n", name);
     else if ([kind isEqualToString:NotifyAnswerOpen])
-        dprintf(stderr_fd, "%s: the notification was opened without an answer\n", name);
+        guest_printf(stderr_fd, "%s: the notification was opened without an answer\n", name);
     return [NotifyStore exitStatusForAnswer:answer];
 }
 
 static int collect(struct notify_options *o, int stdout_fd, int stderr_fd, const char *name) {
     NSString *identifier = guest_string(o->collect);
     if (![NotifyStore validIdentifier:identifier]) {
-        dprintf(stderr_fd, "%s: not a valid id: %s\n", name, o->collect);
+        guest_printf(stderr_fd, "%s: not a valid id: %s\n", name, o->collect);
         return GUEST_EXIT_USAGE;
     }
     NSString *nonce = [store() question:identifier][@"nonce"];
     if (nonce == nil) {
-        dprintf(stderr_fd, "%s: no question with id %s\n", name, o->collect);
+        guest_printf(stderr_fd, "%s: no question with id %s\n", name, o->collect);
         return GUEST_EXIT_USAGE;
     }
     NSDictionary *answer = [store() answer:identifier nonce:nonce];
@@ -588,7 +588,7 @@ static int collect(struct notify_options *o, int stdout_fd, int stderr_fd, const
         answer = wait_for_answer(identifier, nonce, o->wait);
     if (answer == nil) {
         if (!guest_cancelled())
-            dprintf(stderr_fd, "%s: no answer yet\n", name);
+            guest_printf(stderr_fd, "%s: no answer yet\n", name);
         return GUEST_EXIT_TIMEOUT;
     }
     return finish_answer(identifier, nonce, answer, o, stdout_fd, stderr_fd, name);
@@ -701,7 +701,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             bool valid = false;
             NSString *bar = progress_bar(o.progress, &valid);
             if (!valid) {
-                dprintf(stderr_fd, "%s: --progress needs N, N%% or N/TOTAL: %s\n", name, o.progress);
+                guest_printf(stderr_fd, "%s: --progress needs N, N%% or N/TOTAL: %s\n", name, o.progress);
                 return GUEST_EXIT_USAGE;
             }
             body = body.length > 0 ? [NSString stringWithFormat:@"%@\n%@", body, bar] : bar;
@@ -710,15 +710,15 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (body.length == 0 && o.badge < 0)
             return usage(stderr_fd, name);
         if (asking && o.option_count == 0 && !o.reply && !o.tap) {
-            dprintf(stderr_fd, "%s: --ask needs at least one --option, --reply or --tap\n", name);
+            guest_printf(stderr_fd, "%s: --ask needs at least one --option, --reply or --tap\n", name);
             return GUEST_EXIT_USAGE;
         }
         if (!asking && (o.option_count > 0 || o.reply || o.wait_given || o.tap)) {
-            dprintf(stderr_fd, "%s: --option, --reply, --tap and --wait need --ask\n", name);
+            guest_printf(stderr_fd, "%s: --option, --reply, --tap and --wait need --ask\n", name);
             return GUEST_EXIT_USAGE;
         }
         if (o.image != NULL && body.length == 0) {
-            dprintf(stderr_fd, "%s: --image needs a message\n", name);
+            guest_printf(stderr_fd, "%s: --image needs a message\n", name);
             return GUEST_EXIT_USAGE;
         }
         // The image is read before anything is asked or posted.
@@ -728,7 +728,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             NSString *error = nil;
             image = guest_read_file(o.image, IMAGE_LIMIT, &error);
             if (image == nil) {
-                dprintf(stderr_fd, "%s: --image: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: --image: %s\n", name, error.UTF8String);
                 return GUEST_EXIT_USAGE;
             }
             NSString *type = guest_image_magic(image.bytes, image.length);
@@ -739,18 +739,18 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             else if ([type isEqualToString:@"image/gif"])
                 image_type = @"gif";
             if (image_type == nil) {
-                dprintf(stderr_fd, "%s: --image takes a JPEG, PNG or GIF file\n", name);
+                guest_printf(stderr_fd, "%s: --image takes a JPEG, PNG or GIF file\n", name);
                 return GUEST_EXIT_USAGE;
             }
         }
         if (o.sound != NULL && strcmp(o.sound, "default") != 0 && strcmp(o.sound, "none") != 0) {
-            dprintf(stderr_fd, "%s: --sound is default or none\n", name);
+            guest_printf(stderr_fd, "%s: --sound is default or none\n", name);
             return GUEST_EXIT_USAGE;
         }
         if (o.sound != NULL && strcmp(o.sound, "none") == 0)
             quiet = true;
         if (o.level != NULL && strcmp(o.level, "active") != 0 && strcmp(o.level, "passive") != 0) {
-            dprintf(stderr_fd, "%s: --level is active or passive (time-sensitive needs an entitlement a free "
+            guest_printf(stderr_fd, "%s: --level is active or passive (time-sensitive needs an entitlement a free "
                     "developer account cannot have)\n", name);
             return GUEST_EXIT_USAGE;
         }
@@ -758,11 +758,11 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 asking ? [@"ask-" stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8].lowercaseString] :
                 NSUUID.UUID.UUIDString;
         if (app_owned(identifier)) {
-            dprintf(stderr_fd, "%s: the id %s is the app's own\n", name, identifier.UTF8String);
+            guest_printf(stderr_fd, "%s: the id %s is the app's own\n", name, identifier.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         if (asking && ![NotifyStore validIdentifier:identifier]) {
-            dprintf(stderr_fd, "%s: a question id uses letters, digits, '.', '_' and '-': %s\n", name,
+            guest_printf(stderr_fd, "%s: a question id uses letters, digits, '.', '_' and '-': %s\n", name,
                     identifier.UTF8String);
             return GUEST_EXIT_USAGE;
         }
@@ -826,7 +826,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             NSError *error = nil;
             if (![store() recordQuestion:identifier nonce:nonce options:labels reply:o.reply
                     category:category[@"id"] error:&error]) {
-                dprintf(stderr_fd, "%s: cannot record the question: %s\n", name, error.localizedDescription.UTF8String);
+                guest_printf(stderr_fd, "%s: cannot record the question: %s\n", name, error.localizedDescription.UTF8String);
                 return 1;
             }
         }
@@ -846,7 +846,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 [NSFileManager.defaultManager removeItemAtURL:copy error:nil];
                 if (asking)
                     [store() remove:identifier nonce:nonce];
-                dprintf(stderr_fd, "%s: --image: %s\n", name,
+                guest_printf(stderr_fd, "%s: --image: %s\n", name,
                         (error.localizedDescription ?: @"iOS did not take the image").UTF8String);
                 return 1;
             }
@@ -859,7 +859,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (status != 0 || !asking)
             return status;
         if (!o.wait_given) {
-            dprintf(stdout_fd, "%s\n", identifier.UTF8String);
+            guest_printf(stdout_fd, "%s\n", identifier.UTF8String);
             return 0;
         }
         // A question that waits for a set time counts as a busy job, so the
@@ -882,7 +882,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 remove_notification(identifier);
             [store() remove:identifier nonce:nonce];
             if (!guest_cancelled())
-                dprintf(stderr_fd, "%s: no answer within %.0f s\n", name, o.wait);
+                guest_printf(stderr_fd, "%s: no answer within %.0f s\n", name, o.wait);
             return GUEST_EXIT_TIMEOUT;
         }
         return finish_answer(identifier, nonce, answer, &o, stdout_fd, stderr_fd, name);

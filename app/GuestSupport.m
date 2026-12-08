@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,6 +124,19 @@ void guest_print_json(int fd, NSDictionary *object) {
     // A line of up to GUEST_PENDING_CHUNK bytes is one write, so short lines
     // from different threads do not interleave.
     guest_print_data(fd, guest_json_line(object));
+}
+
+int guest_printf(int fd, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    char *text = NULL;
+    int length = vasprintf(&text, format, args);
+    va_end(args);
+    if (length < 0)
+        return -1;
+    bool written = guest_write_reply(fd, text, (size_t) length, ^bool { return guest_cancelled(); });
+    free(text);
+    return written ? length : -1;
 }
 
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -487,20 +501,20 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         return status;
     switch (status) {
         case GUEST_EXIT_BACKGROUND:
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             break;
         case GUEST_EXIT_BUSY:
-            dprintf(stderr_fd, "%s: another command is showing a sheet or alert; try again when it is closed\n", name);
+            guest_printf(stderr_fd, "%s: another command is showing a sheet or alert; try again when it is closed\n", name);
             break;
         case GUEST_EXIT_TIMEOUT:
-            dprintf(stderr_fd, "%s: no answer within %g s\n", name, seconds);
+            guest_printf(stderr_fd, "%s: no answer within %g s\n", name, seconds);
             break;
         case GUEST_EXIT_UI_FAILED:
-            dprintf(stderr_fd, "%s: the system did not show the sheet\n", name);
+            guest_printf(stderr_fd, "%s: the system did not show the sheet\n", name);
             status = 1;
             break;
         case GUEST_EXIT_UI_LOST:
-            dprintf(stderr_fd, "%s: the sheet was closed without an answer\n", name);
+            guest_printf(stderr_fd, "%s: the sheet was closed without an answer\n", name);
             status = 1;
             break;
     }
@@ -578,13 +592,14 @@ NSData *guest_read_file(const char *path, size_t limit, NSString **error) {
 }
 
 // Opens the file a command writes to: links are followed, and anything but
-// a regular file is refused without waiting (a FIFO would hold the thread in
-// the host's open(), beyond any cancel; GuestRegularFile.h).
+// a regular file or the null device is refused without waiting (a FIFO
+// would hold the thread in the host's open(), beyond any cancel;
+// GuestRegularFile.h).
 static struct fd *open_output(const char *path, NSString **error) {
     struct fd *fd = guest_regular_open_write(path, 0644, GUEST_FILE_FOLLOW);
     if (!IS_ERR(fd))
         return fd;
-    *error = PTR_ERR(fd) == _EINVAL ? [NSString stringWithFormat:@"%@: not a regular file", guest_string(path)] :
+    *error = PTR_ERR(fd) == _EINVAL ? [NSString stringWithFormat:@"%@: not a regular file or /dev/null", guest_string(path)] :
             guest_error(path, PTR_ERR(fd));
     return NULL;
 }

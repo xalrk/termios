@@ -273,26 +273,34 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
 }
 
 - (BOOL)renameRoot:(NSString *)name toName:(NSString *)newName error:(NSError **)error {
-    if (name.length == 0) {
-        *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: @"Filesystem name can't be empty"}];
-        return NO;
-    }
-    if ([name containsString:@"/"]) {
-        *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: @"Filesystem name can't contain /"}];
-        return NO;
-    }
-    if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) {
-        *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: @"Filesystem name can't be . or .."}];
-        return NO;
-    }
     if ([name isEqualToString:self.defaultRoot]) {
         *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: @"Cannot rename the default filesystem"}];
         return NO;
     }
     NSAssert([self.roots containsObject:name], @"root does not exist: %@", name);
-    
-    if (![NSFileManager.defaultManager moveItemAtURL:[self rootUrl:name] toURL:[self rootUrl:newName] error:error])
+    if ([newName isEqualToString:name])
+        return YES;
+    NSString *problem = roots_rename_problem(self.roots.array, name, newName);
+    if (problem != nil) {
+        *error = [NSError errorWithDomain:@"ios-linuxkit" code:0 userInfo:@{NSLocalizedDescriptionKey: problem}];
         return NO;
+    }
+    // A move onto something already there fails; the file system does not
+    // tell a name from its other normalization, so a rename to one is made
+    // through a temporary name.
+    NSURL *source = [self rootUrl:name], *destination = [self rootUrl:newName];
+    if ([newName.precomposedStringWithCanonicalMapping isEqualToString:name.precomposedStringWithCanonicalMapping]) {
+        NSURL *step = [self rootUrl:[@".rename-" stringByAppendingString:NSProcessInfo.processInfo.globallyUniqueString]];
+        if (![NSFileManager.defaultManager moveItemAtURL:source toURL:step error:error])
+            return NO;
+        source = step;
+        if (![NSFileManager.defaultManager moveItemAtURL:source toURL:destination error:error]) {
+            [NSFileManager.defaultManager moveItemAtURL:source toURL:[self rootUrl:name] error:nil];
+            return NO;
+        }
+    } else if (![NSFileManager.defaultManager moveItemAtURL:source toURL:destination error:error]) {
+        return NO;
+    }
     NSUInteger index = [self.roots indexOfObject:name];
     [[self mutableOrderedSetValueForKey:@"roots"] replaceObjectAtIndex:index withObject:newName];
     return YES;

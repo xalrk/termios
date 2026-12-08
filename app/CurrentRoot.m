@@ -36,7 +36,7 @@ static ssize_t write_record(const char *path, const char *buf, size_t size) {
 #else
 #define read_file linux_read_file
 #define write_file linux_write_file
-#define write_record linux_write_file
+#define write_record linux_write_record
 #define create_directory(path, mode) linux_create_directory(path, mode)
 #endif
 

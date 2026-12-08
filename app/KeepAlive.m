@@ -1057,37 +1057,37 @@ static void print_status(int fd, NSDictionary *status) {
     NSDictionary *audio = status[@"mechanisms"][@"audio"];
     NSDictionary *continued = status[@"mechanisms"][@"continued"];
     NSArray *held = status[@"held"];
-    dprintf(fd, "keep-alive: %s (mode %s)\n", [status[@"on"] boolValue] ? "on" : "off", [status[@"mode"] UTF8String]);
+    guest_printf(fd, "keep-alive: %s (mode %s)\n", [status[@"on"] boolValue] ? "on" : "off", [status[@"mode"] UTF8String]);
     if (status[@"on_until"] != NSNull.null)
-        dprintf(fd, "turns off in: %s\n", duration_text([status[@"on_until"] doubleValue] -
+        guest_printf(fd, "turns off in: %s\n", duration_text([status[@"on_until"] doubleValue] -
                 NSDate.date.timeIntervalSince1970).UTF8String);
-    dprintf(fd, "holding: %s\n", held.count > 0 ? [held componentsJoinedByString:@", "].UTF8String :
+    guest_printf(fd, "holding: %s\n", held.count > 0 ? [held componentsJoinedByString:@", "].UTF8String :
             [status[@"reason"] UTF8String]);
-    dprintf(fd, "location permission: %s\n", [status[@"authorizations"][@"location"] UTF8String]);
-    dprintf(fd, "background activity session: %s\n", [location[@"session"] UTF8String]);
+    guest_printf(fd, "location permission: %s\n", [status[@"authorizations"][@"location"] UTF8String]);
+    guest_printf(fd, "background activity session: %s\n", [location[@"session"] UTF8String]);
     id age = location[@"last_update_age"];
     if (age != NSNull.null)
-        dprintf(fd, "latest location update: %.0f s ago\n", [age doubleValue]);
+        guest_printf(fd, "latest location update: %.0f s ago\n", [age doubleValue]);
     else
-        dprintf(fd, "latest location update: none\n");
-    dprintf(fd, "audio: %s\n", [audio[@"state"] UTF8String]);
+        guest_printf(fd, "latest location update: none\n");
+    guest_printf(fd, "audio: %s\n", [audio[@"state"] UTF8String]);
     if ([continued[@"available"] boolValue] || [continued[@"held"] boolValue])
-        dprintf(fd, "continued processing: %s\n", [continued[@"state"] UTF8String]);
+        guest_printf(fd, "continued processing: %s\n", [continued[@"state"] UTF8String]);
     NSArray *job_list = status[@"busy_jobs"];
-    dprintf(fd, "busy jobs: %lu\n", (unsigned long) job_list.count);
+    guest_printf(fd, "busy jobs: %lu\n", (unsigned long) job_list.count);
     for (NSDictionary *job in job_list)
-        dprintf(fd, "  %ld %s (%s)\n", [job[@"id"] longValue], [job[@"label"] UTF8String],
+        guest_printf(fd, "  %ld %s (%s)\n", [job[@"id"] longValue], [job[@"label"] UTF8String],
                 duration_text([job[@"seconds"] doubleValue]).UTF8String);
     id level = status[@"battery"][@"level"];
     if (level != NSNull.null)
-        dprintf(fd, "battery: %.0f%% %s, thermal state %s%s\n", [level doubleValue] * 100,
+        guest_printf(fd, "battery: %.0f%% %s, thermal state %s%s\n", [level doubleValue] * 100,
                 [status[@"battery"][@"state"] UTF8String], [status[@"thermal_state"] UTF8String],
                 [status[@"low_power_mode"] boolValue] ? ", Low Power Mode" : "");
     NSDictionary *gaps = status[@"suspensions"];
-    dprintf(fd, "suspensions: %lu", [gaps[@"count"] unsignedLongValue]);
+    guest_printf(fd, "suspensions: %lu", [gaps[@"count"] unsignedLongValue]);
     if (gaps[@"longest"] != nil)
-        dprintf(fd, ", longest %s", [gaps[@"longest"] UTF8String]);
-    dprintf(fd, "\n");
+        guest_printf(fd, ", longest %s", [gaps[@"longest"] UTF8String]);
+    guest_printf(fd, "\n");
 }
 
 // --- Command ---
@@ -1101,13 +1101,13 @@ static void print_status(int fd, NSDictionary *status) {
     "       %s schedule [refresh|processing MINUTES|off [--power]] | location-data [on|off]\n"
 
 static int keepalive_usage(int fd, const char *name) {
-    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
+    guest_printf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
     return GUEST_EXIT_USAGE;
 }
 
 static void keepalive_help(int fd, const char *name) {
-    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
-    dprintf(fd, "Keeps Termios running in the background. MODE is auto (default), location, audio,\n"
+    guest_printf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
+    guest_printf(fd, "Keeps Termios running in the background. MODE is auto (default), location, audio,\n"
             "continued, both, off, or a comma-separated list. \"off\" still holds the app while a\n"
             "job is busy (termios busy); \"mode off\" holds nothing. See docs/BACKGROUND.md.\n");
 }
@@ -1198,10 +1198,10 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         long job = keepalive_busy_begin([words componentsJoinedByString:@" "], pid >= 0 ? pid : caller_parent_pid(),
                 notify, hours * 3600.0);
         if (job == 0) {
-            dprintf(stderr_fd, "%s: too many busy jobs\n", name);
+            guest_printf(stderr_fd, "%s: too many busy jobs\n", name);
             return 1;
         }
-        dprintf(stdout_fd, "%ld\n", job);
+        guest_printf(stdout_fd, "%ld\n", job);
         return 0;
     }
     if (strcmp(action, "end") == 0) {
@@ -1220,7 +1220,7 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         if (job == 0)
             job = newest_job();
         if (job == 0 || !keepalive_busy_end(job, (int) status, notify)) {
-            dprintf(stderr_fd, "%s: no busy job%s%s\n", name, job != 0 ? " " : "",
+            guest_printf(stderr_fd, "%s: no busy job%s%s\n", name, job != 0 ? " " : "",
                     job != 0 ? [NSString stringWithFormat:@"%ld", job].UTF8String : "");
             return 1;
         }
@@ -1245,7 +1245,7 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
             }
         });
         if (!found) {
-            dprintf(stderr_fd, "%s: no busy job\n", name);
+            guest_printf(stderr_fd, "%s: no busy job\n", name);
             return 1;
         }
         return 0;
@@ -1260,7 +1260,7 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
             if (json)
                 guest_print_json(stdout_fd, job);
             else
-                dprintf(stdout_fd, "%ld\t%s\t%s\n", [job[@"id"] longValue],
+                guest_printf(stdout_fd, "%ld\t%s\t%s\n", [job[@"id"] longValue],
                         duration_text([job[@"seconds"] doubleValue]).UTF8String, [job[@"label"] UTF8String]);
         }
         return 0;
@@ -1278,7 +1278,7 @@ static int gaps_command(int argc, char **argv, int stdout_fd) {
     }
     struct gap_detector gaps;
     if (!gap_monitor_snapshot(&gaps)) {
-        dprintf(stdout_fd, "the gap detector is not running\n");
+        guest_printf(stdout_fd, "the gap detector is not running\n");
         return 1;
     }
     struct gap_record recent[GAP_HISTORY];
@@ -1292,12 +1292,12 @@ static int gaps_command(int argc, char **argv, int stdout_fd) {
                 @"longest_seconds": @(gaps.longest.duration), @"recent": list,
                 @"log": @"/run/termios/gaps.log"});
     } else {
-        dprintf(stdout_fd, "suspensions since launch: %llu, %s frozen in total\n", (unsigned long long) gaps.gaps,
+        guest_printf(stdout_fd, "suspensions since launch: %llu, %s frozen in total\n", (unsigned long long) gaps.gaps,
                 duration_text(gaps.total).UTF8String);
         for (size_t i = 0; i < count; i++) {
             char line[128];
             gap_format_record(&recent[i], line, sizeof(line));
-            dprintf(stdout_fd, "%s\n", line);
+            guest_printf(stdout_fd, "%s\n", line);
         }
     }
     if (clear)
@@ -1314,17 +1314,17 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
             return keepalive_usage(stderr_fd, name);
         // Signals that stop or kill outright are not offered.
         if (signal == 9 || signal == 19) {
-            dprintf(stderr_fd, "%s: SIGKILL and SIGSTOP cannot be sent on memory pressure\n", name);
+            guest_printf(stderr_fd, "%s: SIGKILL and SIGSTOP cannot be sent on memory pressure\n", name);
             return GUEST_EXIT_USAGE;
         }
         // Only the calling program's own process tree, never init.
         int parent = 0;
         if (pid == 1 || !caller_owns_pid((int) pid, &parent)) {
-            dprintf(stderr_fd, "%s: %ld is not this program or one of its children\n", name, pid);
+            guest_printf(stderr_fd, "%s: %ld is not this program or one of its children\n", name, pid);
             return 1;
         }
         if (!journal_memory_watch((int) pid, signal, parent)) {
-            dprintf(stderr_fd, "%s: too many processes watch memory\n", name);
+            guest_printf(stderr_fd, "%s: too many processes watch memory\n", name);
             return 1;
         }
         return 0;
@@ -1343,12 +1343,12 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
         return 0;
     }
     double mib = 1024.0 * 1024.0;
-    dprintf(stdout_fd, "footprint: %.0f MiB\n", [status[@"footprint"] doubleValue] / mib);
-    dprintf(stdout_fd, "available before the limit: %.0f MiB\n", [status[@"available"] doubleValue] / mib);
+    guest_printf(stdout_fd, "footprint: %.0f MiB\n", [status[@"footprint"] doubleValue] / mib);
+    guest_printf(stdout_fd, "available before the limit: %.0f MiB\n", [status[@"available"] doubleValue] / mib);
     if (status[@"limit"] != nil)
-        dprintf(stdout_fd, "limit: %.0f MiB of %.0f MiB on the device\n", [status[@"limit"] doubleValue] / mib,
+        guest_printf(stdout_fd, "limit: %.0f MiB of %.0f MiB on the device\n", [status[@"limit"] doubleValue] / mib,
                 [status[@"physical_memory"] doubleValue] / mib);
-    dprintf(stdout_fd, "pressure: %s, %lu warnings\n", [status[@"level"] UTF8String],
+    guest_printf(stdout_fd, "pressure: %s, %lu warnings\n", [status[@"level"] UTF8String],
             [status[@"warnings"] unsignedLongValue]);
     return 0;
 }
@@ -1363,7 +1363,7 @@ static int schedule_command(int argc, char **argv, int stdout_fd, int stderr_fd,
             return keepalive_usage(stderr_fd, name);
         long minutes = 0;
         if (strcmp(argv[3], "off") != 0 && !parse_long(argv[3], 15, 7 * 24 * 60, &minutes)) {
-            dprintf(stderr_fd, "%s: MINUTES is 15 to 10080, or off\n", name);
+            guest_printf(stderr_fd, "%s: MINUTES is 15 to 10080, or off\n", name);
             return GUEST_EXIT_USAGE;
         }
         bool power = argc >= 5 && strcmp(argv[4], "--power") == 0;
@@ -1381,7 +1381,7 @@ static int schedule_command(int argc, char **argv, int stdout_fd, int stderr_fd,
             schedule_tasks();
         });
         if (identifier == nil && minutes > 0) {
-            dprintf(stderr_fd, "%s: no %s task identifier is registered (see BGTaskSchedulerPermittedIdentifiers)\n",
+            guest_printf(stderr_fd, "%s: no %s task identifier is registered (see BGTaskSchedulerPermittedIdentifiers)\n",
                     name, argv[2]);
             return 1;
         }
@@ -1407,7 +1407,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         if (!on && strcmp(value, "off") != 0)
             return keepalive_usage(stderr_fd, name);
         if (!keepalive_guest_may_set_persist(on, guest_policy_allowed_always(GUEST_CAP_KEEPALIVE, ""))) {
-            dprintf(stderr_fd, "%s: persist on needs Background keep-alive set to Always in Settings > Permissions; "
+            guest_printf(stderr_fd, "%s: persist on needs Background keep-alive set to Always in Settings > Permissions; "
                     "a permission for this session cannot make keep-alive come back at every launch\n", name);
             return GUEST_EXIT_DENIED;
         }
@@ -1417,7 +1417,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     } else if (strcmp(setting, "low-battery") == 0) {
         long percent;
         if (!parse_long(value, 0, 90, &percent)) {
-            dprintf(stderr_fd, "%s: low-battery is a percentage from 0 (never) to 90\n", name);
+            guest_printf(stderr_fd, "%s: low-battery is a percentage from 0 (never) to 90\n", name);
             return GUEST_EXIT_USAGE;
         }
         keepalive_on_main(^{
@@ -1426,7 +1426,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     } else if (strcmp(setting, "thermal") == 0) {
         int limit;
         if (!keepalive_parse_thermal(value, &limit)) {
-            dprintf(stderr_fd, "%s: thermal is serious, critical or never\n", name);
+            guest_printf(stderr_fd, "%s: thermal is serious, critical or never\n", name);
             return GUEST_EXIT_USAGE;
         }
         keepalive_on_main(^{
@@ -1435,7 +1435,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     } else if (strcmp(setting, "job-max-hours") == 0) {
         long hours;
         if (!parse_long(value, 0, 24 * 30, &hours)) {
-            dprintf(stderr_fd, "%s: job-max-hours is a number of hours (0: no limit)\n", name);
+            guest_printf(stderr_fd, "%s: job-max-hours is a number of hours (0: no limit)\n", name);
             return GUEST_EXIT_USAGE;
         }
         keepalive_on_main(^{
@@ -1451,7 +1451,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     } else if (strcmp(setting, "location-accuracy") == 0) {
         bool reduced = strcmp(value, "reduced") == 0;
         if (!reduced && strcmp(value, "100m") != 0) {
-            dprintf(stderr_fd, "%s: location-accuracy is reduced (3 km) or 100m\n", name);
+            guest_printf(stderr_fd, "%s: location-accuracy is reduced (3 km) or 100m\n", name);
             return GUEST_EXIT_USAGE;
         }
         keepalive_on_main(^{
@@ -1467,7 +1467,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         save_settings();
         evaluate();
     });
-    dprintf(stdout_fd, "%s: %s\n", setting, value);
+    guest_printf(stdout_fd, "%s: %s\n", setting, value);
     return 0;
 }
 
@@ -1477,7 +1477,7 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     unsigned mechanisms = 0;
     bool automatic = false;
     if (mode != NULL && !keepalive_parse_mode(mode, &mechanisms, &automatic)) {
-        dprintf(stderr_fd, "%s: unknown mode %s (auto, location, audio, continued, both, off or a list)\n",
+        guest_printf(stderr_fd, "%s: unknown mode %s (auto, location, audio, continued, both, off or a list)\n",
                 name, mode);
         return GUEST_EXIT_USAGE;
     }
@@ -1485,7 +1485,7 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     if (denied)
         return denied;
     if (on != 0 && keepalive_disabled()) {
-        dprintf(stderr_fd, "%s: keep-alive is turned off by Termios (safe mode)\n", name);
+        guest_printf(stderr_fd, "%s: keep-alive is turned off by Termios (safe mode)\n", name);
         return 1;
     }
     __block NSDictionary *status;
@@ -1524,14 +1524,14 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     int result = 0;
     if ([status[@"authorizations"][@"location"] isEqual:@"not determined"] &&
             [status[@"held"] containsObject:@"location"])
-        dprintf(stdout_fd, "location: waiting for permission; answer the prompt in Termios\n");
+        guest_printf(stdout_fd, "location: waiting for permission; answer the prompt in Termios\n");
     if (location_failed) {
-        dprintf(stderr_fd, "%s: location permission is %s; allow location for Termios in Settings, or use "
+        guest_printf(stderr_fd, "%s: location permission is %s; allow location for Termios in Settings, or use "
                 "mode audio\n", name, [status[@"authorizations"][@"location"] UTF8String]);
         result = 1;
     }
     if (audio_failed) {
-        dprintf(stderr_fd, "%s: audio: %s\n", name, [status[@"mechanisms"][@"audio"][@"state"] UTF8String]);
+        guest_printf(stderr_fd, "%s: audio: %s\n", name, [status[@"mechanisms"][@"audio"][@"state"] UTF8String]);
         result = 1;
     }
     return result;
@@ -1566,10 +1566,10 @@ static int doctor_command(int stdout_fd) {
     if (continued_ok)
         [working addObject:@"the continued-processing task"];
     if (protected_now)
-        dprintf(stdout_fd, "Protected: yes. Termios keeps running in the background through %s.\n",
+        guest_printf(stdout_fd, "Protected: yes. Termios keeps running in the background through %s.\n",
                 [working componentsJoinedByString:@" and "].UTF8String);
     else
-        dprintf(stdout_fd, "Protected: no. iOS suspends Termios a few seconds after it leaves the screen, and "
+        guest_printf(stdout_fd, "Protected: no. iOS suspends Termios a few seconds after it leaves the screen, and "
                 "every program pauses until it is opened again.\n");
 
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
@@ -1649,7 +1649,7 @@ static int doctor_command(int stdout_fd) {
     else
         [notes addObject:@"No suspension recorded since Termios started."];
     for (NSString *note in notes)
-        dprintf(stdout_fd, "- %s\n", note.UTF8String);
+        guest_printf(stdout_fd, "- %s\n", note.UTF8String);
     return protected_now ? 0 : 1;
 }
 
@@ -1658,26 +1658,26 @@ static int doctor_command(int stdout_fd) {
 // coordinates to every program. Turning it on needs a tap in Termios.
 static int location_data_command(const char *action, int stdout_fd, int stderr_fd, const char *name) {
     if (strcmp(action, "status") == 0) {
-        dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+        guest_printf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
         return 0;
     }
     if (strcmp(action, "off") == 0) {
         location_data_allow(false);
         location_data_revoke(); // programs that have it open lose it too
-        dprintf(stdout_fd, "location data for programs: off\n");
+        guest_printf(stdout_fd, "location data for programs: off\n");
         return 0;
     }
     if (strcmp(action, "on") != 0)
         return keepalive_usage(stderr_fd, name);
     if (keepalive_disabled()) {
-        dprintf(stderr_fd, "%s: location data is turned off by Termios (safe mode)\n", name);
+        guest_printf(stderr_fd, "%s: location data is turned off by Termios (safe mode)\n", name);
         return 1;
     }
     // The permission broker decides, with its own prompt.
     if (location_data_permission != NULL) {
         int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_LOCATION, "", "location data for programs");
         if (denied == 0)
-            dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+            guest_printf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
         return denied;
     }
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
@@ -1697,7 +1697,7 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
         [presenter presentViewController:alert animated:YES completion:nil];
         return alert;
     }, NULL);
-    dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+    guest_printf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
     return status;
 }
 
@@ -1788,7 +1788,7 @@ static int keepalive_run(int argc, char **argv, int stdin_fd, int stdout_fd, int
             if (json)
                 guest_print_json(stdout_fd, event);
             else
-                dprintf(stdout_fd, "%s\n", journal_event_line(event).UTF8String);
+                guest_printf(stdout_fd, "%s\n", journal_event_line(event).UTF8String);
             return 0;
         }
     }

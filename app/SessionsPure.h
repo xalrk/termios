@@ -19,6 +19,9 @@ NS_ASSUME_NONNULL_BEGIN
 #define SESSIONS_TITLE_CHARS 80
 #define SESSIONS_PATH_CHARS 160
 #define SESSIONS_COMMAND_CHARS 200
+// The longest question of a kept program that waits for you (termios keep
+// waiting).
+#define SESSIONS_WAITING_CHARS 200
 #define SESSIONS_LINE_CHARS 200
 
 // Text from the guest, made safe to show: anything but a string is empty;
@@ -90,8 +93,9 @@ NSArray<NSString *> *sessions_last_lines(NSString *text, NSUInteger count, NSUIn
 //
 // The file the app writes into the app group's container for the widget
 // extension: per kept program its name, state, whether a terminal is
-// attached, the time of its last output and, only when the setting is on,
-// the last lines it shows. Everything in it is guest-chosen text that has
+// attached, the time of its last output, whether it waits for you (termios
+// keep waiting; its question only when the setting is on) and, only when
+// the setting is on, the last lines it shows. Everything in it is guest-chosen text that has
 // been checked or cleaned here; the extension checks it again on reading.
 
 #define WIDGET_SNAPSHOT_FORMAT @"termios-widgets/1"
@@ -114,7 +118,8 @@ NSArray<NSString *> *widget_snapshot_lines(NSString *_Nullable screen, NSUIntege
 // screens maps a name to the text termios keep screen printed for it; it is
 // used only with text YES and only for a running program. generated is
 // seconds since 1970. Only the first row of a name is used. The JSON form is
-// at most WIDGET_SNAPSHOT_BYTES: lines are dropped, last program first, until
+// at most WIDGET_SNAPSHOT_BYTES: lines are dropped, last program first, then
+// the questions of programs waiting for you, until
 // it fits.
 NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSString *, NSString *> *_Nullable screens,
         BOOL text, NSTimeInterval generated);

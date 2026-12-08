@@ -20,6 +20,8 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "fs/real.h"
+#include "fs/dev.h"
+#include "fs/devices.h"
 #include "app/GuestRegularFile.h"
 
 static int failures;
@@ -138,6 +140,30 @@ int main(int argc, char **argv) {
     check(put("/dir", "x", GUEST_FILE_NO_LINK) == _EISDIR && type_of("/dir") == S_IFDIR, "a directory is not written");
     check(put("/dir", "x", GUEST_FILE_REPLACE) == _EISDIR && type_of("/dir") == S_IFDIR,
             "a directory is not removed for a record");
+
+    // Devices (fakefs records them; realfs cannot make one): the null
+    // device takes a command's output, known by its number, whatever its
+    // name; any other device is refused, and the overlay's own rules refuse
+    // the null device too.
+    if (fake) {
+        check(generic_mknodat_excl(AT_PWD, "/sink", S_IFCHR | 0666, dev_make(MEM_MAJOR, DEV_NULL_MINOR)) == 0 &&
+                type_of("/sink") == S_IFCHR, "a null device is made");
+        check(put("/sink", "thrown away\n", GUEST_FILE_FOLLOW) == 12 && type_of("/sink") == S_IFCHR,
+                "output goes to the null device, which stays");
+        check(generic_symlinkat("/sink", AT_PWD, "/sink-link") == 0 &&
+                put("/sink-link", "x", GUEST_FILE_FOLLOW) == 1, "a link to the null device is followed for output");
+        check(put("/sink", "x", GUEST_FILE_NO_LINK) == _EINVAL && type_of("/sink") == S_IFCHR,
+                "the null device is not an overlay record");
+        check(guest_regular_read("/sink", big, sizeof(big)) == _EINVAL, "the null device is not read as a file");
+        check(generic_mknodat_excl(AT_PWD, "/zero", S_IFCHR | 0666, dev_make(MEM_MAJOR, DEV_ZERO_MINOR)) == 0 &&
+                put("/zero", "x", GUEST_FILE_FOLLOW) == _EINVAL, "another device is refused as output");
+        check(generic_mknodat_excl(AT_PWD, "/null-named", S_IFIFO | 0644, 0) == 0 &&
+                put("/null-named", "x", GUEST_FILE_FOLLOW) == _EINVAL, "a FIFO is refused whatever its name");
+        check(generic_mknodat_excl(AT_PWD, "/blk", S_IFBLK | 0666, dev_make(MEM_MAJOR, DEV_NULL_MINOR)) == 0 &&
+                put("/blk", "x", GUEST_FILE_FOLLOW) == _EINVAL, "a block device with the same number is refused");
+    } else {
+        check(put("/fifo2", "x", GUEST_FILE_FOLLOW) == _EINVAL, "a FIFO is still refused as output");
+    }
 
     char cmd[sizeof(dir) + 16];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

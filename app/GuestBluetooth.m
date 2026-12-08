@@ -49,7 +49,7 @@ static const char *const UART_TX = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
 #define UART_TICK 0.05
 
 static void usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s scan [-d SECONDS] [--service UUID]... [--json]\n"
+    guest_printf(fd, "usage: %s scan [-d SECONDS] [--service UUID]... [--json]\n"
             "       %s info DEVICE [--json] [-T SECONDS]\n"
             "       %s read DEVICE CHARACTERISTIC [--service UUID] [--raw] [-T SECONDS]\n"
             "       %s write DEVICE CHARACTERISTIC [--service UUID] [--no-response] [-T SECONDS]\n"
@@ -438,21 +438,21 @@ static int ended_status(enum ble_end end, int stderr_fd, const char *name, const
         case BLE_DONE:
             return 0;
         case BLE_TIMEOUT:
-            dprintf(stderr_fd, "%s: %s within %g s\n", name, what, seconds);
+            guest_printf(stderr_fd, "%s: %s within %g s\n", name, what, seconds);
             return GUEST_EXIT_TIMEOUT;
         case BLE_CANCELLED:
             return 1;
         case BLE_BACKGROUND:
-            dprintf(stderr_fd, "%s: Termios went to the background; Bluetooth commands run only in front\n", name);
+            guest_printf(stderr_fd, "%s: Termios went to the background; Bluetooth commands run only in front\n", name);
             return GUEST_EXIT_BACKGROUND;
         case BLE_OFF:
-            dprintf(stderr_fd, "%s: Bluetooth was turned off\n", name);
+            guest_printf(stderr_fd, "%s: Bluetooth was turned off\n", name);
             return GUEST_BLE_EXIT_UNAVAILABLE;
         case BLE_DISCONNECTED:
-            dprintf(stderr_fd, "%s: the device disconnected\n", name);
+            guest_printf(stderr_fd, "%s: the device disconnected\n", name);
             return GUEST_BLE_EXIT_NOT_FOUND;
         case BLE_WITHDRAWN:
-            dprintf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
+            guest_printf(stderr_fd, "%s: the permission to use Bluetooth has ended\n", name);
             return GUEST_EXIT_DENIED;
     }
     return 1;
@@ -466,7 +466,7 @@ static int allow(int stderr_fd, const char *name, NSString *detail) {
     if (denied)
         return denied;
     if (!watch_background() || !guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground; Bluetooth commands run only in front\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground; Bluetooth commands run only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;
@@ -520,12 +520,12 @@ static void end_session(TermiosBleSession *session) {
 // that says what to change. Never opens Settings.
 static int bluetooth_ready(TermiosBleSession *session, int stderr_fd, const char *name) {
     if (TARGET_OS_SIMULATOR) {
-        dprintf(stderr_fd, "%s: the simulator has no Bluetooth\n", name);
+        guest_printf(stderr_fd, "%s: the simulator has no Bluetooth\n", name);
         return GUEST_BLE_EXIT_UNAVAILABLE;
     }
     CBManagerAuthorization authorization = CBManager.authorization;
     if (authorization == CBManagerAuthorizationDenied || authorization == CBManagerAuthorizationRestricted) {
-        dprintf(stderr_fd, "%s: Bluetooth is not allowed for Termios; allow it in Settings > Termios\n", name);
+        guest_printf(stderr_fd, "%s: Bluetooth is not allowed for Termios; allow it in Settings > Termios\n", name);
         return GUEST_BLE_EXIT_UNAVAILABLE;
     }
     on_ble(^{
@@ -551,16 +551,16 @@ static int bluetooth_ready(TermiosBleSession *session, int stderr_fd, const char
         case CBManagerStatePoweredOn:
             return 0;
         case CBManagerStatePoweredOff:
-            dprintf(stderr_fd, "%s: Bluetooth is off; turn it on in Control Center or Settings\n", name);
+            guest_printf(stderr_fd, "%s: Bluetooth is off; turn it on in Control Center or Settings\n", name);
             break;
         case CBManagerStateUnauthorized:
-            dprintf(stderr_fd, "%s: Bluetooth is not allowed for Termios; allow it in Settings > Termios\n", name);
+            guest_printf(stderr_fd, "%s: Bluetooth is not allowed for Termios; allow it in Settings > Termios\n", name);
             break;
         case CBManagerStateUnsupported:
-            dprintf(stderr_fd, "%s: this device has no Bluetooth LE\n", name);
+            guest_printf(stderr_fd, "%s: this device has no Bluetooth LE\n", name);
             break;
         default:
-            dprintf(stderr_fd, "%s: Bluetooth did not become ready; try again\n", name);
+            guest_printf(stderr_fd, "%s: Bluetooth did not become ready; try again\n", name);
             break;
     }
     return GUEST_BLE_EXIT_UNAVAILABLE;
@@ -590,7 +590,7 @@ static void stop_scan(TermiosBleSession *session) {
 }
 
 static int scan_busy(int stderr_fd, const char *name) {
-    dprintf(stderr_fd, "%s: another termios ble command is scanning; try again when it ends\n", name);
+    guest_printf(stderr_fd, "%s: another termios ble command is scanning; try again when it ends\n", name);
     return GUEST_EXIT_BUSY;
 }
 
@@ -675,17 +675,17 @@ static int find_device(TermiosBleSession *session, const struct ble_device_spec 
         // Devices past the limit were not looked at: one match could be one
         // of several.
         if (spec->by_name && full) {
-            dprintf(stderr_fd, "%s: more than %d devices are nearby, too many to choose one by name; give the "
+            guest_printf(stderr_fd, "%s: more than %d devices are nearby, too many to choose one by name; give the "
                     "identifier from termios ble scan\n", name, GUEST_BLE_DEVICES_MAX);
             return GUEST_EXIT_USAGE;
         }
         if (matches.count > 1) {
-            dprintf(stderr_fd, "%s: several devices nearby are named %s; give the identifier from termios ble scan\n",
+            guest_printf(stderr_fd, "%s: several devices nearby are named %s; give the identifier from termios ble scan\n",
                     name, spec->text);
             return GUEST_EXIT_USAGE;
         }
         if (matches.count == 0) {
-            dprintf(stderr_fd, spec->by_name ? "%s: no device named %s is nearby\n" :
+            guest_printf(stderr_fd, spec->by_name ? "%s: no device named %s is nearby\n" :
                     "%s: device %s is not nearby; termios ble scan lists the devices in range\n", name, spec->text);
             return GUEST_BLE_EXIT_NOT_FOUND;
         }
@@ -712,9 +712,9 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
         }
     });
     if (refused == 1)
-        dprintf(stderr_fd, "%s: another termios ble command is using this device\n", name);
+        guest_printf(stderr_fd, "%s: another termios ble command is using this device\n", name);
     if (refused == 2)
-        dprintf(stderr_fd, "%s: %d Bluetooth devices are in use by other termios ble commands; try again when one ends\n",
+        guest_printf(stderr_fd, "%s: %d Bluetooth devices are in use by other termios ble commands; try again when one ends\n",
                 name, GUEST_BLE_CONNECTIONS_MAX);
     if (refused != 0)
         return GUEST_EXIT_BUSY;
@@ -726,7 +726,7 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
                 peripheral.state == CBPeripheralStateDisconnected;
     });
     if (end == BLE_TIMEOUT) {
-        dprintf(stderr_fd, "%s: the previous connection to the device did not close within %g s\n", name, timeout);
+        guest_printf(stderr_fd, "%s: the previous connection to the device did not close within %g s\n", name, timeout);
         return GUEST_EXIT_BUSY;
     }
     if (end != BLE_DONE)
@@ -742,7 +742,7 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
         return session.connected || session.failed;
     });
     if (end == BLE_TIMEOUT) {
-        dprintf(stderr_fd, "%s: the device did not connect within %g s; it may be out of range\n", name, timeout);
+        guest_printf(stderr_fd, "%s: the device did not connect within %g s; it may be out of range\n", name, timeout);
         return GUEST_BLE_EXIT_NOT_FOUND;
     }
     if (end != BLE_DONE)
@@ -752,7 +752,7 @@ static int connect_device(TermiosBleSession *session, CBPeripheral *peripheral, 
         failure = session.failed ? session.failure ?: @"unknown error" : nil;
     });
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: cannot connect to the device: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot connect to the device: %s\n", name, failure.UTF8String);
         return GUEST_BLE_EXIT_NOT_FOUND;
     }
     return 0;
@@ -789,7 +789,7 @@ static int discover(TermiosBleSession *session, CBUUID *service, NSArray<CBUUID 
             [session.peripheral discoverCharacteristics:characteristics forService:found];
     });
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: cannot list the services: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot list the services: %s\n", name, failure.UTF8String);
         return 1;
     }
     end = wait_for(session, timeout, true, ^BOOL {
@@ -801,7 +801,7 @@ static int discover(TermiosBleSession *session, CBUUID *service, NSArray<CBUUID 
         failure = session.failure;
     });
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: cannot list the characteristics: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot list the characteristics: %s\n", name, failure.UTF8String);
         return 1;
     }
     if (more != NULL)
@@ -846,15 +846,15 @@ static CBCharacteristic *find_characteristic(TermiosBleSession *session, NSStrin
     if (matches == 1)
         return found;
     if (matches > 1 && service != nil) {
-        dprintf(stderr_fd, "%s: the device has characteristic %s %d times in service %s; the first is used\n", name,
+        guest_printf(stderr_fd, "%s: the device has characteristic %s %d times in service %s; the first is used\n", name,
                 wanted.UTF8String, matches, service.UTF8String);
         return found;
     }
     if (matches > 1) {
-        dprintf(stderr_fd, "%s: characteristic %s is in several services; give --service\n", name, wanted.UTF8String);
+        guest_printf(stderr_fd, "%s: characteristic %s is in several services; give --service\n", name, wanted.UTF8String);
         *status = GUEST_EXIT_USAGE;
     } else {
-        dprintf(stderr_fd, "%s: the device has no characteristic %s%s%s\n", name, wanted.UTF8String,
+        guest_printf(stderr_fd, "%s: the device has no characteristic %s%s%s\n", name, wanted.UTF8String,
                 service != nil ? " in service " : "", service != nil ? service.UTF8String : "");
         *status = 1;
     }
@@ -946,9 +946,9 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     if (status != 0)
         return status;
     if (full)
-        dprintf(stderr_fd, "%s: more than %d devices were seen; the rest are not listed\n", name, GUEST_BLE_DEVICES_MAX);
+        guest_printf(stderr_fd, "%s: more than %d devices were seen; the rest are not listed\n", name, GUEST_BLE_DEVICES_MAX);
     if (devices.count == 0 && !json)
-        dprintf(stderr_fd, "%s: no devices were seen within %g s\n", name, seconds);
+        guest_printf(stderr_fd, "%s: no devices were seen within %g s\n", name, seconds);
     return write_all(stdout_fd, guest_ble_scan_output(devices, json)) ? 0 : 1;
 }
 
@@ -1006,9 +1006,9 @@ static int info_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     if (status != 0)
         return status;
     if (more > 0)
-        dprintf(stderr_fd, "%s: %lu more services are not listed\n", name, (unsigned long) more);
+        guest_printf(stderr_fd, "%s: %lu more services are not listed\n", name, (unsigned long) more);
     if (cut > 0)
-        dprintf(stderr_fd, "%s: %lu more characteristics are not listed\n", name, (unsigned long) cut);
+        guest_printf(stderr_fd, "%s: %lu more characteristics are not listed\n", name, (unsigned long) cut);
     return write_all(stdout_fd, json ? guest_json_line(device) : guest_ble_info_text(device)) ? 0 : 1;
 }
 
@@ -1070,7 +1070,7 @@ static int read_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     CBCharacteristicProperties properties = 0;
     status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
     if (status == 0 && !(properties & CBCharacteristicPropertyRead)) {
-        dprintf(stderr_fd, "%s: characteristic %s cannot be read (%s)\n", name,
+        guest_printf(stderr_fd, "%s: characteristic %s cannot be read (%s)\n", name,
                 ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
@@ -1098,7 +1098,7 @@ static int read_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     if (status != 0)
         return status;
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: cannot read the characteristic: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot read the characteristic: %s\n", name, failure.UTF8String);
         return 1;
     }
     NSData *output = raw ? value : [[guest_ble_hex(value) stringByAppendingString:@"\n"]
@@ -1159,7 +1159,7 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
     }
     if (sources != 1 || !parse_target(count, positional, &target)) {
         usage(stderr_fd, name);
-        dprintf(stderr_fd, "%s: give the bytes once: --hex HEX (at most %d bytes), --text TEXT or - for stdin\n",
+        guest_printf(stderr_fd, "%s: give the bytes once: --hex HEX (at most %d bytes), --text TEXT or - for stdin\n",
                 name, GUEST_BLE_WRITE_MAX);
         return GUEST_EXIT_USAGE;
     }
@@ -1167,14 +1167,14 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
         // Read before the permission prompt, so too much input is a usage
         // error that asks nothing.
         if (stdin_fd < 0) {
-            dprintf(stderr_fd, "%s: standard input cannot be read here; pipe the bytes in\n", name);
+            guest_printf(stderr_fd, "%s: standard input cannot be read here; pipe the bytes in\n", name);
             return GUEST_EXIT_USAGE;
         }
         data = guest_read_fd(stdin_fd, GUEST_BLE_WRITE_MAX);
         if (data == nil) {
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: standard input holds more than %d bytes, or cannot be read\n", name,
+            guest_printf(stderr_fd, "%s: standard input holds more than %d bytes, or cannot be read\n", name,
                     GUEST_BLE_WRITE_MAX);
             return GUEST_EXIT_USAGE;
         }
@@ -1192,7 +1192,7 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
     CBCharacteristicProperties needed = no_response ? CBCharacteristicPropertyWriteWithoutResponse :
             CBCharacteristicPropertyWrite;
     if (status == 0 && !(properties & needed)) {
-        dprintf(stderr_fd, "%s: characteristic %s takes no writes %s (%s)\n", name,
+        guest_printf(stderr_fd, "%s: characteristic %s takes no writes %s (%s)\n", name,
                 ble_uuid_text(&target.characteristic).UTF8String,
                 no_response ? "without response" : "with response; try --no-response",
                 property_text(properties).UTF8String);
@@ -1204,7 +1204,7 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
             maximum = [session.peripheral maximumWriteValueLengthForType:type];
         });
         if (data.length > maximum) {
-            dprintf(stderr_fd, "%s: this connection takes at most %lu bytes in one write%s\n", name,
+            guest_printf(stderr_fd, "%s: this connection takes at most %lu bytes in one write%s\n", name,
                     (unsigned long) maximum, no_response ? " without response" : "");
             status = GUEST_EXIT_USAGE;
         }
@@ -1237,7 +1237,7 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
     });
     end_session(session);
     if (status == 0 && failure != nil) {
-        dprintf(stderr_fd, "%s: the write failed: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: the write failed: %s\n", name, failure.UTF8String);
         return 1;
     }
     return status;
@@ -1270,7 +1270,7 @@ static int follow(TermiosBleSession *session, bool raw, unsigned long limit, dou
         failure = session.failure;
     });
     if (failure != nil) {
-        dprintf(stderr_fd, "%s: cannot follow the characteristic: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot follow the characteristic: %s\n", name, failure.UTF8String);
         return 1;
     }
     return 0;
@@ -1284,7 +1284,7 @@ static int pass_on(TermiosBleSession *session, int stdout_fd, int stderr_fd, con
     if (![output flushNow:stdout_fd] || guest_stdout_reader_gone())
         return 128 + SIGPIPE;
     if (!*reported && output.dropped > 0) {
-        dprintf(stderr_fd, "%s: %s were dropped: the output is read too slowly\n", name, what);
+        guest_printf(stderr_fd, "%s: %s were dropped: the output is read too slowly\n", name, what);
         *reported = true;
     }
     return 0;
@@ -1342,7 +1342,7 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     CBCharacteristicProperties properties = 0;
     status = open_target(&target, stderr_fd, name, session, &characteristic, &properties);
     if (status == 0 && !(properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
-        dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name,
+        guest_printf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name,
                 ble_uuid_text(&target.characteristic).UTF8String, property_text(properties).UTF8String);
         status = 1;
     }
@@ -1402,7 +1402,7 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     if (count != 1 || !parse_device(positional[0], &spec) || (given != 0 && given != 3)) {
         usage(stderr_fd, name);
         if (given != 0 && given != 3)
-            dprintf(stderr_fd, "%s: give --service, --rx and --tx together, or none for the Nordic UART Service\n",
+            guest_printf(stderr_fd, "%s: give --service, --rx and --tx together, or none for the Nordic UART Service\n",
                     name);
         return GUEST_EXIT_USAGE;
     }
@@ -1428,12 +1428,12 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         output_end = find_characteristic(session, service_text, tx_text, stderr_fd, name, &status, &output_properties);
     bool without = input_end != nil && (input_properties & CBCharacteristicPropertyWriteWithoutResponse);
     if (status == 0 && !without && !(input_properties & CBCharacteristicPropertyWrite)) {
-        dprintf(stderr_fd, "%s: characteristic %s takes no writes (%s)\n", name, rx_text.UTF8String,
+        guest_printf(stderr_fd, "%s: characteristic %s takes no writes (%s)\n", name, rx_text.UTF8String,
                 property_text(input_properties).UTF8String);
         status = 1;
     }
     if (status == 0 && !(output_properties & (CBCharacteristicPropertyNotify | CBCharacteristicPropertyIndicate))) {
-        dprintf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name, tx_text.UTF8String,
+        guest_printf(stderr_fd, "%s: characteristic %s sends no notifications (%s)\n", name, tx_text.UTF8String,
                 property_text(output_properties).UTF8String);
         status = 1;
     }
@@ -1455,7 +1455,7 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     }
     bool eof = stdin_fd < 0, reported = false;
     if (status == 0 && stdin_fd < 0)
-        dprintf(stderr_fd, "%s: standard input cannot be read here (pipe input in to send it); receiving only\n",
+        guest_printf(stderr_fd, "%s: standard input cannot be read here (pipe input in to send it); receiving only\n",
                 name);
     NSMutableData *input = [NSMutableData data];
     // With -d, until that time whatever happens. Without it, once the input
@@ -1507,12 +1507,12 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             started = session.writeStarted;
         });
         if (failure != nil) {
-            dprintf(stderr_fd, "%s: the write failed: %s\n", name, failure.UTF8String);
+            guest_printf(stderr_fd, "%s: the write failed: %s\n", name, failure.UTF8String);
             status = 1;
             break;
         }
         if (writing && CFAbsoluteTimeGetCurrent() - started > timeout) {
-            dprintf(stderr_fd, "%s: the device did not confirm a write within %g s\n", name, timeout);
+            guest_printf(stderr_fd, "%s: the device did not confirm a write within %g s\n", name, timeout);
             status = GUEST_EXIT_TIMEOUT;
             break;
         }
@@ -1561,7 +1561,7 @@ int guest_ble_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         usage(stdout_fd, name);
-        dprintf(stdout_fd, "Finds nearby Bluetooth LE devices, lists a device's services, reads, writes\n"
+        guest_printf(stdout_fd, "Finds nearby Bluetooth LE devices, lists a device's services, reads, writes\n"
                 "and follows its characteristics, and passes bytes to and from a serial-style\n"
                 "device (the Nordic UART Service by default). DEVICE is an identifier from scan\n"
                 "or name:TEXT; UUIDs are 4 hex digits or the 36-character form. Values print as\n"

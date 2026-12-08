@@ -235,6 +235,10 @@ class Runner:
 
     def supports(self, sub, option):
         """True when the subcommand's usage line (from -h) lists the option."""
+        return re.search(r"\[" + re.escape(option) + r"\b", self.usage(sub)) is not None
+
+    def usage(self, sub):
+        """The subcommand's usage (from -h), read once; empty when it cannot be read."""
         with self.usage_lock:
             if sub not in self.usages:
                 usage = ""
@@ -247,7 +251,7 @@ class Runner:
                     except ToolError:
                         pass
                 self.usages[sub] = usage
-            return re.search(r"\[" + re.escape(option) + r"\b", self.usages[sub]) is not None
+            return self.usages[sub]
 
     def run(self, sub, args, cancelled, timeout, stdin=None, output_limit=MAX_OUTPUT_BYTES):
         """Runs a subcommand; exit 5 (denied by policy) and 6 (busy) become tool errors."""
@@ -421,6 +425,11 @@ def obj(properties, required=()):
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
+# phone_ask: the longest wait for an answer, and the time termios notify may
+# take before it waits (iOS's notification permission alert, posting).
+ASK_TIMEOUT_MAX = 3600
+ASK_SETUP_SECONDS = 150
+
 DIALOG_TIMEOUT = {"type": "integer", "minimum": 5, "maximum": 600, "default": 120,
                   "description": "Seconds to wait for an answer before the dialog is dismissed (default 120)."}
 
@@ -537,6 +546,9 @@ class Tools:
         self.runner = runner
         self.clipboard_path = clipboard_path
         self.policy = Policy(runner)
+        # Busy jobs this server began and has not ended, oldest first.
+        self.busy_jobs = []
+        self.busy_lock = threading.Lock()
         self.all = self._define()
 
     def missing(self, tool):
@@ -547,6 +559,14 @@ class Tools:
         if tool.available_check is not None:
             return tool.available_check()
         return None
+
+    def _ask_check(self):
+        """Questions need a Termios whose termios notify has --ask (its usage lists --option)."""
+        return None if self.runner.supports("notify", "--option") else "termios notify --ask"
+
+    def _busy_check(self):
+        """Busy jobs need a Termios whose termios keepalive has job begin and end."""
+        return None if "job begin" in self.runner.usage("keepalive") else "termios keepalive job"
 
     def _clipboard_check(self):
         return None if os.path.exists(self.clipboard_path) else self.clipboard_path
@@ -614,6 +634,26 @@ class Tools:
                                   "items": string("Button label.", 200)},
                       "timeout_seconds": DIALOG_TIMEOUT}, ["message", "options"]),
                  hints(True, False, False, False), ["dialog"], "dialog", self.ask_choice),
+            Tool("phone_ask", "Ask the user from the lock screen",
+                 "Posts a question as a notification, answered from the lock screen or Notification Center "
+                 "with one of up to four buttons or, with reply, a typed answer, and waits for it. Unlike the "
+                 "phone_ask_* dialogs it works while Termios is in the background, so use it when the user may "
+                 "be away from the app. Answering needs the phone unlocked. No answer within timeout_seconds "
+                 "is a normal result, not an error: the question is then taken off the lock screen." +
+                 NO_SECRETS,
+                 obj({"question": string("Question shown in the notification.", 2000),
+                      "choices": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": True,
+                                  "description": "Button labels, in order (up to four).",
+                                  "items": string("Button label.", 200)},
+                      "reply": {"type": "boolean", "default": False,
+                                "description": "Offer a text field for a typed answer (default false). Give "
+                                               "choices, reply or both."},
+                      "title": string("Notification title; Termios when omitted.", 200),
+                      "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": ASK_TIMEOUT_MAX,
+                                          "default": 300,
+                                          "description": "Seconds to wait for an answer (default 300)."}},
+                     ["question"]),
+                 hints(True, False, False, False), ["notify"], "notify.ask", self.ask, self._ask_check),
             Tool("phone_share", "Share text or files from the phone",
                  "Opens the iOS share sheet with either text or files from the guest filesystem; the user picks "
                  "where to send them (Messages, Mail, AirDrop, Save to Files...) or cancels. Share only what "
@@ -688,13 +728,38 @@ class Tools:
                  hints(False, True, False, True), ["preview"], "preview", self.web_preview),
             Tool("phone_keepalive", "Keep Termios running in the background",
                  "Reports or changes keep-alive. iOS suspends Termios, and every guest process, shortly after "
-                 "the user leaves the app; keep-alive keeps it running by keeping location updates active. While "
-                 "on, iOS shows the location indicator and the battery drains faster. Turning it on may make iOS "
-                 "ask for location permission. Use status to check, on before a long job the user wants to run "
-                 "while away from Termios, and off when done.",
+                 "the user leaves the app. on holds the app in the background with the user's saved mode until "
+                 "off (initially auto: a silent audio session, plus location updates only when location "
+                 "permission was already given; it never asks for it). Holding costs battery, and Termios "
+                 "releases it by itself at low battery or when the phone is hot. Busy jobs already hold the app "
+                 "while work runs, with keep-alive off: to keep Termios running for one long job, prefer "
+                 "phone_busy_job (begin before, end after), which does not leave keep-alive switched on. Use "
+                 "status to see what holds the app; turn keep-alive on only when the user asks, and off when "
+                 "done.",
                  obj({"action": {"type": "string", "enum": ["status", "on", "off"], "default": "status",
                                  "description": "status (default), on or off."}}),
                  hints(False, False, True, False), ["keepalive"], "keepalive", self.keepalive),
+            Tool("phone_busy_job", "Hold Termios while work runs",
+                 "Begins or ends a busy job, as termios busy begin and end do: while one runs, Termios stays "
+                 "running in the background (with the user's keep-alive mode; nothing when the user turned "
+                 "keep-alive off entirely), and when the last one ends it is released. Begin before long work "
+                 "the user may leave Termios during, end it when the work is done. A job also ends when this "
+                 "tool server exits, and after 12 hours. end takes only jobs this server began; without job_id "
+                 "it ends the newest. With notify, ending posts a completion notification (only once the user "
+                 "has allowed notifications).",
+                 obj({"action": {"type": "string", "enum": ["begin", "end"],
+                                 "description": "begin a busy job, or end one."},
+                      "label": string("begin: what the work is, shown in termios busy list and the "
+                                      "notification.", 200),
+                      "job_id": {"type": "integer", "minimum": 1,
+                                 "description": "end: the job, as begin returned it (default: the newest this "
+                                                "server began)."},
+                      "status": {"type": "integer", "minimum": 0, "maximum": 255,
+                                 "description": "end: the work's exit status, for the notification."},
+                      "notify": {"type": "boolean", "default": False,
+                                 "description": "end: post a completion notification (default false)."}},
+                     ["action"]),
+                 hints(False, False, False, False), ["keepalive"], "busy", self.busy_job, self._busy_check),
             Tool("phone_permissions", "Phone permission policy",
                  "Reports the user's Termios permission policy: the level of each phone capability these tools "
                  "use, and which tools it turns off. Read-only; it cannot change the policy. Use it to "
@@ -845,6 +910,56 @@ class Tools:
             raise ToolError("%s returned an answer that is not one of the options: %s"
                             % (self.runner.label("dialog"), short(choice, 300)))
         return Result("The user chose: %s" % choice, structured={"cancelled": False, "choice": choice})
+
+    def ask(self, call, args):
+        choices, reply = args.get("choices", []), args.get("reply", False)
+        if not choices and not reply:
+            raise ToolError("Give choices, reply or both: a question needs a way to answer it.")
+        timeout = args.get("timeout_seconds", 300)
+        argv = ["-t", args["title"]] if "title" in args else []
+        argv += ["--ask", args["question"]]
+        for choice in choices:
+            argv += ["--option", choice]
+        if reply:
+            argv.append("--reply")
+        argv += ["--wait", seconds_arg(timeout), "--json"]
+        # termios notify --ask --wait: the notify.ask permission and the
+        # notification rate, iOS's notification permission (asked at the first
+        # use) and the answer, which needs the phone unlocked.
+        label = self.runner.label("notify")
+        done = self.runner.run("notify", argv, call.cancelled, timeout + ASK_SETUP_SECONDS)
+        if done.status == EXIT_TIMEOUT:
+            return Result("No answer in %d s; the question was taken off the lock screen." % timeout,
+                          structured={"answered": False, "timed_out": True})
+        answer = None
+        for line in reversed(done.out.splitlines()):
+            if line.startswith("{"):
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    raise ToolError("%s printed something that is not JSON: %s" % (label, short(line, 500)))
+                break
+        kind = answer.get("kind") if isinstance(answer, dict) else None
+        value = answer.get("value") if isinstance(answer, dict) else None
+        if done.status == 0 and kind == "option" and isinstance(value, str):
+            if value not in choices:
+                raise ToolError("%s returned an answer that is not one of the choices: %s" % (label, short(value, 300)))
+            return Result("The user chose: %s" % value,
+                          structured={"answered": True, "timed_out": False, "choice": value})
+        if done.status == 0 and kind == "reply" and isinstance(value, str):
+            return Result("The user replied: %s" % value,
+                          structured={"answered": True, "timed_out": False, "reply": value})
+        if done.status == EXIT_DECLINED and kind in ("dismiss", "open"):
+            what = "dismissed the question" if kind == "dismiss" else "opened the notification"
+            return Result("The user %s without answering." % what,
+                          structured={"answered": False, "timed_out": False, "dismissed": True})
+        if done.status == EXIT_DECLINED:
+            raise ToolError("The question was not asked or not answered%s. If notifications are not allowed, the "
+                            "user can allow them in Settings > Notifications > Termios."
+                            % ((": " + done.err) if done.err else ""))
+        if done.status == 0:
+            raise ToolError("%s printed no answer." % label)
+        raise unexpected(label, done)
 
     @staticmethod
     def _real_file(path):
@@ -1082,6 +1197,50 @@ class Tools:
             if sep:
                 state[re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")] = value.strip()
         return Result(done.out.strip() or "keep-alive: unknown", structured=state)
+
+    def busy_job(self, call, args):
+        label = self.runner.label("keepalive")
+        if args["action"] == "begin":
+            # Without --pid the job belongs to the process that ran the
+            # command: this server, so it ends when the server exits.
+            done = self.runner.run("keepalive", ["job", "begin", "--", args.get("label", "termios mcp")],
+                                   call.cancelled, 20)
+            if done.status == 1:
+                raise ToolError("%s refused: %s" % (label, short(done.err.strip() or "too many busy jobs", 300)))
+            if done.status != 0:
+                raise unexpected(label, done)
+            job = done.out.strip()
+            if not job.isdigit() or int(job) < 1:
+                raise ToolError("%s printed something that is not a job id: %s" % (label, short(job, 100)))
+            with self.busy_lock:
+                self.busy_jobs.append(int(job))
+            return Result("Busy job %s began; Termios stays running until it ends." % job,
+                          structured={"job_id": int(job), "running": True})
+        with self.busy_lock:
+            if "job_id" in args:
+                if args["job_id"] not in self.busy_jobs:
+                    raise ToolError("Busy job %d was not begun by this server (or has ended); phone_busy_job "
+                                    "ends only its own jobs." % args["job_id"])
+                job = args["job_id"]
+            elif self.busy_jobs:
+                job = self.busy_jobs[-1]
+            else:
+                raise ToolError("This server has no busy job to end.")
+        argv = ["job", "end", str(job)]
+        if "status" in args:
+            argv += ["--status", str(args["status"])]
+        if args.get("notify", False):
+            argv.append("--notify")
+        done = self.runner.run("keepalive", argv, call.cancelled, 20)
+        if done.status not in (0, 1):
+            raise unexpected(label, done)
+        with self.busy_lock:
+            if job in self.busy_jobs:
+                self.busy_jobs.remove(job)
+        if done.status == 1:
+            return Result("Busy job %d had already ended (it reached its maximum age, or was ended elsewhere)."
+                          % job, structured={"job_id": job, "running": False, "ended_now": False})
+        return Result("Busy job %d ended." % job, structured={"job_id": job, "running": False, "ended_now": True})
 
     def permissions(self, call, args):
         data = self.policy.fetch(call.cancelled)

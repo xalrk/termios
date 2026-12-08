@@ -49,7 +49,7 @@ static void anchor_popover(UIPopoverPresentationController *popover, UIViewContr
 int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n"
+        guest_printf(stdout_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n"
                 "Shares the files, or text read from stdin, with the system share sheet.\n", name);
         return 0;
     }
@@ -62,7 +62,7 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, files);
     if (count < 0) {
-        dprintf(stderr_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n", name);
+        guest_printf(stderr_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n", name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
@@ -70,12 +70,12 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
         if (count == 0) {
             if (stdin_fd < 0) {
-                dprintf(stderr_fd, "%s: no FILE given and stdin is not readable; pipe text into it\n", name);
+                guest_printf(stderr_fd, "%s: no FILE given and stdin is not readable; pipe text into it\n", name);
                 return GUEST_EXIT_USAGE;
             }
             NSData *data = guest_read_fd(stdin_fd, SHARE_TEXT_LIMIT);
             if (data == nil) {
-                dprintf(stderr_fd, "%s: cannot read stdin, or more than 16 MiB\n", name);
+                guest_printf(stderr_fd, "%s: cannot read stdin, or more than 16 MiB\n", name);
                 return 1;
             }
             NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?:
@@ -89,7 +89,7 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             NSString *error = nil;
             NSURL *copy = guest_copy_to_temporary(files[i], &error);
             if (copy == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 for (NSURL *done in copies)
                     guest_remove_temporary(done);
                 return GUEST_EXIT_USAGE;
@@ -183,7 +183,7 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-T SECONDS] FILE\nOffers to open the file in another app.\n", name);
+        guest_printf(stdout_fd, "usage: %s [-T SECONDS] FILE\nOffers to open the file in another app.\n", name);
         return 0;
     }
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
@@ -192,14 +192,14 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         return guest_parse_timeout(value, &timeout);
     }, files);
     if (count != 1) {
-        dprintf(stderr_fd, "usage: %s [-T SECONDS] FILE\n", name);
+        guest_printf(stderr_fd, "usage: %s [-T SECONDS] FILE\n", name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(files[0], &error);
         if (copy == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         return guest_open_in_copy(copy, timeout, stderr_fd, name);
@@ -239,7 +239,7 @@ int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *n
         if (current_session == nil)
             guest_remove_temporary(copy);
         else if (!presented)
-            dprintf(stderr_fd, "%s: no installed app can open this file\n", name);
+            guest_printf(stderr_fd, "%s: no installed app can open this file\n", name);
         return status;
     }
 }
@@ -274,7 +274,7 @@ int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *n
 int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, SMS_USAGE
+        guest_printf(stdout_fd, SMS_USAGE
                 "Opens a text message to the numbers with TEXT (or stdin) filled in, for the user to\n"
                 "send or cancel; exit 0 when sent, 1 when cancelled or when this device cannot send\n"
                 "messages. Up to %d numbers (digits, a leading +, spaces and hyphens) and %d\n"
@@ -291,13 +291,13 @@ int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
     if (count < 0 || numbers_text == NULL) {
-        dprintf(stderr_fd, SMS_USAGE, name);
+        guest_printf(stderr_fd, SMS_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     NSString *error = nil;
     NSArray<NSString *> *numbers = guest_sms_recipients(numbers_text, &error);
     if (numbers == nil) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return GUEST_EXIT_USAGE;
     }
     NSString *raw;
@@ -308,12 +308,12 @@ int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         raw = [words componentsJoinedByString:@" "];
     } else {
         if (stdin_fd < 0) {
-            dprintf(stderr_fd, "%s: no TEXT given and stdin is not readable\n", name);
+            guest_printf(stderr_fd, "%s: no TEXT given and stdin is not readable\n", name);
             return GUEST_EXIT_USAGE;
         }
         NSData *data = guest_read_fd(stdin_fd, GUEST_SMS_TEXT_MAX * 4 + 1);
         if (data == nil || data.length > GUEST_SMS_TEXT_MAX * 4) {
-            dprintf(stderr_fd, "%s: cannot read stdin, or the text is longer than %d characters\n", name,
+            guest_printf(stderr_fd, "%s: cannot read stdin, or the text is longer than %d characters\n", name,
                     GUEST_SMS_TEXT_MAX);
             return GUEST_EXIT_USAGE;
         }
@@ -324,7 +324,7 @@ int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
     }
     NSString *text = guest_sms_text(raw, &error);
     if (text == nil) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return GUEST_EXIT_USAGE;
     }
     NSString *rows = [NSString stringWithFormat:@"Message to: %@" GUEST_POLICY_ROW "Text: %@",
@@ -337,7 +337,7 @@ int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         can_send = [MFMessageComposeViewController canSendText];
     });
     if (!can_send) {
-        dprintf(stderr_fd, "%s: this device cannot send text messages\n", name);
+        guest_printf(stderr_fd, "%s: this device cannot send text messages\n", name);
         return 1;
     }
     TermiosMessageDelegate *delegate = [TermiosMessageDelegate new];
@@ -352,9 +352,9 @@ int guest_sms_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         return sheet;
     }, NULL);
     if (status == 0)
-        dprintf(stderr_fd, "%s: sent\n", name);
+        guest_printf(stderr_fd, "%s: sent\n", name);
     else if (status == 1)
-        dprintf(stderr_fd, "%s: %s\n", name, delegate.result == MessageComposeResultFailed ?
+        guest_printf(stderr_fd, "%s: %s\n", name, delegate.result == MessageComposeResultFailed ?
                 "the message could not be sent" : "cancelled; nothing was sent");
     return status;
 }

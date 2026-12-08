@@ -11,7 +11,12 @@ TERMIOS_FAKE_CONTROL, keyed by hyphenated command name:
   stdout   text to print instead of the default output
   stderr   text to print on stderr
   sleep    seconds to sleep before answering
-  answer   termios-dialog: the text or option to print
+  job_id   termios-keepalive job begin: the job id to print (default 7)
+  answer   termios-dialog: the text or option to print; termios-notify
+           --ask --json: the answer object to print (default: the first
+           --option)
+  usage    the usage to print for -h (default: a generic line, as a Termios
+           without the options probed for)
   png      termios-preview: write a PNG for -s (default true)
   bad_png  termios-preview: write a file that is not a PNG for -s
   on_term  log SIGTERM and exit 143, as Termios commands do
@@ -83,6 +88,10 @@ def default_output(name, argv, spec):
         return json.dumps(PERMISSIONS) + "\n"
     if name == "termios-info":
         return json.dumps(INFO) + "\n"
+    if name == "termios-keepalive" and argv[:2] == ["job", "begin"]:
+        return "%s\n" % spec.get("job_id", 7)
+    if name == "termios-keepalive" and argv[:2] == ["job", "end"]:
+        return ""
     if name == "termios-keepalive":
         return KEEPALIVE % ("on" if argv[:1] == ["on"] else "off")
     if name == "termios-shortcut":
@@ -94,6 +103,9 @@ def default_output(name, argv, spec):
         if argv[:1] == ["input"]:
             return "%s\n" % spec.get("answer", "typed text")
         return ""
+    if name == "termios-notify" and "--ask" in argv and "--json" in argv:
+        answer = spec.get("answer", {"kind": "option", "value": option(argv, "--option")})
+        return json.dumps(answer) + "\n"
     if name == "termios-preview":
         url = argv[0]
         lines = []
@@ -139,7 +151,7 @@ def main():
     spec = control.get(name, {})
     if argv[:1] == ["-h"]:
         usage = USAGE.get(name, ("usage: %s ...\n", "usage: %s ...\n"))[1 if spec.get("old_usage") else 0]
-        sys.stdout.write(usage % name)
+        sys.stdout.write(spec["usage"].replace("%s", name) if "usage" in spec else usage % name)
         sys.exit(0)
 
     stdin = sys.stdin.buffer.read().decode("utf-8", "replace") if not sys.stdin.isatty() else ""

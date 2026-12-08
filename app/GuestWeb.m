@@ -790,7 +790,7 @@ static int web_fail(int fd, NSString *code, NSString *message, int status) {
 }
 
 static void web_usage(int fd, const char *name) {
-    dprintf(fd,
+    guest_printf(fd,
         "usage: %s open [--session NAME] [--headless] [--persistent] [--viewport WxH]\n"
         "                  [--user-agent phone|desktop|STRING] [-T SECONDS] URL\n"
         "       %s goto URL | back | forward | reload [-T SECONDS]\n"

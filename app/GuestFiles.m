@@ -306,7 +306,7 @@ static NSDictionary *apply_git_profile(NSDictionary<NSString *, id> *mount, doub
             [failures addObject:error ?: @"~/.gitconfig could not be written"];
     }
     for (NSString *failure in failures)
-        dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
     result[@"applied"] = @(failures.count == 0);
     return result;
 }
@@ -322,7 +322,7 @@ static UTType *type_for_argument(NSString *text) {
 }
 
 static void pick_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]\n"
+    guest_printf(fd, "usage: %s [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]\n"
             "       %s -d [--at PATH] [--ro] [--git] [-T SECONDS]\n", name, name);
 }
 
@@ -331,7 +331,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         pick_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Picks files or a folder with the system document picker and prints JSON.\n"
+        guest_printf(stdout_fd, "Picks files or a folder with the system document picker and prints JSON.\n"
                 "  -m          pick several files\n"
                 "  -t TYPE     offer only this type: an extension, a type identifier or a MIME type\n"
                 "  --to DIR    copy the files into DIR (default: the current directory)\n"
@@ -363,7 +363,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 for (NSString *text in [guest_string(argv[++i]) componentsSeparatedByString:@","]) {
                     UTType *type = text.length > 0 ? type_for_argument(text) : nil;
                     if (type == nil) {
-                        dprintf(stderr_fd, "%s: unknown type: %s\n", name, text.UTF8String);
+                        guest_printf(stderr_fd, "%s: unknown type: %s\n", name, text.UTF8String);
                         return GUEST_EXIT_USAGE;
                     }
                     [types addObject:type];
@@ -394,7 +394,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         bool point_confirmed = false;
         if (folder && at != NULL) {
             if (!argument_guest_path(at, destination)) {
-                dprintf(stderr_fd, "%s: not a usable path: %s\n", name, at);
+                guest_printf(stderr_fd, "%s: not a usable path: %s\n", name, at);
                 return GUEST_EXIT_USAGE;
             }
             point = guest_string(destination);
@@ -403,13 +403,13 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             // directories, and anything outside /mnt, /media and the home
             // directories needs the user's word, given for the exact path.
             if (!mount_point_normalized(destination)) {
-                dprintf(stderr_fd, "%s: mount points are ASCII paths: %s\n", name, destination);
+                guest_printf(stderr_fd, "%s: mount points are ASCII paths: %s\n", name, destination);
                 return GUEST_EXIT_USAGE;
             }
             NSString *home = caller_home();
             switch (mount_point_classify(destination, home.fileSystemRepresentation)) {
                 case MOUNT_POINT_FORBIDDEN:
-                    dprintf(stderr_fd, "%s: %s is a system location; folders are never mounted there\n", name, destination);
+                    guest_printf(stderr_fd, "%s: %s is a system location; folders are never mounted there\n", name, destination);
                     return GUEST_EXIT_USAGE;
                 case MOUNT_POINT_NEEDS_WARNING: {
                     NSString *shown = guest_clean_line(point, 300);
@@ -433,13 +433,13 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 problem = iosfs_external_mount_point_problem(point);
             });
             if (problem != nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, problem.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, problem.UTF8String);
                 return GUEST_EXIT_USAGE;
             }
         } else if (!folder && !in_place) {
             const char *dir = to != NULL ? to : ".";
             if (!argument_guest_path(dir, destination) || !guest_directory_exists(destination)) {
-                dprintf(stderr_fd, "%s: not a directory: %s\n", name, dir);
+                guest_printf(stderr_fd, "%s: not a directory: %s\n", name, dir);
                 return GUEST_EXIT_USAGE;
             }
         }
@@ -471,7 +471,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             NSString *failure = nil;
             NSDictionary<NSString *, id> *mount = add_mount(session.urls.firstObject, point, read_only, point_confirmed, &failure);
             if (mount == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
                 return 1;
             }
             NSMutableDictionary *output = [mount_json(mount) mutableCopy];
@@ -503,7 +503,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 continue;
             }
             if (failure != nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
                 failed = true;
             }
         }
@@ -518,7 +518,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 // --- termios mounts ---
 
 static void mounts_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [list] | remove NAME | refresh\n", name);
+    guest_printf(fd, "usage: %s [list] | remove NAME | refresh\n", name);
 }
 
 int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -526,7 +526,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         mounts_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Lists the folders and files mounted from the Files app as JSON, removes\n"
+        guest_printf(stdout_fd, "Lists the folders and files mounted from the Files app as JSON, removes\n"
                 "one by name or mount point, or resolves every bookmark again. The shared\n"
                 "folder (On My iPhone > Termios, at /mnt/Termios) is always listed first.\n");
         return 0;
@@ -545,7 +545,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             if (!guest_on_main(MAIN_THREAD_SECONDS, ^{
                 mounts = refresh ? iosfs_refresh_external_mounts() : iosfs_external_folder_mounts();
             })) {
-                dprintf(stderr_fd, "%s: the app did not respond\n", name);
+                guest_printf(stderr_fd, "%s: the app did not respond\n", name);
                 return 1;
             }
             guest_print_json(stdout_fd, @{@"mounts": mounts_json(mounts)});
@@ -578,12 +578,12 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 removed = match[@"name"];
         });
         if (builtin) {
-            dprintf(stderr_fd, "%s: %s is the shared folder, which cannot be removed; Settings > Mounts can make "
+            guest_printf(stderr_fd, "%s: %s is the shared folder, which cannot be removed; Settings > Mounts can make "
                     "it read-only\n", name, argv[2]);
             return GUEST_EXIT_USAGE;
         }
         if (removed == nil) {
-            dprintf(stderr_fd, "%s: no mount named %s\n", name, argv[2]);
+            guest_printf(stderr_fd, "%s: no mount named %s\n", name, argv[2]);
             return GUEST_EXIT_USAGE;
         }
         guest_print_json(stdout_fd, @{@"removed": removed});
@@ -594,7 +594,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 // --- termios export ---
 
 static void export_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [--to-files] [-T SECONDS] FILE...\n", name);
+    guest_printf(fd, "usage: %s [--to-files] [-T SECONDS] FILE...\n", name);
 }
 
 int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -602,7 +602,7 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         export_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Saves copies of the files to a place the user picks in the Files app.\n"
+        guest_printf(stdout_fd, "Saves copies of the files to a place the user picks in the Files app.\n"
                 "--to-files names that destination, the only one, and may be left out.\n");
         return 0;
     }
@@ -633,7 +633,7 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             NSString *error = nil;
             NSURL *copy = guest_copy_to_temporary(argv[i], &error);
             if (copy == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 for (NSURL *done in copies)
                     guest_remove_temporary(done);
                 return GUEST_EXIT_USAGE;
@@ -719,7 +719,7 @@ static NSURL *name_text_copy(NSURL *copy) {
 }
 
 static void quicklook_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-T SECONDS] FILE...\n", name);
+    guest_printf(fd, "usage: %s [-T SECONDS] FILE...\n", name);
 }
 
 int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -727,7 +727,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         quicklook_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Previews the files with Quick Look and returns when the preview is closed.\n");
+        guest_printf(stdout_fd, "Previews the files with Quick Look and returns when the preview is closed.\n");
         return 0;
     }
     double timeout = GUEST_UI_DEFAULT_TIMEOUT;
@@ -763,7 +763,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             NSString *error = nil;
             NSURL *copy = guest_copy_to_temporary(arg, &error);
             if (copy == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 for (NSURL *done in copies)
                     guest_remove_temporary(done);
                 return GUEST_EXIT_USAGE;
@@ -799,7 +799,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         for (NSURL *copy in copies)
             guest_remove_temporary(copy);
         if (unsupported)
-            dprintf(stderr_fd, "%s: Quick Look cannot show these files\n", name);
+            guest_printf(stderr_fd, "%s: Quick Look cannot show these files\n", name);
         return status;
     }
 }

@@ -25,7 +25,7 @@
 #define CLIPBOARD_IMAGE_BYTES ((size_t) 64 << 20)
 
 static void clipboard_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s get [-t TYPE] [-o FILE]\n"
+    guest_printf(fd, "usage: %s get [-t TYPE] [-o FILE]\n"
             "       %s set [-t TYPE] [--] [TEXT... | FILE]\n"
             "       %s types\n", name, name, name);
 }
@@ -34,7 +34,7 @@ static int write_output(const char *file, int stdout_fd, NSData *bytes, int stde
     NSString *error = nil;
     if (file != NULL) {
         if (!guest_write_file(file, bytes, &error)) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
         return 0;
@@ -100,7 +100,7 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
         int stderr_fd, const char *name) {
     if (kind == GUEST_CLIP_IMAGE) {
         if (!pasteboard.hasImages) {
-            dprintf(stderr_fd, "%s: the clipboard holds no image\n", name);
+            guest_printf(stderr_fd, "%s: the clipboard holds no image\n", name);
             return 1;
         }
         NSString *error = nil;
@@ -108,13 +108,13 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
         // the PNG.
         enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
         if (slot != GUEST_IMAGE_SLOT_TAKEN) {
-            dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+            guest_printf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
             return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
         }
         NSData *png = pasteboard_png(pasteboard, &error);
         guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
         if (png == nil || png.length > CLIPBOARD_IMAGE_BYTES) {
-            dprintf(stderr_fd, "%s: %s\n", name, png == nil ? error.UTF8String : "the image is too large");
+            guest_printf(stderr_fd, "%s: %s\n", name, png == nil ? error.UTF8String : "the image is too large");
             return 1;
         }
         return write_output(file, stdout_fd, png, stderr_fd, name);
@@ -123,7 +123,7 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
         return file != NULL ? write_output(file, stdout_fd, [NSData data], stderr_fd, name) : 0;
     NSString *text = pasteboard.string;
     if (text == nil) {
-        dprintf(stderr_fd, "%s: pasting was not allowed\n", name);
+        guest_printf(stderr_fd, "%s: pasting was not allowed\n", name);
         return 1;
     }
     // Clipboard text can come from anywhere: no control characters
@@ -144,19 +144,19 @@ static int clipboard_set_image(UIPasteboard *pasteboard, const char *file, int s
     if (file != NULL) {
         data = guest_read_file(file, GUEST_IMAGE_INPUT_LIMIT, &error);
         if (data == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
     } else {
         data = stdin_fd >= 0 ? guest_read_fd(stdin_fd, GUEST_IMAGE_INPUT_LIMIT) : nil;
         if (data == nil) {
-            dprintf(stderr_fd, "%s: cannot read stdin, or more than 32 MiB\n", name);
+            guest_printf(stderr_fd, "%s: cannot read stdin, or more than 32 MiB\n", name);
             return GUEST_EXIT_USAGE;
         }
     }
     CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, &error);
     if (source == NULL) {
-        dprintf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin", error.UTF8String);
+        guest_printf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin", error.UTF8String);
         return GUEST_EXIT_USAGE;
     }
     CFStringRef type = CGImageSourceGetType(source);
@@ -167,7 +167,7 @@ static int clipboard_set_image(UIPasteboard *pasteboard, const char *file, int s
     NSData *clean = guest_image_process(source, &options, &written, &error);
     CFRelease(source);
     if (clean == nil) {
-        dprintf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin",
+        guest_printf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin",
                 error.UTF8String ?: "the image cannot be read");
         return 1;
     }
@@ -179,7 +179,7 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         clipboard_usage(stdout_fd, name);
-        dprintf(stdout_fd, "get prints the clipboard's text, or with -t image/png its image as PNG\n"
+        guest_printf(stdout_fd, "get prints the clipboard's text, or with -t image/png its image as PNG\n"
                 "(iOS may ask whether Termios may paste); -o writes FILE instead of stdout.\n"
                 "set replaces it with TEXT, or with stdin when no TEXT is given; with -t image/png\n"
                 "(any image type) with the image in FILE or stdin, written again as PNG or JPEG.\n"
@@ -202,7 +202,7 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     if (count < 0 || !(get || set || types) || ((get || types) && count != 1) || (types && type != NULL) ||
             (file != NULL && !get) || kind == GUEST_CLIP_UNKNOWN || (set && kind == GUEST_CLIP_IMAGE && count > 2)) {
         if (count >= 0 && kind == GUEST_CLIP_UNKNOWN)
-            dprintf(stderr_fd, "%s: unsupported type '%s'; use text or image/png\n", name, type);
+            guest_printf(stderr_fd, "%s: unsupported type '%s'; use text or image/png\n", name, type);
         clipboard_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
@@ -217,12 +217,12 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         if (types) {
             // hasStrings and hasImages do not show the paste prompt.
             for (NSString *line in guest_clipboard_types(pasteboard.hasStrings, pasteboard.hasImages))
-                dprintf(stdout_fd, "%s\n", line.UTF8String);
+                guest_printf(stdout_fd, "%s\n", line.UTF8String);
             return 0;
         }
         if (get) {
             if (kind == GUEST_CLIP_IMAGE && file == NULL && guest_stdout_is_terminal()) {
-                dprintf(stderr_fd, "%s: stdout is a terminal; redirect it or give -o FILE\n", name);
+                guest_printf(stderr_fd, "%s: stdout is a terminal; redirect it or give -o FILE\n", name);
                 return GUEST_EXIT_USAGE;
             }
             return clipboard_get(pasteboard, kind, file, stdout_fd, stderr_fd, name);
@@ -232,7 +232,7 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             // image bytes.
             enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
             if (slot != GUEST_IMAGE_SLOT_TAKEN) {
-                dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+                guest_printf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
                 return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
             }
             int status = clipboard_set_image(pasteboard, count > 1 ? positional[1] : NULL, stdin_fd, stderr_fd, name);
@@ -248,22 +248,22 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             text = [words componentsJoinedByString:@" "];
         } else {
             if (stdin_fd < 0) {
-                dprintf(stderr_fd, "%s: no TEXT given and stdin is not readable; pipe text into it\n", name);
+                guest_printf(stderr_fd, "%s: no TEXT given and stdin is not readable; pipe text into it\n", name);
                 return GUEST_EXIT_USAGE;
             }
             NSData *data = guest_read_fd(stdin_fd, CLIPBOARD_TEXT_LIMIT);
             if (data == nil) {
-                dprintf(stderr_fd, "%s: cannot read stdin, or more than 8 MiB\n", name);
+                guest_printf(stderr_fd, "%s: cannot read stdin, or more than 8 MiB\n", name);
                 return GUEST_EXIT_USAGE;
             }
             text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             if (text == nil) {
-                dprintf(stderr_fd, "%s: stdin is not UTF-8 text\n", name);
+                guest_printf(stderr_fd, "%s: stdin is not UTF-8 text\n", name);
                 return GUEST_EXIT_USAGE;
             }
         }
         if ([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > CLIPBOARD_TEXT_LIMIT) {
-            dprintf(stderr_fd, "%s: more than 8 MiB of text\n", name);
+            guest_printf(stderr_fd, "%s: more than 8 MiB of text\n", name);
             return GUEST_EXIT_USAGE;
         }
         UIPasteboard.generalPasteboard.string = text;

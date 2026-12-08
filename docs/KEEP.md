@@ -122,9 +122,10 @@ shown.
 | `termios keep NAME ... --prompt TEXT ...` | Add TEXT as the last argument of the command this one start runs (the command, the resume command or the recorded one); it is never recorded, so no later start runs it again (see [Text for one start](#text-for-one-start)). |
 | `termios keep send NAME [--no-enter] [--settle MS] [--unless-screen ERE] [--] TEXT...`, `termios keep send NAME [--no-enter] [--settle MS] [--unless-screen ERE] -` | Type a line into the running program NAME, then press Enter (see [Sending a line to a kept program](#sending-a-line-to-a-kept-program)). Exit statuses in [Sending a line to a kept program](#sending-a-line-to-a-kept-program). |
 | `termios keep screen NAME [--lines N]` | Print the text the running program NAME shows, or its last N lines (see [Reading what a kept program shows](#reading-what-a-kept-program-shows)). Exit statuses as for `send`. |
-| `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
-| `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
-| `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
+| `termios keep waiting NAME [TEXT]`, `termios keep waiting NAME --clear` | Mark the running program NAME as waiting for you, with TEXT (see [Waiting for you](#waiting-for-you)). Exit statuses as for `send` (3 to 5 aside). |
+| `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command, and under a program that waits for you, `waiting for you` and its text. |
+| `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command`, `resume`, and `waiting` (a running program marked as waiting for you), `waiting_text` and `waiting_since` (seconds since 1970, or `null`), without control characters and with bytes that are not valid UTF-8 replaced. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
+| `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one, and the question of a program that waits for you. |
 | `termios keep status --brief` | One line per kept program that was stopped (not ended by itself); nothing when there is none. Starts no tmux server, and runs no tmux at all when nothing is kept. |
 | `termios keep auto on`, `off`, `status` | Auto resume at login, described above. Off by default. |
 | `termios keep stop NAME` | End the program; the record stays, and the next `termios keep NAME` continues it with the resume command. |
@@ -132,9 +133,9 @@ shown.
 | `termios keep warm NAME on`, `off` | Start NAME, detached, whenever the guest starts (see below). `termios keep warm NAME` prints the setting. |
 
 Names use letters, digits, `_` and `-`, and are not one of the subcommands
-(`list`, `ls`, `status`, `send`, `screen`, `stop`, `forget`, `warm`, `auto`,
-`help`). A program kept under a name that became a subcommand later
-(`send`, `screen`) can no longer be reached; `termios keep list` names its
+(`list`, `ls`, `status`, `send`, `screen`, `waiting`, `stop`, `forget`,
+`warm`, `auto`, `help`). A program kept under a name that became a
+subcommand later (`send`, `screen`, `waiting`) can no longer be reached; `termios keep list` names its
 record on standard error, and renaming `NAME.conf` (and `NAME.seen`) in the
 records folder keeps it under another name.
 Exit status: 0 success, 1 failure, 2 usage error, 3 already running
@@ -296,7 +297,12 @@ termios keep send agent --unless-screen 'Do you want to (proceed|make this edit)
 
 - A match at the first check sends nothing.
 - A screen that cannot be read (tmux failed, or the pane went away between
-  the checks) counts as a match: `send` refuses in the same way.
+  the checks) counts as a match: `send` refuses in the same way. So does a
+  check that `grep` cannot finish (it exits 2, or prints an error).
+- ERE is checked on one line of text before anything is read or typed: a
+  pattern `grep -E` cannot use is a usage error (exit 2). BusyBox `grep`
+  reads a pattern only once it has a line, so a check on empty input would
+  let a broken pattern through.
 - A match only at the second check (the question appeared while the text
   was being typed) leaves the text in the program's input without Enter,
   and the message on standard error says so.
@@ -335,6 +341,27 @@ the program without talking to the private tmux server itself.
 Its exit statuses are those of `send` (3 aside): 0 printed (nothing at all
 for an empty screen), 1 NAME has a record but is not running or its pane is
 gone, 2 a usage error or nothing kept as NAME, 4 tmux failed.
+
+## Waiting for you
+
+A kept program that needs an answer (an agent asking before a risky step)
+can say so: `termios keep waiting NAME TEXT` marks the running program NAME
+as waiting for you, with TEXT, the question, cleaned as `send` cleans its
+line and at most 200 bytes. Inside the kept program `TERMIOS_KEEP` holds its
+name, so a program marks itself with `termios keep waiting "$TERMIOS_KEEP"
+"Apply the migration?"`. `termios keep list`, `termios keep status NAME`,
+`list --json`, the [sessions screen](SESSIONS.md) and the
+[widgets](WIDGETS.md) show the mark. A new mark replaces the old one.
+
+The mark goes by itself when the program next gets input: keys or the
+mouse in its session (tmux's own record of activity in the session, later
+than the mark, and not the activity of an attach), or a line from
+`termios keep send`. It also goes when the program ends, with `termios keep
+stop` or a new start, and with `termios keep waiting NAME --clear`. Only a
+running program can be marked: exit 1 when NAME has a record but does not
+run, 2 for a usage error or nothing kept as NAME. The mark asks nothing
+itself: to reach the phone, a program also asks with
+`termios notify --ask` (or `phone_ask` of `termios mcp`).
 
 ## A snapshot before a run
 
@@ -423,6 +450,8 @@ in a directory only its user can read:
 | `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording, and the snapshot taken before the first start |
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
+| `NAME.waiting` | Present while the program is marked as waiting for you: the time of the mark and its text |
+| `NAME.attached` | Its modification time is when a terminal last attached (a tmux hook), so that an attach does not count as input for the mark |
 | `NAME.pane` | The tmux pane that runs the program (`%` and a number), where `send` and `screen` go; only the run in that pane marks NAME as ended |
 | `.NAME.send` | Present while a `send` to NAME types its line: the lock that makes sends take turns |
 | `.NAME.start` | Present while a start of NAME runs: the lock described in [Starting from a script](#starting-from-a-script), with a `pid` file naming the start and its app launch |

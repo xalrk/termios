@@ -6,6 +6,7 @@
 //
 
 #import "Terminal.h"
+#import "TerminalView.h"
 #import "TerminalOutputBuffer.h"
 #import "TerminalArgs.h"
 #import <UserNotifications/UserNotifications.h>
@@ -313,6 +314,7 @@ static CFAbsoluteTime spareCreated;
 #if TERMIOS_DEV_MODE
     dev_frontend_configure(config);
 #endif
+    terminal_fonts_configure(config);
     // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
     CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
     WKWebView *webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
