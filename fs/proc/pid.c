@@ -218,7 +218,9 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
     proc_printf(buf, "%ld ", list_size(&task->group->threads));
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
-    proc_printf(buf, "%lld ", 0ll); // jiffies on process start
+    // Start time in clock ticks since boot: the process's is its first
+    // thread's.
+    proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(task->group->leader->start_ns));
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size << PAGE_BITS); // vsize
     proc_printf(buf, "%ld ", 0l); // rss

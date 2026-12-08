@@ -39,6 +39,9 @@ struct task {
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];
     char comm[16] __strncpy_safe; // locked by general_lock
+    // When the thread was made, on the clock of /proc/uptime
+    // (task_boot_clock_ns): /proc/PID/stat's start time.
+    uint64_t start_ns;
     bool did_exec; // for that one annoying setsid edge case
 
     struct fdtable *files;
@@ -187,6 +190,8 @@ static inline void task_set_mm(struct task *task, struct mm *mm) {
 // parent as NULL to create the init process. Returns NULL if out of memory.
 // Ends with an underscore because there's a mach function by the same name
 struct task *task_create_(struct task *parent);
+// The time since boot in nanoseconds, on the clock /proc/uptime shows.
+uint64_t task_boot_clock_ns(void);
 // Removes the process from the process table and frees it. Must be called with pids_lock.
 void task_destroy(struct task *task);
 
