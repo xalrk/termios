@@ -1554,53 +1554,16 @@ else
     SERVER=
 fi
 
+# ---------------------------------------------------------------------------
+stage termux "toast in front, and the Termux:API additions, off by default"
+
 # termios toast in front: a banner inside the app, no iOS dialog; usage
-# errors are refused. It runs before the notification alert, which takes the
-# app out of the foreground until it is answered.
-timeout 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast" </dev/null >"$LOGS/toast.out" 2>&1
-rc=$?
-case $rc in
-    0) result PASS toast "shown" ;;
-    3) result WARN toast "exit 3: the app was not in the foreground" ; show toast ;;
-    *) result FAIL toast "exit $rc"; show toast ;;
-esac
+# errors are refused. Nothing before this leaves an iOS permission alert
+# open (the notification checks come at the end), so the app is in front.
+check toast 0 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast"
 shot toast 1
 check toast-usage 2 20 termios toast -g sideways hello
 check toast-empty 2 20 termios toast "  "
-
-shot terminal-before-notify 3
-
-# ---------------------------------------------------------------------------
-stage notify "notifications (permission cannot be granted from the command line)"
-
-timeout 25 termios notify -t "Termios self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
-notify=$!
-sleep 2
-shot notify 2
-wait $notify
-rc=$?
-case $rc in
-    0) result PASS notify "scheduled" ;;
-    1) result WARN notify "exit 1: not allowed (expected without a granted permission)" ;;
-    143|124) result WARN notify "still waiting after 25 s (permission alert unanswered), cancelled" ;;
-    *) result FAIL notify "exit $rc" ;;
-esac
-show notify
-shot after-notify 1
-
-# termios notify --image and --tap: their arguments are read before anything
-# is posted. Each call counts against the notify rate (5 at once).
-printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
-check notify-tap-usage 2 20 termios notify --tap hello
-check notify-image-missing 2 20 termios notify --image "$WORK/no-such.png" hello
-timeout 25 termios notify -t "Termios self-test" --image "$WORK/dot.gif" "an image" </dev/null >"$LOGS/notify-image.out" 2>&1
-rc=$?
-case $rc in
-    0) result PASS notify-image "scheduled with the image" ;;
-    1) result WARN notify-image "exit 1: not allowed or the image was refused" ; show notify-image ;;
-    143|124) result WARN notify-image "still waiting after 25 s (permission alert unanswered), cancelled" ;;
-    *) result FAIL notify-image "exit $rc"; show notify-image ;;
-esac
 
 # The permissions of the Termux:API gaps are off by default: a valid request
 # is refused at once with status 5, before any iOS dialog.
@@ -1967,6 +1930,58 @@ expect quick-action-sessions quick-actions 'app\.termios\.quick-action\.sessions
 
 app_ask font-broken
 expect font-broken-refused font-broken '^refused deleted unlisted: ' "refused, deleted and not listed"
+
+# ---------------------------------------------------------------------------
+stage notify "notifications, after every check that needs the app in front"
+
+# The workflow asks simctl to grant the notification permission, which not
+# every Xcode can do. Without it, the first termios notify shows iOS's
+# permission alert, which nothing here can answer and which keeps the app
+# out of the foreground from then on: so this stage comes after every check
+# that needs the app in front, and its checks are WARN. With the permission
+# granted they are real checks.
+if termios keepalive status --json 2>/dev/null | tr -d ' \n\t' | grep -q '"notifications":"authorized"'; then
+    notify_granted=1
+    result INFO notify-permission "granted before the stage: the notify checks must pass"
+else
+    notify_granted=
+    result INFO notify-permission "not granted: termios notify shows iOS's alert, and the notify checks are WARN"
+fi
+# notify_soft NAME DETAIL: FAIL with the permission granted, else WARN.
+notify_soft() {
+    if [ -n "$notify_granted" ]; then result FAIL "$1" "$2"; else result WARN "$1" "$2"; fi
+}
+
+shot terminal-before-notify 3
+timeout 25 termios notify -t "Termios self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
+notify=$!
+sleep 2
+shot notify 2
+wait $notify
+rc=$?
+case $rc in
+    0) result PASS notify "scheduled" ;;
+    1) notify_soft notify "exit 1: not allowed" ;;
+    143|124) notify_soft notify "still waiting after 25 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify "exit $rc" ;;
+esac
+show notify
+shot after-notify 1
+
+# termios notify --image and --tap: their arguments are read before anything
+# is posted (a refused image is exit 2). Each call counts against the notify
+# rate (5 at once).
+printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
+check notify-tap-usage 2 20 termios notify --tap hello
+check notify-image-missing 2 20 termios notify --image "$WORK/no-such.png" hello
+timeout 25 termios notify -t "Termios self-test" --image "$WORK/dot.gif" "an image" </dev/null >"$LOGS/notify-image.out" 2>&1
+rc=$?
+case $rc in
+    0) result PASS notify-image "scheduled with the image" ;;
+    1) notify_soft notify-image "exit 1: not allowed or the attachment was refused" ; show notify-image ;;
+    143|124) notify_soft notify-image "the image was taken; still waiting after 25 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify-image "exit $rc"; show notify-image ;;
+esac
 
 # ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
