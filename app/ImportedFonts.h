@@ -7,8 +7,9 @@
 // app's process with CTFontManagerRegisterFontsForURL at each launch, the
 // first time any function here other than the pure helpers is called. The
 // terminal draws in a web view whose process does not see fonts registered in
-// the app's process, so TerminalView hands the file's bytes to the page once
-// per page load (exports.addFontFace in app/terminal). Foundation and Core
+// the app's process, so TerminalView serves the file to the page from the
+// termios-font scheme, once per page load (exports.addFontFace in
+// app/terminal). Foundation and Core
 // Text only, so tests/guest-commands/app-extras.m tests it on macOS.
 
 #import <Foundation/Foundation.h>

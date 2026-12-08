@@ -683,7 +683,7 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
 static NSString *const content_policy = @"default-src 'none'; "
         "script-src " DEV_SCHEME ": 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
         "style-src " DEV_SCHEME ": 'unsafe-inline'; img-src " DEV_SCHEME ": data: blob:; "
-        "font-src " DEV_SCHEME ": data:; connect-src " DEV_SCHEME ":; media-src 'none'; frame-src 'none'; "
+        "font-src " DEV_SCHEME ": termios-font: data:; connect-src " DEV_SCHEME ":; media-src 'none'; frame-src 'none'; "
         "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 @implementation DevFrontEndServer

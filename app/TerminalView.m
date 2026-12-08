@@ -23,6 +23,78 @@
 
 #include <math.h>
 
+#ifdef HAVE_IMPORTED_FONTS
+#define IMPORTED_FONT_SCHEME @"termios-font"
+#define IMPORTED_FONT_HOST @"imported"
+
+// The page's URL of an imported font: its file name in the app's storage.
+static NSURL *imported_font_page_url(TermiosImportedFont *font) {
+    NSString *name = [font.url.lastPathComponent
+            stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+    if (name.length == 0)
+        return nil;
+    return [NSURL URLWithString:[NSString stringWithFormat:@"%@://%@/%@", IMPORTED_FONT_SCHEME, IMPORTED_FONT_HOST, name]];
+}
+
+// Serves the imported fonts to the terminal pages, mapped from their files,
+// instead of a base64 copy in every page's script. Only the files of the
+// fonts imported in the font picker are served, found by file name.
+@interface ImportedFontServer : NSObject <WKURLSchemeHandler>
+@end
+
+@implementation ImportedFontServer
+
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL *url = task.request.URL;
+    NSData *body = nil;
+    NSString *type = @"font/ttf";
+    if ([url.host isEqualToString:IMPORTED_FONT_HOST] && url.pathComponents.count == 2) {
+        for (TermiosImportedFont *font in imported_fonts()) {
+            if (![font.url.lastPathComponent isEqualToString:url.lastPathComponent])
+                continue;
+            body = [NSData dataWithContentsOfURL:font.url options:NSDataReadingMappedIfSafe error:nil];
+            NSString *extension = font.url.pathExtension.lowercaseString;
+            type = [extension isEqualToString:@"otf"] ? @"font/otf" :
+                    [extension isEqualToString:@"ttc"] ? @"font/collection" : @"font/ttf";
+            break;
+        }
+    }
+    if (body == nil) {
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorFileDoesNotExist
+                userInfo:@{NSLocalizedDescriptionKey: @"no imported font of that name"}]];
+        return;
+    }
+    NSDictionary *headers = @{
+        @"Content-Type": type,
+        @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long) body.length],
+        // A font is fetched in CORS mode; the bundled page is a file URL.
+        @"Access-Control-Allow-Origin": @"*",
+        @"X-Content-Type-Options": @"nosniff",
+        @"Cache-Control": @"no-store",
+    };
+    [task didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
+            headerFields:headers]];
+    [task didReceiveData:body];
+    [task didFinish];
+}
+
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+}
+
+@end
+#endif
+
+void terminal_fonts_configure(WKWebViewConfiguration *configuration) {
+#ifdef HAVE_IMPORTED_FONTS
+    static ImportedFontServer *server;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        server = [ImportedFontServer new];
+    });
+    [configuration setURLSchemeHandler:server forURLScheme:IMPORTED_FONT_SCHEME];
+#endif
+}
+
 struct rowcol {
     int row;
     int col;
@@ -298,21 +370,18 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         }];
     };
 #ifdef HAVE_IMPORTED_FONTS
-    // An imported font: its bytes go to the page once per load, before the
-    // style that names it (the page's process cannot see the app's fonts).
+    // An imported font: the page loads it from the termios-font scheme once
+    // per load, before the style that names it (the page's process cannot see
+    // the app's fonts, and its bytes never pass through a script string).
     TermiosImportedFont *imported = imported_font_for_css_family(prefs.fontFamily);
-    NSData *familyJSON = imported != nil ? [NSJSONSerialization dataWithJSONObject:@[imported.family] options:0 error:nil] : nil;
-    if (familyJSON != nil) {
-        NSString *family = [[NSString alloc] initWithData:familyJSON encoding:NSUTF8StringEncoding];
-        family = [family substringWithRange:NSMakeRange(1, family.length - 2)];
-        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.hasFontFace ? exports.hasFontFace(%@) : true", family]
-                  completionHandler:^(id result, NSError *error) {
-            if ([result isKindOfClass:NSNumber.class] && ![result boolValue]) {
-                NSData *bytes = [NSData dataWithContentsOfURL:imported.url options:NSDataReadingMappedIfSafe error:nil];
-                if (bytes != nil)
-                    [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.addFontFace(%@, \"%@\")", family,
-                            [bytes base64EncodedStringWithOptions:0]] completionHandler:nil];
-            }
+    NSURL *fontURL = imported != nil ? imported_font_page_url(imported) : nil;
+    NSData *argumentsJSON = fontURL != nil ?
+            [NSJSONSerialization dataWithJSONObject:@[imported.family, fontURL.absoluteString] options:0 error:nil] : nil;
+    if (argumentsJSON != nil) {
+        NSString *arguments = [[NSString alloc] initWithData:argumentsJSON encoding:NSUTF8StringEncoding];
+        arguments = [arguments substringWithRange:NSMakeRange(1, arguments.length - 2)];
+        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.addFontFace ? exports.addFontFace(%@) : true",
+                arguments] completionHandler:^(id result, NSError *error) {
             update();
         }];
         return;

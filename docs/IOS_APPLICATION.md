@@ -114,9 +114,11 @@ the default font. A file that iOS cannot read as a font, whose family name
 the terminal cannot name (quotes, commas, a generic name such as
 `monospace`), whose family is already imported, or that does not register is
 refused with a message and deleted. The web view's process does not see
-fonts registered in the app's process, so the app hands the file's bytes to
-the page once per page load (`exports.addFontFace`), which adds them as a
-`FontFace` before the style that names the family. The terminal uses the
+fonts registered in the app's process, so the app serves the file to its
+terminal pages from the `termios-font` URL scheme, mapped from its file, and
+hands the page that URL once per page load (`exports.addFontFace`), which
+adds it as a `FontFace` before the style that names the family. Only the
+imported fonts' files are served there, and only to terminal pages. The terminal uses the
 file's first face for all text, and draws bold text by emboldening it. The native bridge registers `load`, `log`, `sendInput`, `resize` and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
 
 `app/DebugServer.c` currently implements `debug_server_start()` as a no-op. Port 1234 is not a JSON-RPC or remote-debug interface in this revision.
