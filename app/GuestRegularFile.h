@@ -6,8 +6,10 @@
 //  until the other end is opened, beyond any cancel), so every open is
 //  non-blocking, and anything that turns out not to be a regular file is
 //  refused. A device or a directory is not opened at all when the path
-//  already names one. Plain C, header only, so a host test can run it
-//  against the guest file layer (tests/overlay).
+//  already names one; the one exception is the null device as the output
+//  of a command (GUEST_FILE_FOLLOW), known by its device number, not by its
+//  name. Plain C, header only, so a host test can run it against the guest
+//  file layer (tests/overlay).
 //
 
 #ifndef GUEST_REGULAR_FILE_H
@@ -19,6 +21,8 @@
 #include "kernel/errno.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
+#include "fs/dev.h"
+#include "fs/devices.h"
 
 enum guest_file_rule {
     // A link at the path is refused (ELOOP), as is anything else that is
@@ -28,7 +32,8 @@ enum guest_file_rule {
     // or a directory is removed first and the file made new.
     GUEST_FILE_REPLACE,
     // A path a program named: links are followed, as the program's own
-    // open would follow them; what they lead to must be a regular file.
+    // open would follow them; what they lead to must be a regular file or
+    // the null device (`-o /dev/null`).
     GUEST_FILE_FOLLOW,
 };
 
@@ -43,6 +48,34 @@ static inline int guest_regular_check(const char *path, bool follow) {
     if ((stat.mode & S_IFMT) == S_IFDIR)
         return _EISDIR;
     return (stat.mode & S_IFMT) == S_IFREG ? 0 : _EINVAL;
+}
+
+// Whether stat describes the null device: a character device with the
+// null device's number, whatever its name.
+static inline bool guest_is_null_device(const struct statbuf *stat) {
+    return (stat->mode & S_IFMT) == S_IFCHR && stat->rdev == dev_make(MEM_MAJOR, DEV_NULL_MINOR);
+}
+
+// The null device at path (links followed): 0, or an error of the file layer.
+static inline int guest_null_device_check(const char *path) {
+    struct statbuf stat;
+    int err = generic_statat(AT_PWD, path, &stat, true);
+    if (err < 0)
+        return err;
+    return guest_is_null_device(&stat) ? 0 : _EINVAL;
+}
+
+// Closes fd and returns an error unless it is the null device.
+static inline struct fd *guest_null_device_only(struct fd *fd) {
+    if (IS_ERR(fd))
+        return fd;
+    struct statbuf stat;
+    if (fd->type != S_IFCHR || fd->mount == NULL || fd->mount->fs->fstat(fd, &stat) < 0 ||
+            !guest_is_null_device(&stat)) {
+        fd_close(fd);
+        return ERR_PTR(_EINVAL);
+    }
+    return fd;
 }
 
 // Closes fd and returns an error unless it is a regular file.
@@ -69,6 +102,9 @@ static inline struct fd *guest_regular_open_read(const char *path, bool follow) 
 static inline struct fd *guest_regular_open_write(const char *path, int mode, enum guest_file_rule rule) {
     bool follow = rule == GUEST_FILE_FOLLOW;
     int err = guest_regular_check(path, follow);
+    // Output thrown away: opened as it is, neither created nor emptied.
+    if (err == _EINVAL && follow && guest_null_device_check(path) == 0)
+        return guest_null_device_only(generic_open(path, O_WRONLY_ | O_NONBLOCK_, 0));
     if (err == _EINVAL && rule == GUEST_FILE_REPLACE) {
         err = generic_unlinkat(AT_PWD, path);
         if (err == 0)

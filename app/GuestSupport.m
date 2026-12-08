@@ -578,13 +578,14 @@ NSData *guest_read_file(const char *path, size_t limit, NSString **error) {
 }
 
 // Opens the file a command writes to: links are followed, and anything but
-// a regular file is refused without waiting (a FIFO would hold the thread in
-// the host's open(), beyond any cancel; GuestRegularFile.h).
+// a regular file or the null device is refused without waiting (a FIFO
+// would hold the thread in the host's open(), beyond any cancel;
+// GuestRegularFile.h).
 static struct fd *open_output(const char *path, NSString **error) {
     struct fd *fd = guest_regular_open_write(path, 0644, GUEST_FILE_FOLLOW);
     if (!IS_ERR(fd))
         return fd;
-    *error = PTR_ERR(fd) == _EINVAL ? [NSString stringWithFormat:@"%@: not a regular file", guest_string(path)] :
+    *error = PTR_ERR(fd) == _EINVAL ? [NSString stringWithFormat:@"%@: not a regular file or /dev/null", guest_string(path)] :
             guest_error(path, PTR_ERR(fd));
     return NULL;
 }

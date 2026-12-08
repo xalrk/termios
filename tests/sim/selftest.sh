@@ -461,6 +461,9 @@ expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was writte
 rm -f "$WORK/clip-fifo" && mkfifo "$WORK/clip-fifo"
 check clipboard-get-fifo 1 20 termios clipboard get -o "$WORK/clip-fifo"
 expect clipboard-get-fifo-says clipboard-get-fifo 'not a regular file' "the refusal says why"
+# The null device takes the output (known by its device number) and stays.
+check clipboard-get-null 0 20 termios clipboard get -o /dev/null
+assert clipboard-get-null-stays "/dev/null is still a character device" test -c /dev/null
 # A write-only descriptor needs only clipboard.write: it must not learn the
 # clipboard's length (or its text), and closing it unwritten changes nothing.
 if command -v python3 >/dev/null 2>&1; then
