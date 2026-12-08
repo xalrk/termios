@@ -491,9 +491,14 @@ build regress_mmap_hint
 check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 
 # A pipe read gets data written before a signal; flock waits on through
-# signals other threads take; copy_file_range from a pipe ends by SIGKILL.
+# signals other threads take; copy_file_range refuses a pipe.
 build regress_eintr_retry
 LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retry 'eintr-retry: 0 failure(s)'
+
+# copy_file_range takes regular files only, checks the open modes, and moves
+# the input past what was written only, also when a write ends short.
+build regress_copy_file_range
+LANES='native guest guest-fakefs' check regress_copy_file_range 'copy-file-range: 0 failure(s)'
 
 # ADR and ADRP (alone and fused with ADD) give all 64 bits of a target that
 # wraps round from code below 4 GB.
