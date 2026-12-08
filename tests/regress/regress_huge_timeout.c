@@ -9,7 +9,6 @@
 // every child must still be waiting. sigtimedwait's then takes a SIGUSR1.
 #define _GNU_SOURCE
 #include <errno.h>
-#include <linux/futex.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -57,6 +56,11 @@ static int wait_sigtimedwait(void) {
     int sig = sigtimedwait(&set, NULL, &huge);
     return sig == SIGUSR1 ? 0 : 1;
 }
+// The futex ops used here (linux/futex.h is not in every libc's headers).
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAIT_BITSET_PRIVATE 137
+#define FUTEX_BITSET_MATCH_ANY 0xffffffff
+
 static int futex_word;
 static int wait_futex(void) {
     // Linux takes a relative timeout up to its cap.
