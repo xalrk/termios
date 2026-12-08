@@ -481,6 +481,13 @@ LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)
 build regress_cpu_clocks
 check regress_cpu_clocks 'cpu-clocks: 0 failure(s)'
 
+# The CPU time of a process with two threads, one ended, through times(),
+# getrusage, CLOCK_PROCESS_CPUTIME_ID and /proc/self/stat; a child's through
+# wait4, the children's times and the SIGCHLD siginfo, once waited for; the
+# return value of times().
+build regress_cpu_times
+check regress_cpu_times 'cpu-times: 0 failure(s)'
+
 # ppoll waits for timeouts under a millisecond and for long ones; a bad
 # timespec is EINVAL; select counts every ready bit.
 build regress_ppoll_timeout
