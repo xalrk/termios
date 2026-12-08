@@ -29,7 +29,8 @@ static void map(addr_t pc) {
 static uint64_t model(addr_t pc,uint32_t a,uint32_t b) {
  uint64_t imm=((a>>29)&3)|(((a>>5)&0x7ffff)<<2);
  int64_t signed_imm=(int64_t)(imm<<43)>>43;
- return (((pc&~4095ull)+(uint64_t)(signed_imm*4096))+((b>>10)&4095))&0xffffffffffffull;
+ // All 64 bits, as on hardware: a target past 48 bits is not wrapped.
+ return ((pc&~4095ull)+(uint64_t)(signed_imm*4096))+((b>>10)&4095);
 }
 static unsigned cases;
 static void check(addr_t pc,uint32_t a,uint32_t b) {
@@ -39,8 +40,10 @@ static void check(addr_t pc,uint32_t a,uint32_t b) {
  if(gen_step(&s,&tlb)!=1){fprintf(stderr,"failure pc=%lx a=%x b=%x cases=%u\n",pc,a,b,cases);abort();}assert(!s.oom && s.ip==pc+8);
  jit_step_end(&units,&step,&s,true,&tlb);
  assert(units.n==1 && units.u[0].n==2 && units.u[0].w[0]==a && units.u[0].w[1]==b);
- assert(units.u[0].end==FUSION_WORDS && units.u[0].start==0);
- assert(s.size==FUSION_WORDS && s.jump_ip[0]==0 && s.jump_ip[1]==0);
+ // A sum past 48 bits takes the three-word fused gadget.
+ unsigned words=(model(pc,a,b)>>48)?3:FUSION_WORDS;
+ assert(units.u[0].end==words && units.u[0].start==0);
+ assert(s.size==words && s.jump_ip[0]==0 && s.jump_ip[1]==0);
  struct cpu_state expected,got;memset(&expected,0xa5,sizeof(expected));got=expected;
  expected.regs[a&31]=model(pc,a,b);
  gen(&s,(unsigned long)fusion_stop);fusion_call(s.block->code,&got);

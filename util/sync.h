@@ -94,6 +94,9 @@ static inline int trylock(lock_t *lock, __attribute__((unused)) const char *file
 
 typedef struct {
     pthread_cond_t cond;
+    // Counts notifies, so that wait_for sees one that came as a slice of
+    // its wait timed out (pthread may then report the timeout and drop it).
+    unsigned long notified;
 } cond_t;
 #define COND_INITIALIZER ((cond_t) {PTHREAD_COND_INITIALIZER})
 

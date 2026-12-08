@@ -2049,12 +2049,18 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
             target = state->orig_ip + imm;
         }
 
+        // A target past 48 bits (a negative offset from code below 4 GB
+        // wraps round to the top of the address space): the result is all
+        // 64 bits, as on hardware. gadget_adr and the ADRP+LDR form carry 48;
+        // gadget_fused_adrp_add takes a whole word.
+        bool high = (target >> 48) != 0;
+
         // Try fused ADRP+LDR64: ADRP Xd, #page; LDR Xt, [Xd, #imm]
         if (is_adrp && rd != 31) {
             uint32_t next;
             if (gen_peek_next_insn(state, &next)) {
                 // LDR Xt (64-bit, unsigned offset): 1111 1001 01 imm12 Rn Rt
-                if ((next & 0xffc00000) == 0xf9400000) {
+                if ((next & 0xffc00000) == 0xf9400000 && !high) {
                     uint32_t ldr_rt = next & 0x1f;
                     uint32_t ldr_rn = (next >> 5) & 0x1f;
                     uint32_t ldr_imm12 = (next >> 10) & 0xfff;
@@ -2090,7 +2096,13 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
                         // Still consume both guest instructions: jit_step_end
                         // derives n=2 from the eight-byte ip advance, independent
                         // of the gadget stream size (and rejects unit overflow).
-                        uint64_t address = (target + add_imm12) & 0xffffffffffffULL;
+                        uint64_t address = target + add_imm12;
+                        if ((address >> 48) != 0) {
+                            gen(state, (unsigned long) gadget_fused_adrp_add);
+                            gen(state, rd);
+                            gen(state, address);
+                            return 1;
+                        }
                         gen(state, (unsigned long) gadget_adr);
                         gen(state, rd | (address << 8));
                         return 1;
@@ -2099,10 +2111,18 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
             }
         }
 
+        if (high) {
+            if (rd != 31) {
+                gen(state, (unsigned long) gadget_fused_adrp_add);
+                gen(state, rd);
+                gen(state, target);
+            }
+            return 1;
+        }
         // Generate: store immediate to register
         // Pack rd(0:4) | target(8:55) in single code-stream word
         gen(state, (unsigned long) gadget_adr);
-        gen(state, rd | ((uint64_t)(target & 0xffffffffffffULL) << 8));
+        gen(state, rd | ((uint64_t) target << 8));
         return 1;
     }
 

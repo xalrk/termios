@@ -430,7 +430,7 @@ int realfs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     return 0;
 }
 
-static bool realfs_should_surface_eintr(void) {
+bool realfs_should_surface_eintr(void) {
     if (current->group->doing_group_exit)
         return true;
     if (current->sighand != NULL) {

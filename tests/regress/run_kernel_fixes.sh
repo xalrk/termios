@@ -452,6 +452,102 @@ SAME_AS_NATIVE=1 check regress_sigqueue 'sigqueue: 0 failure(s)'
 build regress_sync_file_range
 CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range 'sync-file-range: 0 failure(s)'
 
+# setpgid into another process's group: kill(-pgid) reaches every member,
+# a member's own child, and one that left the group and joined again.
+build regress_setpgid_group
+check regress_setpgid_group 'setpgid-group: 0 failure(s)'
+
+# wait() for any child finds a child another thread forked.
+build regress_wait_threads
+check regress_wait_threads 'wait-threads: 0 failure(s)'
+
+# timerfd_settime while the timer fires; a timer set again to an earlier
+# time fires then; setting a timerfd drops its unread expirations.
+build regress_timerfd_rearm
+check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
+
+# execveat from a descriptor (fexecve), relative to a directory descriptor,
+# with AT_SYMLINK_NOFOLLOW; and the /proc/self/fd/N path fexecve falls back to.
+build regress_execveat
+LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
+
+# CPU-time clocks of a thread, of a process (threads that exited included)
+# and of another process; clock_getres for them; getitimer; alarm's return.
+build regress_cpu_clocks
+check regress_cpu_clocks 'cpu-clocks: 0 failure(s)'
+
+# ppoll waits for timeouts under a millisecond and for long ones; a bad
+# timespec is EINVAL; select counts every ready bit.
+build regress_ppoll_timeout
+check regress_ppoll_timeout 'ppoll-timeout: 0 failure(s)'
+
+# getdents64 with a buffer too small for the next entry: EINVAL, and the
+# entry comes with a larger buffer.
+build regress_getdents_small
+LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 0 failure(s)'
+
+# mmap with an unaligned hint and no MAP_FIXED maps; with MAP_FIXED: EINVAL.
+build regress_mmap_hint
+check regress_mmap_hint 'mmap-hint: 0 failure(s)'
+
+# A pipe read gets data written before a signal; flock waits on through
+# signals other threads take; copy_file_range from a pipe ends by SIGKILL.
+build regress_eintr_retry
+LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retry 'eintr-retry: 0 failure(s)'
+
+# ADR and ADRP (alone and fused with ADD) give all 64 bits of a target that
+# wraps round from code below 4 GB.
+build regress_adrp_high
+SAME_AS_NATIVE=1 check regress_adrp_high 'adrp-high: 0 failure(s)'
+
+# A thread clone whose CLONE_PARENT_SETTID write fails leaves no freed task
+# in the process's list of threads.
+build regress_clone_settid_fault
+check regress_clone_settid_fault 'clone-settid-fault: 0 failure(s)'
+
+# A signal sent as a thread goes to sleep in a kernel wait wakes it.
+build regress_wait_signal_race
+check regress_wait_signal_race 'wait-signal-race: 0 failure(s)'
+
+# execve from the main thread or another one ends the other threads; the
+# new program runs alone with the same pid.
+build regress_exec_threads
+LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 failure(s)'
+
+# kill's si_pid is the sender's process; SIGCHLD has CLD_* codes, the exit
+# code or signal, and the child's process id; a stop reaches the parent.
+build regress_sigchld_info
+check regress_sigchld_info 'sigchld-info: 0 failure(s)'
+
+# A background read of the terminal stops the reader's whole process group.
+# It needs a pty, which the bare root of the guest lane has not.
+build regress_ttin_group
+LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
+
+# signalfd gives a POSIX timer's id in ssi_tid; alarm's SIGALRM is SI_KERNEL,
+# and a wait that ends as the alarm comes still takes it.
+build regress_signalfd_timer
+TIMEOUT_S=20 check regress_signalfd_timer 'signalfd-timer: 0 failure(s)'
+
+# sigtimedwait refuses a timeout out of range with EINVAL.
+build regress_sigtimedwait_inval
+check regress_sigtimedwait_inval 'sigtimedwait-inval: 0 failure(s)'
+
+# Pending signals go synchronous first, then lowest numbered, the thread's
+# own before its process's.
+build regress_signal_order
+check regress_signal_order 'signal-order: 0 failure(s)'
+
+# execve of a process sharing its handlers with another (CLONE_SIGHAND
+# without CLONE_THREAD) leaves the other's handlers alone.
+build regress_exec_sighand
+check regress_exec_sighand 'exec-sighand: 0 failure(s)'
+
+# A process with threads ends as soon as its threads have (no fixed polls
+# and sleeps in exit_group).
+build regress_exit_threads_fast
+LANES='native guest guest-fakefs' check regress_exit_threads_fast 'exit-threads-fast: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
@@ -485,6 +581,8 @@ host_check host_vdso_private vdso-private-ok
 # A reader behind a retrying writer waits about a millisecond of time, not a
 # number of pauses that timer coalescing stretches.
 host_check host_reader_pause reader-pause-ok
+# getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
+host_check host_sock_so_error sock-so-error-ok getsockopt
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then

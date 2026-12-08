@@ -2,10 +2,12 @@
 #include <limits.h>
 #include "kernel/task.h"
 #include "util/sync.h"
+#include "util/timer.h"
 #include "debug.h"
 #include "kernel/errno.h"
 
 void cond_init(cond_t *cond) {
+    cond->notified = 0;
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
 #if __linux__
@@ -28,24 +30,19 @@ static bool is_signal_pending(lock_t *lock) {
     return pending;
 }
 
-int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
-    if (is_signal_pending(lock))
-        return _EINTR;
-    int err = wait_for_ignore_signals(cond, lock, timeout);
-    if (err < 0)
-        return _ETIMEDOUT;
-    if (is_signal_pending(lock))
-        return _EINTR;
-    return 0;
+// Says which condition the current task sleeps on, for signal_wake_locked
+// to broadcast; NULL when it wakes.
+static void set_waiting(cond_t *cond, lock_t *lock) {
+    if (!current)
+        return;
+    lock(&current->waiting_cond_lock);
+    current->waiting_cond = cond;
+    current->waiting_lock = lock;
+    unlock(&current->waiting_cond_lock);
 }
 
-int wait_for_ignore_signals(cond_t *cond, lock_t *lock, struct timespec *timeout) {
-    if (current) {
-        lock(&current->waiting_cond_lock);
-        current->waiting_cond = cond;
-        current->waiting_lock = lock;
-        unlock(&current->waiting_cond_lock);
-    }
+// One pthread wait, for at most timeout (NULL: no end). 0 or _ETIMEDOUT.
+static int cond_wait_once(cond_t *cond, lock_t *lock, struct timespec *timeout) {
     int rc = 0;
 #if LOCK_DEBUG
     struct lock_debug lock_tmp = lock->debug;
@@ -73,22 +70,82 @@ int wait_for_ignore_signals(cond_t *cond, lock_t *lock, struct timespec *timeout
 #if LOCK_DEBUG
     lock->debug = lock_tmp;
 #endif
+    return rc == ETIMEDOUT ? _ETIMEDOUT : 0;
+}
 
-    if (current) {
-        lock(&current->waiting_cond_lock);
-        current->waiting_cond = NULL;
-        current->waiting_lock = NULL;
-        unlock(&current->waiting_cond_lock);
+// The longest single sleep of wait_for before it looks for a signal again.
+// A sender broadcasts the condition without holding lock (it may not take
+// it: the sleeper takes the sighand lock while holding lock), so a broadcast
+// that comes after the sleeper's last look for signals but before
+// pthread_cond_wait has started is lost; this bounds how long that leaves
+// a signal waiting.
+#define WAIT_FOR_SIGNAL_CHECK_SEC 1
+
+int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
+    // Say what we sleep on before looking for a signal: a signal sent after
+    // the look then finds the condition to broadcast. (Looking first left a
+    // gap in which a signal found neither: the thread slept with it
+    // pending.)
+    set_waiting(cond, lock);
+    unsigned long notified = __atomic_load_n(&cond->notified, __ATOMIC_ACQUIRE);
+    int err = 0;
+    struct timespec deadline = {0, 0};
+    if (timeout) {
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline = timespec_add(deadline, *timeout);
     }
-    if (rc == ETIMEDOUT)
-        return _ETIMEDOUT;
-    return 0;
+    while (true) {
+        if (is_signal_pending(lock)) {
+            err = _EINTR;
+            break;
+        }
+        struct timespec chunk = {WAIT_FOR_SIGNAL_CHECK_SEC, 0};
+        bool last = false;
+        if (timeout) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            struct timespec remaining = timespec_subtract(deadline, now);
+            if (!timespec_positive(remaining)) {
+                err = _ETIMEDOUT;
+                break;
+            }
+            if (remaining.tv_sec < WAIT_FOR_SIGNAL_CHECK_SEC) {
+                chunk = remaining;
+                last = true;
+            }
+        }
+        if (cond_wait_once(cond, lock, &chunk) == 0)
+            break;
+        // A notify as the slice timed out: pthread may report the timeout
+        // and the notify is gone, so it counts as the wakeup. (Waiting on
+        // left the caller asleep for good when nothing else came.)
+        if (__atomic_load_n(&cond->notified, __ATOMIC_ACQUIRE) != notified)
+            break;
+        if (last) {
+            err = _ETIMEDOUT;
+            break;
+        }
+    }
+    set_waiting(NULL, NULL);
+    // A wakeup with a signal pending is EINTR, as before.
+    if (err == 0 && is_signal_pending(lock))
+        err = _EINTR;
+    return err;
+}
+
+int wait_for_ignore_signals(cond_t *cond, lock_t *lock, struct timespec *timeout) {
+    set_waiting(cond, lock);
+    int rc = cond_wait_once(cond, lock, timeout);
+    set_waiting(NULL, NULL);
+    return rc;
 }
 
 void notify(cond_t *cond) {
+    __atomic_fetch_add(&cond->notified, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&cond->cond);
 }
 void notify_once(cond_t *cond) {
+    __atomic_fetch_add(&cond->notified, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&cond->cond);
 }
 

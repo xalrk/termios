@@ -173,6 +173,45 @@ struct sighand *task_sighand_retain(struct task *task) {
     return sighand;
 }
 
+struct sighand *task_sighand_lock(struct task *task) {
+    for (;;) {
+        struct sighand *sighand = task_sighand_retain(task);
+        if (sighand == NULL)
+            return NULL;
+        lock(&sighand->lock);
+        if (task->sighand == sighand)
+            return sighand;
+        // Replaced meanwhile (sighand_unshare), or emptied: look again.
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+    }
+}
+
+int sighand_unshare(void) {
+    struct sighand *old = current->sighand;
+    // Also counts senders holding it for a moment: a copy then is not
+    // needed, but is no harm.
+    if (old->refcount == 1)
+        return 0;
+    lock(&pids_lock);
+    lock(&old->lock);
+    struct sighand *new = sighand_copy(old);
+    if (new == NULL) {
+        unlock(&old->lock);
+        unlock(&pids_lock);
+        return _ENOMEM;
+    }
+    // Under the old one's lock: a sender that holds it and then finds the
+    // slot changed looks again (task_sighand_lock).
+    lock(&sighand_slot_lock);
+    current->sighand = new;
+    unlock(&sighand_slot_lock);
+    unlock(&old->lock);
+    unlock(&pids_lock);
+    sighand_release(old);
+    return 0;
+}
+
 struct sighand *task_sighand_detach(struct task *task) {
     lock(&sighand_slot_lock);
     struct sighand *sighand = task->sighand;
@@ -211,27 +250,45 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
     free(sigqueue);
 }
 
-// Takes the first entry for a signal in set off current's own queue, else
-// off its process's shared queue, as Linux's dequeue_signal does. Called
-// with the sighand lock held; the caller frees the entry.
-static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
+// Linux's SYNCHRONOUS_MASK: a fault the thread itself caused goes before any
+// other signal pending with it.
+#define SYNCHRONOUS_MASK (sig_mask(SIGSEGV_) | sig_mask(SIGBUS_) | sig_mask(SIGILL_) | \
+        sig_mask(SIGTRAP_) | sig_mask(SIGFPE_) | sig_mask(SIGSYS_))
+
+// Takes from one queue the entry Linux's next_signal picks: of the signals
+// of set queued, a synchronous one first, else the lowest numbered, and of
+// that signal the first sent. (The first entry of set was taken, whatever
+// its number: a SIGINT sent before a SIGSEGV went first.)
+static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
+    sigset_t_ queued = 0;
     struct sigqueue *sigqueue;
-    list_for_each_entry(&current->queue, sigqueue, queue) {
-        if (sigset_has(set, sigqueue->info.sig)) {
-            list_remove(&sigqueue->queue);
-            sigpending_recalc(&current->pending, &current->queue, sigqueue->info.sig);
-            return sigqueue;
-        }
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigset_has(set, sigqueue->info.sig))
+            sigset_add(&queued, sigqueue->info.sig);
     }
-    struct tgroup *group = current->group;
-    list_for_each_entry(&group->shared_queue, sigqueue, queue) {
-        if (sigset_has(set, sigqueue->info.sig)) {
+    if (queued == 0)
+        return NULL;
+    sigset_t_ first = (queued & SYNCHRONOUS_MASK) ? (queued & SYNCHRONOUS_MASK) : queued;
+    int sig = __builtin_ctzll(first) + 1;
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigqueue->info.sig == sig) {
             list_remove(&sigqueue->queue);
-            sigpending_recalc(&group->shared_pending, &group->shared_queue, sigqueue->info.sig);
+            sigpending_recalc(pending, queue, sig);
             return sigqueue;
         }
     }
     return NULL;
+}
+
+// Takes an entry for a signal in set off current's own queue, else off its
+// process's shared queue, as Linux's dequeue_signal does. Called with the
+// sighand lock held; the caller frees the entry.
+static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
+    struct sigqueue *sigqueue = sigqueue_take_from(&current->pending, &current->queue, set);
+    if (sigqueue != NULL)
+        return sigqueue;
+    struct tgroup *group = current->group;
+    return sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
 }
 
 // Removes every entry for a signal in set from one queue. Sighand lock held.
@@ -316,8 +373,11 @@ static void signal_wake_locked(struct task *task, int sig) {
     }
     if (task != current) {
         pthread_kill(task->thread, SIGUSR1);
-        // pthread_cond_broadcast without the waiting thread's mutex: at
-        // worst a spurious wakeup, which wait_for's callers check for.
+        // Broadcast without the waiting thread's mutex (it may hold locks
+        // taken before this one), so it can come between the sleeper's look
+        // for signals and the start of its pthread wait, and be missed:
+        // wait_for then counts it when the current slice of its wait ends
+        // (cond_t's notify count), within a second.
         lock(&task->waiting_cond_lock);
         if (task->waiting_cond != NULL)
             notify(task->waiting_cond);
@@ -377,24 +437,21 @@ static int deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ i
 }
 
 void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
-    struct sighand *sighand = task_sighand_retain(task);
+    // NULL: detached, the task is past the point of taking signals.
+    struct sighand *sighand = task_sighand_lock(task);
     if (sighand == NULL)
         return;
-    lock(&sighand->lock);
-    // Detached since: the task is past the point of taking signals.
-    if (task->sighand == sighand)
-        deliver_signal_unlocked(task, sig, info, false);
+    deliver_signal_unlocked(task, sig, info, false);
     unlock(&sighand->lock);
     sighand_release(sighand);
     signalfd_wake(sig);
 }
 
 void force_signal(struct task *task, int sig, struct siginfo_ info) {
-    struct sighand *sighand = task_sighand_retain(task);
+    struct sighand *sighand = task_sighand_lock(task);
     if (sighand == NULL)
         return;
-    lock(&sighand->lock);
-    if (task->sighand == sighand) {
+    {
         // Like Linux's force_sig_fault(): a fault signal the task blocks or
         // ignores would leave it re-executing the faulting instruction for
         // ever, so take the default action instead.
@@ -551,6 +608,9 @@ static int send_process_signal_status(struct task *task, int sig, struct siginfo
     // has not emptied it: the one named, else (pids_lock held, which the
     // exit path takes to empty a slot) any other.
     struct task *holder = task;
+    bool counted = false;
+retry:
+    holder = task;
     struct sighand *sighand = task_sighand_retain(task);
     if (sighand == NULL && pids_locked) {
         struct task *thread;
@@ -567,11 +627,18 @@ static int send_process_signal_status(struct task *task, int sig, struct siginfo
 
     // Counted before the signal is queued: a stop signal queued after this
     // is applied, one queued before it is dropped when it is taken.
-    if (sig == SIGCONT_ || sig == SIGKILL_)
+    if ((sig == SIGCONT_ || sig == SIGKILL_) && !counted)
         __atomic_fetch_add(&group->cont_gen, 1, __ATOMIC_ACQ_REL);
+    counted = true;
 
     lock(&sighand->lock);
     int err = 0;
+    if (holder->sighand != sighand && holder->sighand != NULL) {
+        // An execve gave the process a sighand of its own meanwhile.
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+        goto retry;
+    }
     if (holder->sighand != sighand) {
         // That thread is exiting; without pids_lock no other is looked for.
     } else if (sig == SIGKILL_) {
@@ -609,19 +676,14 @@ void send_process_signal(struct task *task, int sig, struct siginfo_ info) {
     send_process_signal_status(task, sig, info, false, false);
 }
 
-bool try_self_signal(int sig) {
+bool background_signal_taken(int sig) {
     assert(sig == SIGTTIN_ || sig == SIGTTOU_);
-
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
-    bool can_send = signal_action(sighand, sig) != SIGNAL_IGNORE &&
+    bool taken = signal_action(sighand, sig) != SIGNAL_IGNORE &&
         !sigset_has(current->blocked, sig);
-    if (can_send)
-        queue_process_signal_locked(current, sighand, sig, SIGINFO_NIL, false);
     unlock(&sighand->lock);
-    if (can_send)
-        signalfd_wake(sig);
-    return can_send;
+    return taken;
 }
 
 int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info) {
@@ -1054,8 +1116,14 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     unlock(&current->sighand->lock);
     lock(&pids_lock);
     notify(&current->parent->group->child_exit);
-    // TODO add siginfo
-    send_process_signal_locked(current->parent, current->group->leader->exit_signal, SIGINFO_NIL);
+    // A ptrace stop, as Linux's do_notify_parent_cldstop gives it.
+    struct siginfo_ cld = {
+        .code = CLD_TRAPPED_,
+        .child.pid = current->pid,
+        .child.uid = current->uid,
+        .child.status = sig,
+    };
+    send_process_signal_locked(current->parent, current->group->leader->exit_signal, cld);
     unlock(&pids_lock);
 
     lock(&current->ptrace.lock);
@@ -1100,13 +1168,11 @@ void receive_signals() {
     // looked up again: the lock is dropped in a ptrace stop, and another
     // thread may take a shared signal meanwhile. A handler's mask holds off
     // the signals after it, as on Linux, until it returns.
-    bool received = false;
     struct sigqueue *sigqueue;
     while ((sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
         struct siginfo_ info = sigqueue->info;
         unsigned cont_gen = sigqueue->cont_gen;
         sigqueue_free(current, sigqueue);
-        received = true;
 
         if (current->ptrace.traced && info.sig != SIGKILL_) {
             // This notifies the parent, goes to sleep, and waits for the
@@ -1125,10 +1191,13 @@ void receive_signals() {
 
 #if defined(GUEST_ARM64)
     // The signals that interrupted a restartable syscall ran no handler (they
-    // were ignored, or stopped and continued us): Linux restarts the syscall
+    // were ignored, or stopped and continued us), or there were none left
+    // (another thread took the process's signal that woke this one, or the
+    // host call ended for no guest signal at all): Linux restarts the syscall
     // transparently, so the caller never sees this EINTR. A handler, if one
-    // ran, has already settled it and cleared the flag.
-    if (received && current->syscall_restartable &&
+    // ran, has already settled it and cleared the flag. In a group exit the
+    // EINTR stands: the SIGKILL that ends the thread is on its way.
+    if (current->syscall_restartable && !current->group->doing_group_exit &&
             current->cpu.pc == current->syscall_restart_pc &&
             current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR) {
         current->cpu.pc -= 4;
@@ -1156,12 +1225,25 @@ void receive_signals() {
     if (!was_stopped) {
         lock(&current->group->lock);
         bool now_stopped = current->group->stopped;
+        dword_t stop_status = current->group->group_exit_code;
         unlock(&current->group->lock);
         if (now_stopped) {
             lock(&pids_lock);
-            notify(&current->parent->group->child_exit);
-            // TODO add siginfo
-            send_process_signal_locked(current->parent, current->group->leader->exit_signal, SIGINFO_NIL);
+            // The process's parent: a thread's own parent is the thread
+            // that made it.
+            struct task *leader = current->group->leader;
+            struct task *parent = leader->parent;
+            if (parent != NULL) {
+                notify(&parent->group->child_exit);
+                // As Linux's do_notify_parent_cldstop.
+                struct siginfo_ info = {
+                    .code = CLD_STOPPED_,
+                    .child.pid = leader->pid,
+                    .child.uid = current->uid,
+                    .child.status = (stop_status >> 8) & 0xff,
+                };
+                send_process_signal_locked(parent, leader->exit_signal, info);
+            }
             unlock(&pids_lock);
         }
     }
@@ -1481,11 +1563,17 @@ static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct si
         out->pid = in->kill.pid;
         out->uid = in->kill.uid;
     }
-    // Linux's SIL_RT layout for a negative si_code (tkill's SI_TKILL,
-    // sigqueue's SI_QUEUE, a forged one sent to the caller's own process):
-    // kill's fields and the value sent. A timer's SI_TIMER keeps its id and
-    // overrun where these have the pid and uid.
-    if (in->code < 0) {
+    // Linux's SIL_TIMER layout: the timer's id in ssi_tid and its overrun
+    // in ssi_overrun (they went to ssi_pid and ssi_uid), and the value.
+    if (in->code == SI_TIMER_) {
+        out->tid = in->timer.timer;
+        out->overrun = in->timer.overrun;
+        out->int_ = in->timer.value.sv_int;
+        out->ptr = in->timer.value.sv_ptr;
+    } else if (in->code < 0) {
+        // Linux's SIL_RT layout for another negative si_code (tkill's
+        // SI_TKILL, sigqueue's SI_QUEUE, a forged one sent to the caller's
+        // own process): kill's fields and the value sent.
         out->pid = in->rt.pid;
         out->uid = in->rt.uid;
         out->int_ = in->rt.value.sv_int;
@@ -1689,6 +1777,11 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
         struct timespec_ fake_timeout;
         if (user_get(timeout_addr, fake_timeout))
             return _EFAULT;
+        // As Linux: a timespec out of range is EINVAL (it was taken as is,
+        // and a negative time made the wait return at once).
+        if ((int64_t) fake_timeout.sec < 0 || (int64_t) fake_timeout.nsec < 0 ||
+                (int64_t) fake_timeout.nsec >= 1000000000)
+            return _EINVAL;
         timeout.tv_sec = fake_timeout.sec;
         timeout.tv_nsec = fake_timeout.nsec;
     }
@@ -1782,11 +1875,12 @@ static bool kill_permitted(struct task *task) {
         current->euid == task->suid;
 }
 
-// The siginfo of kill(), tkill() and tgkill().
+// The siginfo of kill(), tkill() and tgkill(): the sender's process id, as
+// on Linux, not its thread's.
 static struct siginfo_ kill_info(int code) {
     return (struct siginfo_) {
         .code = code,
-        .kill.pid = current->pid,
+        .kill.pid = current->tgid,
         .kill.uid = current->uid,
     };
 }

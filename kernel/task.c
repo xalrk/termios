@@ -77,6 +77,8 @@ struct task *task_create_(struct task *parent) {
     task->pid = pid->id;
     pid->task = task;
     task->started = false;
+    task->cpu_time_counted = false;
+    task->ended_by_exec = false;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
     // Offload state belongs to one execution, never a copied/forked child.
@@ -317,6 +319,7 @@ void task_discard_unstarted(struct task *task) {
     }
     struct tgroup *group = task->group;
     list_remove(&task->group_links);
+    notify(&group->thread_left);
     bool group_dead = list_empty(&group->threads);
     // A signal sent to a new process before it was given up.
     if (group_dead)
@@ -329,6 +332,7 @@ void task_discard_unstarted(struct task *task) {
         task_leave_session(task);
         list_remove(&group->pgroup);
         cond_destroy(&group->child_exit);
+        cond_destroy(&group->thread_left);
         cond_destroy(&group->stopped_cond);
         pthread_mutex_destroy(&group->lock.m);
         free(group);

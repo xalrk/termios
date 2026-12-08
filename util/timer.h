@@ -62,6 +62,9 @@ struct timer {
     timer_callback_t callback;
     void *data;
     lock_t lock;
+    // What timer_set and timer_free wake the timer's thread with, with lock
+    // held.
+    cond_t cond;
 
     bool dead; // set by timer_free, the thread will free the timer if this is set when it finishes
 };
@@ -80,5 +83,12 @@ struct timer_spec {
     struct timespec interval;
 };
 int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec);
+// The same with timer->lock held: the callback runs under that lock, so a
+// caller can change what the callback works on (a timerfd's count) together
+// with the timer, in the callback's lock order.
+int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec);
+// The time left and the interval: zero time left for a timer that is not
+// set or has run out.
+struct timer_spec timer_get(struct timer *timer);
 
 #endif

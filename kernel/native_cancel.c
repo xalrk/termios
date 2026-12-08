@@ -47,10 +47,9 @@ bool native_cancel_request_locked(struct task *task, int sig) {
 bool native_cancel_request(struct task *task, int sig) {
     // Senders without pids_lock (timer threads) race the target's exit,
     // which detaches its sighand: hold a reference and recheck the slot.
-    struct sighand *sighand = task_sighand_retain(task);
+    struct sighand *sighand = task_sighand_lock(task);
     if (!sighand) return false;
-    lock(&sighand->lock);
-    bool accepted = task->sighand == sighand && native_cancel_request_locked(task, sig);
+    bool accepted = native_cancel_request_locked(task, sig);
     unlock(&sighand->lock);
     sighand_release(sighand);
     return accepted;

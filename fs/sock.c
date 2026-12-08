@@ -2105,6 +2105,13 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             ret = errno_map();
             goto out;
         }
+        // XNU leaves EBADF as the pending error of a connection iOS took
+        // away from a suspended app, on a descriptor that is still good: on
+        // Linux that is a connection reset, which a client that reconnects
+        // waits for (ssh printed "Bad file descriptor"). read and write on
+        // such a socket already say ECONNRESET (sock_translate_err).
+        if (real_error == EBADF)
+            real_error = ECONNRESET;
         *(dword_t *) value = real_error == 0 ? 0 : -err_map(real_error);
         value_len = sizeof(dword_t);
     } else if (level == IPPROTO_TCP && option == TCP_CORK_) {

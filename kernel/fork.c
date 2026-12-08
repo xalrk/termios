@@ -67,6 +67,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->shared_pending = 0;
     list_init(&group->shared_queue);
     group->children_rusage = (struct rusage_) {};
+    // The CPU time of the parent's threads that exited is the parent's.
+    group->rusage = (struct rusage_) {};
     {
         struct timespec _ts;
         clock_gettime(CLOCK_MONOTONIC, &_ts);
@@ -75,6 +77,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
             memory_order_relaxed);
     }
     cond_init(&group->child_exit);
+    cond_init(&group->thread_left);
+    group->exec_ending_threads = false;
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);
     lock_init(&group->timers_lock);
@@ -129,21 +133,10 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         task->altstack_size = 0;
     }
 
-    struct tgroup *old_group = task->group;
-    lock(&pids_lock);
-    lock(&old_group->lock);
-    if (!(flags & CLONE_THREAD_)) {
-        task->group = tgroup_copy(old_group);
-        task->group->leader = task;
-        task->tgid = task->pid;
-    }
-    // Signal delivery walks the threads under the sighand lock alone.
-    lock(&task->sighand->lock);
-    list_add(&task->group->threads, &task->group_links);
-    unlock(&task->sighand->lock);
-    unlock(&old_group->lock);
-    unlock(&pids_lock);
-
+    // Everything that can fail comes before the task joins a thread group:
+    // the failure path below does not take it out again. (A bad
+    // CLONE_PARENT_SETTID address left a freed task in group->threads,
+    // where signal delivery and exit walk it.)
     if (flags & CLONE_SETTLS_) {
 #if defined(GUEST_ARM64)
         // On ARM64, the TLS argument is the actual TLS pointer value (for TPIDR_EL0),
@@ -166,6 +159,21 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     if (flags & CLONE_CHILD_CLEARTID_)
         task->clear_tid = ctid_addr;
     task->exit_signal = flags & CSIGNAL_;
+
+    struct tgroup *old_group = task->group;
+    lock(&pids_lock);
+    lock(&old_group->lock);
+    if (!(flags & CLONE_THREAD_)) {
+        task->group = tgroup_copy(old_group);
+        task->group->leader = task;
+        task->tgid = task->pid;
+    }
+    // Signal delivery walks the threads under the sighand lock alone.
+    lock(&task->sighand->lock);
+    list_add(&task->group->threads, &task->group_links);
+    unlock(&task->sighand->lock);
+    unlock(&old_group->lock);
+    unlock(&pids_lock);
 
     // remember to do CLONE_SYSVSEM
     return 0;

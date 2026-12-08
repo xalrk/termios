@@ -32,6 +32,7 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     if (sighand_locked)
         lock(&sighand->lock);
     list_remove(&task->group_links);
+    notify(&group->thread_left);
     bool group_dead = list_empty(&group->threads);
     // The process's shared signals go with its last thread.
     if (group_dead)
@@ -77,6 +78,8 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
 }
 
 void (*exit_hook)(struct task *task, int code) = NULL;
+
+static void waitid_decode_status(struct siginfo_ *info);
 
 // The GUEST_SHUTDOWN lines are diagnostics, not guest output: the CLI's
 // printk goes to the guest's stderr, so print them only when
@@ -209,6 +212,8 @@ noreturn void do_exit(int status) {
     struct rusage_ rusage = rusage_get_current();
     lock(&current->group->lock);
     rusage_add(&current->group->rusage, &rusage);
+    current->cpu_time = rusage;
+    current->cpu_time_counted = true;
     struct rusage_ group_rusage = current->group->rusage;
     unlock(&current->group->lock);
 
@@ -295,34 +300,43 @@ noreturn void do_exit(int status) {
                 leader->parent = parent;
         }
 
+        // The process's status, as wait reports it (reap_if_zombie): the
+        // group exit's, else its leader's. The process is its leader, also
+        // when another thread is the last to go.
+        dword_t process_status = current->group->doing_group_exit ?
+            current->group->group_exit_code : leader->exit_code;
         if (parent == NULL) {
             // init died
             if (trace_shutdown())
                 printk("GUEST_SHUTDOWN: pid=%d leader=%d status=%d (no parent)\n",
                        current->pid, leader->pid, status);
             if (exit_hook != NULL)
-                exit_hook(current, status);
+                exit_hook(leader, process_status);
             halt_system();
         } else {
             leader->zombie = true;
             notify(&parent->group->child_exit);
             // Wake any pidfd poller waiting on this pid.
             pidfd_notify_exit(leader->pid);
+            // As Linux's do_notify_parent: the process's id, and CLD_EXITED,
+            // CLD_KILLED or CLD_DUMPED with the exit code or signal, as
+            // waitid gives them (the code was SI_KERNEL, with the raw wait
+            // status, and the id the last thread's).
             struct siginfo_ info = {
-                .code = SI_KERNEL_,
-                .child.pid = current->pid,
+                .child.pid = leader->pid,
                 .child.uid = current->uid,
-                .child.status = current->exit_code,
+                .child.status = process_status,
                 .child.utime = clock_from_timeval(group_rusage.utime),
                 .child.stime = clock_from_timeval(group_rusage.stime),
             };
+            waitid_decode_status(&info);
             // To the parent's process, as Linux's do_notify_parent.
             if (leader->exit_signal != 0)
                 send_process_signal_locked(parent, leader->exit_signal, info);
         }
 
         if (parent != NULL && exit_hook != NULL)
-            exit_hook(current, status);
+            exit_hook(leader, process_status);
     skip_zombie_notify: ;
     }
 
@@ -340,6 +354,17 @@ noreturn void do_exit(int status) {
     pthread_exit(NULL);
 }
 
+// pids_lock held: the threads of group other than the caller.
+static int other_threads_locked(struct tgroup *group) {
+    int count = 0;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task != current)
+            count++;
+    }
+    return count;
+}
+
 noreturn void do_exit_group(int status) {
     // Leaked thread woke up after group already exited — bail silently.
     if (current->exiting) {
@@ -349,11 +374,20 @@ noreturn void do_exit_group(int status) {
     struct tgroup *group = current->group;
     lock(&pids_lock);
     lock(&group->lock);
+    // Ended by another thread's execve, not by a group exit: this thread
+    // goes alone, and the process lives on in the new program.
+    if (current->ended_by_exec && !group->doing_group_exit) {
+        unlock(&group->lock);
+        unlock(&pids_lock);
+        do_exit(status);
+    }
     bool is_group_leader = false;
     if (!group->doing_group_exit) {
         group->doing_group_exit = true;
         group->group_exit_code = status;
         is_group_leader = true;  // First thread to call exit_group
+        // An execve waiting for the other threads stops waiting.
+        notify(&group->thread_left);
     } else {
         status = group->group_exit_code;
     }
@@ -373,44 +407,38 @@ noreturn void do_exit_group(int status) {
     // Other threads exit immediately to avoid deadlock
     if (is_group_leader && thread_count > 1) {
         unlock(&group->lock);
-        unlock(&pids_lock);
 
-        // Wait for threads to exit (they're DETACHED so we can't join)
-        // Poll the thread count until only current thread remains
+        // Wait for threads to exit (they're DETACHED so we can't join).
+        // Each one notifies thread_left under pids_lock as it leaves the
+        // group (exit_tgroup), so this wakes as the last one goes. (It looked
+        // every 10ms, and every program with threads took 10ms more to end.)
         int max_wait_ms = 5000 + thread_count * 10;  // Scale with thread count
         if (max_wait_ms > 10000) max_wait_ms = 10000;  // Cap at 10s
-        int wait_interval_ms = 10;  // Check every 10ms
-        int waited_ms = 0;
-        int last_remaining = -1;
-
-        while (waited_ms < max_wait_ms) {
-            lock(&pids_lock);
-            lock(&group->lock);
-
-            // Count threads still in the group (excluding current)
-            int remaining = 0;
-            list_for_each_entry(&group->threads, task, group_links) {
-                if (task != current) {
-                    remaining++;
-                }
-            }
-
-            unlock(&group->lock);
-            unlock(&pids_lock);
-
-            last_remaining = remaining;
-
-            if (remaining == 0) {
-                break;
-            }
-
-            // Sleep a bit to let threads exit
-            struct timespec ts = {0, wait_interval_ms * 1000000L};
-            nanosleep(&ts, NULL);
-            waited_ms += wait_interval_ms;
+        struct timespec start_time, deadline;
+        clock_gettime(CLOCK_MONOTONIC, &start_time);
+        deadline = start_time;
+        deadline.tv_sec += max_wait_ms / 1000;
+        deadline.tv_nsec += (max_wait_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000;
         }
+        int last_remaining;
+        while ((last_remaining = other_threads_locked(group)) > 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            struct timespec left = timespec_subtract(deadline, now);
+            if (!timespec_positive(left))
+                break;
+            wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+        }
+        unlock(&pids_lock);
+        struct timespec end_time;
+        clock_gettime(CLOCK_MONOTONIC, &end_time);
+        struct timespec waited = timespec_subtract(end_time, start_time);
+        int waited_ms = (int) (waited.tv_sec * 1000 + waited.tv_nsec / 1000000);
 
-        if (waited_ms >= max_wait_ms) {
+        if (last_remaining > 0) {
             // Threads are stuck in blocking syscalls and won't exit.
             printk("SAFETY-VALVE[exit]: pid=%d do_exit_group waited %dms, %d threads still stuck → force kill\n",
                    current->pid, waited_ms, last_remaining);
@@ -493,16 +521,17 @@ noreturn void do_exit_group(int status) {
                 printk("SAFETY-VALVE[exit]: pid=%d leaked %d stuck host threads\n",
                        current->pid, leaked);
         } else {
-
-            // Give extra time for pthread cleanup on host system
-            // This ensures:
-            // 1. pthread_exit() completes for all threads
-            // 2. TLS destructors run
-            // 3. Host malloc/arena cleanup happens
-            // 4. Stack unwinding completes (glibc on ARM64)
+#if __APPLE__
+            // The threads have left the group, and touch nothing of it or of
+            // the process any more (their remaining host teardown is their
+            // TLB, their JIT scratch and their pthread). They are given time
+            // to finish that teardown before Darwin's malloc zones are asked
+            // to drop thread caches, so that their memory is returned too.
+            // Elsewhere nothing needs it, and every program with threads
+            // took 50ms more to end.
             struct timespec extra_delay = {0, 50 * 1000000L};  // 50ms for pthread cleanup
             nanosleep(&extra_delay, NULL);
-
+#endif
             platform_release_thread_memory_pressure();
         }
 
@@ -514,6 +543,61 @@ noreturn void do_exit_group(int status) {
     unlock(&pids_lock);
 
     do_exit(status);
+}
+
+// How long an execve waits for the threads it ends: as long as a group exit
+// waits, at most (a thread stuck in a host call must not hold it for ever).
+#define EXEC_END_THREADS_MAX_MS 10000
+
+int exec_end_other_threads(void) {
+    struct tgroup *group = current->group;
+    lock(&pids_lock);
+    // A group exit, or another thread's execve, already under way ends this
+    // thread too (Linux's de_thread gives EAGAIN).
+    if (group->doing_group_exit || group->exec_ending_threads || current->ended_by_exec) {
+        unlock(&pids_lock);
+        return _EAGAIN;
+    }
+    if (other_threads_locked(group) == 0) {
+        unlock(&pids_lock);
+        return 0;
+    }
+    group->exec_ending_threads = true;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task != current) {
+            task->ended_by_exec = true;
+            deliver_signal(task, SIGKILL_, SIGINFO_NIL);
+        }
+    }
+    lock(&group->lock);
+    group->stopped = false;
+    notify(&group->stopped_cond);
+    unlock(&group->lock);
+
+    // Each thread that leaves notifies thread_left under pids_lock, as does
+    // a group exit starting.
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += EXEC_END_THREADS_MAX_MS / 1000;
+    int remaining;
+    while ((remaining = other_threads_locked(group)) > 0 && !group->doing_group_exit) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        struct timespec left = timespec_subtract(deadline, now);
+        if (!timespec_positive(left))
+            break;
+        wait_for_ignore_signals(&group->thread_left, &pids_lock, &left);
+    }
+    group->exec_ending_threads = false;
+    bool exiting = group->doing_group_exit;
+    unlock(&pids_lock);
+    if (exiting)
+        return _EAGAIN;
+    if (remaining > 0)
+        printk("exec: pid=%d: %d thread(s) did not end in %d ms\n", current->pid, remaining,
+                EXEC_END_THREADS_MAX_MS);
+    return 0;
 }
 
 // always called from init process
@@ -646,6 +730,7 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
 
     // tear down group
     cond_destroy(&task->group->child_exit);
+    cond_destroy(&task->group->thread_left);
     task_leave_session(task);
     list_remove(&task->group->pgroup);
     free(task->group);
@@ -700,12 +785,13 @@ int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage
 retry:
     ;
     if (idtype != P_PID_) {
-        // look for a zombie child
+        // look for a zombie child: a child of any thread of the process, as
+        // on Linux (each thread keeps the children it forked)
         bool no_children = true;
         struct task *parent;
         list_for_each_entry(&current->group->threads, parent, group_links) {
             struct task *task;
-            list_for_each_entry(&current->children, task, siblings) {
+            list_for_each_entry(&parent->children, task, siblings) {
                 if (!task_is_leader(task))
                     continue;
                 if (idtype == P_PGID_ && task->group->pgid != id)
