@@ -312,7 +312,17 @@ jobs:
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
           xcrun simctl uninstall "$SIM_UDID" "$BUNDLE_ID" || true
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
-          bash harness/tests/sim/touch/run.sh "$SIM_UDID" "$BUNDLE_ID" "$OUT/touch"
+          status=0
+          bash harness/tests/sim/touch/run.sh "$SIM_UDID" "$BUNDLE_ID" "$OUT/touch" || status=$?
+          # The app's layout reports that the test saved in the guest.
+          container=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP" 2>/dev/null || true)
+          find "${container:-/nonexistent}/roots" -path '*/data/root/touch-*.txt' 2>/dev/null | sort |
+            while read -r report; do
+              echo "--- $(basename "$report")"
+              cat "$report"
+              cp "$report" "$OUT/touch/"
+            done
+          exit $status
 
       # ripgrep's .crate archives are kept between runs; build.sh checks each
       # one against the release's Cargo.lock, kept or downloaded. This job runs

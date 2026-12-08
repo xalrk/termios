@@ -178,8 +178,27 @@ static NSString *rectText(CGRect r) {
     }
 }
 
+// Waits until the terminal's frame has stopped changing (keyboard
+// animations, a refit), at most 6 s.
 - (void)settle {
-    [NSThread sleepForTimeInterval:1.5];
+    [NSThread sleepForTimeInterval:1.0];
+    CGRect last = self.webView.frame;
+    for (int i = 0; i < 10; i++) {
+        [NSThread sleepForTimeInterval:0.5];
+        CGRect now = self.webView.frame;
+        if (CGRectEqualToRect(now, last))
+            return;
+        last = now;
+    }
+}
+
+// The app's own account of the layout (termios doctor terminal), saved in
+// the guest for the workflow to print. Needs the keyboard, to type it.
+- (void)doctor:(NSString *)name {
+    if (!self.keyboardShown)
+        return;
+    [self type:[NSString stringWithFormat:@"termios doctor terminal > /root/touch-doctor-%@.txt 2>&1\n", name]];
+    [NSThread sleepForTimeInterval:8];
 }
 
 // The keyboard's first-use sheet ("Speed up your typing...").
@@ -304,6 +323,7 @@ static NSString *rectText(CGRect r) {
     [self type:@"sh t\n"];
     [NSThread sleepForTimeInterval:4];
     [self checkPromptAtBottom:@"last-line-above-keyboard" shot:[self shot:@"long-output-keyboard"]];
+    [self doctor:@"1-keyboard-up"];
 
     // 5. The hide-keyboard button: the terminal grows and stays at the bottom.
     [self hideKeyboardWithButton];
@@ -329,6 +349,7 @@ static NSString *rectText(CGRect r) {
     [self check:@"swipe-scrolls-keyboard-up" ok:changed > 0.3 detail:[NSString stringWithFormat:
             @"%.0f%% of the terminal's pixel rows changed after a 220 pt drag; keyboard %@", changed * 100,
             self.keyboardShown ? @"shown" : @"hidden"]];
+    [self doctor:@"2-after-swipe-keyboard-up"];
 
     // 2 and 4. With the keyboard hidden: a swipe scrolls, and its end does
     // not bring the keyboard up.
@@ -388,7 +409,7 @@ static NSString *rectText(CGRect r) {
 
     // The terminal diagnostic, for the record (absent before it existed).
     [self showKeyboard];
-    [self type:@"termios doctor terminal > /root/touch-doctor.txt 2>&1; termios doctor terminal\n"];
+    [self type:@"termios doctor terminal > /root/touch-doctor-3-end.txt 2>&1; termios doctor terminal\n"];
     [NSThread sleepForTimeInterval:6];
     [self shot:@"doctor"];
     [self hideKeyboardWithButton];
