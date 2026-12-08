@@ -228,6 +228,11 @@ struct tgroup {
 
     bool stopped;
     cond_t stopped_cond;
+    // Locked by lock: a SIGCONT ended a stop. continued is what a wait with
+    // WCONTINUED reports once; continued_untold that the parent is still to
+    // get its CLD_CONTINUED, which the first thread to go on sends.
+    bool continued;
+    bool continued_untold;
     // SIGCONT and SIGKILL sent to the group so far (atomic). A stop signal
     // taken after a later continue was sent is dropped, as Linux discards a
     // pending stop when SIGCONT is sent (kernel/signal.c).

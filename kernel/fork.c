@@ -61,6 +61,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         group->posix_timers[i] = (struct posix_timer) {};
     }
     group->doing_group_exit = false;
+    group->continued = group->continued_untold = false;
     group->child_subreaper = false;
     group->rt_queued = 0;
     // A child starts with nothing pending, as on Linux.

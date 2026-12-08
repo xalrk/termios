@@ -255,6 +255,17 @@ static int end_stuck_threads(struct tgroup *group, bool *stop) {
     return detached;
 }
 
+// Frees an ended process, its leader and its group (pids_lock held): what
+// reaping it leaves.
+static void release_zombie(struct task *leader) {
+    cond_destroy(&leader->group->child_exit);
+    cond_destroy(&leader->group->thread_left);
+    task_leave_session(leader);
+    list_remove(&leader->group->pgroup);
+    free(leader->group);
+    task_destroy(leader);
+}
+
 noreturn void do_exit(int status) {
     // Files whose last mapping went in the call or fault that ends here:
     // this thread never returns to task_run_current, which closes them.
@@ -376,6 +387,9 @@ noreturn void do_exit(int status) {
     bool group_dead = exit_tgroup(current, exit_sighand);
     if (exit_sighand != NULL)
         sighand_release(exit_sighand);
+    // A parent that ignores SIGCHLD, or set SA_NOCLDWAIT, does not wait for
+    // the process: it goes at once, as Linux's do_notify_parent decides.
+    bool autoreap = false;
     if (group_dead) {
         // If already marked zombie by do_exit_group force path, skip
         if (leader->zombie)
@@ -438,9 +452,20 @@ noreturn void do_exit(int status) {
                 .child.stime = clock_from_ns(current->group->ended_cpu_time.system),
             };
             waitid_decode_status(&info);
-            // To the parent's process, as Linux's do_notify_parent.
-            if (leader->exit_signal != 0)
-                send_process_signal_locked(parent, leader->exit_signal, info);
+            // To the parent's process, as Linux's do_notify_parent. Not with
+            // SIGCHLD ignored, which also ends the process unwaited for, as
+            // SA_NOCLDWAIT does with the signal still sent. A traced process
+            // is always left for its tracer.
+            int exit_signal = leader->exit_signal;
+            if (exit_signal == SIGCHLD_ && !leader->ptrace.traced) {
+                struct sigaction_ action = signal_child_action(parent);
+                if (action.handler == SIG_IGN_ || (action.flags & SA_NOCLDWAIT_))
+                    autoreap = true;
+                if (action.handler == SIG_IGN_)
+                    exit_signal = 0;
+            }
+            if (exit_signal != 0)
+                send_process_signal_locked(parent, exit_signal, info);
         }
 
         if (parent != NULL && exit_hook != NULL)
@@ -457,6 +482,11 @@ noreturn void do_exit(int status) {
     current = NULL;
     if (self != leader)
         task_destroy(self);
+    if (autoreap) {
+        // Its waits find no child in it any more, and end with ECHILD when
+        // it was the last.
+        release_zombie(leader);
+    }
     unlock(&pids_lock);
 
     pthread_exit(NULL);
@@ -785,14 +815,7 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     if (options & WNOWAIT_)
         return true;
 
-    // tear down group
-    cond_destroy(&task->group->child_exit);
-    cond_destroy(&task->group->thread_left);
-    task_leave_session(task);
-    list_remove(&task->group->pgroup);
-    free(task->group);
-
-    task_destroy(task);
+    release_zombie(task);
     return true;
 }
 
@@ -808,9 +831,23 @@ static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {
     return true;
 }
 
+// A process that a SIGCONT ended the stop of, once (WCONTINUED).
+static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, int options) {
+    lock(&task->group->lock);
+    bool continued = task->group->continued;
+    if (continued && !(options & WNOWAIT_))
+        task->group->continued = false;
+    unlock(&task->group->lock);
+    if (!continued)
+        return false;
+    info_out->child.status = 0xffff;
+    return true;
+}
+
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
     if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
+        (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options)) ||
         (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options))) {
         info_out->sig = SIGCHLD_;
         return true;

@@ -551,6 +551,11 @@ TIMEOUT_S=180 SAME_AS_NATIVE=1 check regress_exec_clone_race 'exec-clone-race: 0
 build regress_sigchld_info
 check regress_sigchld_info 'sigchld-info: 0 failure(s)'
 
+# The parent's SIGCHLD action: SA_NOCLDSTOP, CLD_CONTINUED and WCONTINUED,
+# and no zombies with SIGCHLD ignored or SA_NOCLDWAIT.
+build regress_sigchld_flags
+check regress_sigchld_flags 'sigchld-flags: 0 failure(s)'
+
 # A background read of the terminal stops the reader's whole process group.
 # It needs a pty, which the bare root of the guest lane has not.
 build regress_ttin_group

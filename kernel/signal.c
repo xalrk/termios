@@ -613,6 +613,8 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&task->group->lock);
+        if (sig == SIGCONT_ && task->group->stopped)
+            task->group->continued = task->group->continued_untold = true;
         task->group->stopped = false;
         notify(&task->group->stopped_cond);
         unlock(&task->group->lock);
@@ -695,6 +697,8 @@ retry:
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&group->lock);
+        if (sig == SIGCONT_ && group->stopped)
+            group->continued = group->continued_untold = true;
         group->stopped = false;
         notify(&group->stopped_cond);
         unlock(&group->lock);
@@ -1251,6 +1255,7 @@ void receive_signals() {
         // sender of that continue takes after counting it, to clear stopped.
         if (__atomic_load_n(&current->group->cont_gen, __ATOMIC_ACQUIRE) == deferred_stop_gen) {
             current->group->stopped = true;
+            current->group->continued = current->group->continued_untold = false;
             current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
         }
         unlock(&current->group->lock);
@@ -1263,26 +1268,53 @@ void receive_signals() {
         bool now_stopped = current->group->stopped;
         dword_t stop_status = current->group->group_exit_code;
         unlock(&current->group->lock);
-        if (now_stopped) {
-            lock(&pids_lock);
-            // The process's parent: a thread's own parent is the thread
-            // that made it.
-            struct task *leader = current->group->leader;
-            struct task *parent = leader->parent;
-            if (parent != NULL) {
-                notify(&parent->group->child_exit);
-                // As Linux's do_notify_parent_cldstop.
-                struct siginfo_ info = {
-                    .code = CLD_STOPPED_,
-                    .child.pid = leader->pid,
-                    .child.uid = current->uid,
-                    .child.status = (stop_status >> 8) & 0xff,
-                };
-                send_process_signal_locked(parent, leader->exit_signal, info);
-            }
-            unlock(&pids_lock);
-        }
+        if (now_stopped)
+            signal_notify_parent_cldstop(CLD_STOPPED_, (stop_status >> 8) & 0xff);
     }
+}
+
+struct sigaction_ signal_child_action(struct task *task) {
+    struct sigaction_ action = {.handler = SIG_DFL_};
+    // A slot is emptied with pids_lock held (do_exit), so the one found
+    // stays.
+    struct task *thread;
+    list_for_each_entry(&task->group->threads, thread, group_links) {
+        struct sighand *sighand = thread->sighand;
+        if (sighand == NULL)
+            continue;
+        bool locked = !pthread_equal(sighand->lock.owner, pthread_self());
+        if (locked)
+            lock(&sighand->lock);
+        action = sighand->action[SIGCHLD_];
+        if (locked)
+            unlock(&sighand->lock);
+        break;
+    }
+    return action;
+}
+
+void signal_notify_parent_cldstop(int code, int status) {
+    lock(&pids_lock);
+    // The process's parent: a thread's own parent is the thread that made
+    // it.
+    struct task *leader = current->group->leader;
+    struct task *parent = leader->parent;
+    if (parent != NULL) {
+        notify(&parent->group->child_exit);
+        struct siginfo_ info = {
+            .code = code,
+            .child.pid = leader->pid,
+            .child.uid = current->uid,
+            .child.status = status,
+        };
+        // The process's time so far, as Linux gives it.
+        struct cpu_time time = group_cpu_time(current->group);
+        info.child.utime = clock_from_ns(time.user);
+        info.child.stime = clock_from_ns(time.system);
+        if (!(signal_child_action(parent).flags & SA_NOCLDSTOP_))
+            send_process_signal_locked(parent, leader->exit_signal, info);
+    }
+    unlock(&pids_lock);
 }
 
 #if defined(GUEST_ARM64)

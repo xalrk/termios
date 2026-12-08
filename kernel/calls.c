@@ -840,7 +840,11 @@ void handle_interrupt(int interrupt) {
     lock(&group->lock);
     while (group->stopped)
         wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
+    bool tell_continued = group->continued_untold;
+    group->continued_untold = false;
     unlock(&group->lock);
+    if (tell_continued)
+        signal_notify_parent_cldstop(CLD_CONTINUED_, SIGCONT_);
 }
 #ifdef ISH_PROFILE_COUNTERS
 #undef handle_interrupt
