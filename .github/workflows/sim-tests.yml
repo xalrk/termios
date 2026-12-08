@@ -7,7 +7,10 @@ name: Simulator tests
 #    passes when that script has started in the terminal session and the app
 #    is still running 15 s later. The script records a few terminal checks;
 #    the app is then relaunched after a hostile font size.
-# 2. Self-test: reinstalls the app with NativeProbe.framework embedded,
+# 2. Touch checks: reinstalls the app and runs tests/sim/touch, a UI test
+#    with the software keyboard and synthesized touches (keyboard layout,
+#    swipe scrolling, hiding the keyboard, a full-screen program).
+# 3. Self-test: reinstalls the app with NativeProbe.framework embedded,
 #    launches it in self-test mode (app/SelfTest.m) and runs
 #    tests/sim/selftest.sh in the Linux guest, which includes
 #    termios selftest --quick. Its pass and fail counts and the names of the
@@ -15,7 +18,7 @@ name: Simulator tests
 #
 # The job fails when the build fails, the shell does not start, the app is
 # not running 15 s after the shell started, or the app is not running 25 s
-# after the relaunch, or a self-test check fails (unless SELFTEST_BLOCKING
+# after the relaunch, a touch check fails, or a self-test check fails (unless SELFTEST_BLOCKING
 # below is 'false', which turns self-test failures into warnings).
 #
 # Run from the Actions tab with a ref, it builds that ref with this
@@ -36,6 +39,11 @@ on:
         description: Ref to build and test (empty builds the ref the workflow runs on)
         required: false
         default: ''
+      touch_only:
+        description: Run only the launch and touch checks (no self-test)
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - integration
@@ -101,6 +109,8 @@ jobs:
           persist-credentials: false
 
       - name: Prepare
+        env:
+          TOUCH_ONLY: ${{ inputs.touch_only || false }}
         run: |
           git submodule update --init --recursive
           git log -1 --format='building %H %s'
@@ -109,7 +119,9 @@ jobs:
             diff -u app/xcode-meson.sh harness/app/xcode-meson.sh || true
             cp harness/app/xcode-meson.sh app/xcode-meson.sh
           fi
-          if [ -f app/SelfTest.m ]; then echo "SELFTEST=1"; else echo "SELFTEST=0"; fi | tee -a "$GITHUB_ENV"
+          echo "TOUCH_ONLY=$TOUCH_ONLY" >> "$GITHUB_ENV"
+          if [ -f app/SelfTest.m ] && [ "$TOUCH_ONLY" != true ]; then echo "SELFTEST=1"; else echo "SELFTEST=0"; fi |
+            tee -a "$GITHUB_ENV"
           brew install meson ninja
           meson --version
           ninja --version
@@ -222,9 +234,10 @@ jobs:
               awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
             [ -n "$pid" ] && [ "$pid" != - ]
           }
-          # The self-test run below includes termios selftest --quick.
+          # The self-test run below includes termios selftest --quick; a
+          # touch-only run leaves it out.
           option=
-          if [ "$SELFTEST" = 1 ]; then option=--no-selftest; fi
+          if [ "$SELFTEST" = 1 ] || [ "$TOUCH_ONLY" = true ]; then option=--no-selftest; fi
           # For this launch only, the session runs tests/sim/launch-checks.sh,
           # which leaves a marker in /root at once. The value goes to the
           # NSUserDefaults argument domain and is not saved.
@@ -289,6 +302,17 @@ jobs:
           if running; then echo "relaunch: app running 25 s after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"
           else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"; echo "::error::app not running 25 s after the relaunch"; exit 1; fi
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+
+      # Touch checks: a fresh install, so the test's own first session runs.
+      # The checks' results are judged in the Evaluate step.
+      - name: Touch checks
+        id: touch
+        continue-on-error: true
+        run: |
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          xcrun simctl uninstall "$SIM_UDID" "$BUNDLE_ID" || true
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+          bash harness/tests/sim/touch/run.sh "$SIM_UDID" "$BUNDLE_ID" "$OUT/touch"
 
       # ripgrep's .crate archives are kept between runs; build.sh checks each
       # one against the release's Cargo.lock, kept or downloaded. This job runs
@@ -555,6 +579,7 @@ jobs:
           path: |
             out
             !out/screens
+            !out/touch/build
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -564,6 +589,7 @@ jobs:
           PROBE_OUTCOME: ${{ steps.probe.outcome }}
           PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
           RUN_OUTCOME: ${{ steps.selftest.outcome }}
+          TOUCH_OUTCOME: ${{ steps.touch.outcome }}
         run: |
           launch=$(cat "$OUT/launch/outcome" 2>/dev/null || echo missing)
           {
@@ -573,9 +599,28 @@ jobs:
             echo
             grep -E '^(selftest|relaunch)' "$OUT/launch/.termios-launch-results.txt" 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
+          touch_results="$OUT/touch/results.txt"
+          touch_fails=$(grep -c '^CHECK [F]AIL ' "$touch_results" 2>/dev/null || true)
+          {
+            echo
+            echo "### Touch checks (step \`${TOUCH_OUTCOME:-none}\`)"
+            echo
+            echo "| Result | Check | Detail |"
+            echo "|---|---|---|"
+            grep '^CHECK ' "$touch_results" 2>/dev/null | sed 's/|/\\|/g' |
+              sed -n 's/^CHECK \([A-Z]*\) \([^:]*\): \(.*\)$/| \1 | \2 | \3 |/p' || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          touch_problem=
+          if [ ! -s "$touch_results" ]; then
+            touch_problem="touch checks: no results (step ${TOUCH_OUTCOME:-none})"
+          elif [ "${touch_fails:-0}" -gt 0 ] || [ "$TOUCH_OUTCOME" != success ]; then
+            touch_problem="touch checks: ${touch_fails:-0} failed (step $TOUCH_OUTCOME): $(sed -n 's/^CHECK [F]AIL \([^:]*\):.*/\1/p' "$touch_results" | tr '\n' ' ')"
+          fi
+          [ -n "$touch_problem" ] && echo "::error::$touch_problem"
           if [ "$SELFTEST" != 1 ]; then
-            echo "This ref has no self-test mode (app/SelfTest.m); only the launch check ran." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "The self-test did not run (touch-only run, or no app/SelfTest.m in this ref)." >> "$GITHUB_STEP_SUMMARY"
+            [ -z "$touch_problem" ]
+            exit
           fi
           outcome=$(cat "$OUT/outcome" 2>/dev/null || echo missing)
           output="$OUT/results/output.txt"
@@ -614,9 +659,13 @@ jobs:
           elif [ "$fails" -gt 0 ] || [ "$done_line" != "status 0" ]; then
             problem="self-test: $fails failed checks ($done_line): $(printf '%s' "$failed" | tr '\n' ' ')"
           fi
-          [ -z "$problem" ] && exit 0
+          if [ -z "$problem" ]; then
+            [ -z "$touch_problem" ]
+            exit
+          fi
           if [ "$SELFTEST_BLOCKING" = true ]; then
             echo "::error::$problem"
             exit 1
           fi
           echo "::warning::$problem"
+          [ -z "$touch_problem" ]

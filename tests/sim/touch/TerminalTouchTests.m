@@ -1,0 +1,399 @@
+// Touch and keyboard checks for the terminal, run by tests/sim/touch/run.sh
+// in the iOS Simulator with the software keyboard and real (synthesized)
+// touches. The app's first session runs tests/sim/touch/guest.sh, whose
+// prompt starts with a magenta block; the checks find it, and the other
+// coloured blocks guest.sh prints, in screenshots, so they need nothing from
+// the app beyond what a person would see.
+//
+// Each check prints one line "CHECK PASS|FAIL name: detail" to results.txt
+// in TOUCH_OUT, next to a screenshot of each step.
+
+#import <XCTest/XCTest.h>
+#import <UIKit/UIKit.h>
+#include <limits.h>
+#include <stdlib.h>
+
+typedef BOOL (*ColorTest)(int r, int g, int b);
+
+static BOOL isMagenta(int r, int g, int b) { return r > 150 && b > 150 && g < 110; }
+static BOOL isBlue(int r, int g, int b) { return b > 170 && r < 90 && g > 90 && g < 215; }
+
+@interface TouchShot : NSObject
+@property NSMutableData *pixels;
+@property size_t width;
+@property size_t height;
+@property CGFloat scale;
+@end
+@implementation TouchShot
+@end
+
+@interface TerminalTouchTests : XCTestCase
+@property XCUIApplication *app;
+@property NSString *outDir;
+@property NSUInteger step;
+@property NSUInteger failures;
+@end
+
+@implementation TerminalTouchTests
+
+- (void)setUp {
+    self.continueAfterFailure = YES;
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    self.outDir = env[@"TOUCH_OUT"] ?: NSTemporaryDirectory();
+    [NSFileManager.defaultManager createDirectoryAtPath:self.outDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *bundle = env[@"TOUCH_BUNDLE_ID"] ?: @"io.github.xalrk.termios";
+    self.app = [[XCUIApplication alloc] initWithBundleIdentifier:bundle];
+    NSString *payload = env[@"TOUCH_GUEST_PAYLOAD"] ?: @"";
+    NSString *command = [NSString stringWithFormat:
+            @"(\"/bin/sh\", \"-c\", \"echo %@ | base64 -d > /root/.touch.sh; exec /bin/sh /root/.touch.sh\")", payload];
+    self.app.launchArguments = @[@"-Init Command", command];
+}
+
+#pragma mark Results
+
+- (void)log:(NSString *)line {
+    fprintf(stderr, "%s\n", line.UTF8String);
+    NSString *path = [self.outDir stringByAppendingPathComponent:@"results.txt"];
+    NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (file == nil) {
+        [NSData.data writeToFile:path atomically:NO];
+        file = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    [file seekToEndOfFile];
+    [file writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+    [file closeFile];
+}
+
+- (BOOL)check:(NSString *)name ok:(BOOL)ok detail:(NSString *)detail {
+    [self log:[NSString stringWithFormat:@"CHECK %@ %@: %@", ok ? @"PASS" : @"FAIL", name, detail]];
+    if (!ok) {
+        self.failures++;
+        XCTFail(@"%@: %@", name, detail);
+    }
+    return ok;
+}
+
+- (void)info:(NSString *)name detail:(NSString *)detail {
+    [self log:[NSString stringWithFormat:@"CHECK INFO %@: %@", name, detail]];
+}
+
+#pragma mark Screenshots
+
+- (TouchShot *)shot:(NSString *)name {
+    XCUIScreenshot *screenshot = XCUIScreen.mainScreen.screenshot;
+    if (name != nil) {
+        self.step++;
+        NSString *file = [NSString stringWithFormat:@"%02lu-%@.png", (unsigned long) self.step, name];
+        [screenshot.PNGRepresentation writeToFile:[self.outDir stringByAppendingPathComponent:file] atomically:YES];
+    }
+    UIImage *image = screenshot.image;
+    CGImageRef cg = image.CGImage;
+    TouchShot *shot = [TouchShot new];
+    shot.width = CGImageGetWidth(cg);
+    shot.height = CGImageGetHeight(cg);
+    shot.scale = image.size.width > 0 ? shot.width / image.size.width : 1;
+    shot.pixels = [NSMutableData dataWithLength:shot.width * shot.height * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(shot.pixels.mutableBytes, shot.width, shot.height, 8, shot.width * 4,
+            space, (CGBitmapInfo) kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGContextDrawImage(context, CGRectMake(0, 0, shot.width, shot.height), cg);
+    CGContextRelease(context);
+    CGColorSpaceRelease(space);
+    return shot;
+}
+
+// The bounding box, in screen points, of the pixels in rect that pass test;
+// CGRectNull when there are fewer than 40.
+- (CGRect)find:(ColorTest)test in:(TouchShot *)shot rect:(CGRect)rect {
+    const uint8_t *p = shot.pixels.bytes;
+    long x0 = MAX(0, (long) floor(CGRectGetMinX(rect) * shot.scale));
+    long x1 = MIN((long) shot.width, (long) ceil(CGRectGetMaxX(rect) * shot.scale));
+    long y0 = MAX(0, (long) floor(CGRectGetMinY(rect) * shot.scale));
+    long y1 = MIN((long) shot.height, (long) ceil(CGRectGetMaxY(rect) * shot.scale));
+    long minX = LONG_MAX, minY = LONG_MAX, maxX = -1, maxY = -1, count = 0;
+    for (long y = y0; y < y1; y++) {
+        for (long x = x0; x < x1; x++) {
+            const uint8_t *px = p + (y * shot.width + x) * 4;
+            if (!test(px[0], px[1], px[2]))
+                continue;
+            count++;
+            minX = MIN(minX, x); maxX = MAX(maxX, x);
+            minY = MIN(minY, y); maxY = MAX(maxY, y);
+        }
+    }
+    if (count < 40)
+        return CGRectNull;
+    return CGRectMake(minX / shot.scale, minY / shot.scale, (maxX - minX + 1) / shot.scale, (maxY - minY + 1) / shot.scale);
+}
+
+// The share of pixel rows in rect that differ between two screenshots.
+- (double)changedRowsFrom:(TouchShot *)a to:(TouchShot *)b rect:(CGRect)rect {
+    if (a.width != b.width || a.height != b.height)
+        return 1;
+    const uint8_t *p = a.pixels.bytes, *q = b.pixels.bytes;
+    long x0 = MAX(0, (long) floor(CGRectGetMinX(rect) * a.scale));
+    long x1 = MIN((long) a.width, (long) ceil(CGRectGetMaxX(rect) * a.scale));
+    long y0 = MAX(0, (long) floor(CGRectGetMinY(rect) * a.scale));
+    long y1 = MIN((long) a.height, (long) ceil(CGRectGetMaxY(rect) * a.scale));
+    long rows = 0, changed = 0;
+    for (long y = y0; y < y1; y++) {
+        rows++;
+        long differing = 0;
+        for (long x = x0; x < x1; x++) {
+            const uint8_t *u = p + (y * a.width + x) * 4, *v = q + (y * a.width + x) * 4;
+            if (abs(u[0] - v[0]) + abs(u[1] - v[1]) + abs(u[2] - v[2]) > 60)
+                differing++;
+        }
+        if (differing > 2)
+            changed++;
+    }
+    return rows > 0 ? (double) changed / rows : 0;
+}
+
+static NSString *rectText(CGRect r) {
+    if (CGRectIsNull(r))
+        return @"none";
+    return [NSString stringWithFormat:@"y %.1f-%.1f x %.1f-%.1f", CGRectGetMinY(r), CGRectGetMaxY(r),
+            CGRectGetMinX(r), CGRectGetMaxX(r)];
+}
+
+#pragma mark App state
+
+- (XCUIElement *)webView {
+    return self.app.webViews.firstMatch;
+}
+
+- (BOOL)keyboardShown {
+    return self.app.keyboards.firstMatch.exists;
+}
+
+- (BOOL)waitUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)timeout {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (YES) {
+        if (condition())
+            return YES;
+        if (end.timeIntervalSinceNow < 0)
+            return NO;
+        [NSThread sleepForTimeInterval:0.5];
+    }
+}
+
+- (void)settle {
+    [NSThread sleepForTimeInterval:1.5];
+}
+
+// The keyboard's first-use sheet ("Speed up your typing...").
+- (void)dismissKeyboardTips {
+    for (XCUIApplication *app in @[self.app, [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"]]) {
+        XCUIElement *button = app.buttons[@"Continue"];
+        if (button.exists && button.isHittable) {
+            [self info:@"keyboard-tips" detail:@"dismissed the keyboard's first-use sheet"];
+            [button tap];
+            [self settle];
+        }
+    }
+}
+
+// The top of whatever covers the bottom of the screen: the key bar's
+// buttons and the keyboard (CGFLOAT_MAX when neither is shown).
+- (CGFloat)coverTop {
+    CGFloat top = CGFLOAT_MAX;
+    XCUIElement *settings = self.app.buttons[@"Settings"];
+    if (settings.exists && !CGRectIsEmpty(settings.frame))
+        top = MIN(top, CGRectGetMinY(settings.frame));
+    if (self.keyboardShown)
+        top = MIN(top, CGRectGetMinY(self.app.keyboards.firstMatch.frame));
+    return top;
+}
+
+- (CGRect)promptBox:(TouchShot *)shot {
+    return [self find:isMagenta in:shot rect:self.webView.frame];
+}
+
+- (void)tapTerminal {
+    [[self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)] tap];
+}
+
+- (void)showKeyboard {
+    if (!self.keyboardShown)
+        [self tapTerminal];
+    [self waitUntil:^BOOL { return self.keyboardShown; } timeout:8];
+    [self dismissKeyboardTips];
+    [self settle];
+}
+
+- (void)hideKeyboardWithButton {
+    XCUIElement *hide = self.app.buttons[@"Hide Keyboard"];
+    if (hide.exists)
+        [hide tap];
+    [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:8];
+    [self settle];
+}
+
+- (void)type:(NSString *)text {
+    [self.app typeText:text];
+}
+
+// A slow drag in the terminal that ends with the finger held still, so
+// nothing glides on afterwards.
+- (void)dragFrom:(CGFloat)y by:(CGFloat)dy {
+    XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, y)];
+    XCUICoordinate *end = [start coordinateWithOffset:CGVectorMake(0, dy)];
+    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:500 thenHoldForDuration:0.3];
+}
+
+// A drag from the terminal down to near the bottom edge of the screen.
+- (void)dragDownToBottomEdge {
+    CGRect screen = self.app.frame;
+    XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)];
+    XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
+    XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(screen), CGRectGetMaxY(screen) - 30)];
+    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:600 thenHoldForDuration:0.1];
+}
+
+- (NSString *)layoutText {
+    CGRect web = self.webView.frame;
+    NSString *keyboard = self.keyboardShown ? rectText(self.app.keyboards.firstMatch.frame) : @"hidden";
+    XCUIElement *settings = self.app.buttons[@"Settings"];
+    return [NSString stringWithFormat:@"terminal %@, key bar buttons %@, keyboard %@", rectText(web),
+            settings.exists ? rectText(settings.frame) : @"none", keyboard];
+}
+
+// After output, the prompt's magenta block must be on screen, above the key
+// bar and keyboard, and in the terminal's last rows.
+- (void)checkPromptAtBottom:(NSString *)name shot:(TouchShot *)shot {
+    CGRect box = [self promptBox:shot];
+    CGFloat cover = self.coverTop;
+    CGRect web = self.webView.frame;
+    BOOL visible = !CGRectIsNull(box) && CGRectGetMaxY(box) <= cover + 0.5;
+    BOOL bottom = !CGRectIsNull(box) && CGRectGetMaxY(box) >= MIN(CGRectGetMaxY(web), cover) - 2.5 * CGRectGetHeight(box);
+    [self check:name ok:visible && bottom detail:[NSString stringWithFormat:
+            @"prompt block %@; covered from y %.1f; %@", rectText(box), cover == CGFLOAT_MAX ? -1 : cover, self.layoutText]];
+}
+
+#pragma mark The checks
+
+- (void)testTerminalTouch {
+    [self.app launch];
+    BOOL loaded = [self.webView waitForExistenceWithTimeout:90];
+    [self check:@"terminal-shown" ok:loaded detail:@"the terminal's web view exists"];
+    if (!loaded)
+        return;
+    BOOL prompt = [self waitUntil:^BOOL { return !CGRectIsNull([self promptBox:[self shot:nil]]); } timeout:90];
+    [self check:@"prompt-shown" ok:prompt detail:@"the test shell's prompt is on screen"];
+    [self shot:@"start"];
+
+    // 1. The keyboard comes up with the session; the terminal ends at the
+    // key bar above it.
+    [self showKeyboard];
+    BOOL keyboard = self.keyboardShown;
+    [self check:@"software-keyboard" ok:keyboard detail:@"the software keyboard is shown (no hardware keyboard)"];
+    [self shot:@"keyboard"];
+    CGRect web = self.webView.frame;
+    XCUIElement *settings = self.app.buttons[@"Settings"];
+    CGFloat barButtons = settings.exists ? CGRectGetMinY(settings.frame) : -1;
+    [self check:@"terminal-ends-above-key-bar" ok:settings.exists && CGRectGetMaxY(web) <= barButtons + 0.5
+         detail:self.layoutText];
+    if (keyboard) {
+        CGFloat keys = CGRectGetMinY(self.app.keyboards.firstMatch.frame);
+        [self check:@"terminal-ends-above-keyboard" ok:CGRectGetMaxY(web) <= keys + 0.5 detail:self.layoutText];
+    }
+
+    // 1. Long output with the keyboard up: the last line (the prompt) stays
+    // above the key bar.
+    [self type:@"sh t\n"];
+    [NSThread sleepForTimeInterval:4];
+    [self checkPromptAtBottom:@"last-line-above-keyboard" shot:[self shot:@"long-output-keyboard"]];
+
+    // 5. The hide-keyboard button: the terminal grows and stays at the bottom.
+    [self hideKeyboardWithButton];
+    [self check:@"hide-button-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
+    [self checkPromptAtBottom:@"hide-keeps-bottom" shot:[self shot:@"after-hide-button"]];
+
+    // A tap brings the keyboard back; the terminal shrinks and stays at the
+    // bottom.
+    [self tapTerminal];
+    BOOL back = [self waitUntil:^BOOL { return self.keyboardShown; } timeout:8];
+    [self settle];
+    [self check:@"tap-shows-keyboard" ok:back detail:self.layoutText];
+    [self checkPromptAtBottom:@"show-keeps-bottom" shot:[self shot:@"after-tap"]];
+
+    // 2. A swipe with the keyboard up moves the scrollback.
+    TouchShot *before = [self shot:nil];
+    [self dragFrom:0.2 by:220];
+    [self settle];
+    TouchShot *after = [self shot:@"swipe-keyboard-up"];
+    web = self.webView.frame;
+    CGRect visible = CGRectMake(web.origin.x, web.origin.y, web.size.width, MIN(CGRectGetMaxY(web), self.coverTop) - web.origin.y);
+    double changed = [self changedRowsFrom:before to:after rect:visible];
+    [self check:@"swipe-scrolls-keyboard-up" ok:changed > 0.3 detail:[NSString stringWithFormat:
+            @"%.0f%% of the terminal's pixel rows changed after a 220 pt drag; keyboard %@", changed * 100,
+            self.keyboardShown ? @"shown" : @"hidden"]];
+
+    // 2 and 4. With the keyboard hidden: a swipe scrolls, and its end does
+    // not bring the keyboard up.
+    [self hideKeyboardWithButton];
+    before = [self shot:nil];
+    [self dragFrom:0.2 by:250];
+    [self settle];
+    after = [self shot:@"swipe-keyboard-hidden"];
+    web = self.webView.frame;
+    changed = [self changedRowsFrom:before to:after rect:web];
+    [self check:@"swipe-scrolls-keyboard-hidden" ok:changed > 0.3 detail:[NSString stringWithFormat:
+            @"%.0f%% of the terminal's pixel rows changed after a 250 pt drag", changed * 100]];
+    [self check:@"swipe-keeps-keyboard-hidden" ok:!self.keyboardShown detail:@"after a downward drag"];
+    [self dragFrom:0.8 by:-250];
+    [self settle];
+    [self check:@"swipe-up-keeps-keyboard-hidden" ok:!self.keyboardShown detail:@"after an upward drag"];
+    [self shot:@"after-swipes-keyboard-hidden"];
+
+    // 3. Dragging down onto the keyboard hides it, at the bottom of a long
+    // scrollback and with no scrollback at all.
+    [self showKeyboard];
+    [self type:@"printf '\\033[3J'; clear; sh t\n"];
+    [NSThread sleepForTimeInterval:4];
+    [self shot:@"before-drag-to-keyboard"];
+    [self dragDownToBottomEdge];
+    [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:4];
+    [self settle];
+    [self check:@"drag-down-hides-keyboard" ok:!self.keyboardShown detail:@"a drag from the terminal to the bottom edge"];
+    [self shot:@"after-drag-to-keyboard"];
+
+    [self showKeyboard];
+    [self type:@"printf '\\033[3J'; clear\n"];
+    [NSThread sleepForTimeInterval:2];
+    [self dragDownToBottomEdge];
+    [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:4];
+    [self settle];
+    [self check:@"drag-down-hides-keyboard-no-scrollback" ok:!self.keyboardShown
+         detail:@"the same drag in a terminal with no scrollback"];
+    [self shot:@"after-drag-no-scrollback"];
+
+    // A full-screen program on the alternate screen gets the swipe as arrow
+    // keys.
+    [self showKeyboard];
+    [self type:@"sh a\n"];
+    [NSThread sleepForTimeInterval:3];
+    [self dragFrom:0.3 by:150];
+    __block CGRect blue = CGRectNull;
+    [self waitUntil:^BOOL {
+        blue = [self find:isBlue in:[self shot:nil] rect:self.webView.frame];
+        return !CGRectIsNull(blue);
+    } timeout:5];
+    [self shot:@"full-screen-program"];
+    [self check:@"full-screen-program-gets-swipe" ok:!CGRectIsNull(blue)
+         detail:[NSString stringWithFormat:@"blue block %@", rectText(blue)]];
+    [self check:@"full-screen-swipe-keeps-keyboard" ok:self.keyboardShown detail:@"a drag above the keyboard"];
+    [NSThread sleepForTimeInterval:10];
+
+    // The terminal diagnostic, for the record (absent before it existed).
+    [self showKeyboard];
+    [self type:@"termios doctor terminal > /root/touch-doctor.txt 2>&1; termios doctor terminal\n"];
+    [NSThread sleepForTimeInterval:6];
+    [self shot:@"doctor"];
+    [self hideKeyboardWithButton];
+    [self shot:@"doctor-keyboard-hidden"];
+    [self log:[NSString stringWithFormat:@"SUMMARY %lu failed", (unsigned long) self.failures]];
+}
+
+@end
