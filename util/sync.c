@@ -22,11 +22,20 @@ void cond_destroy(cond_t *cond) {
 static bool is_signal_pending(lock_t *lock) {
     if (!current)
         return false;
-    if (lock != &current->sighand->lock)
-        lock(&current->sighand->lock);
+    // No sighand: a group exit or an execve took the thread out of its
+    // process (detach_stuck_thread), and it is being ended. (Its sighand
+    // was dereferenced, at every slice of a wait.) The one read here stays
+    // allocated even if the slot is emptied meanwhile: the reference of a
+    // thread taken out is dropped by that thread's own cleanup, and only
+    // the thread itself puts another sighand in its slot.
+    struct sighand *sighand = __atomic_load_n(&current->sighand, __ATOMIC_ACQUIRE);
+    if (sighand == NULL)
+        return true;
+    if (lock == &sighand->lock)
+        return task_signal_pending(current);
+    lock(&sighand->lock);
     bool pending = task_signal_pending(current);
-    if (lock != &current->sighand->lock)
-        unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
     return pending;
 }
 
@@ -48,6 +57,8 @@ static int cond_wait_once(cond_t *cond, lock_t *lock, struct timespec *timeout) 
     struct lock_debug lock_tmp = lock->debug;
     lock->debug = (struct lock_debug) { .initialized = lock->debug.initialized };
 #endif
+    if (timeout != NULL && timespec_is_forever(*timeout))
+        timeout = NULL;
     if (!timeout) {
         pthread_cond_wait(&cond->cond, &lock->m);
     } else {
@@ -82,6 +93,9 @@ static int cond_wait_once(cond_t *cond, lock_t *lock, struct timespec *timeout) 
 #define WAIT_FOR_SIGNAL_CHECK_SEC 1
 
 int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
+    // So long that the deadline would overflow: no end (sleep infinity).
+    if (timeout != NULL && timespec_is_forever(*timeout))
+        timeout = NULL;
     // Say what we sleep on before looking for a signal: a signal sent after
     // the look then finds the condition to broadcast. (Looking first left a
     // gap in which a signal found neither: the thread slept with it

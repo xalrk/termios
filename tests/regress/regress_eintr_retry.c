@@ -7,9 +7,9 @@
 //          are taken by other threads: the flock waits on (iSH ended it
 //          with EINTR when the thread it woke found the signal gone), across
 //          a stop and continue too, and gets the lock when it is freed.
-//   copy:  copy_file_range from a pipe with nothing in it: Linux refuses a
-//          pipe (EINVAL), here it waits; either way SIGKILL ends the
-//          process. iSH retried the interrupted read for ever.
+//   copy:  copy_file_range from a pipe with nothing in it is refused with
+//          EINVAL at once, as on Linux. iSH waited (and retried the
+//          interrupted read for ever, so that not even SIGKILL ended it).
 //   regress_eintr_retry [data|flock|copy]  (all by default)
 #define _GNU_SOURCE
 #include <errno.h>
@@ -294,8 +294,7 @@ static void copy_case(void) {
     }
     unlink(out_path);
     int refused = r == child && WIFEXITED(status) && WEXITSTATUS(status) == 7;
-    int killed = r == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
-    check(refused || killed, "copy: copy_file_range from an empty pipe ends by SIGKILL (or is refused)");
+    check(refused, "copy: copy_file_range from an empty pipe is refused (EINVAL)");
 }
 
 int main(int argc, char **argv) {

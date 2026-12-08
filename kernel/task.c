@@ -22,7 +22,7 @@ static bool pid_empty(struct pid *pid) {
 }
 
 struct pid *pid_get(dword_t id) {
-    if (id > sizeof(pids)/sizeof(pids[0]))
+    if (id >= sizeof(pids)/sizeof(pids[0]))
         return NULL;
     struct pid *pid = &pids[id];
     if (pid_empty(pid))
@@ -79,6 +79,8 @@ struct task *task_create_(struct task *parent) {
     task->started = false;
     task->cpu_time_counted = false;
     task->ended_by_exec = false;
+    task->mm_release_deferred = false;
+    task->sighand_release_deferred = NULL;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
     // Offload state belongs to one execution, never a copied/forked child.
@@ -197,6 +199,10 @@ static void task_run_tlb_cleanup(void *arg) {
     // the whole guest address space instead of leaking it forever. `current`
     // is a __thread TLS pointer, still valid inside pthread cleanup.
     struct task *self = current;
+    if (self != NULL && self->sighand_release_deferred != NULL) {
+        sighand_release(self->sighand_release_deferred);
+        self->sighand_release_deferred = NULL;
+    }
     if (self != NULL && self->mm_release_deferred && self->mm != NULL) {
         self->mm_release_deferred = false;
         mm_release(self->mm);
@@ -229,6 +235,11 @@ void task_run_current() {
             // Exit the host thread silently; cleanup handler frees tlb.
             pthread_exit(NULL);
         }
+        // Taken out of its process by a group exit or an execve that could
+        // not wait for it any longer (detach_stuck_thread): it must not run
+        // the old program on. The cleanup handler releases its mm.
+        if (self->exiting)
+            pthread_exit(NULL);
         if (self->group->doing_group_exit) {
             do_exit(self->group->group_exit_code);
         }
@@ -246,6 +257,9 @@ void task_run_current() {
         tlb_detach(tlb);
 #endif
         read_wrunlock(&mem->lock);
+        // Nor start a system call with the files it gave up.
+        if (self->exiting)
+            pthread_exit(NULL);
         handle_interrupt(interrupt);
         // Files whose last mapping went in this call or fault.
         mem_close_unmapped_files();

@@ -166,7 +166,8 @@ static int futex_wait(addr_t uaddr, dword_t val, struct timespec *timeout) {
 
         // Calculate deadline for timed waits
         int64_t deadline_ns = 0; // 0 = infinite
-        if (timeout) {
+        // So long that the deadline would overflow: no end.
+        if (timeout && !timespec_is_forever(*timeout)) {
             struct timespec now;
             clock_gettime(CLOCK_MONOTONIC, &now);
             deadline_ns = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec

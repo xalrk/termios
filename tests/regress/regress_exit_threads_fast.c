@@ -3,8 +3,10 @@
 // threaded program took 60 ms or more to end. Each round forks a child
 // with threads waiting on a condition variable, in a pipe read, in a sleep
 // and in a busy loop; the child notes the time and calls exit(5), and the
-// parent takes the time its waitpid returns. The median of 15 rounds must
-// be under 45 ms, and every child must exit with status 5.
+// parent takes the time its waitpid returns. Each round also times a child
+// without threads, the baseline, so that a loaded machine slows both: the
+// median of 15 rounds must be under the baseline's median plus 40 ms (the
+// fixed 60 ms is well over it), and every child must exit with status 5.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -65,24 +67,35 @@ static int cmp(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static long long median_of(const long long *values, int count) {
+    long long sorted[count];
+    for (int i = 0; i < count; i++)
+        sorted[i] = values[i];
+    qsort(sorted, count, sizeof(sorted[0]), cmp);
+    return sorted[count / 2];
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     enum { ROUNDS = 15 };
-    long long ms10[ROUNDS];
+    long long ms10[ROUNDS], base10[ROUNDS];
     int failures = 0;
-    for (int round = 0; round < ROUNDS; round++) {
+    for (int run = 0; run < 2 * ROUNDS; run++) {
+        int round = run / 2, threads = run % 2 == 0;
         int times[2], idle[2];
         if (pipe(times) != 0 || pipe(idle) != 0)
             return 2;
         pid_t child = fork();
         if (child == 0) {
-            pipe_rd = idle[0];
-            pthread_barrier_init(&started, NULL, 9);
-            void *(*kinds[])(void *) = {cond_waiter, reader, sleeper, spinner};
-            pthread_t t;
-            for (int i = 0; i < 8; i++)
-                pthread_create(&t, NULL, kinds[i % 4], NULL);
-            pthread_barrier_wait(&started);
+            if (threads) {
+                pipe_rd = idle[0];
+                pthread_barrier_init(&started, NULL, 9);
+                void *(*kinds[])(void *) = {cond_waiter, reader, sleeper, spinner};
+                pthread_t t;
+                for (int i = 0; i < 8; i++)
+                    pthread_create(&t, NULL, kinds[i % 4], NULL);
+                pthread_barrier_wait(&started);
+            }
             usleep(20000);
             long long t0 = now_us();
             if (write(times[1], &t0, sizeof(t0)) != sizeof(t0))
@@ -99,22 +112,18 @@ int main(void) {
         close(times[0]);
         close(idle[0]);
         close(idle[1]);
-        ms10[round] = (t1 - t0) / 100;
+        (threads ? ms10 : base10)[round] = (t1 - t0) / 100;
         if (!WIFEXITED(status) || WEXITSTATUS(status) != 5) {
-            printf("  FAIL  round %d: status %#x\n", round, status);
+            printf("  FAIL  round %d%s: status %#x\n", round, threads ? "" : " (no threads)", status);
             failures++;
         }
     }
-    long long sorted[ROUNDS];
-    for (int i = 0; i < ROUNDS; i++)
-        sorted[i] = ms10[i];
-    qsort(sorted, ROUNDS, sizeof(sorted[0]), cmp);
-    long long median = sorted[ROUNDS / 2];
-    printf("    exit with 8 threads: median %lld.%lld ms, min %lld.%lld, max %lld.%lld\n",
-            median / 10, median % 10, sorted[0] / 10, sorted[0] % 10,
-            sorted[ROUNDS - 1] / 10, sorted[ROUNDS - 1] % 10);
-    int fast = median < 450;
-    printf("  %s  the median exit takes under 45 ms\n", fast ? "PASS" : "FAIL");
+    long long median = median_of(ms10, ROUNDS), base = median_of(base10, ROUNDS);
+    printf("    exit with 8 threads: median %lld.%lld ms; without threads: median %lld.%lld ms\n",
+            median / 10, median % 10, base / 10, base % 10);
+    int fast = median < base + 400;
+    printf("  %s  the median exit with threads takes under 40 ms more than without\n",
+            fast ? "PASS" : "FAIL");
     failures += !fast;
     printf("exit-threads-fast: %d failure(s)\n", failures);
     return failures != 0;

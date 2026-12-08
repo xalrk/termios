@@ -457,6 +457,11 @@ CLEAN_STDERR=1 LANES='native guest guest-fakefs' check regress_sync_file_range '
 build regress_setpgid_group
 check regress_setpgid_group 'setpgid-group: 0 failure(s)'
 
+# setpgid and setsid from a thread other than the main one name the
+# process, and a thread id names none.
+build regress_setpgid_thread
+check regress_setpgid_thread 'setpgid-thread: 0 failure(s)'
+
 # wait() for any child finds a child another thread forked.
 build regress_wait_threads
 check regress_wait_threads 'wait-threads: 0 failure(s)'
@@ -490,10 +495,25 @@ LANES='native guest guest-fakefs' check regress_getdents_small 'getdents-small: 
 build regress_mmap_hint
 check regress_mmap_hint 'mmap-hint: 0 failure(s)'
 
+# A one-shot ITIMER_REAL that fires as the thread that set it ends still
+# reaches the process.
+build regress_itimer_exit_race
+check regress_itimer_exit_race 'itimer-exit-race: 0 failure(s)'
+
+# setitimer, timer_settime and timerfd_settime refuse values out of range,
+# and an absolute zero disarms.
+build regress_timer_values
+check regress_timer_values 'timer-values: 0 failure(s)'
+
 # A pipe read gets data written before a signal; flock waits on through
-# signals other threads take; copy_file_range from a pipe ends by SIGKILL.
+# signals other threads take; copy_file_range refuses a pipe.
 build regress_eintr_retry
 LANES='native guest guest-sigusr1-blocked guest-fakefs' check regress_eintr_retry 'eintr-retry: 0 failure(s)'
+
+# copy_file_range takes regular files only, checks the open modes, and moves
+# the input past what was written only, also when a write ends short.
+build regress_copy_file_range
+LANES='native guest guest-fakefs' check regress_copy_file_range 'copy-file-range: 0 failure(s)'
 
 # ADR and ADRP (alone and fused with ADD) give all 64 bits of a target that
 # wraps round from code below 4 GB.
@@ -514,6 +534,11 @@ check regress_wait_signal_race 'wait-signal-race: 0 failure(s)'
 build regress_exec_threads
 LANES='native guest guest-fakefs' check regress_exec_threads 'exec-threads: 0 failure(s)'
 
+# The same while other threads create threads as fast as they can, 200
+# times, and while a thread waits in vfork for a child that sleeps on.
+build regress_exec_clone_race
+TIMEOUT_S=180 SAME_AS_NATIVE=1 check regress_exec_clone_race 'exec-clone-race: 0 failure(s)'
+
 # kill's si_pid is the sender's process; SIGCHLD has CLD_* codes, the exit
 # code or signal, and the child's process id; a stop reaches the parent.
 build regress_sigchld_info
@@ -528,6 +553,16 @@ LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
 # and a wait that ends as the alarm comes still takes it.
 build regress_signalfd_timer
 TIMEOUT_S=20 check regress_signalfd_timer 'signalfd-timer: 0 failure(s)'
+
+# Ids past the last pid iSH gives out name nothing: kill, setpgid, the
+# sigqueue calls and the CPU-time clocks fail as for an unused id.
+build regress_pid_range
+check regress_pid_range 'pid-range: 0 failure(s)'
+
+# Waits with a timeout too large to add to the clock (sleep infinity's)
+# wait, and timers set as far ahead do not fire.
+build regress_huge_timeout
+LANES='native guest guest-fakefs' check regress_huge_timeout 'huge-timeout: 0 failure(s)'
 
 # sigtimedwait refuses a timeout out of range with EINVAL.
 build regress_sigtimedwait_inval

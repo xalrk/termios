@@ -6,10 +6,14 @@
 dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
     STRACE("setpgid(%d, %d)", id, pgid);
     int err;
+    // Process ids, as on Linux: the caller's process is its leader's id
+    // from any of its threads (another thread made a group of its own id).
     if (id == 0)
-        id = current->pid;
+        id = current->tgid;
     if (pgid == 0)
         pgid = id;
+    if (pgid < 0)
+        return _EINVAL;
     lock(&pids_lock);
     struct pid *pid = pid_get(id);
     err = _ESRCH;
@@ -17,6 +21,10 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
         goto out;
     struct task *task = pid->task;
     if (task == NULL)
+        goto out;
+    // A thread other than a leader names no process.
+    err = _EINVAL;
+    if (!task_is_leader(task))
         goto out;
     struct tgroup *tgroup = task->group;
 
@@ -35,9 +43,10 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
             goto out;
     }
 
-    // you can only change the process group of yourself or a child
+    // you can only change the process group of yourself or a child: of
+    // the caller's process, whichever thread forked it
     err = _ESRCH;
-    if (task != current && task->parent != current)
+    if (tgroup != current->group && (task->parent == NULL || task->parent->group != current->group))
         goto out;
     // a session leader cannot create a process group
     err = _EPERM;
@@ -139,7 +148,9 @@ pid_t_ task_setsid(struct task *task) {
     }
 
     task_leave_session(task);
-    struct pid *pid = pid_get(task->pid);
+    // The session and group lists of the process's id, also when another
+    // thread than the leader calls this (kill(-pid) looks there).
+    struct pid *pid = pid_get(new_sid);
     list_add(&pid->session, &group->session);
     group->sid = new_sid;
 

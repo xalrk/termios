@@ -189,11 +189,32 @@ struct sighand *task_sighand_lock(struct task *task) {
 
 int sighand_unshare(void) {
     struct sighand *old = current->sighand;
-    // Also counts senders holding it for a moment: a copy then is not
-    // needed, but is no harm.
+    // The count also takes in senders holding it for a moment.
     if (old->refcount == 1)
         return 0;
     lock(&pids_lock);
+    // Every thread of a process uses its sighand, whose lock guards the
+    // process's shared signal queue and its list of threads: a copy for
+    // one thread while another is still there would leave them under two
+    // locks. The caller has ended the others (exec_end_other_threads).
+    struct task *task;
+    list_for_each_entry(&current->group->threads, task, group_links) {
+        if (task != current) {
+            unlock(&pids_lock);
+            return _EAGAIN;
+        }
+    }
+    // A copy is needed only when another process shares it (CLONE_SIGHAND
+    // without CLONE_THREAD); the other references are senders'.
+    bool shared = false;
+    for (dword_t id = 1; id <= MAX_PID && !shared; id++) {
+        task = pid_get_task_zombie(id);
+        shared = task != NULL && task->group != current->group && task->sighand == old;
+    }
+    if (!shared) {
+        unlock(&pids_lock);
+        return 0;
+    }
     lock(&old->lock);
     struct sighand *new = sighand_copy(old);
     if (new == NULL) {
@@ -210,6 +231,15 @@ int sighand_unshare(void) {
     unlock(&pids_lock);
     sighand_release(old);
     return 0;
+}
+
+// After a wait on the thread's own sighand lock: whether a group exit or an
+// execve took the thread out of its process meanwhile (detach_stuck_thread
+// empties its sighand slot). It then returns at once, touching nothing of
+// the process, which may be gone; the sighand it waited on stays allocated
+// until its host thread ends.
+static bool signal_wait_detached(void) {
+    return current->sighand == NULL;
 }
 
 struct sighand *task_sighand_detach(struct task *task) {
@@ -1106,6 +1136,7 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
 }
 
 void signal_delivery_stop(int sig, struct siginfo_ *info) {
+    struct sighand *sighand = current->sighand;
     lock(&current->ptrace.lock);
     current->ptrace.stopped = true;
     current->ptrace.signal = sig;
@@ -1113,7 +1144,7 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     unlock(&current->ptrace.lock);
     // The parent's process is told without this sighand lock: it may be
     // the parent's too (CLONE_SIGHAND), and pids_lock comes first.
-    unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
     lock(&pids_lock);
     notify(&current->parent->group->child_exit);
     // A ptrace stop, as Linux's do_notify_parent_cldstop gives it.
@@ -1129,9 +1160,14 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     lock(&current->ptrace.lock);
     while (current->ptrace.stopped) {
         wait_for_ignore_signals(&current->ptrace.cond, &current->ptrace.lock, NULL);
-        lock(&current->sighand->lock);
+        // Its process may be gone: the host thread ends, holding nothing.
+        if (signal_wait_detached()) {
+            unlock(&current->ptrace.lock);
+            pthread_exit(NULL);
+        }
+        lock(&sighand->lock);
         bool got_sigkill = sigset_has(current->pending, SIGKILL_);
-        unlock(&current->sighand->lock);
+        unlock(&sighand->lock);
         if (got_sigkill) {
             STRACE("%d received a SIGKILL in signal delivery stop\n", current->pid);
             unlock(&current->ptrace.lock);
@@ -1139,7 +1175,7 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
         }
     }
     unlock(&current->ptrace.lock);
-    lock(&current->sighand->lock);
+    lock(&sighand->lock);
 }
 
 void receive_signals() {
@@ -1605,7 +1641,8 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize) {
         return _EINVAL;
     sigset_t_ mask = (sigset_t_)(uintptr_t)fd->data;
     size_t count = 0;
-    lock(&current->sighand->lock);
+    struct sighand *sighand = current->sighand;
+    lock(&sighand->lock);
     for (;;) {
         struct siginfo_ info;
         if (signalfd_dequeue_locked(mask, &info)) {
@@ -1620,19 +1657,19 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize) {
         if (count > 0)
             break;
         if (fd->flags & O_NONBLOCK_) {
-            unlock(&current->sighand->lock);
+            unlock(&sighand->lock);
             return _EAGAIN;
         }
         // A signal the thread does not block, its own or its process's,
         // ends the wait (restarted as read is), as on Linux; looping on it
         // would spin until another thread took it, or for ever.
-        int err = wait_for(&current->pause, &current->sighand->lock, NULL);
-        if (err < 0) {
-            unlock(&current->sighand->lock);
-            return err;
+        int err = wait_for(&current->pause, &sighand->lock, NULL);
+        if (err < 0 || signal_wait_detached()) {
+            unlock(&sighand->lock);
+            return err < 0 ? err : _EINTR;
         }
     }
-    unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
     return count;
 }
 
@@ -1750,20 +1787,22 @@ int_t sys_rt_sigsuspend(addr_t mask_addr, uint_t size) {
         return err;
     STRACE("sigsuspend(0x%llx) = ...\n", (long long) mask);
 
-    lock(&current->sighand->lock);
+    struct sighand *sighand = current->sighand;
+    lock(&sighand->lock);
     sigmask_set_temp_unlocked(mask);
-    while (wait_for(&current->pause, &current->sighand->lock, NULL) != _EINTR)
+    while (wait_for(&current->pause, &sighand->lock, NULL) != _EINTR && !signal_wait_detached())
         continue;
-    unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
     STRACE("%d done sigsuspend", current->pid);
     return _EINTR;
 }
 
 int_t sys_pause() {
-    lock(&current->sighand->lock);
-    while (wait_for(&current->pause, &current->sighand->lock, NULL) != _EINTR)
+    struct sighand *sighand = current->sighand;
+    lock(&sighand->lock);
+    while (wait_for(&current->pause, &sighand->lock, NULL) != _EINTR && !signal_wait_detached())
         continue;
-    unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
     return _EINTR;
 }
 
@@ -1794,15 +1833,12 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     struct timespec deadline;
     if (timeout_addr != 0) {
         clock_gettime(CLOCK_MONOTONIC, &deadline);
-        deadline.tv_sec += timeout.tv_sec;
-        deadline.tv_nsec += timeout.tv_nsec;
-        while (deadline.tv_nsec >= 1000000000) {
-            deadline.tv_sec++;
-            deadline.tv_nsec -= 1000000000;
-        }
+        // A huge timeout overflowed the deadline and ended the wait at once.
+        deadline = timespec_add_capped(deadline, timeout);
     }
 
-    lock(&current->sighand->lock);
+    struct sighand *sighand = current->sighand;
+    lock(&sighand->lock);
     assert(current->waiting == 0);
     current->waiting = set;
     // A signal in `set` is normally BLOCKED by the caller — that is how
@@ -1844,13 +1880,18 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
             }
             timeout_left = &left;
         }
-        wait_err = wait_for(&current->pause, &current->sighand->lock, timeout_left);
+        wait_err = wait_for(&current->pause, &sighand->lock, timeout_left);
+        if (signal_wait_detached()) {
+            current->waiting = 0;
+            unlock(&sighand->lock);
+            return _EINTR;
+        }
     }
     current->waiting = 0;
     // Shared signals of set still pending (another instance), which this
     // thread no longer waits for, go to a thread that takes them.
-    retarget_shared_locked(current, current->sighand, set & current->blocked);
-    unlock(&current->sighand->lock);
+    retarget_shared_locked(current, sighand, set & current->blocked);
+    unlock(&sighand->lock);
     if (sigqueue == NULL) {
         if (wait_err == _ETIMEDOUT) {
             STRACE("sigtimedwait timed out\n");
@@ -1929,7 +1970,7 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
 
 static int kill_everything(int sig, struct siginfo_ info) {
     int err = _EPERM;
-    for (int i = 2; i < MAX_PID; i++) {
+    for (int i = 2; i <= MAX_PID; i++) {
         struct task *task = pid_get_task(i);
         if (task == NULL || task == current || !task_is_leader(task))
             continue;

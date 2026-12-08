@@ -1504,9 +1504,39 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
 dword_t sys_splice(fd_t UNUSED(in_fd), addr_t UNUSED(in_off_addr), fd_t UNUSED(out_fd), addr_t UNUSED(out_off_addr), dword_t UNUSED(count), dword_t UNUSED(flags)) {
     return _EINVAL;
 }
+// The type of an open file (S_IFMT bits), also for one whose type was not
+// kept when it was opened.
+static mode_t_ fd_file_type(struct fd *fd) {
+    mode_t_ type = fd->type;
+    if (type == 0 && fd->mount != NULL) {
+        struct statbuf stat;
+        if (fd->mount->fs->fstat(fd, &stat) >= 0)
+            type = stat.mode & S_IFMT;
+    }
+    return type;
+}
+
+// A file's own position (Linux's f_pos), when no offset is given.
+static off_t_ fd_position(struct fd *fd) {
+    lock(&fd->lock);
+    off_t_ pos = fd->ops->lseek(fd, 0, LSEEK_CUR);
+    unlock(&fd->lock);
+    return pos;
+}
+
+static void fd_set_position(struct fd *fd, off_t_ pos) {
+    lock(&fd->lock);
+    fd->ops->lseek(fd, pos, LSEEK_SET);
+    unlock(&fd->lock);
+}
+
+// Linux's MAX_RW_COUNT: the most one call copies.
+#define COPY_FILE_RANGE_MAX_ 0x7ffff000
+
 dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
-        addr_t out_off_addr, dword_t len, uint_t flags) {
-    STRACE("copy_file_range(%d, 0x%x, %d, 0x%x, %d, %d)", in_fd, in_off_addr, out_fd, out_off_addr, len, flags);
+        addr_t out_off_addr, qword_t len, uint_t flags) {
+    STRACE("copy_file_range(%d, 0x%x, %d, 0x%x, %llu, %d)", in_fd, in_off_addr, out_fd, out_off_addr,
+            (unsigned long long) len, flags);
     if (flags != 0)
         return _EINVAL;
     struct fd *in FD_REF = f_get_retained(in_fd);
@@ -1515,84 +1545,92 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
     struct fd *out FD_REF = f_get_retained(out_fd);
     if (out == NULL)
         return _EBADF;
-    if (!in->ops->read && !in->ops->pread)
+    // As Linux (generic_file_rw_checks): regular files only, the input open
+    // for reading and the output for writing, not appending. A pipe or
+    // socket waited here, and lost what it had read when the write failed.
+    mode_t_ in_type = fd_file_type(in), out_type = fd_file_type(out);
+    if (S_ISDIR(in_type) || S_ISDIR(out_type))
+        return _EISDIR;
+    if (!S_ISREG(in_type) || !S_ISREG(out_type))
         return _EINVAL;
-    if (!out->ops->write && !out->ops->pwrite)
+    if ((in->flags & O_PATH_) || (out->flags & O_PATH_) ||
+            (in->flags & O_ACCMODE_) == O_WRONLY_ || (out->flags & O_ACCMODE_) == O_RDONLY_ ||
+            (out->flags & O_APPEND_))
+        return _EBADF;
+    if (!in->ops->pread || !out->ops->pwrite || !in->ops->lseek || !out->ops->lseek)
         return _EINVAL;
 
-    off_t_ in_off = -1, out_off = -1;
+    off_t_ in_pos, out_pos;
     if (in_off_addr != 0) {
-        if (user_get(in_off_addr, in_off))
+        if (user_get(in_off_addr, in_pos))
             return _EFAULT;
+    } else {
+        in_pos = fd_position(in);
     }
     if (out_off_addr != 0) {
-        if (user_get(out_off_addr, out_off))
+        if (user_get(out_off_addr, out_pos))
             return _EFAULT;
+    } else {
+        out_pos = fd_position(out);
     }
+    // A negative offset given is EOVERFLOW (as the end of the range wraps)
+    // or, for nothing to copy, EINVAL; a position that cannot be read is
+    // the file's error.
+    if (in_pos < 0)
+        return in_off_addr == 0 ? in_pos : len > 0 ? _EOVERFLOW : _EINVAL;
+    if (out_pos < 0)
+        return out_off_addr == 0 ? out_pos : len > 0 ? _EOVERFLOW : _EINVAL;
+    if (len > COPY_FILE_RANGE_MAX_)
+        len = COPY_FILE_RANGE_MAX_;
 
-    // An _EINTR is tried again only when no guest signal is behind it:
-    // retrying a pending one for ever kept a copy from a pipe that waits
-    // from ever returning, even to SIGKILL.
+    // Both positions move by what was written, never by what was read: a
+    // write that fails or ends short (a signal while it waits, a full
+    // disk) leaves the rest of what was read to be copied again. An _EINTR
+    // is tried again only when no guest signal is behind it.
     char buf[4096];
     dword_t remaining = len, total = 0;
+    int err = 0;
     while (remaining > 0) {
         size_t chunk = remaining < sizeof(buf) ? remaining : sizeof(buf);
         ssize_t nread;
-        if (in_off >= 0) {
-            if (in->ops->pread) {
-                do { nread = in->ops->pread(in, buf, chunk, in_off); } while (nread == _EINTR && !realfs_should_surface_eintr());
-            } else {
-                do { nread = in->ops->read(in, buf, chunk); } while (nread == _EINTR && !realfs_should_surface_eintr());
-            }
-            if (nread > 0) in_off += nread;
-        } else {
-            if (in->ops->read) {
-                do { nread = in->ops->read(in, buf, chunk); } while (nread == _EINTR && !realfs_should_surface_eintr());
-            } else {
-                do { nread = in->ops->pread(in, buf, chunk, in->offset); } while (nread == _EINTR && !realfs_should_surface_eintr());
-                if (nread > 0) in->offset += nread;
-            }
-        }
+        do {
+            nread = in->ops->pread(in, buf, chunk, in_pos);
+        } while (nread == _EINTR && !realfs_should_surface_eintr());
         if (nread <= 0) {
-            if (nread < 0 && total == 0) return nread;
+            err = nread;
             break;
         }
-
         ssize_t nwritten;
-        if (out_off >= 0) {
-            if (out->ops->pwrite) {
-                do { nwritten = out->ops->pwrite(out, buf, nread, out_off); } while (nwritten == _EINTR && !realfs_should_surface_eintr());
-            } else {
-                do { nwritten = out->ops->write(out, buf, nread); } while (nwritten == _EINTR && !realfs_should_surface_eintr());
-            }
-            if (nwritten > 0) out_off += nwritten;
-        } else {
-            if (out->ops->write) {
-                do { nwritten = out->ops->write(out, buf, nread); } while (nwritten == _EINTR && !realfs_should_surface_eintr());
-            } else {
-                do { nwritten = out->ops->pwrite(out, buf, nread, out->offset); } while (nwritten == _EINTR && !realfs_should_surface_eintr());
-                if (nwritten > 0) out->offset += nwritten;
-            }
-        }
+        do {
+            nwritten = out->ops->pwrite(out, buf, nread, out_pos);
+        } while (nwritten == _EINTR && !realfs_should_surface_eintr());
         if (nwritten <= 0) {
-            if (nwritten < 0 && total == 0) return nwritten;
+            err = nwritten;
             break;
         }
         if (fsnotify_active())
             fsnotify_fd_event(out, IN_MODIFY_);
+        in_pos += nwritten;
+        out_pos += nwritten;
         total += nwritten;
         remaining -= nwritten;
         if (nwritten < nread)
             break;
     }
+    if (total == 0 && err < 0)
+        return err;
 
     if (in_off_addr != 0) {
-        if (user_put(in_off_addr, in_off))
+        if (user_put(in_off_addr, in_pos))
             return _EFAULT;
+    } else {
+        fd_set_position(in, in_pos);
     }
     if (out_off_addr != 0) {
-        if (user_put(out_off_addr, out_off))
+        if (user_put(out_off_addr, out_pos))
             return _EFAULT;
+    } else {
+        fd_set_position(out, out_pos);
     }
     return total;
 }
