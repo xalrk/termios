@@ -37,14 +37,14 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s on | off | LEVEL | status\nSwitches the torch; LEVEL is 0.01 to 1.\n", name);
+        guest_printf(stdout_fd, "usage: %s on | off | LEVEL | status\nSwitches the torch; LEVEL is 0.01 to 1.\n", name);
         return 0;
     }
     char *positional[argc > 0 ? argc : 1];
     int count;
     if (!only_options(argc, argv, "", ^bool(char option, const char *value) { return false; }, positional, &count) ||
             count != 1) {
-        dprintf(stderr_fd, "usage: %s on | off | LEVEL | status\n", name);
+        guest_printf(stderr_fd, "usage: %s on | off | LEVEL | status\n", name);
         return GUEST_EXIT_USAGE;
     }
     const char *action = positional[0];
@@ -57,23 +57,23 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         char *end = NULL;
         level = strtod(action, &end);
         if (end == action || *end != '\0' || !(level >= 0.01 && level <= 1)) {
-            dprintf(stderr_fd, "usage: %s on | off | LEVEL | status\n", name);
+            guest_printf(stderr_fd, "usage: %s on | off | LEVEL | status\n", name);
             return GUEST_EXIT_USAGE;
         }
     }
     if (level >= 0 && !guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
     if (device == nil || !device.hasTorch) {
-        dprintf(stderr_fd, "%s: this device has no torch\n", name);
+        guest_printf(stderr_fd, "%s: this device has no torch\n", name);
         return 1;
     }
     if (level >= 0) {
         NSError *error = nil;
         if (![device lockForConfiguration:&error]) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String);
             return 1;
         }
         bool ok = true;
@@ -83,7 +83,7 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             ok = [device setTorchModeOnWithLevel:(float) MIN(level, AVCaptureMaxAvailableTorchLevel) error:&error];
         [device unlockForConfiguration];
         if (!ok) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "cannot switch the torch");
+            guest_printf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "cannot switch the torch");
             return 1;
         }
     }
@@ -98,7 +98,7 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [LEVEL]\nPrints, or sets (0 to 1), the screen brightness while Termios is "
+        guest_printf(stdout_fd, "usage: %s [LEVEL]\nPrints, or sets (0 to 1), the screen brightness while Termios is "
                 "in front.\n", name);
         return 0;
     }
@@ -106,7 +106,7 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     int count;
     if (!only_options(argc, argv, "", ^bool(char option, const char *value) { return false; }, positional, &count) ||
             count > 1) {
-        dprintf(stderr_fd, "usage: %s [LEVEL]\n", name);
+        guest_printf(stderr_fd, "usage: %s [LEVEL]\n", name);
         return GUEST_EXIT_USAGE;
     }
     double level = -1;
@@ -114,11 +114,11 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
         char *end = NULL;
         level = strtod(positional[0], &end);
         if (end == positional[0] || *end != '\0' || !(level >= 0 && level <= 1)) {
-            dprintf(stderr_fd, "usage: %s [LEVEL]\n", name);
+            guest_printf(stderr_fd, "usage: %s [LEVEL]\n", name);
             return GUEST_EXIT_USAGE;
         }
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
     }
@@ -145,11 +145,11 @@ int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints the output volume and the audio route as JSON.\n", name);
+        guest_printf(stdout_fd, "usage: %s\nPrints the output volume and the audio route as JSON.\n", name);
         return 0;
     }
     if (argc != 1) {
-        dprintf(stderr_fd, "usage: %s\n", name);
+        guest_printf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
     AVAudioSession *session = AVAudioSession.sharedInstance;
@@ -175,7 +175,7 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-p] [-s]\nPrints one reading of motion, attitude (angles and a quaternion),\n"
+        guest_printf(stdout_fd, "usage: %s [-p] [-s]\nPrints one reading of motion, attitude (angles and a quaternion),\n"
                 "magnetic field and proximity; -p adds barometric pressure and -s (--steps) the steps\n"
                 "counted since midnight (each asks for motion access the first time).\n", name);
         return 0;
@@ -193,7 +193,7 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                     steps = true;
                 return true;
             }, positional, &count) || count != 0) {
-        dprintf(stderr_fd, "usage: %s [-p] [-s]\n", name);
+        guest_printf(stderr_fd, "usage: %s [-p] [-s]\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableDictionary *output = [NSMutableDictionary dictionary];
@@ -319,12 +319,12 @@ int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints network interfaces and the current path (Wi-Fi, cellular, wired) as "
+        guest_printf(stdout_fd, "usage: %s\nPrints network interfaces and the current path (Wi-Fi, cellular, wired) as "
                 "JSON.\n", name);
         return 0;
     }
     if (argc != 1) {
-        dprintf(stderr_fd, "usage: %s\n", name);
+        guest_printf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableDictionary *interfaces = [NSMutableDictionary dictionary];
@@ -390,7 +390,7 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-b] REASON...\nAsks the device owner to authenticate (Face ID, Touch ID or the "
+        guest_printf(stdout_fd, "usage: %s [-b] REASON...\nAsks the device owner to authenticate (Face ID, Touch ID or the "
                 "passcode;\n-b biometrics only). Exit 0 only when they did.\n", name);
         return 0;
     }
@@ -399,7 +399,7 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     int count;
     if (!only_options(argc, argv, "b", ^bool(char option, const char *value) { biometric = true; return true; },
             words, &count) || count == 0) {
-        dprintf(stderr_fd, "usage: %s [-b] REASON...\n", name);
+        guest_printf(stderr_fd, "usage: %s [-b] REASON...\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableArray *parts = [NSMutableArray array];
@@ -410,14 +410,14 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     NSString *line = guest_clean_line([parts componentsJoinedByString:@" "], 200);
     NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@", line];
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     LAContext *context = [LAContext new];
     LAPolicy policy = biometric ? LAPolicyDeviceOwnerAuthenticationWithBiometrics : LAPolicyDeviceOwnerAuthentication;
     NSError *error = nil;
     if (![context canEvaluatePolicy:policy error:&error]) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "authentication unavailable");
+        guest_printf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "authentication unavailable");
         return 1;
     }
     // The consent window comes first: Face ID alone shows no text and needs no
@@ -437,11 +437,11 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         [context invalidate];
         if (guest_cancelled())
             return 1;
-        dprintf(stderr_fd, "%s: no answer within 120 s\n", name);
+        guest_printf(stderr_fd, "%s: no answer within 120 s\n", name);
         return GUEST_EXIT_TIMEOUT;
     }
     if (!success) {
-        dprintf(stderr_fd, "%s: not authenticated%s%s\n", name, failure != nil ? ": " : "",
+        guest_printf(stderr_fd, "%s: not authenticated%s%s\n", name, failure != nil ? ": " : "",
                 failure != nil ? failure.UTF8String : "");
         return 1;
     }
@@ -484,7 +484,7 @@ static bool valid_secret_name(const char *text) {
 }
 
 static void secret_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s set [-p] NAME    (value from stdin; -p or no readable stdin: a secure prompt)\n"
+    guest_printf(fd, "usage: %s set [-p] NAME    (value from stdin; -p or no readable stdin: a secure prompt)\n"
             "       %s get NAME | delete NAME | list\n", name, name);
 }
 
@@ -518,7 +518,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         secret_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Stores secrets in the iOS Keychain on this device. get asks the device owner to\n"
+        guest_printf(stdout_fd, "Stores secrets in the iOS Keychain on this device. get asks the device owner to\n"
                 "authenticate every time; list prints names only.\n");
         return 0;
     }
@@ -535,7 +535,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if ((list && count != 1) || (!list && (count != 2 || !valid_secret_name(positional[1])))) {
         secret_usage(stderr_fd, name);
         if (!list && count == 2)
-            dprintf(stderr_fd, "%s: NAME is 1 to 128 letters, digits, '.', '_' or '-'\n", name);
+            guest_printf(stderr_fd, "%s: NAME is 1 to 128 letters, digits, '.', '_' or '-'\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSString *secret = list ? nil : guest_string(positional[1]);
@@ -548,11 +548,11 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (value == nil) {
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: cannot read stdin, or a value over 64 KiB\n", name);
+            guest_printf(stderr_fd, "%s: cannot read stdin, or a value over 64 KiB\n", name);
             return GUEST_EXIT_USAGE;
         }
         if (value.length > SECRET_LIMIT) {
-            dprintf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
+            guest_printf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
             return GUEST_EXIT_USAGE;
         }
     }
@@ -579,7 +579,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 if ([item[(__bridge id) kSecAttrAccount] isKindOfClass:NSString.class])
                     [names addObject:item[(__bridge id) kSecAttrAccount]];
         } else if (status != errSecItemNotFound) {
-            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         [names sortUsingSelector:@selector(compare:)];
@@ -589,7 +589,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (strcmp(action, "delete") == 0) {
         OSStatus status = SecItemDelete((__bridge CFDictionaryRef) query);
         if (status != errSecSuccess && status != errSecItemNotFound) {
-            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         guest_print_json(stdout_fd, @{@"deleted": @(status == errSecSuccess), @"name": secret});
@@ -602,7 +602,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         // phone.
         LAContext *check = [LAContext new];
         if (![check canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) {
-            dprintf(stderr_fd, "%s: set a device passcode first; secrets need one\n", name);
+            guest_printf(stderr_fd, "%s: set a device passcode first; secrets need one\n", name);
             return GUEST_SECRET_EXIT_UNAVAILABLE;
         }
         __block BOOL unlocked = NO;
@@ -610,7 +610,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             unlocked = UIApplication.sharedApplication.protectedDataAvailable;
         });
         if (!unlocked) {
-            dprintf(stderr_fd, "%s: the phone is locked\n", name);
+            guest_printf(stderr_fd, "%s: the phone is locked\n", name);
             return GUEST_SECRET_EXIT_UNAVAILABLE;
         }
         if (value == nil) {
@@ -621,14 +621,14 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             value = [typed dataUsingEncoding:NSUTF8StringEncoding];
         }
         if (value.length > SECRET_LIMIT) {
-            dprintf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
+            guest_printf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
             return GUEST_EXIT_USAGE;
         }
         CFErrorRef error = NULL;
         SecAccessControlRef access = SecAccessControlCreateWithFlags(NULL,
                 kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAccessControlUserPresence, &error);
         if (access == NULL) {
-            dprintf(stderr_fd, "%s: cannot create the access control\n", name);
+            guest_printf(stderr_fd, "%s: cannot create the access control\n", name);
             if (error != NULL)
                 CFRelease(error);
             return 1;
@@ -644,7 +644,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                     (__bridge CFDictionaryRef) @{(__bridge id) kSecValueData: value});
         });
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: %s; nothing was changed\n", name, keychain_message(status).UTF8String);
+            guest_printf(stderr_fd, "%s: %s; nothing was changed\n", name, keychain_message(status).UTF8String);
             return guest_secret_exit_status(status);
         }
         guest_print_json(stdout_fd, @{@"stored": @YES, @"name": secret, @"bytes": @(value.length)});
@@ -652,7 +652,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
     if (strcmp(action, "get") == 0) {
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         LAContext *context = [LAContext new];
@@ -678,15 +678,15 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: no answer within 120 s\n", name);
+            guest_printf(stderr_fd, "%s: no answer within 120 s\n", name);
             return GUEST_EXIT_TIMEOUT;
         }
         if (status == errSecItemNotFound) {
-            dprintf(stderr_fd, "%s: no secret named %s\n", name, positional[1]);
+            guest_printf(stderr_fd, "%s: no secret named %s\n", name, positional[1]);
             return 1;
         }
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         return guest_print_data(stdout_fd, data) ? 0 : 1;

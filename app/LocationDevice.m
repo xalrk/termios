@@ -515,7 +515,7 @@ static struct guest_location_fix location_fix(CLLocation *location) {
 }
 
 static void location_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [--last | --watch] [-T SECONDS]\n", name);
+    guest_printf(fd, "usage: %s [--last | --watch] [-T SECONDS]\n", name);
 }
 
 int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -523,7 +523,7 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         location_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Prints the device position as one JSON object: latitude, longitude and\n"
+        guest_printf(stdout_fd, "Prints the device position as one JSON object: latitude, longitude and\n"
                 "accuracy, altitude and vertical_accuracy in metres, speed (m/s), course\n"
                 "(degrees), floor, timestamp and age (seconds), with null for what iOS does not\n"
                 "report. Waits up to SECONDS (default %d) for a new position. --last prints the\n"
@@ -562,12 +562,12 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         authorization = status_manager.authorizationStatus;
     });
     if (authorization == kCLAuthorizationStatusDenied || authorization == kCLAuthorizationStatusRestricted) {
-        dprintf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
         return 1;
     }
     // iOS asks for location access only while the app is in front.
     if (authorization == kCLAuthorizationStatusNotDetermined && !guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground to ask for location access\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground to ask for location access\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
 
@@ -605,14 +605,14 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             precise = current.locationManager.accuracyAuthorization == CLAccuracyAuthorizationFullAccuracy;
         });
         if (now_status == kCLAuthorizationStatusDenied || now_status == kCLAuthorizationStatusRestricted) {
-            dprintf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
+            guest_printf(stderr_fd, "%s: location access is not allowed for Termios; enable it in Settings\n", name);
             status = 1;
             break;
         }
         bool withdrawn = watch && (without_asking ? !guest_policy_allowed_now(GUEST_CAP_LOCATION, "")
                                                   : guest_policy_level_now(GUEST_CAP_LOCATION) == GUEST_LEVEL_OFF);
         if (atomic_load(&data_generation) != generation || withdrawn) {
-            dprintf(stderr_fd, "%s: the permission to read the location has ended\n", name);
+            guest_printf(stderr_fd, "%s: the permission to read the location has ended\n", name);
             status = GUEST_EXIT_DENIED;
             break;
         }
@@ -651,7 +651,7 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             }
         }
         if (!any && CFAbsoluteTimeGetCurrent() - began >= seconds) {
-            dprintf(stderr_fd, "%s: no position within %g s\n", name, seconds);
+            guest_printf(stderr_fd, "%s: no position within %g s\n", name, seconds);
             status = GUEST_EXIT_TIMEOUT;
             break;
         }

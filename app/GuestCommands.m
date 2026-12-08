@@ -30,7 +30,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-a] URL\nOpens an http or https URL in the system browser;\n"
+        guest_printf(stdout_fd, "usage: %s [-a] URL\nOpens an http or https URL in the system browser;\n"
                 "-a also allows other apps' URL schemes, except a fixed list that includes\n"
                 "Shortcuts, installers, settings, termios, file and javascript.\n", name);
         return 0;
@@ -42,7 +42,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         return true;
     }, positional);
     if (count != 1) {
-        dprintf(stderr_fd, "usage: %s [-a] URL\n", name);
+        guest_printf(stderr_fd, "usage: %s [-a] URL\n", name);
         return GUEST_EXIT_USAGE;
     }
     const char *address = positional[0];
@@ -50,25 +50,25 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         NSURL *url = [NSURL URLWithString:guest_string(address)];
         NSString *refusal = guest_url_refusal(url, any_scheme);
         if (refusal != nil) {
-            dprintf(stderr_fd, "%s: %s: %s\n", name, refusal.UTF8String, address);
+            guest_printf(stderr_fd, "%s: %s: %s\n", name, refusal.UTF8String, address);
             return GUEST_EXIT_USAGE;
         }
         int denied = guest_policy_check_open_url(stderr_fd, name, address, any_scheme, &url);
         if (denied)
             return denied;
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         int status = guest_open_url(url, OPEN_TIMEOUT_SECONDS);
         if (status == GUEST_EXIT_TIMEOUT) {
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: no answer from the system; the link may still open\n", name);
+            guest_printf(stderr_fd, "%s: no answer from the system; the link may still open\n", name);
             return 0;
         }
         if (status != 0) {
-            dprintf(stderr_fd, "%s: the system did not open %s\n", name, address);
+            guest_printf(stderr_fd, "%s: the system did not open %s\n", name, address);
             return 1;
         }
     }
@@ -167,15 +167,15 @@ static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints the Termios version and build.\n", name);
+        guest_printf(stdout_fd, "usage: %s\nPrints the Termios version and build.\n", name);
         return 0;
     }
     if (argc != 1) {
-        dprintf(stderr_fd, "usage: %s\n", name);
+        guest_printf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
-    dprintf(stdout_fd, "Termios %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
+    guest_printf(stdout_fd, "Termios %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
             [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
     return 0;
 }
@@ -258,7 +258,7 @@ static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         argv[1] = saved;
         return status;
     }
-    dprintf(stderr_fd, "termios: unknown subcommand '%s'; termios help lists them\n", subcommand);
+    guest_printf(stderr_fd, "termios: unknown subcommand '%s'; termios help lists them\n", subcommand);
     return GUEST_EXIT_USAGE;
 }
 
@@ -294,7 +294,7 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
     const struct guest_command *command = context;
     // Handlers keep an array of argc pointers on the guest thread's stack.
     if (argc > GUEST_ARGUMENT_LIMIT) {
-        dprintf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
+        guest_printf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
         return GUEST_EXIT_USAGE;
     }
     // termios-NAME is the same command as "termios NAME" and says so in its

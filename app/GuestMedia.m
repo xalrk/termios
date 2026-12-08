@@ -133,7 +133,7 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     NSString *image_error = nil;
     argc = guest_image_take_options(argc, argv, "van:T:", &image, &image_error);
     if (argc < 0) {
-        dprintf(stderr_fd, "%s: %s\n" PICK_USAGE, name, image_error.UTF8String, name);
+        guest_printf(stderr_fd, "%s: %s\n" PICK_USAGE, name, image_error.UTF8String, name);
         return GUEST_EXIT_USAGE;
     }
     __block bool videos = false, any = false;
@@ -150,12 +150,12 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return false;
     }, positional);
     if (count != 1 || (videos && any)) {
-        dprintf(stderr_fd, PICK_USAGE, name);
+        guest_printf(stderr_fd, PICK_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     const char *directory = positional[0];
     if (!guest_is_directory(directory)) {
-        dprintf(stderr_fd, "%s: %s: not a directory\n", name, directory);
+        guest_printf(stderr_fd, "%s: %s: not a directory\n", name, directory);
         return GUEST_EXIT_USAGE;
     }
     if (@available(iOS 14.0, *)) {
@@ -226,7 +226,7 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         }
         [NSFileManager.defaultManager removeItemAtPath:temporary error:nil];
         if (error != nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
         if (status == 0) {
@@ -235,13 +235,13 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
                 result[@"unconverted"] = unconverted;
             guest_print_json(stdout_fd, result);
             if (written.count == 0 && delegate.selected > 0) {
-                dprintf(stderr_fd, "%s: none of the picked items could be copied\n", name);
+                guest_printf(stderr_fd, "%s: none of the picked items could be copied\n", name);
                 return 1;
             }
         }
         return status;
     }
-    dprintf(stderr_fd, "%s: needs iOS 14 or later\n", name);
+    guest_printf(stderr_fd, "%s: needs iOS 14 or later\n", name);
     return 1;
 }
 
@@ -491,19 +491,19 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
         return denied;
     if (device == nil) {
         if (device_id != nil)
-            dprintf(stderr_fd, "%s: no camera with the id %s (termios camera --list)\n", name,
+            guest_printf(stderr_fd, "%s: no camera with the id %s (termios camera --list)\n", name,
                     guest_clean_line(device_id, 120).UTF8String);
         else
-            dprintf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
+            guest_printf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
         return 1;
     }
     bool without_asking = guest_policy_allowed_now(GUEST_CAP_CAMERA_CAPTURE, "");
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     if (!camera_allowed()) {
-        dprintf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
         return 1;
     }
     AVCaptureSession *session = [AVCaptureSession new];
@@ -512,7 +512,7 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     AVCapturePhotoOutput *output = [AVCapturePhotoOutput new];
     if (input == nil || ![session canAddInput:input] || ![session canAddOutput:output]) {
-        dprintf(stderr_fd, "%s: cannot use the camera: %s\n", name,
+        guest_printf(stderr_fd, "%s: cannot use the camera: %s\n", name,
                 guest_clean_line(error.localizedDescription ?: @"it is in use", 200).UTF8String);
         return 1;
     }
@@ -527,7 +527,7 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
     });
     if (banner == 0) {
         unwatch_capture(watch);
-        dprintf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground; photos are taken only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     [session startRunning];
@@ -535,7 +535,7 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
     delegate.done = dispatch_semaphore_create(0);
     int status = 0;
     if (!session.isRunning) {
-        dprintf(stderr_fd, "%s: the camera did not start\n", name);
+        guest_printf(stderr_fd, "%s: the camera did not start\n", name);
         status = 1;
     } else if (!capture_settle(device, watch, without_asking)) {
         status = -1;
@@ -559,22 +559,22 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
         if (guest_cancelled())
             return 1;
         if (stopped) {
-            dprintf(stderr_fd, "%s: Stop was tapped; no photo was taken\n", name);
+            guest_printf(stderr_fd, "%s: Stop was tapped; no photo was taken\n", name);
             return 1;
         }
         if (gone) {
-            dprintf(stderr_fd, "%s: Termios left the front; no photo was taken\n", name);
+            guest_printf(stderr_fd, "%s: Termios left the front; no photo was taken\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
-        dprintf(stderr_fd, "%s: the permission to take photos without the camera screen has ended\n", name);
+        guest_printf(stderr_fd, "%s: the permission to take photos without the camera screen has ended\n", name);
         return GUEST_EXIT_DENIED;
     }
     if (status == GUEST_EXIT_TIMEOUT)
-        dprintf(stderr_fd, "%s: the camera gave no photo in time\n", name);
+        guest_printf(stderr_fd, "%s: the camera gave no photo in time\n", name);
     if (status != 0)
         return status;
     if (delegate.data == nil) {
-        dprintf(stderr_fd, "%s: the camera gave no photo: %s\n", name,
+        guest_printf(stderr_fd, "%s: the camera gave no photo: %s\n", name,
                 guest_clean_line(delegate.failure ?: @"unknown error", 200).UTF8String);
         return 1;
     }
@@ -590,7 +590,7 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
         double width = 0, height = 0;
         enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_USER, 30);
         if (slot != GUEST_IMAGE_SLOT_TAKEN) {
-            dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+            guest_printf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
             return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
         }
         NSString *failure = nil;
@@ -608,13 +608,13 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
         }
         guest_image_slot_release(GUEST_IMAGE_WORK_USER);
         if (source == NULL || failure != nil) {
-            dprintf(stderr_fd, "%s: the photo could not be checked for a location: %s\n", name,
+            guest_printf(stderr_fd, "%s: the photo could not be checked for a location: %s\n", name,
                     guest_clean_line(failure ?: @"unknown error", 200).UTF8String);
             return 1;
         }
         NSString *write_error = nil;
         if (!guest_write_file(path, data, &write_error)) {
-            dprintf(stderr_fd, "%s: %s\n", name, write_error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, write_error.UTF8String);
             return 1;
         }
         guest_print_json(stdout_fd, @{@"file": guest_string(path), @"bytes": @(data.length), @"width": @(width),
@@ -653,7 +653,7 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     }, positional);
     if (list) {
         if (count != 0 || argc != 2) {
-            dprintf(stderr_fd, "usage: %s --list\n", name);
+            guest_printf(stderr_fd, "usage: %s --list\n", name);
             return GUEST_EXIT_USAGE;
         }
         @autoreleasepool {
@@ -663,11 +663,11 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     }
     if (capture) {
         if (count != 1 || code || (front && device != NULL) || (device != NULL && device[0] == '\0')) {
-            dprintf(stderr_fd, CAMERA_USAGE, name, name, name);
+            guest_printf(stderr_fd, CAMERA_USAGE, name, name, name);
             return GUEST_EXIT_USAGE;
         }
         if (!output_directory_exists(positional[0])) {
-            dprintf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
+            guest_printf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
             return GUEST_EXIT_USAGE;
         }
         @autoreleasepool {
@@ -676,11 +676,11 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
     }
     if (count > 1 || count < 0 || (count == 0 && !code) || device != NULL) {
-        dprintf(stderr_fd, CAMERA_USAGE, name, name, name);
+        guest_printf(stderr_fd, CAMERA_USAGE, name, name, name);
         return GUEST_EXIT_USAGE;
     }
     if (count == 1 && !output_directory_exists(positional[0])) {
-        dprintf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
+        guest_printf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
     __block BOOL available = NO;
@@ -689,13 +689,13 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
                 (!front || [UIImagePickerController isCameraDeviceAvailable:UIImagePickerControllerCameraDeviceFront]);
     });
     if (!available) {
-        dprintf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
+        guest_printf(stderr_fd, "%s: no %scamera is available\n", name, front ? "front " : "");
         return 1;
     }
     // Without access the camera view shows only black, so ask (or refuse)
     // before showing it.
     if (!camera_allowed()) {
-        dprintf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
         return 1;
     }
     TermiosCameraDelegate *delegate = [TermiosCameraDelegate new];
@@ -721,7 +721,7 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
                     UIImageJPEGRepresentation(delegate.image, 0.9);
             NSString *error = nil;
             if (data == nil || !guest_write_file(positional[0], data, &error)) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the photo");
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the photo");
                 return 1;
             }
             output[@"file"] = path;
@@ -828,11 +828,11 @@ static int contacts_all(int stdout_fd, int stderr_fd, const char *name) {
     if (denied)
         return denied;
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground; the contact list is read only in front\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground; the contact list is read only in front\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     if (!contacts_access()) {
-        dprintf(stderr_fd, "%s: contacts access is not allowed; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: contacts access is not allowed; enable it in Settings\n", name);
         return 1;
     }
     @autoreleasepool {
@@ -860,7 +860,7 @@ static int contacts_all(int stdout_fd, int stderr_fd, const char *name) {
         if (guest_cancelled())
             return 1;
         if (!ok) {
-            dprintf(stderr_fd, "%s: cannot read the contacts: %s\n", name,
+            guest_printf(stderr_fd, "%s: cannot read the contacts: %s\n", name,
                     guest_clean_line(error.localizedDescription ?: @"unknown error", 200).UTF8String);
             return 1;
         }
@@ -884,7 +884,7 @@ static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
     if (count != 0 || (all && (multiple || argc != 2))) {
-        dprintf(stderr_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n", name, name);
+        guest_printf(stderr_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n", name, name);
         return GUEST_EXIT_USAGE;
     }
     if (all)
@@ -947,11 +947,11 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return guest_parse_timeout(value, &timeout);
     }, positional);
     if (count != 1) {
-        dprintf(stderr_fd, "usage: %s [-T SECONDS] FILE.pdf\n", name);
+        guest_printf(stderr_fd, "usage: %s [-T SECONDS] FILE.pdf\n", name);
         return GUEST_EXIT_USAGE;
     }
     if (!output_directory_exists(positional[0])) {
-        dprintf(stderr_fd, "%s: %s: no such directory for the PDF\n", name, positional[0]);
+        guest_printf(stderr_fd, "%s: %s: no such directory for the PDF\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
     __block BOOL supported = NO;
@@ -959,7 +959,7 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         supported = VNDocumentCameraViewController.isSupported;
     });
     if (!supported) {
-        dprintf(stderr_fd, "%s: document scanning is not supported on this device\n", name);
+        guest_printf(stderr_fd, "%s: document scanning is not supported on this device\n", name);
         return 1;
     }
     TermiosScanDelegate *delegate = [TermiosScanDelegate new];
@@ -992,7 +992,7 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     }];
     NSString *error = nil;
     if (pdf == nil || !guest_write_file(positional[0], pdf, &error)) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "the scan produced no pages");
+        guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "the scan produced no pages");
         return 1;
     }
     guest_print_json(stdout_fd, @{@"file": guest_string(positional[0]), @"pages": @(pages), @"bytes": @(pdf.length)});
@@ -1111,7 +1111,7 @@ static int ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         return true;
     }, positional);
     if (count != 1) {
-        dprintf(stderr_fd, barcode ? "usage: %s IMAGE | -\n" : OCR_USAGE, name);
+        guest_printf(stderr_fd, barcode ? "usage: %s IMAGE | -\n" : OCR_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     // Reading, decoding and recognition hold the guest image slot: the
@@ -1120,7 +1120,7 @@ static int ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     // have a slot of their own and never wait for this.
     enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
     if (slot != GUEST_IMAGE_SLOT_TAKEN) {
-        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        guest_printf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
         return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
     }
     int status = ocr_run(positional[0], options, languages, stdin_fd, stdout_fd, stderr_fd, name);
@@ -1140,7 +1140,7 @@ static int ocr_run(const char *path, struct ocr_options options, NSArray<NSStrin
             NSArray<NSString *> *supported = [request supportedRecognitionLanguagesAndReturnError:nil] ?: @[];
             for (NSString *language in languages) {
                 if (![supported containsObject:language]) {
-                    dprintf(stderr_fd, "%s: %s is not a recognition language%s; these are: %s\n", name,
+                    guest_printf(stderr_fd, "%s: %s is not a recognition language%s; these are: %s\n", name,
                             guest_clean_line(language, 40).UTF8String, options.fast ? " with --fast" : "",
                             [supported componentsJoinedByString:@", "].UTF8String);
                     return GUEST_EXIT_USAGE;
@@ -1151,14 +1151,14 @@ static int ocr_run(const char *path, struct ocr_options options, NSArray<NSStrin
         NSString *error = nil;
         UIImage *image = guest_image(path, stdin_fd, &error);
         if (image == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         CGImagePropertyOrientation orientation = image_orientation(image.imageOrientation);
         if (options.barcode) {
             NSArray *codes = barcodes_in(image.CGImage, orientation, &error);
             if (codes == nil) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 return 1;
             }
             guest_print_json(stdout_fd, @{@"codes": codes});
@@ -1169,7 +1169,7 @@ static int ocr_run(const char *path, struct ocr_options options, NSArray<NSStrin
                                                                             orientation:orientation options:@{}];
         NSError *failure = nil;
         if (![handler performRequests:@[request] error:&failure]) {
-            dprintf(stderr_fd, "%s: %s\n", name, failure.localizedDescription.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, failure.localizedDescription.UTF8String);
             return 1;
         }
         NSMutableArray *lines = [NSMutableArray array];
@@ -1212,8 +1212,8 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
     }, positional);
     if (count != 2) {
         if (error != nil)
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
-        dprintf(stderr_fd, CONVERT_USAGE, name);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, CONVERT_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     // The output's extension names the format when no option does.
@@ -1222,7 +1222,7 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
     if (options.format == GUEST_IMAGE_KEEP)
         options.format = named;
     else if (named != GUEST_IMAGE_KEEP && named != options.format) {
-        dprintf(stderr_fd, "%s: %s does not end in .%s\n", name, positional[1],
+        guest_printf(stderr_fd, "%s: %s does not end in .%s\n", name, positional[1],
                 options.format == GUEST_IMAGE_JPEG ? "jpg" : "png");
         return GUEST_EXIT_USAGE;
     }
@@ -1230,7 +1230,7 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
     // no image bytes.
     enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
     if (slot != GUEST_IMAGE_SLOT_TAKEN) {
-        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        guest_printf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
         return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
     }
     int status = convert_image_run(positional, from_name, named, &options, stderr_fd, name);
@@ -1245,12 +1245,12 @@ static int convert_image_run(char **positional, bool from_name, enum guest_image
     @autoreleasepool {
         NSData *input = guest_read_file(positional[0], GUEST_IMAGE_INPUT_LIMIT, &error);
         if (input == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         CGImageSourceRef source = guest_image_open_data(input, GUEST_IMAGE_FROM_GUEST, &failure);
         if (source == NULL) {
-            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
+            guest_printf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
             return 1;
         }
         // An OUTPUT named like the input's own format is no conversion.
@@ -1261,18 +1261,18 @@ static int convert_image_run(char **positional, bool from_name, enum guest_image
         NSData *output = guest_image_process(source, &options, &written, &failure);
         CFRelease(source);
         if (output == nil && failure != nil) {
-            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
+            guest_printf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
             return 1;
         }
         // Nothing asked for that changes the image: OUTPUT is a copy.
         if (output == nil)
             output = input;
         if (options.format == GUEST_IMAGE_KEEP && written != GUEST_IMAGE_KEEP)
-            dprintf(stderr_fd, "%s: this format cannot be written; wrote JPEG\n", name);
+            guest_printf(stderr_fd, "%s: this format cannot be written; wrote JPEG\n", name);
         // Written beside OUTPUT and renamed over it, so a failed write
         // (a full disk) leaves OUTPUT as it was, even when it is INPUT.
         if (!guest_replace_file(positional[1], output, &error)) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
     }
@@ -1285,7 +1285,7 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, PICK_USAGE
+        guest_printf(stdout_fd, PICK_USAGE
                 "Copies photos (or videos with -v, either with -a) the user picks into DIRECTORY.\n"
                 "  --jpeg, --png      convert each still image to JPEG or PNG, upright\n"
                 "  --max-edge PIXELS  scale images down so the longer edge is at most PIXELS\n"
@@ -1300,7 +1300,7 @@ int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, CAMERA_USAGE
+        guest_printf(stdout_fd, CAMERA_USAGE
                 "Takes a photo; -c also reports barcodes and QR codes in it; -f (--front) opens\n"
                 "the front camera. --list prints the cameras (id, position, type, name, photo sizes\n"
                 "and abilities). --capture takes a JPEG photo without the camera screen, with the\n"
@@ -1316,7 +1316,7 @@ int guest_contacts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n"
+        guest_printf(stdout_fd, "usage: %s [-m] [-T SECONDS]\n       %s --all\n"
                 "Prints the contact (or, with -m, contacts) the user picks. --all prints the name and\n"
                 "first phone number of every contact that has one, without a picker; it needs the\n"
                 "contacts.list permission (off by default) and Termios in front.\n", name, name);
@@ -1329,7 +1329,7 @@ int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-T SECONDS] FILE.pdf\nScans a document with the camera into a PDF.\n", name);
+        guest_printf(stdout_fd, "usage: %s [-T SECONDS] FILE.pdf\nScans a document with the camera into a PDF.\n", name);
         return 0;
     }
     return scan_main(argc, argv, stdout_fd, stderr_fd, name);
@@ -1338,7 +1338,7 @@ int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
 int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, OCR_USAGE
+        guest_printf(stdout_fd, OCR_USAGE
                 "Recognises text in an image (JPEG, PNG, HEIC, GIF or WebP; - reads stdin), on the device,\n"
                 "and prints it one line per recognised line.\n"
                 "  --json             print each line with its confidence and bounding box as JSON\n"
@@ -1354,7 +1354,7 @@ int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd,
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, CONVERT_USAGE
+        guest_printf(stdout_fd, CONVERT_USAGE
                 "Converts an image file (JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP) on the device.\n"
                 "  --jpeg, --png      write JPEG or PNG; otherwise OUTPUT's extension decides,\n"
                 "                     and other names keep the input's format\n"
@@ -1369,7 +1369,7 @@ int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd,
 int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s IMAGE | -\nReports barcodes and QR codes in an image (- reads stdin).\n", name);
+        guest_printf(stdout_fd, "usage: %s IMAGE | -\nReports barcodes and QR codes in an image (- reads stdin).\n", name);
         return 0;
     }
     return ocr_main(argc, argv, stdin_fd, stdout_fd, stderr_fd, name, true);

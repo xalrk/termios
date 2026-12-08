@@ -77,7 +77,7 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-p PORT] [-a] [DIRECTORY]\nServes DIRECTORY (default .) over HTTP on "
+        guest_printf(stdout_fd, "usage: %s [-p PORT] [-a] [DIRECTORY]\nServes DIRECTORY (default .) over HTTP on "
                 "127.0.0.1 (all interfaces with -a, which needs the net.listen permission) until interrupted.\n",
                 name);
         return 0;
@@ -95,19 +95,19 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         return end != value && *end == '\0' && port >= 1 && port <= 65535;
     }, positional);
     if (count < 0 || count > 1) {
-        dprintf(stderr_fd, "usage: %s [-p PORT] [-a] [DIRECTORY]\n", name);
+        guest_printf(stderr_fd, "usage: %s [-p PORT] [-a] [DIRECTORY]\n", name);
         return GUEST_EXIT_USAGE;
     }
     const char *directory = count == 1 ? positional[0] : ".";
     if (!guest_is_directory(directory)) {
-        dprintf(stderr_fd, "%s: %s: not a directory\n", name, directory);
+        guest_printf(stderr_fd, "%s: %s: not a directory\n", name, directory);
         return GUEST_EXIT_USAGE;
     }
     // Listening on every interface makes the files reachable from other
     // devices. This socket is the app's own, so the kernel's net.listen rule
     // does not see it: the command checks the permission itself.
     if (all && !guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, "")) {
-        dprintf(stderr_fd, "%s: -a needs Allow servers on the local network (net.listen), which is off; turn it on "
+        guest_printf(stderr_fd, "%s: -a needs Allow servers on the local network (net.listen), which is off; turn it on "
                 "in Settings, Permissions (termios permissions open), or serve on 127.0.0.1 without -a\n", name);
         return GUEST_EXIT_DENIED;
     }
@@ -120,7 +120,7 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     struct sockaddr_in address = {.sin_len = sizeof(address), .sin_family = AF_INET, .sin_port = htons((uint16_t) port),
             .sin_addr.s_addr = htonl(all ? INADDR_ANY : INADDR_LOOPBACK)};
     if (listener < 0 || bind(listener, (struct sockaddr *) &address, sizeof(address)) != 0 || listen(listener, 16) != 0) {
-        dprintf(stderr_fd, "%s: cannot listen on port %ld: %s\n", name, port, strerror(errno));
+        guest_printf(stderr_fd, "%s: cannot listen on port %ld: %s\n", name, port, strerror(errno));
         if (listener >= 0)
             close(listener);
         return 1;
@@ -133,7 +133,7 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         // permissions) ends a server on every interface at once; its socket
         // is the app's, so the kernel's switch does not reach it.
         if (all && !guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, "")) {
-            dprintf(stderr_fd, "%s: stopped: Allow servers on the local network (net.listen) was turned off\n",
+            guest_printf(stderr_fd, "%s: stopped: Allow servers on the local network (net.listen) was turned off\n",
                     name);
             status = GUEST_EXIT_DENIED;
             break;

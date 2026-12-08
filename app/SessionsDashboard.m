@@ -149,7 +149,7 @@ static BOOL program_running_now(TerminalSession *session) {
 int guest_sessions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, SESSIONS_USAGE
+        guest_printf(stdout_fd, SESSIONS_USAGE
                 "Lists the terminal sessions, kept programs (termios keep), queued and running jobs\n"
                 "(termios job) and busy work (termios busy): a table, or with --json one JSON object.\n"
                 "termios keep and termios job each have --timeout seconds to answer (default 8).\n"
@@ -164,7 +164,7 @@ int guest_sessions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             sources = true;
             i++;
         } else {
-            dprintf(stderr_fd, SESSIONS_USAGE, name);
+            guest_printf(stderr_fd, SESSIONS_USAGE, name);
             return GUEST_EXIT_USAGE;
         }
     }
@@ -182,7 +182,7 @@ int guest_sessions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             if (parsed != nil)
                 frames = parsed;
             else
-                dprintf(stderr_fd, "%s: the guest's sources could not be read: %s\n", name, problem.UTF8String);
+                guest_printf(stderr_fd, "%s: the guest's sources could not be read: %s\n", name, problem.UTF8String);
         }
         __block NSArray<NSMutableDictionary *> *sessions = nil;
         __block NSArray *busy = nil;
@@ -191,7 +191,7 @@ int guest_sessions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             busy = keepalive_status()[@"busy_jobs"];
         });
         if (!answered)
-            dprintf(stderr_fd, "%s: the app did not answer in time; sessions are left out\n", name);
+            guest_printf(stderr_fd, "%s: the app did not answer in time; sessions are left out\n", name);
         NSArray *rows = answered ? sessions : @[];
         for (NSMutableDictionary *row in rows)
             add_foreground(row);

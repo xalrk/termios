@@ -268,7 +268,7 @@ BOOL guest_downloads_handle_events(NSString *identifier, void (^completion)(void
 }
 
 static void download_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-o FILE] [-T SECONDS] URL\n"
+    guest_printf(fd, "usage: %s [-o FILE] [-T SECONDS] URL\n"
             "       %s --collect ID FILE | --list | --forget ID\n", name, name);
 }
 
@@ -277,7 +277,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         download_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Downloads URL in the background; it continues while Termios is suspended. Without\n"
+        guest_printf(stdout_fd, "Downloads URL in the background; it continues while Termios is suspended. Without\n"
                 "-T the command waits until the download ends.\n");
         return 0;
     }
@@ -316,7 +316,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return 0;
         }
         if (job == nil) {
-            dprintf(stderr_fd, "%s: no download with id %s\n", name, argv[2]);
+            guest_printf(stderr_fd, "%s: no download with id %s\n", name, argv[2]);
             return 1;
         }
         if (!collect) {
@@ -324,12 +324,12 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return 0;
         }
         if (![job[@"state"] isEqual:@"done"]) {
-            dprintf(stderr_fd, "%s: download %s is %s\n", name, argv[2], [job[@"state"] UTF8String] ?: "unknown");
+            guest_printf(stderr_fd, "%s: download %s is %s\n", name, argv[2], [job[@"state"] UTF8String] ?: "unknown");
             return 1;
         }
         NSString *error = nil;
         if (!guest_copy_into_guest([NSURL fileURLWithPath:file], argv[3], &error)) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
         guest_print_json(stdout_fd, @{@"id": identifier, @"file": guest_string(argv[3]), @"bytes": job[@"bytes"] ?: @0});
@@ -361,7 +361,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     // A name taken from the URL never replaces an existing file (it could be
     // .profile in the home directory); -o is an explicit choice.
     if (output == NULL && guest_exists(file.UTF8String)) {
-        dprintf(stderr_fd, "%s: %s already exists; name the output with -o\n", name, file.UTF8String);
+        guest_printf(stderr_fd, "%s: %s already exists; name the output with -o\n", name, file.UTF8String);
         return GUEST_EXIT_USAGE;
     }
     NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
@@ -386,7 +386,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         [task resume];
     });
     if (busy) {
-        dprintf(stderr_fd, "%s: %d downloads are already running; wait or --forget one\n", name,
+        guest_printf(stderr_fd, "%s: %d downloads are already running; wait or --forget one\n", name,
                 DOWNLOAD_RUNNING_LIMIT);
         return 1;
     }
@@ -404,7 +404,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         job = [download_jobs[identifier] copy];
     });
     if (![job[@"state"] isEqual:@"done"]) {
-        dprintf(stderr_fd, "%s: %s\n", name, [job[@"error"] UTF8String] ?: "the download failed");
+        guest_printf(stderr_fd, "%s: %s\n", name, [job[@"error"] UTF8String] ?: "the download failed");
         return 1;
     }
     __block NSString *stored = nil;
@@ -414,7 +414,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     NSString *error = nil;
     // The guest's own bytes for -o, so a name that is not UTF-8 is kept.
     if (!guest_copy_into_guest([NSURL fileURLWithPath:stored], output != NULL ? output : file.UTF8String, &error)) {
-        dprintf(stderr_fd, "%s: %s (the download is kept as %s)\n", name, error.UTF8String, identifier.UTF8String);
+        guest_printf(stderr_fd, "%s: %s (the download is kept as %s)\n", name, error.UTF8String, identifier.UTF8String);
         return 1;
     }
     guest_on_main(5, ^{

@@ -815,7 +815,7 @@ int host_bus_agent_register(void) {
 // --- termios ssh-key ---
 
 static void ssh_key_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s create NAME [--biometry-only]\n"
+    guest_printf(fd, "usage: %s create NAME [--biometry-only]\n"
             "       %s list [--json]\n"
             "       %s public NAME\n"
             "       %s policy NAME sshsig:off|sshsig:NAMESPACE[,NAMESPACE...]\n"
@@ -831,7 +831,7 @@ static int consent(int fd, const char *name, NSString *detail) {
 static int refuse_shared_keychain(int fd, const char *cmd) {
     if (keychain_usable())
         return 0;
-    dprintf(fd, "%s: Termios is not running under its own Keychain access group (for example inside a container "
+    guest_printf(fd, "%s: Termios is not running under its own Keychain access group (for example inside a container "
             "app); SSH keys would be shared with the other apps there, so none are created or used\n", cmd);
     return 1;
 }
@@ -841,7 +841,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     if (shared)
         return shared;
     if (key_named(name) != nil) {
-        dprintf(stderr_fd, "%s: a key named %s exists\n", cmd, name.UTF8String);
+        guest_printf(stderr_fd, "%s: a key named %s exists\n", cmd, name.UTF8String);
         return 1;
     }
     LAContext *probe = [LAContext new];
@@ -849,7 +849,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     LAPolicy needed = biometry_only ? LAPolicyDeviceOwnerAuthenticationWithBiometrics :
             LAPolicyDeviceOwnerAuthentication;
     if (!SOFTWARE_KEYS && ![probe canEvaluatePolicy:needed error:&la_error]) {
-        dprintf(stderr_fd, "%s: %s\n", cmd, biometry_only ?
+        guest_printf(stderr_fd, "%s: %s\n", cmd, biometry_only ?
                 "Face ID or Touch ID is not set up; create the key without --biometry-only" :
                 "this device has no passcode; set one in Settings, Face ID & Passcode");
         return 1;
@@ -883,7 +883,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     attrs[(__bridge id) kSecAttrTokenID] = (__bridge id) kSecAttrTokenIDSecureEnclave;
 #endif
     if (access == NULL) {
-        dprintf(stderr_fd, "%s: cannot set up access control: %s\n", cmd,
+        guest_printf(stderr_fd, "%s: cannot set up access control: %s\n", cmd,
                 ((__bridge NSError *) error).localizedDescription.UTF8String);
         if (error != NULL)
             CFRelease(error);
@@ -894,7 +894,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     SecKeyRef key = SecKeyCreateRandomKey((__bridge CFDictionaryRef) attrs, &error);
     CFRelease(access);
     if (key == NULL) {
-        dprintf(stderr_fd, "%s: the key was not created: %s\n", cmd,
+        guest_printf(stderr_fd, "%s: the key was not created: %s\n", cmd,
                 error != NULL ? ((__bridge NSError *) error).localizedDescription.UTF8String : "unknown error");
         if (error != NULL)
             CFRelease(error);
@@ -904,24 +904,24 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     write_settings(name, @{@"sshsig_namespaces": @"", @"biometry_only": @(biometry_only)});
     HBKey *created = key_named(name);
     if (created == nil) {
-        dprintf(stderr_fd, "%s: the key was created but cannot be read back\n", cmd);
+        guest_printf(stderr_fd, "%s: the key was created but cannot be read back\n", cmd);
         return 1;
     }
-    dprintf(stdout_fd, "%s\n", public_line(created).UTF8String);
+    guest_printf(stdout_fd, "%s\n", public_line(created).UTF8String);
     return 0;
 }
 
 static int forget_host(int stderr_fd, const char *cmd, const char *host) {
     char clean[HB_HOST_NAME_MAX + 8];
     if (hb_host_name_clean(host, strlen(host), clean, sizeof(clean)) != 0 || clean[0] == '\0') {
-        dprintf(stderr_fd, "%s: HOST is a host name as known_hosts writes it\n", cmd);
+        guest_printf(stderr_fd, "%s: HOST is a host name as known_hosts writes it\n", cmd);
         return GUEST_EXIT_USAGE;
     }
     size_t n;
     const struct hb_pin *builtin = hb_builtin_pins(&n);
     for (size_t i = 0; i < n; i++) {
         if (strcmp(builtin[i].name, clean) == 0) {
-            dprintf(stderr_fd, "%s: the keys of %s ship with Termios and cannot be forgotten\n", cmd, clean);
+            guest_printf(stderr_fd, "%s: the keys of %s ship with Termios and cannot be forgotten\n", cmd, clean);
             return 1;
         }
     }
@@ -931,7 +931,7 @@ static int forget_host(int stderr_fd, const char *cmd, const char *host) {
     bool pinned = pins[name] != nil;
     [state_lock unlock];
     if (!pinned) {
-        dprintf(stderr_fd, "%s: no approved host key for %s\n", cmd, clean);
+        guest_printf(stderr_fd, "%s: no approved host key for %s\n", cmd, clean);
         return 1;
     }
     int denied = consent(stderr_fd, cmd, [NSString stringWithFormat:@"Forget the approved host keys of %@. The next "
@@ -943,7 +943,7 @@ static int forget_host(int stderr_fd, const char *cmd, const char *host) {
     bool saved = pins_save_locked();
     [state_lock unlock];
     if (!saved) {
-        dprintf(stderr_fd, "%s: the change was not saved\n", cmd);
+        guest_printf(stderr_fd, "%s: the change was not saved\n", cmd);
         return 1;
     }
     return 0;
@@ -954,7 +954,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     const char *cmd = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         ssh_key_usage(stdout_fd, cmd);
-        dprintf(stdout_fd, "Keys live in the Secure Enclave of this device and cannot be exported, backed up or\n"
+        guest_printf(stdout_fd, "Keys live in the Secure Enclave of this device and cannot be exported, backed up or\n"
                 "restored. termios ssh-agent offers them to ssh. Every signature asks for your consent, then\n"
                 "Face ID, Touch ID or the passcode; a key signs logins only, and documents (git commits and\n"
                 "tags) only in the namespaces its policy names (sshsig:git). Creating, deleting, changing the policy of a key and forgetting a\n"
@@ -988,7 +988,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
                 struct hb_key_policy parsed;
                 snprintf(parsed.namespaces, sizeof(parsed.namespaces), "%s", key.namespaces.UTF8String);
                 hb_key_policy_format(&parsed, policy, sizeof(policy));
-                dprintf(stdout_fd, "%s\t%s\t%s\t%s\n", key.name.UTF8String, key.fingerprint.UTF8String, policy,
+                guest_printf(stdout_fd, "%s\t%s\t%s\t%s\n", key.name.UTF8String, key.fingerprint.UTF8String, policy,
                         storage_text(key).UTF8String);
             }
         }
@@ -1005,7 +1005,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     if (argc < 3 || !hb_key_name_valid(argv[2])) {
         ssh_key_usage(stderr_fd, cmd);
         if (argc >= 3)
-            dprintf(stderr_fd, "%s: NAME is 1 to 32 letters, digits, '.', '_' or '-'\n", cmd);
+            guest_printf(stderr_fd, "%s: NAME is 1 to 32 letters, digits, '.', '_' or '-'\n", cmd);
         return GUEST_EXIT_USAGE;
     }
     NSString *name = guest_string(argv[2]);
@@ -1016,7 +1016,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
                 biometry_only = true;
             } else {
                 if (strcmp(argv[i], "--approve-for") == 0)
-                    dprintf(stderr_fd, "%s: approval windows no longer exist; every signature asks\n", cmd);
+                    guest_printf(stderr_fd, "%s: approval windows no longer exist; every signature asks\n", cmd);
                 ssh_key_usage(stderr_fd, cmd);
                 return GUEST_EXIT_USAGE;
             }
@@ -1026,17 +1026,17 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     HBKey *key = key_named(name);
     if (key == nil && (strcmp(action, "public") == 0 || strcmp(action, "delete") == 0 ||
             strcmp(action, "policy") == 0)) {
-        dprintf(stderr_fd, "%s: no key named %s\n", cmd, name.UTF8String);
+        guest_printf(stderr_fd, "%s: no key named %s\n", cmd, name.UTF8String);
         return 1;
     }
     if (strcmp(action, "public") == 0 && argc == 3) {
-        dprintf(stdout_fd, "%s\n", public_line(key).UTF8String);
+        guest_printf(stdout_fd, "%s\n", public_line(key).UTF8String);
         return 0;
     }
     if (strcmp(action, "policy") == 0 && argc == 4) {
         struct hb_key_policy policy;
         if (hb_key_policy_parse(argv[3], &policy) < 0) {
-            dprintf(stderr_fd, "%s: the policy is sshsig:off or sshsig:NAMESPACES, such as sshsig:git or "
+            guest_printf(stderr_fd, "%s: the policy is sshsig:off or sshsig:NAMESPACES, such as sshsig:git or "
                     "sshsig:git,file (approval windows no longer exist)\n", cmd);
             return GUEST_EXIT_USAGE;
         }
@@ -1053,7 +1053,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         [settings removeObjectForKey:@"sshsig"];
         settings[@"sshsig_namespaces"] = @(policy.namespaces);
         if (!write_settings(name, settings)) {
-            dprintf(stderr_fd, "%s: the policy was not saved\n", cmd);
+            guest_printf(stderr_fd, "%s: the policy was not saved\n", cmd);
             return 1;
         }
         load_keys();
@@ -1071,7 +1071,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         SecItemDelete((__bridge CFDictionaryRef) settings_query(name));
         load_keys();
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: the key was not deleted (status %d)\n", cmd, (int) status);
+            guest_printf(stderr_fd, "%s: the key was not deleted (status %d)\n", cmd, (int) status);
             return 1;
         }
         return 0;

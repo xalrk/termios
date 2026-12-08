@@ -102,6 +102,9 @@ bool guest_stdout_reader_gone(void);
 bool guest_print_data(int fd, NSData *data);
 // Writes one JSON object followed by a newline, as guest_print_data does.
 void guest_print_json(int fd, NSDictionary *object);
+// dprintf for a command's stdout and stderr, written as guest_print_data
+// writes: the length written, or -1 when not everything was.
+int guest_printf(int fd, const char *format, ...) __attribute__((format(printf, 2, 3)));
 // The app's audio session has one kind of user at a time: speech (any number
 // of queued utterances) or one recording. A claim fails while the other kind,
 // or another recording, holds it; each successful claim is released once.

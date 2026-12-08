@@ -49,7 +49,7 @@ _Static_assert(kMIDIInvalidClient == -10830 && kMIDIInvalidPort == -10831 && kMI
         kMIDIMessageSendErr == -10838 && kMIDIServerStartErr == -10839, "CoreMIDI error numbers");
 
 static void usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s list [--json]\n"
+    guest_printf(fd, "usage: %s list [--json]\n"
             "       %s monitor [--json] [SOURCE]\n"
             "       %s send DESTINATION HEX...\n"
             "       %s send DESTINATION --note N [--velocity V] [--channel C] [--ms D]\n", name, name, name, name);
@@ -87,7 +87,7 @@ static int run_setup(int stderr_fd, const char *name, void (^block)(void)) {
         return 0;
     if (guest_cancelled())
         return 1;
-    dprintf(stderr_fd, "%s: CoreMIDI is still starting (no answer in %d s); try again\n", name, MIDI_SETUP_WAIT);
+    guest_printf(stderr_fd, "%s: CoreMIDI is still starting (no answer in %d s); try again\n", name, MIDI_SETUP_WAIT);
     return GUEST_EXIT_TIMEOUT;
 }
 
@@ -123,7 +123,7 @@ static int ensure_client(int stderr_fd, const char *name, bool rebuild) {
     if (waited != 0)
         return waited;
     if (!ready) {
-        dprintf(stderr_fd, "%s: CoreMIDI is not available (%d)\n", name, (int) status);
+        guest_printf(stderr_fd, "%s: CoreMIDI is not available (%d)\n", name, (int) status);
         return 1;
     }
     return 0;
@@ -174,7 +174,7 @@ static MIDIEndpointRef find_endpoint(const char *spec, bool sources, int stderr_
     if (spec[0] >= '0' && spec[0] <= '9' && *end == '\0') {
         if (index < all.count)
             return (MIDIEndpointRef) all[index].unsignedIntValue;
-        dprintf(stderr_fd, "%s: no MIDI %s %s; termios midi list shows them\n", name, kind, spec);
+        guest_printf(stderr_fd, "%s: no MIDI %s %s; termios midi list shows them\n", name, kind, spec);
         return 0;
     }
     NSString *wanted = guest_string(spec);
@@ -189,28 +189,13 @@ static MIDIEndpointRef find_endpoint(const char *spec, bool sources, int stderr_
     }
     if (matches == 1)
         return match;
-    dprintf(stderr_fd, matches == 0 ? "%s: no MIDI %s is named %s; termios midi list shows them\n" :
+    guest_printf(stderr_fd, matches == 0 ? "%s: no MIDI %s is named %s; termios midi list shows them\n" :
             "%s: several MIDI %ss are named %s; give the index from termios midi list\n", name, kind, spec);
     return 0;
 }
 
 static bool write_text(int fd, NSString *text) {
-    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR) {
-            if (guest_cancelled())
-                return false;
-            continue;
-        }
-        if (written <= 0)
-            return false;
-        bytes += written;
-        remaining -= (size_t) written;
-    }
-    return true;
+    return guest_print_data(fd, [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]);
 }
 
 // --- list ---
@@ -263,7 +248,7 @@ static int list_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         }
     }
     if (text.length == 0)
-        dprintf(stderr_fd, "%s: no MIDI instruments are connected\n", name);
+        guest_printf(stderr_fd, "%s: no MIDI instruments are connected\n", name);
     return write_text(stdout_fd, text) ? 0 : 1;
 }
 
@@ -302,7 +287,7 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         }
     }
     if (chosen.count == 0) {
-        dprintf(stderr_fd, "%s: no MIDI source is connected\n", name);
+        guest_printf(stderr_fd, "%s: no MIDI source is connected\n", name);
         return 1;
     }
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -382,13 +367,13 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
                 [chosen addObject:all[index]];
         }
         if (chosen.count != indexes.count) {
-            dprintf(stderr_fd, "%s: the MIDI sources changed; termios midi list shows them\n", name);
+            guest_printf(stderr_fd, "%s: the MIDI sources changed; termios midi list shows them\n", name);
             return 1;
         }
         status = MIDIInputPortCreateWithBlock(client, CFSTR("Termios monitor"), &port, deliver);
     }
     if (status != noErr) {
-        dprintf(stderr_fd, "%s: cannot open a MIDI input (%d)\n", name, (int) status);
+        guest_printf(stderr_fd, "%s: cannot open a MIDI input (%d)\n", name, (int) status);
         return 1;
     }
     for (NSUInteger i = 0; i < chosen.count; i++)
@@ -414,7 +399,7 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
             break;
         }
         if (outside && !guest_policy_still_allowed(GUEST_CAP_MIDI, without_asking)) {
-            dprintf(stderr_fd, "%s: the permission to receive MIDI has ended\n", name);
+            guest_printf(stderr_fd, "%s: the permission to receive MIDI has ended\n", name);
             result = GUEST_EXIT_DENIED;
             break;
         }
@@ -475,7 +460,7 @@ static bool send_retrying(MIDIEndpointRef *destination, const char *spec, NSStri
     if (again == 0)
         return false;
     if (![endpoint_name(again) isEqualToString:chosen]) {
-        dprintf(stderr_fd, "%s: the MIDI destinations changed while sending; %s is now another one\n", name, spec);
+        guest_printf(stderr_fd, "%s: the MIDI destinations changed while sending; %s is now another one\n", name, spec);
         return false;
     }
     *destination = again;
@@ -529,7 +514,7 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
         length = guest_midi_parse_hex(count - 1, positional + 1, bytes, GUEST_MIDI_SEND_MAX);
         const char *problem = NULL;
         if (length < 0 || !guest_midi_validate(bytes, (size_t) length, &problem)) {
-            dprintf(stderr_fd, "%s: %s\n", name, length < 0 ? "give whole hex bytes, such as 90 3c 64, at most 32768" :
+            guest_printf(stderr_fd, "%s: %s\n", name, length < 0 ? "give whole hex bytes, such as 90 3c 64, at most 32768" :
                     problem);
             free(bytes);
             return GUEST_EXIT_USAGE;
@@ -569,7 +554,7 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
     }
     free(bytes);
     if (!sent) {
-        dprintf(stderr_fd, "%s: CoreMIDI did not send the message\n", name);
+        guest_printf(stderr_fd, "%s: CoreMIDI did not send the message\n", name);
         return 1;
     }
     return 0;
@@ -580,13 +565,13 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
 #ifndef MIDI_LOOPBACK
 static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
     (void) stdout_fd;
-    dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
+    guest_printf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
     return GUEST_EXIT_DENIED;
 }
 #else
 static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
     if (![NSProcessInfo.processInfo.arguments containsObject:MIDI_SELF_TEST_ARGUMENT]) {
-        dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
+        guest_printf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
         return GUEST_EXIT_DENIED;
     }
     int unavailable = ensure_client(stderr_fd, name, false);
@@ -609,7 +594,7 @@ static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
     if (unavailable)
         return unavailable;
     if (status != noErr || !made) {
-        dprintf(stderr_fd, "%s: cannot create the loopback (%d)\n", name, (int) status);
+        guest_printf(stderr_fd, "%s: cannot create the loopback (%d)\n", name, (int) status);
         return 1;
     }
     NSUInteger source = [endpoints(true) indexOfObject:@(loopback_source)];
@@ -626,7 +611,7 @@ int guest_midi_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         usage(stdout_fd, name);
-        dprintf(stdout_fd, "Lists MIDI sources and destinations, prints the messages a source sends (one per\n"
+        guest_printf(stdout_fd, "Lists MIDI sources and destinations, prints the messages a source sends (one per\n"
                 "line, until interrupted), or sends raw bytes or one note. SOURCE and DESTINATION are\n"
                 "an index or a name from list. Channels are 1 to 16; --ms (default %d) holds the note.\n",
                 MIDI_NOTE_DEFAULT_MS);

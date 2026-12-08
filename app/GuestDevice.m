@@ -50,11 +50,11 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints device and app facts as one JSON object.\n", name);
+        guest_printf(stdout_fd, "usage: %s\nPrints device and app facts as one JSON object.\n", name);
         return 0;
     }
     if (argc != 1) {
-        dprintf(stderr_fd, "usage: %s\n", name);
+        guest_printf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
@@ -195,7 +195,7 @@ static NSString *play_continuous_haptic(double *seconds, float intensity) {
 }
 
 static void haptic_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [light|medium|heavy|success|warning|error]\n"
+    guest_printf(fd, "usage: %s [light|medium|heavy|success|warning|error]\n"
             "       %s -d MS [light|medium|heavy]\n", name, name);
 }
 
@@ -204,7 +204,7 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         haptic_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Plays a haptic feedback pattern (default medium). -d (--duration) vibrates\n"
+        guest_printf(stdout_fd, "Plays a haptic feedback pattern (default medium). -d (--duration) vibrates\n"
                 "for MS milliseconds (1 to %d) instead, as strongly as light, medium or heavy,\n"
                 "and returns while it plays; it replaces a vibration still playing, and all\n"
                 "of them together last at most %g s in any %g s.\n", GUEST_HAPTIC_MAX_MS, HAPTIC_BUDGET,
@@ -242,11 +242,11 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             failure = play_continuous_haptic(&seconds, strengths[index]);
         });
         if (failure != nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
             return 1;
         }
         if (seconds < ms / 1000.0 - 0.0005)
-            dprintf(stderr_fd, "%s: vibrating for %ld ms only: at most %g s of it in any %g s\n", name,
+            guest_printf(stderr_fd, "%s: vibrating for %ld ms only: at most %g s of it in any %g s\n", name,
                     (long) (seconds * 1000), HAPTIC_BUDGET, HAPTIC_WINDOW);
         return 0;
     }
@@ -263,7 +263,7 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         }
     });
     if (!active) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;
@@ -308,7 +308,7 @@ static TermiosSpeaker *speaker;
 @end
 
 static void say_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-n] [-r RATE] [-p PITCH] [-l LANGUAGE] [-v VOICE] [TEXT...]\n"
+    guest_printf(fd, "usage: %s [-n] [-r RATE] [-p PITCH] [-l LANGUAGE] [-v VOICE] [TEXT...]\n"
             "       %s --stop\n", name, name);
 }
 
@@ -316,7 +316,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         say_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Speaks the text, or stdin when no TEXT is given. RATE is 0.0 to 1.0\n"
+        guest_printf(stdout_fd, "Speaks the text, or stdin when no TEXT is given. RATE is 0.0 to 1.0\n"
                 "(default 0.5); PITCH is 0.5 to 2.0 (default 1.0); LANGUAGE is a code such as\n"
                 "en-US; VOICE is an identifier or name from termios voices. -n returns without\n"
                 "waiting. --stop ends all speech at once. Speech works while Termios is in the\n"
@@ -374,7 +374,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         } else {
             NSData *data = stdin_fd >= 0 ? guest_read_fd(stdin_fd, (size_t) 1 << 20) : nil;
             if (data == nil) {
-                dprintf(stderr_fd, "%s: no TEXT given and stdin is not readable; pipe text into it\n", name);
+                guest_printf(stderr_fd, "%s: no TEXT given and stdin is not readable; pipe text into it\n", name);
                 return GUEST_EXIT_USAGE;
             }
             text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?:
@@ -382,7 +382,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         }
         // Empty speech may never report its end.
         if ([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
-            dprintf(stderr_fd, "%s: nothing to say\n", name);
+            guest_printf(stderr_fd, "%s: nothing to say\n", name);
             return GUEST_EXIT_USAGE;
         }
         AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
@@ -398,7 +398,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
             NSUInteger index = guest_voice_index(described, guest_string(voiceName),
                     language != NULL ? guest_string(language) : nil);
             if (index == NSNotFound) {
-                dprintf(stderr_fd, "%s: no voice %s%s%s (see termios voices)\n", name, voiceName,
+                guest_printf(stderr_fd, "%s: no voice %s%s%s (see termios voices)\n", name, voiceName,
                         language != NULL ? " for language " : "", language != NULL ? language : "");
                 return GUEST_EXIT_USAGE;
             }
@@ -406,13 +406,13 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         } else if (language != NULL) {
             utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:guest_string(language)];
             if (utterance.voice == nil) {
-                dprintf(stderr_fd, "%s: no voice for language %s\n", name, language);
+                guest_printf(stderr_fd, "%s: no voice for language %s\n", name, language);
                 return GUEST_EXIT_USAGE;
             }
         }
         // Without the audio background mode, speech needs the foreground.
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         dispatch_semaphore_t spoken = dispatch_semaphore_create(0);
@@ -459,15 +459,15 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         if (!guest_wait(queued, 10)) {
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: speech did not start\n", name);
+            guest_printf(stderr_fd, "%s: speech did not start\n", name);
             return GUEST_EXIT_TIMEOUT;
         }
         if (busy) {
-            dprintf(stderr_fd, "%s: the microphone is recording; try again when it stops\n", name);
+            guest_printf(stderr_fd, "%s: the microphone is recording; try again when it stops\n", name);
             return GUEST_EXIT_BUSY;
         }
         if (!started) {
-            dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, audioError.UTF8String);
+            guest_printf(stderr_fd, "%s: cannot start audio: %s\n", name, audioError.UTF8String);
             return 1;
         }
         if (!wait)
@@ -481,7 +481,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
                 });
                 return 1;
             }
-            dprintf(stderr_fd, "%s: speech did not finish\n", name);
+            guest_printf(stderr_fd, "%s: speech did not finish\n", name);
             return GUEST_EXIT_TIMEOUT;
         }
         return finished ? 0 : 1;

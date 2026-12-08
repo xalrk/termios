@@ -121,12 +121,12 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints the app's signature, entitlements, memory, data protection and\n"
+        guest_printf(stdout_fd, "usage: %s\nPrints the app's signature, entitlements, memory, data protection and\n"
                 "permission states as one JSON object.\n", name);
         return 0;
     }
     if (argc != 1) {
-        dprintf(stderr_fd, "usage: %s\n", name);
+        guest_printf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {

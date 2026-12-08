@@ -921,7 +921,7 @@ static NSString *prompt_rows(NSDictionary *header) {
 }
 
 static void usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-T SECONDS] REQUEST RESPONSE\n", name);
+    guest_printf(fd, "usage: %s [-T SECONDS] REQUEST RESPONSE\n", name);
 }
 
 int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -929,7 +929,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         usage(stdout_fd, name);
-        dprintf(stdout_fd, "Runs a JIT lane job (a TLP1 request file from termios jit) in a hidden web view and\n"
+        guest_printf(stdout_fd, "Runs a JIT lane job (a TLP1 request file from termios jit) in a hidden web view and\n"
                 "writes the response file. See docs/JIT_LANE.md.\n"
                 "  -T SEC    give up after this long (default: the job's time limit plus %d s)\n"
                 "Exits 0 when a response was written, 2 for an invalid request, 4 on timeout,\n"
@@ -949,7 +949,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         NSString *error = nil;
         NSData *request = guest_read_file(positional[0], JIT_MAX_REQUEST, &error);
         if (request == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         NSDictionary<NSString *, NSData *> *blobs = nil;
@@ -957,7 +957,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         if (header != nil)
             error = jit_check_request(header);
         if (header == nil || error != nil) {
-            dprintf(stderr_fd, "%s: invalid request: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: invalid request: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         request = nil;
@@ -968,13 +968,13 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return denied;
         for (NSString *h in blobs) {
             if (![jit_sha256_hex(blobs[h]) isEqualToString:h]) {
-                dprintf(stderr_fd, "%s: invalid request: blob %s does not match its hash\n", name, h.UTF8String);
+                guest_printf(stderr_fd, "%s: invalid request: blob %s does not match its hash\n", name, h.UTF8String);
                 return GUEST_EXIT_USAGE;
             }
         }
         bool expected = false;
         if (!atomic_compare_exchange_strong(&jit_busy, &expected, true)) {
-            dprintf(stderr_fd, "%s: another job is running\n", name);
+            guest_printf(stderr_fd, "%s: another job is running\n", name);
             return GUEST_EXIT_BUSY;
         }
         double timeout_ms = [header[@"options"][@"timeout_ms"] doubleValue];
@@ -1003,7 +1003,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             status = 1;
         } else if ([response[@"status"] isEqual:@"error"] &&
                 [response[@"error"][@"code"] isEqual:@"lane-unavailable"]) {
-            dprintf(stderr_fd, "%s: %s\n", name, [response[@"error"][@"message"] UTF8String] ?: "lane unavailable");
+            guest_printf(stderr_fd, "%s: %s\n", name, [response[@"error"][@"message"] UTF8String] ?: "lane unavailable");
             status = JIT_EXIT_UNAVAILABLE;
         } else if (NSDate.date.timeIntervalSince1970 > deadline && ![response[@"status"] isEqual:@"ok"]) {
             status = GUEST_EXIT_TIMEOUT;
@@ -1018,7 +1018,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             // Written through the guest filesystem with the program's own
             // permissions, as any file the program names.
             if (data == nil || !guest_replace_file(positional[1], data, &error)) {
-                dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the response");
+                guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the response");
                 status = 1;
             }
         }

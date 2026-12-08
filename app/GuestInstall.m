@@ -240,7 +240,7 @@ static void respond(int fd, const char *status) {
 // --- Command ---
 
 static void install_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [--via share|livecontainer|sidestore] [--launch] FILE\n", name);
+    guest_printf(fd, "usage: %s [--via share|livecontainer|sidestore] [--launch] FILE\n", name);
 }
 
 static NSString *sha256_hex(int fd) {
@@ -329,7 +329,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         install_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Hands an .ipa to an installer app and prints a JSON summary. By default\n"
+        guest_printf(stdout_fd, "Hands an .ipa to an installer app and prints a JSON summary. By default\n"
                 "through the open-in menu; --via livecontainer or sidestore uses the installer's\n"
                 "install link after a confirmation, serving the file once from 127.0.0.1.\n");
         return 0;
@@ -361,7 +361,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(file, &error);
         if (copy == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         // One descriptor for the checks, the hash and the listener: the
@@ -374,7 +374,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
             if (package >= 0)
                 close(package);
             guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: %s: %s\n", name, file, error.UTF8String ?: "cannot read the package");
+            guest_printf(stderr_fd, "%s: %s: %s\n", name, file, error.UTF8String ?: "cannot read the package");
             return GUEST_EXIT_USAGE;
         }
         NSString *bundle = plist[@"CFBundleIdentifier"];
@@ -383,7 +383,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         if (bundle.length == 0 || bundle.length > 200 || [bundle rangeOfCharacterFromSet:plain].location != NSNotFound) {
             close(package);
             guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: %s: the bundle identifier is not plain letters, digits, '.' and '-'\n", name, file);
+            guest_printf(stderr_fd, "%s: %s: the bundle identifier is not plain letters, digits, '.' and '-'\n", name, file);
             return GUEST_EXIT_USAGE;
         }
         id display = plist[@"CFBundleDisplayName"] ?: plist[@"CFBundleName"];
@@ -450,7 +450,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         server.route = [NSString stringWithFormat:@"/%@/%@.ipa", token, safe];
         if (![server listenOnPort:0 error:&error]) {
             close(package);
-            dprintf(stderr_fd, "%s: cannot listen on 127.0.0.1: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: cannot listen on 127.0.0.1: %s\n", name, error.UTF8String);
             return 1;
         }
         NSString *download = [NSString stringWithFormat:@"http://127.0.0.1:%d%@", server.port, server.route];
@@ -507,15 +507,15 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         guest_print_json(stdout_fd, summary);
 
         if (status == GUEST_EXIT_BACKGROUND) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return status;
         }
         if (status == 1) {
-            dprintf(stderr_fd, "%s: the system did not open the %s install link\n", name, installer.UTF8String);
+            guest_printf(stderr_fd, "%s: the system did not open the %s install link\n", name, installer.UTF8String);
             return 1;
         }
         if (!complete && !guest_cancelled())
-            dprintf(stderr_fd, "%s: the installer did not download the package within %d s\n", name, INSTALL_LIFETIME);
+            guest_printf(stderr_fd, "%s: the installer did not download the package within %d s\n", name, INSTALL_LIFETIME);
         return complete ? 0 : GUEST_EXIT_TIMEOUT;
     }
 }

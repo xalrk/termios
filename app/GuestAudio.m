@@ -290,7 +290,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, RECORD_USAGE
+        guest_printf(stdout_fd, RECORD_USAGE
                 "Records from the microphone (default %d s, at most %d) while an alert with Stop is\n"
                 "shown, or with --banner a banner naming the program with Stop, which leaves the\n"
                 "terminal free; a recording with --banner ends with status 3 when Termios leaves the\n"
@@ -326,7 +326,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     // report on, or end, a recording already allowed.
     if (status_only || stop_only) {
         if (count != 0 || argc != 2) {
-            dprintf(stderr_fd, RECORD_USAGE, name, name);
+            guest_printf(stderr_fd, RECORD_USAGE, name, name);
             return GUEST_EXIT_USAGE;
         }
         return status_only ? record_status(stdout_fd) : record_stop(stdout_fd);
@@ -336,13 +336,13 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     bool wav = [extension isEqualToString:@"wav"];
     if (count != 1 || !([extension isEqualToString:@"m4a"] || wav) || (wav && bitrate != 0)) {
         if (wav && bitrate != 0)
-            dprintf(stderr_fd, "%s: --bitrate applies to AAC (.m4a) only\n", name);
-        dprintf(stderr_fd, RECORD_USAGE, name, name);
+            guest_printf(stderr_fd, "%s: --bitrate applies to AAC (.m4a) only\n", name);
+        guest_printf(stderr_fd, RECORD_USAGE, name, name);
         return GUEST_EXIT_USAGE;
     }
     NSString *parent = path.stringByDeletingLastPathComponent;
     if (!guest_is_directory(parent.length > 0 ? parent.UTF8String : ".")) {
-        dprintf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
+        guest_printf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
     // Termios's own permission first, then iOS's microphone access.
@@ -353,21 +353,21 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return denied;
     bool without_asking = guest_policy_allowed_now(GUEST_CAP_RECORD, "");
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     if (!microphone_allowed()) {
-        dprintf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
         return 1;
     }
     if (!guest_audio_claim(true)) {
-        dprintf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
+        guest_printf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
         return GUEST_EXIT_BUSY;
     }
     NSString *error = nil;
     if (!activate_recording(&error)) {
         guest_audio_release();
-        dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
         return 1;
     }
     NSURL *temporary = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -389,7 +389,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         deactivate_recording();
         guest_audio_release();
         [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
-        dprintf(stderr_fd, "%s: cannot record: %s\n", name, failure.localizedDescription.UTF8String ?:
+        guest_printf(stderr_fd, "%s: cannot record: %s\n", name, failure.localizedDescription.UTF8String ?:
                 "these settings are not supported");
         return 1;
     }
@@ -436,7 +436,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         recording_end();
         [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
         if (status == GUEST_EXIT_DENIED)
-            dprintf(stderr_fd, "%s: the permission to record has ended; the recording was discarded\n", name);
+            guest_printf(stderr_fd, "%s: the permission to record has ended; the recording was discarded\n", name);
         return cancelled ? 1 : status;
     }
     double recorded = audio_file_seconds(temporary);
@@ -446,14 +446,14 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
     recording_end();
     if (!ok) {
-        dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return 1;
     }
     bool interrupted = !stopped && recorded + 0.5 < seconds;
     guest_print_json(stdout_fd, @{@"file": path, @"seconds": @(recorded), @"requested_seconds": @(seconds),
             @"stopped": @(stopped), @"interrupted": @(interrupted), @"bytes": size ?: @0});
     if (status == GUEST_EXIT_BACKGROUND) {
-        dprintf(stderr_fd, "%s: Termios left the front; the recording ended there\n", name);
+        guest_printf(stderr_fd, "%s: Termios left the front; the recording ended there\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;
@@ -465,7 +465,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n"
+        guest_printf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n"
                 "Transcribes speech from the microphone (default %d s) or an audio file.\n"
                 "Recognition runs on the device when the language supports it; -o requires\n"
                 "that, and -n allows sending the audio to Apple's servers. --partial prints\n"
@@ -491,7 +491,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return false;
     }, positional);
     if (count < 0 || count > 1 || (require_device && allow_network)) {
-        dprintf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n", name);
+        guest_printf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [--partial] [AUDIO-FILE]\n", name);
         return GUEST_EXIT_USAGE;
     }
     bool from_file = count == 1;
@@ -503,17 +503,17 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] :
             [SFSpeechRecognizer new];
     if (recognizer == nil) {
-        dprintf(stderr_fd, "%s: no speech recognition for this language\n", name);
+        guest_printf(stderr_fd, "%s: no speech recognition for this language\n", name);
         return GUEST_EXIT_USAGE;
     }
     bool on_device = recognizer.supportsOnDeviceRecognition && !allow_network;
     if (!on_device && !allow_network) {
-        dprintf(stderr_fd, "%s: recognition on the device is not available for this language; "
+        guest_printf(stderr_fd, "%s: recognition on the device is not available for this language; "
                 "-n allows Apple's servers\n", name);
         return 1;
     }
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+        guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     dispatch_semaphore_t authorized = dispatch_semaphore_create(0);
@@ -523,7 +523,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dispatch_semaphore_signal(authorized);
     }];
     if (!guest_wait(authorized, 120) || status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
-        dprintf(stderr_fd, "%s: speech recognition is not allowed; enable it in Settings\n", name);
+        guest_printf(stderr_fd, "%s: speech recognition is not allowed; enable it in Settings\n", name);
         return 1;
     }
     NSURL *temporary = nil;
@@ -533,30 +533,30 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         NSString *error = nil;
         temporary = guest_copy_to_temporary(positional[0], &error);
         if (temporary == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:temporary.path error:nil]
                 objectForKey:NSFileSize];
         if (size.unsignedLongLongValue > AUDIO_FILE_LIMIT) {
             guest_remove_temporary(temporary);
-            dprintf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
+            guest_printf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
             return GUEST_EXIT_USAGE;
         }
         request = [[SFSpeechURLRecognitionRequest alloc] initWithURL:temporary];
     } else {
         if (!microphone_allowed()) {
-            dprintf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
+            guest_printf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
             return 1;
         }
         if (!guest_audio_claim(true)) {
-            dprintf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
+            guest_printf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
             return GUEST_EXIT_BUSY;
         }
         NSString *error = nil;
         if (!activate_recording(&error)) {
             guest_audio_release();
-            dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
             return 1;
         }
         SFSpeechAudioBufferRecognitionRequest *buffers = [SFSpeechAudioBufferRecognitionRequest new];
@@ -587,7 +587,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (problem != nil) {
             deactivate_recording();
             guest_audio_release();
-            dprintf(stderr_fd, "%s: cannot start the microphone: %s\n", name, problem.UTF8String);
+            guest_printf(stderr_fd, "%s: cannot start the microphone: %s\n", name, problem.UTF8String);
             return 1;
         }
         request = buffers;
@@ -680,11 +680,11 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (guest_cancelled())
         return 1;
     if (!finished) {
-        dprintf(stderr_fd, "%s: no result in time\n", name);
+        guest_printf(stderr_fd, "%s: no result in time\n", name);
         return GUEST_EXIT_TIMEOUT;
     }
     if (final == nil) {
-        dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String ?: "nothing was recognised");
+        guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String ?: "nothing was recognised");
         return 1;
     }
     NSMutableArray *segments = [NSMutableArray array];
@@ -704,7 +704,7 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-l LANGUAGE]\nLists the speech voices for termios say.\n", name);
+        guest_printf(stdout_fd, "usage: %s [-l LANGUAGE]\nLists the speech voices for termios say.\n", name);
         return 0;
     }
     __block NSString *language = nil;
@@ -714,7 +714,7 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return true;
     }, positional);
     if (count != 0) {
-        dprintf(stderr_fd, "usage: %s [-l LANGUAGE]\n", name);
+        guest_printf(stderr_fd, "usage: %s [-l LANGUAGE]\n", name);
         return GUEST_EXIT_USAGE;
     }
     NSMutableArray *voices = [NSMutableArray array];
@@ -874,7 +874,7 @@ static int media_on_main(int stderr_fd, const char *name, NSString *(^block)(Ter
         if (!started) {
             if (guest_cancelled())
                 return 1;
-            dprintf(stderr_fd, "%s: the player did not respond\n", name);
+            guest_printf(stderr_fd, "%s: the player did not respond\n", name);
             return GUEST_EXIT_TIMEOUT;
         }
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
@@ -882,7 +882,7 @@ static int media_on_main(int stderr_fd, const char *name, NSString *(^block)(Ter
     @synchronized (result) {
         NSString *failure = result[@"failure"];
         if (failure != nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
             return [failure hasPrefix:@"the microphone"] ? GUEST_EXIT_BUSY : 1;
         }
     }
@@ -893,7 +893,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, MEDIA_USAGE
+        guest_printf(stdout_fd, MEDIA_USAGE
                 "Plays an audio file from Linux (MP3, AAC, M4A, WAV, AIFF, CAF, FLAC) in Termios, one at a\n"
                 "time: play replaces what is playing and returns at once. info prints the state, file,\n"
                 "position and duration as JSON. Playback needs Termios in the foreground and pauses\n"
@@ -905,7 +905,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     if ((play && argc != 3) || (!play && argc != 2) ||
             !(play || strcmp(action, "pause") == 0 || strcmp(action, "resume") == 0 || strcmp(action, "stop") == 0 ||
               strcmp(action, "info") == 0)) {
-        dprintf(stderr_fd, MEDIA_USAGE, name);
+        guest_printf(stderr_fd, MEDIA_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
@@ -937,7 +937,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
         // play and resume start sound, which needs the foreground.
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            guest_printf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         if (!play) {
@@ -961,21 +961,21 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(argv[2], &error);
         if (copy == nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            guest_printf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:copy.path error:nil]
                 objectForKey:NSFileSize];
         if (size.unsignedLongLongValue > AUDIO_FILE_LIMIT) {
             guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
+            guest_printf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
             return GUEST_EXIT_USAGE;
         }
         NSError *failure = nil;
         AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:copy error:&failure];
         if (player == nil || ![player prepareToPlay]) {
             guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: %s: not an audio file Termios can play\n", name, argv[2]);
+            guest_printf(stderr_fd, "%s: %s: not an audio file Termios can play\n", name, argv[2]);
             return GUEST_EXIT_USAGE;
         }
         NSString *file = guest_string(argv[2]);

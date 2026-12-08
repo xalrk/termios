@@ -15,7 +15,7 @@
 #include "kernel/native_offload.h"
 
 static void usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [show]\n"
+    guest_printf(fd, "usage: %s [show]\n"
             "       %s open\n"
             "       %s test CAPABILITY [TARGET [DETAIL]]\n"
             "Prints what Linux programs may do on this device as JSON, or opens the settings.\n"
@@ -31,7 +31,7 @@ static int test_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     }
     int capability = guest_capability_from_id(argv[2]);
     if (capability < 0) {
-        dprintf(stderr_fd, "%s: unknown capability '%s'\n", name, argv[2]);
+        guest_printf(stderr_fd, "%s: unknown capability '%s'\n", name, argv[2]);
         return GUEST_EXIT_USAGE;
     }
     const char *target = argc >= 4 ? argv[3] : "";
@@ -53,7 +53,7 @@ static int test_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
 static int open_main(int stderr_fd, const char *name) {
     // In safe mode the settings open only from Termios's own screens.
     if (guest_policy_safe_mode()) {
-        dprintf(stderr_fd, "%s: safe mode is on; open the settings from Termios (Settings, Permissions)\n", name);
+        guest_printf(stderr_fd, "%s: safe mode is on; open the settings from Termios (Settings, Permissions)\n", name);
         return GUEST_EXIT_DENIED;
     }
     return guest_run_ui(GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name,
