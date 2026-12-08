@@ -16,6 +16,7 @@
 #include <linux/completion.h>
 #include <linux/interrupt.h>
 #include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/umh.h>
 #include <linux/syscalls.h>
 #include <linux/utsname.h>
@@ -183,22 +184,56 @@ void linux_sethostname(const char *hostname) {
     up_write(&uts_sem);
 }
 
+// The overlay's reads and writes run on the main thread at launch, so a FIFO,
+// a device or a link a guest program put at one of its paths must neither
+// stop the launch nor redirect a write: every open is non-blocking and never
+// follows a final link, and anything that is not a regular file is refused
+// (the same rules as GuestRegularFile.h in the other builds).
+static struct file *open_regular(const char *path, int flags, umode_t mode) {
+    struct file *filp = filp_open(path, flags | O_NONBLOCK | O_NOFOLLOW, mode);
+    if (IS_ERR(filp))
+        return filp;
+    umode_t type = file_inode(filp)->i_mode & S_IFMT;
+    if (type != S_IFREG) {
+        filp_close(filp, NULL);
+        return ERR_PTR(type == S_IFDIR ? -EISDIR : -EINVAL);
+    }
+    return filp;
+}
+
 ssize_t linux_read_file(const char *path, char *buf, size_t size) {
-    struct file *filp = filp_open(path, O_RDONLY, 0);
+    struct file *filp = open_regular(path, O_RDONLY, 0);
     if (IS_ERR(filp))
         return PTR_ERR(filp);
     ssize_t res = vfs_read(filp, buf, size, NULL);
     filp_close(filp, NULL);
-    if (res >= size)
+    if (res >= 0 && (size_t) res >= size)
         return -ENAMETOOLONG;
     return res;
 }
 ssize_t linux_write_file(const char *path, const char *buf, size_t size) {
-    struct file *filp = filp_open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    struct file *filp = open_regular(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (IS_ERR(filp))
         return PTR_ERR(filp);
     ssize_t res = vfs_write(filp, buf, size, NULL);
     filp_close(filp, NULL);
+    return res;
+}
+ssize_t linux_write_record(const char *path, const char *buf, size_t size) {
+    ssize_t res = linux_write_file(path, buf, size);
+    // A link (ELOOP), FIFO, device or socket (EINVAL, or ENXIO for a FIFO
+    // nobody reads) in the place of the app's own record is removed and
+    // the record made new; a directory is left alone.
+    if (res == -ELOOP || res == -EINVAL || res == -ENXIO) {
+        int err = init_unlink(path);
+        if (err < 0)
+            return err;
+        struct file *filp = open_regular(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (IS_ERR(filp))
+            return PTR_ERR(filp);
+        res = vfs_write(filp, buf, size, NULL);
+        filp_close(filp, NULL);
+    }
     return res;
 }
 int linux_remove_directory(const char *path) {
