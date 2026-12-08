@@ -655,7 +655,7 @@ static bool halt_target(struct task *task) {
 
 static int halt_count_tasks(void) {
     int n = 0;
-    for (int i = 2; i < MAX_PID; i++) {
+    for (int i = 2; i <= MAX_PID; i++) {
         if (halt_target(pid_get_task(i)))
             n++;
     }
@@ -666,7 +666,7 @@ static int halt_count_tasks(void) {
 static void halt_system(void) {
     for (int state = 0; state < 3; state++) {
         int tasks_found = 0;
-        for (int i = 2; i < MAX_PID; i++) {
+        for (int i = 2; i <= MAX_PID; i++) {
             struct task *task = pid_get_task(i);
             // The caller can be any thread of init's group, not only pid 1.
             if (halt_target(task)) {

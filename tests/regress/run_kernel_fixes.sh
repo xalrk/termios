@@ -534,6 +534,11 @@ LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
 build regress_signalfd_timer
 TIMEOUT_S=20 check regress_signalfd_timer 'signalfd-timer: 0 failure(s)'
 
+# Ids past the last pid iSH gives out name nothing: kill, setpgid, the
+# sigqueue calls and the CPU-time clocks fail as for an unused id.
+build regress_pid_range
+check regress_pid_range 'pid-range: 0 failure(s)'
+
 # sigtimedwait refuses a timeout out of range with EINVAL.
 build regress_sigtimedwait_inval
 check regress_sigtimedwait_inval 'sigtimedwait-inval: 0 failure(s)'

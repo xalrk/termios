@@ -1950,7 +1950,7 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
 
 static int kill_everything(int sig, struct siginfo_ info) {
     int err = _EPERM;
-    for (int i = 2; i < MAX_PID; i++) {
+    for (int i = 2; i <= MAX_PID; i++) {
         struct task *task = pid_get_task(i);
         if (task == NULL || task == current || !task_is_leader(task))
             continue;
