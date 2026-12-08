@@ -594,6 +594,14 @@ static long newest_job(void) {
     return newest;
 }
 
+static bool job_exists(long identifier) {
+    __block bool exists = false;
+    keepalive_on_main(^{
+        exists = jobs[@(identifier)] != nil;
+    });
+    return exists;
+}
+
 // Ends jobs whose guest process has exited without saying so.
 static void watch_jobs(void) {
     journal_memory_prune_watchers();
@@ -1160,6 +1168,13 @@ static bool caller_owns_pid(int pid, int *parent) {
     return owned;
 }
 
+// --notify of a busy job: a notification like termios notify's, so under the
+// same notify permission and its rate (5 at once, 30 per hour). A refusal is
+// printed and drops only the notification: the job still begins or ends.
+static bool job_notify_allowed(int stderr_fd, const char *name, const char *when) {
+    return guest_policy_check(stderr_fd, name, GUEST_CAP_NOTIFY, "", when) == 0;
+}
+
 static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "list";
     if (strcmp(action, "begin") == 0) {
@@ -1191,6 +1206,10 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         NSMutableArray *words = [NSMutableArray array];
         for (; i < argc; i++)
             [words addObject:guest_string(argv[i])];
+        if (notify && !job_notify_allowed(stderr_fd, name, "notify when a busy job ends")) {
+            notify = false;
+            guest_printf(stderr_fd, "%s: the job begins without a notification at its end\n", name);
+        }
         if (hours < 0)
             keepalive_on_main(^{
                 hours = job_max_hours;
@@ -1219,11 +1238,19 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
         if (job == 0)
             job = newest_job();
+        bool refused = false;
+        if (job != 0 && notify && job_exists(job) && !job_notify_allowed(stderr_fd, name,
+                "notify that a busy job ended")) {
+            notify = false;
+            refused = true;
+        }
         if (job == 0 || !keepalive_busy_end(job, (int) status, notify)) {
             guest_printf(stderr_fd, "%s: no busy job%s%s\n", name, job != 0 ? " " : "",
                     job != 0 ? [NSString stringWithFormat:@"%ld", job].UTF8String : "");
             return 1;
         }
+        if (refused)
+            guest_printf(stderr_fd, "%s: job %ld ended without a notification\n", name, job);
         return 0;
     }
     if (strcmp(action, "progress") == 0) {

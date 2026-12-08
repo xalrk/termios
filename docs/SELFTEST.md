@@ -249,7 +249,7 @@ seconds after writing `done`. The workflow uses this mode to run
 | `jobs` | The job spool tools from the overlay, and jobs queued as Queue Job queues them. |
 | `sessions` | `termios sessions` lists the sessions, a kept program (marked with `termios keep waiting`, and its question) and a queued job, and still answers in time, as one JSON object, when one source hangs. |
 | `app-extras` | The Inbox hook runs nothing while off and once, with the guest path as its one argument, while on; the quick actions are set; a broken font is refused and deleted. |
-| `notify` | Notifications, whose permission cannot be granted from the command line: run after every check that needs the app in front, since the permission alert takes the app out of the front. A question nobody answers (`--ask --wait 3`, as `phone_ask` of `termios mcp` runs it) ends with exit 4 and no answer printed. A failure is a warning unless the permission was granted. |
+| `notify` | Notifications, whose permission cannot be granted from the command line: run after every check that needs the app in front, since the permission alert takes the app out of the front. A question nobody answers (`--ask --wait 3`, as `phone_ask` of `termios mcp` runs it) ends with exit 4 and no answer printed. Six busy jobs ended with `--notify` all end, and the notify rate refuses at least one of their notifications. A failure is a warning unless the permission was granted. |
 | `last` | A check that ends the app if the argument limit does not hold. |
 
 The workflow runs on pushes to `integration` that change the app or the

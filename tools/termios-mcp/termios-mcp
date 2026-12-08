@@ -744,9 +744,10 @@ class Tools:
                  "running in the background (with the user's keep-alive mode; nothing when the user turned "
                  "keep-alive off entirely), and when the last one ends it is released. Begin before long work "
                  "the user may leave Termios during, end it when the work is done. A job also ends when this "
-                 "tool server exits, and after 12 hours. end takes only jobs this server began; without job_id "
-                 "it ends the newest. With notify, ending posts a completion notification (only once the user "
-                 "has allowed notifications).",
+                 "tool server exits, and after the user's maximum job age (12 hours unless changed). end takes "
+                 "only jobs this server began; without job_id it ends the newest. With notify, ending posts a "
+                 "completion notification under the same Notifications permission and rate as phone_notify; "
+                 "a refused notification still ends the job, and the result says why it was not sent.",
                  obj({"action": {"type": "string", "enum": ["begin", "end"],
                                  "description": "begin a busy job, or end one."},
                       "label": string("begin: what the work is, shown in termios busy list and the "
@@ -1229,7 +1230,8 @@ class Tools:
         argv = ["job", "end", str(job)]
         if "status" in args:
             argv += ["--status", str(args["status"])]
-        if args.get("notify", False):
+        notify_off = args.get("notify", False) and self.policy.current().get("notify", "") in OFF_LEVELS
+        if args.get("notify", False) and not notify_off:
             argv.append("--notify")
         done = self.runner.run("keepalive", argv, call.cancelled, 20)
         if done.status not in (0, 1):
@@ -1240,7 +1242,23 @@ class Tools:
         if done.status == 1:
             return Result("Busy job %d had already ended (it reached its maximum age, or was ended elsewhere)."
                           % job, structured={"job_id": job, "running": False, "ended_now": False})
-        return Result("Busy job %d ended." % job, structured={"job_id": job, "running": False, "ended_now": True})
+        structured = {"job_id": job, "running": False, "ended_now": True}
+        if notify_off:
+            reason = "the user's permission policy has Notifications off"
+            structured.update(notified=False, notification_refused=reason)
+            return Result("Busy job %d ended; no notification was sent: %s." % (job, reason), structured=structured)
+        if not args.get("notify", False):
+            return Result("Busy job %d ended." % job, structured=structured)
+        # The notification goes through the notify permission and its rate;
+        # a refusal ends the job without it and says why on stderr.
+        reason = done.err.strip()
+        if "without a notification" in reason:
+            structured.update(notified=False, notification_refused=short(reason, 500))
+            return Result("Busy job %d ended; no notification was sent: %s" % (job, short(reason, 500)),
+                          structured=structured)
+        structured["notified"] = True
+        return Result("Busy job %d ended; its notification was posted (if iOS allows notifications)." % job,
+                      structured=structured)
 
     def permissions(self, call, args):
         data = self.policy.fetch(call.cancelled)
