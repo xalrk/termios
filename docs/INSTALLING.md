@@ -63,7 +63,7 @@ A paid membership extends the signature to one year and removes the three-app li
 
 ## Signing
 
-Release packages are signed ad hoc: the signature carries the app-group entitlement `group.dev.termios.app` and no Apple certificate, so iOS does not install the package as it is. SideStore and AltStore replace the signature with one made for the installing Apple ID. They usually add the team identifier to the bundle identifier and the app group, for example `dev.termios.app.ABCDE12345` and `group.dev.termios.app.ABCDE12345`. Termios reads its app group from its own entitlements at startup, so the renamed group works without changes.
+Release packages are signed ad hoc: the signature carries the app-group entitlement `group.io.github.xalrk.termios` and no Apple certificate, so iOS does not install the package as it is. SideStore and AltStore replace the signature with one made for the installing Apple ID. They usually add the team identifier to the bundle identifier and the app group, for example `io.github.xalrk.termios.ABCDE12345` and `group.io.github.xalrk.termios.ABCDE12345`. Termios reads its app group from its own entitlements at startup, so the renamed group works without changes.
 
 Each release declares the entitlements and privacy usage descriptions of its package in the source. AltStore refuses a package that uses a permission the source does not declare.
 

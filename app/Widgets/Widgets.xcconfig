@@ -4,7 +4,7 @@
 #include "../iOS.xcconfig"
 
 PRODUCT_NAME = TermiosWidgets
-PRODUCT_BUNDLE_IDENTIFIER = $(ROOT_BUNDLE_IDENTIFIER).Widgets
+PRODUCT_BUNDLE_IDENTIFIER = $(ROOT_BUNDLE_IDENTIFIER).widgets
 INFOPLIST_FILE = app/Widgets/Info.plist
 // The app group only, so the extension finds the snapshot the way the app
 // does (app/AppGroup.m reads the group from the extension's signature).

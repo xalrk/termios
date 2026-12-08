@@ -28,7 +28,7 @@ def load_template():
 def facts(version="2026.12.0", build="828.5", size=1234, sha=SHA, **extra):
     result = {
         "app": "Termios.app",
-        "bundleIdentifier": "dev.termios.app",
+        "bundleIdentifier": "io.github.xalrk.termios",
         "version": version,
         "buildVersion": build,
         "minOSVersion": "15.0",
@@ -133,7 +133,7 @@ class FactsTests(unittest.TestCase):
     def make_ipa(self):
         path = os.path.join(self.tmp.name, "Termios.ipa")
         info = {
-            "CFBundleIdentifier": "dev.termios.app",
+            "CFBundleIdentifier": "io.github.xalrk.termios",
             "CFBundleShortVersionString": "2026.12.0",
             "CFBundleVersion": "828.5",
             "MinimumOSVersion": "15.0",
@@ -141,7 +141,7 @@ class FactsTests(unittest.TestCase):
             "NSLocationTemporaryUsageDescriptionDictionary": {"x": "y"},
             "UIRequiresFullScreen": True,
         }
-        extension = {"CFBundleIdentifier": "dev.termios.app.ext",
+        extension = {"CFBundleIdentifier": "io.github.xalrk.termios.ext",
                      "NSMicrophoneUsageDescription": "Microphone."}
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("Payload/Termios.app/Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
@@ -154,8 +154,8 @@ class FactsTests(unittest.TestCase):
     def make_entitlements(self, header=b""):
         path = os.path.join(self.tmp.name, "app.entitlements")
         data = plistlib.dumps({
-            "com.apple.security.application-groups": ["group.dev.termios.app"],
-            "application-identifier": "TEAM.dev.termios.app",
+            "com.apple.security.application-groups": ["group.io.github.xalrk.termios"],
+            "application-identifier": "TEAM.io.github.xalrk.termios",
             "get-task-allow": False,
         })
         with open(path, "wb") as f:
@@ -165,7 +165,7 @@ class FactsTests(unittest.TestCase):
     def test_reads_package(self):
         ipa = self.make_ipa()
         result = tr.ipa_facts(ipa, [self.make_entitlements()])
-        self.assertEqual(result["bundleIdentifier"], "dev.termios.app")
+        self.assertEqual(result["bundleIdentifier"], "io.github.xalrk.termios")
         self.assertEqual(result["version"], "2026.12.0")
         self.assertEqual(result["buildVersion"], "828.5")
         self.assertEqual(result["minOSVersion"], "15.0")

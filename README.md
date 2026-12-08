@@ -13,7 +13,7 @@ Termios began as a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit
 
 ## Status
 
-Termios is at an early stage. It is based on ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It is based on ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`io.github.xalrk.termios`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
 What Termios adds to ios-linuxkit, in short:
 
@@ -48,11 +48,11 @@ The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH
 |---|---|
 | `Termios.ipa` | The app. |
 | `Termios-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
-| `Termios-widgets.ipa` | The app with the [widget extension](docs/WIDGETS.md) (`dev.termios.app.Widgets`). |
+| `Termios-widgets.ipa` | The app with the [widget extension](docs/WIDGETS.md) (`io.github.xalrk.termios.widgets`). |
 
 The `Simulator tests` workflow in `.github/workflows/sim-tests.yml` builds the same scheme for the arm64 iOS simulator on one macOS runner, launches the app, checks that the shell starts and that the app is still running 15 seconds later, and then runs [`tests/sim/selftest.sh`](tests/sim/selftest.sh) in the guest through the app's [self-test mode](docs/SELFTEST.md#in-the-ios-simulator), including `termios selftest --quick`. A failed self-test check fails the job, as do a failed launch or relaunch. It runs on pushes to `integration` that change the app, the Xcode project, the kernel and emulator sources or the workflow, or from the Actions tab with **Run workflow**, where the `ref` input builds another branch or commit with the workflow's test scripts.
 
-Workflow builds use the bundle identifier `dev.termios.app` and the app group `group.dev.termios.app`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
+Workflow builds use the bundle identifier `io.github.xalrk.termios` and the app group `group.io.github.xalrk.termios`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
 
 ### With Xcode
 

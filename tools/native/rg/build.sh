@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/pin.sh"
 platform=${1:?ios or ios-sim}
 out=${2:?output directory}
-bundle_id=${3:-dev.termios.app}
+bundle_id=${3:-io.github.xalrk.termios}
 case $platform in
     ios) target=aarch64-apple-ios; supported=iPhoneOS ;;
     ios-sim) target=aarch64-apple-ios-sim; supported=iPhoneSimulator ;;

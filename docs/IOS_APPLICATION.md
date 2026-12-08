@@ -18,7 +18,7 @@ Initialise submodules before opening the project:
 git submodule update --init --recursive
 ```
 
-`ROOT_BUNDLE_IDENTIFIER` in `app/iSH.xcconfig` defaults to `dev.termios.app`, the identifier the workflow builds use. The main `iSH-ARM64` target uses that root identifier and the app group `group.dev.termios.app`; the FFmpeg target adds `.arm64.ffmpeg` to its bundle and app-group identifiers. To sign a build for a device, change it to an identifier owned by your team, then select an Apple development team. This repository does not contain credentials or provisioning profiles. This repository does not contain credentials or provisioning profiles.
+`ROOT_BUNDLE_IDENTIFIER` in `app/iSH.xcconfig` defaults to `io.github.xalrk.termios`, the identifier the workflow builds use. The main `iSH-ARM64` target uses that root identifier and the app group `group.io.github.xalrk.termios`; the FFmpeg target adds `.arm64.ffmpeg` to its bundle and app-group identifiers. To sign a build for a device, change it to an identifier owned by your team, then select an Apple development team. This repository does not contain credentials or provisioning profiles. This repository does not contain credentials or provisioning profiles.
 
 ## Schemes
 

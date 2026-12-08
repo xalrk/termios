@@ -37,7 +37,7 @@ Actions tab. Its inputs:
 | `prerelease` | off | Mark the release as a prerelease and leave the source catalogue unchanged. |
 
 Every run tests `tools/release`, plans the version, builds the app for a device
-with the bundle identifier `dev.termios.app`, packages `Termios-<version>.ipa`
+with the bundle identifier `io.github.xalrk.termios`, packages `Termios-<version>.ipa`
 signed ad hoc with the app-group entitlement, and checks the package. It then
 writes the release notes and the AltStore/SideStore source catalogue
 (`apps.json`, from `tools/release/source-template.json`). Without `publish`

@@ -93,7 +93,7 @@ jobs:
     env:
       SCHEME: iSH-ARM64
       CONFIGURATION: Release
-      BUNDLE_ID: dev.termios.app
+      BUNDLE_ID: io.github.xalrk.termios
       OUT: ${{ github.workspace }}/out
       ROUNDS: update relaunch reinstall overlay-raised overlay-blocked overlay-retry overlay-fifo
       # Seconds to wait for each guest script to finish.

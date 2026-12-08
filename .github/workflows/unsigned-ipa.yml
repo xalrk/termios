@@ -52,7 +52,7 @@ jobs:
     env:
       SCHEME: iSH-ARM64
       CONFIGURATION: Release
-      BUNDLE_ID: dev.termios.app
+      BUNDLE_ID: io.github.xalrk.termios
       DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
     steps:
       - name: Check out

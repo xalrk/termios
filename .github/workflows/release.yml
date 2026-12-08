@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BUNDLE_ID: dev.termios.app
+  BUNDLE_ID: io.github.xalrk.termios
   SOURCE_BRANCH: source
   RELEASE_BRANCH: master
 

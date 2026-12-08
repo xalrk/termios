@@ -305,35 +305,35 @@ static void test_mode_text(void) {
 
 static void test_identifiers(void) {
     const char *permitted[] = {
-        "dev.termios.app.refresh",
-        "dev.termios.app.processing",
-        "dev.termios.app.continued.*",
+        "io.github.xalrk.termios.refresh",
+        "io.github.xalrk.termios.processing",
+        "io.github.xalrk.termios.continued.*",
         "*",
         NULL,
     };
     size_t count = sizeof(permitted) / sizeof(permitted[0]);
     char id[128];
-    CHECK(keepalive_identifier_for("dev.termios.app", "continued.job-1", permitted, count, id, sizeof(id)));
-    CHECK(strcmp(id, "dev.termios.app.continued.job-1") == 0);
+    CHECK(keepalive_identifier_for("io.github.xalrk.termios", "continued.job-1", permitted, count, id, sizeof(id)));
+    CHECK(strcmp(id, "io.github.xalrk.termios.continued.job-1") == 0);
     // An installer appended a team suffix: no longer permitted.
-    CHECK(!keepalive_identifier_for("dev.termios.app.ABCDE12345", "continued.job-1", permitted, count, id,
+    CHECK(!keepalive_identifier_for("io.github.xalrk.termios.ABCDE12345", "continued.job-1", permitted, count, id,
             sizeof(id)));
     // The wildcard needs at least one character after the dot.
-    CHECK(!keepalive_identifier_permitted("dev.termios.app.continued.", permitted, count));
-    CHECK(!keepalive_identifier_permitted("dev.termios.app.continued", permitted, count));
-    CHECK(keepalive_identifier_permitted("dev.termios.app.refresh", permitted, count));
-    CHECK(!keepalive_identifier_permitted("dev.termios.app.refresh2", permitted, count));
+    CHECK(!keepalive_identifier_permitted("io.github.xalrk.termios.continued.", permitted, count));
+    CHECK(!keepalive_identifier_permitted("io.github.xalrk.termios.continued", permitted, count));
+    CHECK(keepalive_identifier_permitted("io.github.xalrk.termios.refresh", permitted, count));
+    CHECK(!keepalive_identifier_permitted("io.github.xalrk.termios.refresh2", permitted, count));
     // A bare "*" is not a ".*" suffix entry and matches only itself.
     CHECK(!keepalive_identifier_permitted("anything", permitted, count));
     CHECK(!keepalive_identifier_for("", "continued.x", permitted, count, id, sizeof(id)));
-    CHECK(!keepalive_identifier_for("dev.termios.app", "continued.x", permitted, count, id, 10));
+    CHECK(!keepalive_identifier_for("io.github.xalrk.termios", "continued.x", permitted, count, id, 10));
 
-    const char *renamed[] = {"dev.termios.app.*"};
-    CHECK(keepalive_identifier_for("dev.termios.app.ABCDE12345", "continued.job", renamed, 1, id, sizeof(id)));
+    const char *renamed[] = {"io.github.xalrk.termios.*"};
+    CHECK(keepalive_identifier_for("io.github.xalrk.termios.ABCDE12345", "continued.job", renamed, 1, id, sizeof(id)));
 
-    CHECK(strcmp(keepalive_identifier_with_suffix("refresh", permitted, count), "dev.termios.app.refresh") == 0);
+    CHECK(strcmp(keepalive_identifier_with_suffix("refresh", permitted, count), "io.github.xalrk.termios.refresh") == 0);
     CHECK(strcmp(keepalive_identifier_with_suffix("processing", permitted, count),
-            "dev.termios.app.processing") == 0);
+            "io.github.xalrk.termios.processing") == 0);
     CHECK(keepalive_identifier_with_suffix("continued", permitted, count) == NULL);
     const char *bare[] = {"refresh"};
     CHECK(keepalive_identifier_with_suffix("refresh", bare, 1) == NULL);
