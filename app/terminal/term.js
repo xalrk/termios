@@ -94,7 +94,9 @@ function addFontFace(family, base64) {
             const bytes = new Uint8Array(binary.length);
             for (let i = 0; i < binary.length; i++)
                 bytes[i] = binary.charCodeAt(i);
-            const face = await new FontFace(family, bytes.buffer).load();
+            // Quoted: a family such as "3270 Nerd Font" is no CSS identifier.
+            // Quotes and backslashes never reach here (ImportedFonts.m).
+            const face = await new FontFace(`"${family}"`, bytes.buffer).load();
             document.fonts.add(face);
         } catch (error) {
             native.log(`imported font ${family} not loaded: ${error}`);
