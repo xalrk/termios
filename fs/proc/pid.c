@@ -188,7 +188,10 @@ static const char *proc_task_state(struct task *task) {
 }
 
 // /proc/PID/stat, or with thread set /proc/PID/task/TID/stat: the thread's
-// own CPU time and start time instead of its process's.
+// own CPU time and start time instead of its process's. As in status, the
+// numbers are copied under the locks and printed after pids_lock, which
+// every fork, exit and kill takes, is dropped; the address space is counted
+// with no task lock held.
 static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool thread) {
     struct mem_vm_counts vm = {0};
     proc_task_vm(entry, &vm);
@@ -216,18 +219,41 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     lock(&task->general_lock);
     lock(&task->group->lock);
 
+    char comm[sizeof(task->comm)];
+    memcpy(comm, task->comm, sizeof(comm));
+    comm[sizeof(comm) - 1] = '\0';
+    // A process reading its own stat is running, not in a system call.
+    char state = task == current ? 'R' : proc_task_state(task)[0];
+    pid_t_ ppid = task->parent ? task->parent->tgid : 0;
+    pid_t_ pgid = task->group->pgid, sid = task->group->sid;
+    struct tty *tty = task->group->tty;
+    int tty_nr = tty ? dev_make(tty->driver->major, tty->num) : 0;
+    int tty_pgrp = tty ? tty->fg_group : 0;
+    // The CPU time of the whole process, as times() gives it, or of the
+    // thread (pids_lock is held, from proc_get_task_or_zombie: the threads
+    // asked stay).
+    struct cpu_time self = thread ? task_cpu_time(task) : group_cpu_time(task->group);
+    struct cpu_time children = task->group->children_cpu_time;
+    long threads = list_size(&task->group->threads);
+    // The process's start time is its first thread's.
+    uint64_t start_ns = thread ? task->start_ns : task->group->leader->start_ns;
+    unsigned long stack_start = task->mm ? task->mm->stack_start : 0;
+    int exit_signal = task->exit_signal;
+
+    unlock(&task->group->lock);
+    unlock(&task->general_lock);
+    proc_put_task(task);
+
     // The id named: the process's, also when another of its threads stands
     // in for a first thread that ended.
     proc_printf(buf, "%d ", entry->pid);
-    proc_printf(buf, "(%.16s) ", task->comm);
-    // A process reading its own stat is running, not in a system call.
-    proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
-    proc_printf(buf, "%d ", task->parent ? task->parent->tgid : 0);
-    proc_printf(buf, "%d ", task->group->pgid);
-    proc_printf(buf, "%d ", task->group->sid);
-    struct tty *tty = task->group->tty;
-    proc_printf(buf, "%d ", tty ? dev_make(tty->driver->major, tty->num) : 0);
-    proc_printf(buf, "%d ", tty ? tty->fg_group : 0);
+    proc_printf(buf, "(%.16s) ", comm);
+    proc_printf(buf, "%c ", state);
+    proc_printf(buf, "%d ", ppid);
+    proc_printf(buf, "%d ", pgid);
+    proc_printf(buf, "%d ", sid);
+    proc_printf(buf, "%d ", tty_nr);
+    proc_printf(buf, "%d ", tty_pgrp);
     proc_printf(buf, "%u ", 0); // flags
 
     // page faults (no data available)
@@ -236,11 +262,7 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lu ", 0l); // major faults
     proc_printf(buf, "%lu ", 0l); // children major faults
 
-    // The CPU time of the whole process, as times() gives it, or of the
-    // thread, in clock ticks (pids_lock is held, from
-    // proc_get_task_or_zombie).
-    struct cpu_time self = thread ? task_cpu_time(task) : group_cpu_time(task->group);
-    struct cpu_time children = task->group->children_cpu_time;
+    // In clock ticks.
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.user));
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.system));
     proc_printf(buf, "%lld ", (long long) clock_from_ns(children.user));
@@ -248,11 +270,9 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
 
     proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
     proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
-    proc_printf(buf, "%ld ", list_size(&task->group->threads));
+    proc_printf(buf, "%ld ", threads);
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
-    // Start time in clock ticks since boot: the process's is its first
-    // thread's.
-    uint64_t start_ns = thread ? task->start_ns : task->group->leader->start_ns;
+    // Start time in clock ticks since boot.
     proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(start_ns));
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size << PAGE_BITS); // vsize
@@ -262,7 +282,7 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     // Fields that require debugger-only/kernel-internal address details.
     proc_printf(buf, "%lu ", 0l); // startcode
     proc_printf(buf, "%lu ", 0l); // endcode
-    proc_printf(buf, "%lu ", task->mm ? task->mm->stack_start : 0);
+    proc_printf(buf, "%lu ", stack_start);
     proc_printf(buf, "%lu ", 0l); // kstkesp
     proc_printf(buf, "%lu ", 0l); // kstkeip
 
@@ -274,14 +294,10 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lu ", 0l); // wchan (wtf)
     proc_printf(buf, "%lu ", 0l); // nswap
     proc_printf(buf, "%lu ", 0l); // cnswap
-    proc_printf(buf, "%d ", task->exit_signal);
+    proc_printf(buf, "%d ", exit_signal);
     proc_printf(buf, "%d", 0); // processor
     // that's enough for now
     proc_printf(buf, "\n");
-
-    unlock(&task->group->lock);
-    unlock(&task->general_lock);
-    proc_put_task(task);
     return 0;
 }
 
@@ -505,60 +521,69 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     return 0;
 }
 
-static int proc_pid_auxv_show(struct proc_entry *entry, struct proc_data *buf) {
+// The process's address space, with a reference (mm_release it), and
+// pids_lock dropped: its memory is read with no pids_lock held, which every
+// fork, exit and kill takes (a read may wait for the target's memory lock).
+// NULL with *err set when the process is gone, or with *err 0 when it has no
+// address space.
+static struct mm *proc_task_mm(struct proc_entry *entry, int *err) {
+    *err = 0;
     struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    int err = 0;
+    if (task == NULL) {
+        *err = _ESRCH;
+        return NULL;
+    }
     lock(&task->general_lock);
-    if (task->mm == NULL)
-        goto out_free_task;
+    struct mm *mm = task->mm != NULL && task->mem != NULL ? task->mm : NULL;
+    if (mm != NULL)
+        mm_retain(mm);
+    unlock(&task->general_lock);
+    proc_put_task(task);
+    return mm;
+}
 
-    size_t size = task->mm->auxv_end - task->mm->auxv_start;
+static int proc_pid_auxv_show(struct proc_entry *entry, struct proc_data *buf) {
+    int err;
+    struct mm *mm = proc_task_mm(entry, &err);
+    if (mm == NULL)
+        return err;
+    addr_t start = mm->auxv_start;
+    size_t size = mm->auxv_end - start;
     char *data = malloc(size);
     if (data == NULL) {
         err = _ENOMEM;
-        goto out_free_task;
+    } else {
+        if (user_read_mm_mem(&mm->mem, start, data, size) == 0)
+            proc_buf_append(buf, data, size);
+        free(data);
     }
-    if (user_read_task(task, task->mm->auxv_start, data, size) == 0)
-        proc_buf_append(buf, data, size);
-    free(data);
-
-out_free_task:
-    unlock(&task->general_lock);
-    proc_put_task(task);
+    mm_release(mm);
     return err;
 }
 
 static int proc_pid_cmdline_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    int err = 0;
-    lock(&task->general_lock);
-    if (task->mm == NULL)
-        goto out_free_task;
-
-    size_t size = task->mm->argv_end - task->mm->argv_start;
+    int err;
+    struct mm *mm = proc_task_mm(entry, &err);
+    if (mm == NULL)
+        return err;
+    // Set at exec, before the process runs: they do not change under it.
+    addr_t start = mm->argv_start;
+    size_t size = mm->argv_end - start;
     char *data = malloc(size);
     if (data == NULL) {
         err = _ENOMEM;
-        goto out_free_task;
+    } else {
+        if (user_read_mm_mem(&mm->mem, start, data, size) == 0)
+            proc_buf_append(buf, data, size);
+        free(data);
     }
-    if (user_read_task(task, task->mm->argv_start, data, size) == 0)
-        proc_buf_append(buf, data, size);
-    free(data);
-
-out_free_task:
-    unlock(&task->general_lock);
-    proc_put_task(task);
+    mm_release(mm);
     return err;
 }
 
 // root: the reader's root (current_root_path), from which file paths are
 // shown; "" shows them from the root of all mounts.
-static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const char *root) {
-    struct mem *mem = task->mem;
+static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const char *root) {
     if (mem == NULL)
         return;
 
@@ -621,7 +646,7 @@ static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const 
 }
 
 void proc_maps_dump(struct task *task, struct proc_data *buf) {
-    proc_maps_dump_from(task, buf, "");
+    proc_maps_dump_from(task->mem, buf, "");
 }
 
 static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
@@ -629,13 +654,13 @@ static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
     char root[MAX_PATH];
     if (current_root_path(root) < 0)
         root[0] = '\0';
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    lock(&task->general_lock);
-    proc_maps_dump_from(task, buf, root);
-    unlock(&task->general_lock);
-    proc_put_task(task);
+    int err;
+    struct mm *mm = proc_task_mm(entry, &err);
+    if (mm == NULL)
+        return err;
+    // The file names of the mappings are found with no pids_lock held.
+    proc_maps_dump_from(&mm->mem, buf, root);
+    mm_release(mm);
     return 0;
 }
 

@@ -15,10 +15,13 @@ BUILD_DIR=$(dirname "$ISH_BIN")
 HOST_DEFS=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
 if grep -q -- "-DISH_JIT=1" "$BUILD_DIR/compile_commands.json"; then HOST_DEFS+=(-DISH_JIT=1); fi
 libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
-for fixture in proc-pid-lookup proc-open-locks proc-stat-locks; do
+for fixture in proc-pid-lookup proc-open-locks proc-stat-locks proc-mem-locks; do
     wraps=()
     if [ "$fixture" = proc-pid-lookup ]; then wraps=(-Wl,--wrap=pid_get_task -Wl,--wrap=pid_get_task_zombie); fi
     if [ "$fixture" = proc-stat-locks ]; then wraps=(-Wl,--wrap=pthread_mutex_lock); fi
+    if [ "$fixture" = proc-mem-locks ]; then
+        wraps=(-Wl,--wrap=pthread_rwlock_tryrdlock -Wl,--wrap=pthread_rwlock_rdlock)
+    fi
     "${CC:-clang}" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
         "$HERE/$fixture.c" "${wraps[@]}" "${libs[@]}" -o "$TMP/$fixture"
     timeout -k 3 30 "$TMP/$fixture" > "$TMP/$fixture.log" 2>&1 || { cat "$TMP/$fixture.log"; exit 1; }
