@@ -1441,9 +1441,11 @@ static void scheduleSigningExpiryNotification(void) {
 // above the guide, and the terminal ends that much higher; the distance
 // stays while the bar moves with the keyboard (an interactive dismissal). A
 // key bar narrower than the view (a floating keyboard) is left to the guide.
-// The guide can also move with no keyboard notification (on the first
-// keyboard of a launch it started 12 points low and moved later), so the
-// check is repeated after every layout of the view.
+// On the first keyboard of a launch on iOS 26.5 the guide started at the
+// keyboard's keys, 12 points below the key bar's bottom edge (the gap above
+// the keys), and moved up to the bar later with no keyboard notification;
+// so the distance may exceed the bar's height by that gap, and the check is
+// repeated after every layout of the view.
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     if (@available(iOS 15.0, *)) {
@@ -1467,7 +1469,7 @@ static void scheduleSigningExpiryNotification(void) {
         CGRect frame = [self.view convertRect:onScreen fromCoordinateSpace:screen.coordinateSpace];
         CGFloat guideTop = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
         if (frame.size.width >= self.view.bounds.size.width - 1)
-            overlap = MIN(MAX(0, guideTop - CGRectGetMinY(frame)), frame.size.height);
+            overlap = MIN(MAX(0, guideTop - CGRectGetMinY(frame)), frame.size.height + 24);
     }
     if (fabs(overlap - self.keyBarOverlap) < 0.5)
         return;
