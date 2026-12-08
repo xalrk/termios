@@ -22,7 +22,7 @@
 Code version **10**, tested default pinned/PIC Linux ABI **`3f650e41`**. Earlier
 ABI-8/9 images require regeneration; mismatched images are rejected, not replayed
 unsafely. The final release metadata/documentation commit also adds the
-[local build and iOS rollout plan](../../NATIVE_AOT_BUILD_PLAN.md).
+[local build and iOS rollout plan](../../../NATIVE_AOT_BUILD_PLAN.md).
 
 The packaged minirootfs changes from Alpine 3.24.0 to **3.24.2** with a pinned
 SHA-256. Existing installed userlands are **not migrated**. Python/zlib packages
@@ -119,7 +119,7 @@ Master and annotated `v2.3.0` must name the release metadata/documentation commi
 verify remote master and the peeled tag after publication. Default `jit=false`
 and the existing Xcode schemes remain unchanged by the release metadata.
 
-The [build/rollout plan](../../NATIVE_AOT_BUILD_PLAN.md) gives working local
+The [build/rollout plan](../../../NATIVE_AOT_BUILD_PLAN.md) gives working local
 commands, durability requirements and Apple gates. Raw PIC recordings may be
 reusable only after target ABI/symbol/ISA and guest-identity checks. Linked Linux
 ELF images cannot be used directly in iOS. Mach-O generation/linkage, app recovery

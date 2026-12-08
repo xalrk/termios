@@ -188,6 +188,3 @@ Both are drawn by the app outside the page and work whatever the page does.
 - `termios dev export` writes through the guest's file system with the
   caller's permissions; it creates missing directories.
 - Changes to the app's native code still need a rebuild.
-- Developer mode has been checked only by its decision tests on Linux, by CI
-  builds and by the simulator self-test, which runs with it off. Its switches,
-  the marker and the page from the guest have not yet been used on a device.

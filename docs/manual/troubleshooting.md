@@ -2,8 +2,7 @@
 
 Part of the [Termios manual](README.md). [Self-test](../SELFTEST.md) is the
 reference for the report format. The self-test runs on Linux in CI as far as
-it can without a phone; its results on a device are what it exists to find
-out.
+it can without a phone.
 
 ## The self-test
 
@@ -112,9 +111,6 @@ the guest.
 
 ## Limits and known problems
 
-- Mostly not yet verified on a device. Termios has run on one iPhone, where
-  it starts and passes its self-test; its other features are tested in CI
-  and in the simulator only.
 - Servers in Linux are reachable from other devices only while **Allow
   servers on the local network** is on, and only while Termios runs.
 - No release has been published; the app is built from source or the

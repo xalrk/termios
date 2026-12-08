@@ -33,7 +33,7 @@
 > Python `fib(30)` **9.2x faster**, `sum(1M)` **10.2x faster**, shell `seq+awk 100K` **7.2x faster**.
 >
 > **Current fork docs:** [architecture](../ARCHITECTURE.md) · [Linux development](../LINUX_DEVELOPMENT.md) ·
-> [historical performance report](../reports/benchmarks/historical/BENCHMARK_PERF.md) · [historical compatibility report](../reports/benchmarks/historical/BENCHMARK_COMPAT.md)
+> [historical performance report](reports/benchmarks/historical/BENCHMARK_PERF.md) · [historical compatibility report](reports/benchmarks/historical/BENCHMARK_COMPAT.md)
 >
 > ---
 

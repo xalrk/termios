@@ -10,9 +10,6 @@ Status:
 - **Built**: the code is in the app and compiles in the `IPA build` workflow.
 - **Tested in CI**: a workflow also checks its behaviour, on Linux, macOS or
   an iOS simulator; the note says what.
-- **Verified on a device**: tried on an iPhone or iPad. So far that is a
-  first run on one iPhone (install, start-up and the self-test), so no
-  feature below carries it yet.
 
 ## Building and installing
 

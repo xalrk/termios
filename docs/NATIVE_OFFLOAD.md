@@ -158,10 +158,10 @@ ownership, 39 TCP dispatcher modes, 1,000 signal/completion races and 51
 local-copy modes on each of realfs/fakefs. Use matching gadget/native build
 archives. [Validation](VALIDATION.md) supplies broader release/debug, procfs,
 compatibility and frozen-AOT checks. Dated evidence is in the
-[setup](reports/audits/OFFLOAD_SETUP_2026-10-02.md),
-[filesystem](reports/audits/OFFLOAD_FS_CONTEXT_2026-10-02.md),
-[context](reports/audits/OFFLOAD_CONTEXT_EXEC_2026-10-02.md),
-[TCP/token](reports/audits/OFFLOAD_BOUNDED_IO_2026-10-02.md) and
-[local-copy](reports/audits/OFFLOAD_LOCAL_COPY_2026-10-02.md) reports.
+[setup](legacy/reports/audits/OFFLOAD_SETUP_2026-10-02.md),
+[filesystem](legacy/reports/audits/OFFLOAD_FS_CONTEXT_2026-10-02.md),
+[context](legacy/reports/audits/OFFLOAD_CONTEXT_EXEC_2026-10-02.md),
+[TCP/token](legacy/reports/audits/OFFLOAD_BOUNDED_IO_2026-10-02.md) and
+[local-copy](legacy/reports/audits/OFFLOAD_LOCAL_COPY_2026-10-02.md) reports.
 Darwin/Xcode/signing/device checks require Apple tools and hardware; Linux
 adapter passes do not satisfy them.

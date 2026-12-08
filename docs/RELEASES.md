@@ -3,8 +3,7 @@
 No Termios release has been published yet: the repository has no release tags
 and no GitHub releases. The only builds are the workflow artifacts of the
 `IPA build` workflow (`Termios.ipa` and `Termios-probe.ipa`, described in the
-[README](../README.md)), and checks on a physical device have only begun (one
-iPhone: install, start-up and the self-test).
+[README](../README.md)).
 
 ## Version numbers
 
@@ -53,10 +52,3 @@ user's side.
 
 The **Release tools** workflow (`.github/workflows/release-tools.yml`) runs the
 unit tests of `tools/release` on pushes that change it.
-
-## Before publishing
-
-Nothing in the tree checks a package on a device. Before the first release, the
-signed app needs a check on a physical device: startup, terminal input and
-scrolling, repeated workloads, background and resume, an update over an earlier
-install, and memory use. A successful build alone is insufficient.

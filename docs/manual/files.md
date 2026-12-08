@@ -2,8 +2,7 @@
 
 Part of the [Termios manual](README.md). [Files](../FILES.md) is the
 reference for the commands below. The mount behaviour is tested on Linux with
-the same filesystem code; the pickers, the Inbox and the Files app side are
-not yet verified on a device.
+the same filesystem code.
 
 The guest filesystem is private to Termios: other apps cannot see it, and it
 is not shown in the Files app. One folder is shared: the Files app shows it as

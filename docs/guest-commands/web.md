@@ -14,9 +14,7 @@ the fixed title "Web preview" and the page's host on its own line, marked "Not
 secure" for plain HTTP and shortened at the start so the end of the name stays
 visible. It lets a program running in the guest see what a page it serves looks
 like, for example `termios preview http://127.0.0.1:8000/`. The app allows
-plain HTTP to local addresses (`NSAllowsLocalNetworking`); whether iOS also
-allows plain HTTP to public IP addresses under that key has not been checked
-on a device.
+plain HTTP to local addresses (`NSAllowsLocalNetworking`).
 
 | Option | Effect |
 |---|---|

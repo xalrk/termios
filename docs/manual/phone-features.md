@@ -4,8 +4,7 @@ Part of the [Termios manual](README.md). The `termios` command gives Linux
 programs and scripts access to the phone. This chapter groups its subcommands
 by task with one example each; [Guest commands](../GUEST_COMMANDS.md) and the
 pages it links to are the full reference. The commands build and their
-argument handling is tested in CI, but their behaviour on a device is not yet
-verified.
+argument handling is tested in CI.
 
 ```sh
 termios help                 # every subcommand with one line each

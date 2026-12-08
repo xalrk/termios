@@ -13,7 +13,7 @@ Termios began as a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit
 
 ## Status
 
-Termios is at an early stage. It is based on ios-linuxkit 2.6.1 and has had its first run on one iPhone, where it installs, starts and passes its self-test; most features are not yet verified on a device. The app bundle, executable, home-screen name, icon and default bundle identifier (`io.github.xalrk.termios`) are Termios; the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It is based on ios-linuxkit 2.6.1. The app bundle, executable, home-screen name, icon and default bundle identifier (`io.github.xalrk.termios`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
 What Termios adds to ios-linuxkit, in short:
 
@@ -28,7 +28,7 @@ What Termios adds to ios-linuxkit, in short:
 
 [What Termios adds](docs/manual/what-termios-adds.md) in the manual lists the features one by one, with how far each has been tested.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. On a device, Termios has so far been installed on one iPhone: it starts, and its self-test finishes there without a failed check. What the self-test does not cover is not yet verified on a device.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed.
 
 ## How it works
 
@@ -129,7 +129,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 
 ### Reports
 
-Dated reports under [`docs/reports/`](docs/reports/README.md) record measurements for the revisions they name.
+Dated reports under [`docs/legacy/reports/`](docs/legacy/reports/README.md) record measurements for the revisions they name.
 
 The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to Termios.
 

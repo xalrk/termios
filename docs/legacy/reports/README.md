@@ -2,7 +2,7 @@
 
 Reports describe specific versions, test systems and dates. Their paths,
 package versions and commands may be outdated. Use the
-[maintained guides](../README.md) for current instructions.
+[maintained guides](../../README.md) for current instructions.
 
 | Directory | Contents |
 |---|---|

@@ -25,9 +25,7 @@ Use an AArch64 Linux host for the command-line build. The supported build uses C
 - Keep cooperative contexts/task/token references on the owning guest thread;
   never abandon live workers or change process-wide CWD/shared nonblocking flags.
   Follow [offload contracts](NATIVE_OFFLOAD.md), including partial-output policy.
-- Keep acceleration disabled in reference app configurations. Test matching
-  translations, signing, error recovery and workloads on the target device
-  before distributing an accelerated build.
+- Keep acceleration disabled in reference app configurations.
 
 ## Tests
 
@@ -68,7 +66,7 @@ The maintained guides describe current `master`:
 - `docs/LIMITATIONS.md` for known constraints;
 - `docs/RELEASES.md` for version and tag changes.
 
-Put a dated investigation or benchmark under `docs/reports/` when its values depend on a revision, host, rootfs or package set. Do not turn a dated report into current guidance by linking it without its date and scope.
+Put a dated investigation or benchmark under `docs/legacy/reports/` when its values depend on a revision, host, rootfs or package set. Do not turn a dated report into current guidance by linking it without its date and scope.
 
 Lead with the fact. Use British English, concrete nouns and active verbs. Keep
 commands, paths and identifiers exact. Put the revision, hardware and test scope

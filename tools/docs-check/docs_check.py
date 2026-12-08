@@ -251,7 +251,7 @@ def command_docs():
     found = []
     for path in [os.path.join(ROOT, "README.md")] + walk("docs") + walk("tools"):
         relative = rel(path)
-        if relative.startswith(("docs/reports/", "docs/legacy/")) or not os.path.isfile(path):
+        if relative.startswith("docs/legacy/") or not os.path.isfile(path):
             continue
         if relative.startswith("tools/") and os.path.basename(path) != "README.md":
             continue

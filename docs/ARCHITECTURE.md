@@ -76,7 +76,7 @@ A store made of several accesses (across a page, a register pair, a vector struc
 
 The precise saved address prevents earlier instructions in the same block from executing twice. Normal-register unsigned-immediate `LDR X` saves that address inside `load64_imm_fast`, consuming `[operands][guest PC]` together instead of dispatching a separate PC-save gadget. Its LDR+CBZ/CBNZ fusion already saves the LDR PC internally; other memory forms retain their existing saves. Operand-stream producers and consumers must change together.
 
-A separate broad synthetic read-fault fallback is compiled only with `ENABLE_ARM64_READ_FAULT_RECOVERY` and is disabled in ordinary builds. This does **not** disable all compatibility recovery: `kernel/calls.c` still demand-maps readable zeros for an unmapped read page with a mapped neighbour within 16 pages, and retains targeted V8 recovery paths. These can suppress guest faults that native Linux would deliver. See [limitations](LIMITATIONS.md#memory-and-code-protection) and the [load-PC evidence](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
+A separate broad synthetic read-fault fallback is compiled only with `ENABLE_ARM64_READ_FAULT_RECOVERY` and is disabled in ordinary builds. This does **not** disable all compatibility recovery: `kernel/calls.c` still demand-maps readable zeros for an unmapped read page with a mapped neighbour within 16 pages, and retains targeted V8 recovery paths. These can suppress guest faults that native Linux would deliver. See [limitations](LIMITATIONS.md#memory-and-code-protection) and the [load-PC evidence](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
 Native memory operations record the exact host/guest PC, address and direction
 at each faultable access after canonicalising guest state. Recovery accepts a
@@ -84,8 +84,8 @@ matching active checkpoint, disarms it and retries the guest instruction.
 Unmatched native faults stop execution. The ABI hash includes checkpoint/frame
 offsets, entry and pinning conventions, TLB/context layout and table sizes;
 incompatible images are rejected. Actual Linux restart tests and limits are in
-the [host report](reports/audits/AOT_ALPINE_HOST_2026-09-29.md) and
-[shared-recovery report](reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md).
+the [host report](legacy/reports/audits/AOT_ALPINE_HOST_2026-09-29.md) and
+[shared-recovery report](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md).
 
 Native builds expose read-only `jit_layout_read` and `/proc/ish/jit-layout`.
 They report compiled layouts without initialising the backend or mapping code.

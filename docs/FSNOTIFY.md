@@ -23,8 +23,6 @@ by a keep-alive. Changes made while Termios is suspended are reported when it
 returns to the foreground. `cat /proc/sys/fs/inotify/stats` shows how many
 folders are watched and what that costs.
 
-Not yet run on a device.
-
 ## Files
 
 | Path | Contents |

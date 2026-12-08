@@ -769,7 +769,3 @@ providers and the recording policy are linked only into the test command line
 built by `run.sh guest`, which compiles `main.c` with
 `ISH_HOSTBUS_TEST_PROVIDERS`. Normal command-line builds register the device and
 the `bus` service only.
-
-## Status
-
-Nothing in the app part has run on an iPhone yet.

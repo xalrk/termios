@@ -1,8 +1,8 @@
 # Documentation
 
-The maintained documentation describes the source on the same branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`. Termios has had a first run on one iPhone (install, start-up and the self-test); beyond that, the documents say where behaviour is not yet verified on a device.
+The maintained documentation describes the source on the same branch. Dated reports and superseded instructions are kept under `legacy/`.
 
-Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS changes](reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64. Apple/device qualification is blocked until the required environment is available.
+Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](legacy/reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS changes](legacy/reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64.
 
 ## Using Termios
 
@@ -68,14 +68,14 @@ Reports record a result at a named date or revision. Paths, package versions and
 
 | Directory | Contents |
 |---|---|
-| [reports/](reports/README.md) | Index of the reports and the most recent ones. |
-| [reports/audits/](reports/audits/) | Source and upstream comparison audits. |
-| [reports/benchmarks/ARM_LINUX_POKE_2026-09-05.md](reports/benchmarks/ARM_LINUX_POKE_2026-09-05.md) | CPU poke profiling, paired ARM Linux measurements and limitations. |
-| [reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md) | Load-dispatch profiling, precise fault-PC regression and paired measurements against 2.1.2. |
-| [reports/benchmarks/game/](reports/benchmarks/game/) | Benchmarks Game harness and per-language results. |
-| [reports/benchmarks/historical/](reports/benchmarks/historical/) | Retired x86/ARM64 compatibility and performance comparisons. |
-| [reports/releases/](reports/releases/) | Source-release validation, production baseline and staging records; latest: [2.6.1](reports/releases/IOS_LINUXKIT_2.6.1.md). |
-| [reports/workloads/](reports/workloads/) | Workload investigations such as `go-gte`. |
+| [legacy/reports/](legacy/reports/README.md) | Index of the reports and the most recent ones. |
+| [legacy/reports/audits/](legacy/reports/audits/) | Source and upstream comparison audits. |
+| [legacy/reports/benchmarks/ARM_LINUX_POKE_2026-09-05.md](legacy/reports/benchmarks/ARM_LINUX_POKE_2026-09-05.md) | CPU poke profiling, paired ARM Linux measurements and limitations. |
+| [legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md) | Load-dispatch profiling, precise fault-PC regression and paired measurements against 2.1.2. |
+| [legacy/reports/benchmarks/game/](legacy/reports/benchmarks/game/) | Benchmarks Game harness and per-language results. |
+| [legacy/reports/benchmarks/historical/](legacy/reports/benchmarks/historical/) | Retired x86/ARM64 compatibility and performance comparisons. |
+| [legacy/reports/releases/](legacy/reports/releases/) | Source-release validation, production baseline and staging records; latest: [2.6.1](legacy/reports/releases/IOS_LINUXKIT_2.6.1.md). |
+| [legacy/reports/workloads/](legacy/reports/workloads/) | Workload investigations such as `go-gte`. |
 
 ## Provenance
 

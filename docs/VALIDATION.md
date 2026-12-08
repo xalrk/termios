@@ -16,8 +16,8 @@ Runtime tests modify their fakefs when they install missing packages. Copy the r
 The opt-in [route-netlink guide](NETLINK_TAILSCALE.md) describes the native/guest
 message tests, bounded encoder sanitizers and an isolated official Tailscale
 probe. A control-server authentication URL is not proof of account login or
-tunnel traffic. The default-off switch, route/notification limits and Apple-device
-checks must remain explicit in release evidence.
+tunnel traffic. The default-off switch and route/notification limits must remain
+explicit in release evidence.
 
 ## App configuration guard
 
@@ -89,7 +89,7 @@ Cold Go caches can exceed the ordinary timeout because Alpine may ship standard-
 `test-arm64-upstream` checks the read-only native layout endpoint (absent on
 gadget builds) and calls the real CLI handler/shared fault core with eight synthetic
 SIGSEGV/SIGBUS contexts to check read/write fields, precise/fallback PC and
-SP/trampoline handoff. The [2.2.2 record](reports/releases/IOS_LINUXKIT_2.2.2.md)
+SP/trampoline handoff. The [2.2.2 record](legacy/reports/releases/IOS_LINUXKIT_2.2.2.md)
 contains the original wrong-width store regression.
 
 `test-arm64-native-emitter` uses actual Linux faults to check exact native
@@ -191,15 +191,15 @@ When a broad row fails, rerun its exact guest command with a bounded timeout. Pr
 
 | Record | Results and scope |
 |---|---|
-| [July OpenMinis audit](reports/audits/OPENMINIS_AUDIT_2026-07-20.md) | ARM64 instruction/syscall review and native/release/debug fixtures; broad Alpine runs reached 82/83 because Clojure lacked `clojure.main`. |
-| [September imports](reports/audits/OPENMINIS_IMPORT_2026-09-28.md) | 55 upstream commit dispositions, failure/lifetime tests and filesystem timings. |
-| [Procfs stress](reports/audits/PROCFS_EXIT_STRESS_2026-09-28.md) | Shell-harness defects, numeric PID lookup and captured lock cycle. |
-| [Alpine integration](reports/audits/AOT_ALPINE_INTEGRATION_2026-09-29.md) | Regular-file readiness, exit TLS handoff and a separate proc-stat/signal lock cycle. |
-| [AOT host integration](reports/audits/AOT_ALPINE_HOST_2026-09-29.md) | Four linked images, exact restart, native oracles and release/debug stress. |
-| [Reusable artifacts](reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md) | Restored guest identity, no-retraining rebuild, execution PCs, timings/RSS and Apple handoff limits. |
-| [TCP/token isolation](reports/audits/OFFLOAD_BOUNDED_IO_2026-10-02.md) | Four-lane restricted-stream/cancellation proof; unsupported Apple terminal path. |
-| [Local-copy example](reports/audits/OFFLOAD_LOCAL_COPY_2026-10-02.md) | Test-only exclusive output, partial retention, metadata/allocation/I/O failure and cleanup checks. |
-| [Shared recovery](reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md) | CLI/uninstalled-app adapters and read-only layout, Linux restart/oracle and frozen-image checks. |
+| [July OpenMinis audit](legacy/reports/audits/OPENMINIS_AUDIT_2026-07-20.md) | ARM64 instruction/syscall review and native/release/debug fixtures; broad Alpine runs reached 82/83 because Clojure lacked `clojure.main`. |
+| [September imports](legacy/reports/audits/OPENMINIS_IMPORT_2026-09-28.md) | 55 upstream commit dispositions, failure/lifetime tests and filesystem timings. |
+| [Procfs stress](legacy/reports/audits/PROCFS_EXIT_STRESS_2026-09-28.md) | Shell-harness defects, numeric PID lookup and captured lock cycle. |
+| [Alpine integration](legacy/reports/audits/AOT_ALPINE_INTEGRATION_2026-09-29.md) | Regular-file readiness, exit TLS handoff and a separate proc-stat/signal lock cycle. |
+| [AOT host integration](legacy/reports/audits/AOT_ALPINE_HOST_2026-09-29.md) | Four linked images, exact restart, native oracles and release/debug stress. |
+| [Reusable artifacts](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md) | Restored guest identity, no-retraining rebuild, execution PCs, timings/RSS and Apple handoff limits. |
+| [TCP/token isolation](legacy/reports/audits/OFFLOAD_BOUNDED_IO_2026-10-02.md) | Four-lane restricted-stream/cancellation proof; unsupported Apple terminal path. |
+| [Local-copy example](legacy/reports/audits/OFFLOAD_LOCAL_COPY_2026-10-02.md) | Test-only exclusive output, partial retention, metadata/allocation/I/O failure and cleanup checks. |
+| [Shared recovery](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md) | CLI/uninstalled-app adapters and read-only layout, Linux restart/oracle and frozen-image checks. |
 
 Earlier broad-suite failures include Debian package detection selecting
 Alpine's `build-base`, a glibc alternate-stack fixture exiting during
@@ -211,8 +211,7 @@ changing their status; focused passes do not close them.
 The nearby-page read-fault workaround is described in
 [LIMITATIONS.md](LIMITATIONS.md#memory-and-code-protection). A historical proc
 exit139 remains unattributed; the captured later defects have separate evidence.
-Whole-runtime sanitizer validation and accelerated Apple device validation have
-not run. The netlink encoder's focused sanitizer evidence has its own scope.
+Whole-runtime sanitizer validation has not run. The netlink encoder's focused sanitizer evidence has its own scope.
 
 ## Before commit
 

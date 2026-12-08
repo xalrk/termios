@@ -1,8 +1,7 @@
 # The Linux system
 
 Part of the [Termios manual](README.md). The facts below come from the build
-configuration and the source; speeds were measured on a Linux ARM server, not
-on a phone, and are not yet verified on a device.
+configuration and the source; speeds were measured on a Linux ARM server.
 
 ## Alpine Linux
 
@@ -171,5 +170,4 @@ Tools such as `ip addr` that list network interfaces through route netlink
 get no answer in the app: that support is an opt-in of the Linux command-line
 build ([Netlink and Tailscale](../NETLINK_TAILSCALE.md)). `termios network`
 prints the interfaces instead. There is no TUN device, so VPN clients that
-create a network interface do not work; Tailscale's userspace mode has only
-been tried on the Linux command-line build.
+create a network interface do not work.

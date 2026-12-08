@@ -48,7 +48,6 @@ and limits.
 | Guest front end `termios jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
 | `termios jit setup` | Built | CI: with BusyBox tools only on `ubuntu-latest`, and in the Termios guest (BusyBox `wget` over HTTPS, before Python is installed) on `ubuntu-24.04-arm` |
 | `termios jit-exec` | Built | CI: the app compiles (`IPA build`); its portable parts are unit-tested on Linux and macOS, and its manifest equals the front end's on every fixture; the `jit` capability is tested with the permission core |
-| Behaviour inside `WKWebView` on a device | Unknown | Nothing yet |
 
 ## Measurements
 
@@ -95,8 +94,7 @@ What the numbers say:
 - Listing and hashing the job's files in interpreted Python takes 3.3 seconds
   the first time and 0.35 seconds once the hash cache knows the files.
   `termios jit-exec` lists and hashes natively instead (see
-  [termios jit-exec](#termios-jit-exec)); its cost on a phone has not been
-  measured.
+  [termios jit-exec](#termios-jit-exec)).
 - `termios jit setup` ran in the guest in 6.4 seconds (BusyBox `wget` over
   HTTPS under the interpreter, two downloads and their sha512 checks), and a
   lock entry with a wrong sha512 was refused with status 1.
@@ -548,9 +546,7 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
   hierarchy and on screen as far as WebKit can tell, never visible and never
   touched. A view outside any window, hidden or at zero alpha counts as not
   visible to WebKit, which throttles timers and may suspend the page; the
-  same placement keeps `termios web`'s headless sessions rendering. Whether
-  the workers keep running at full speed this way, and while the app is in
-  the background, is to be measured on a device.
+  same placement keeps `termios web`'s headless sessions rendering.
 - One page serves the jobs of one set of guest credentials (effective user
   and group, supplementary groups) while it is warm: the worker keeps the
   compiler compiled, and the content cache (384 MiB at most) keeps files

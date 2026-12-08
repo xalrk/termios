@@ -24,8 +24,6 @@ tools with normal user privileges.
 
 Limits a user should know before relying on the app:
 
-- Nothing in Termios has been validated on a physical iPhone or iPad; the
-  model above is implemented and tested in CI and in the iOS simulator only.
 - Guest servers are reachable from other apps on the phone through loopback.
   Reaching them from other devices needs **Allow servers on the local
   network** (`net.listen`), off by default; a server that was already

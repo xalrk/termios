@@ -2,7 +2,7 @@
 
 Status: active workload gate for the currently feasible Alpine aarch64 rows.
 
-> **Dated report:** This file records the May 2026 Benchmarks Game harness. Use [current validation guidance](../../../VALIDATION.md) for maintained gates.
+> **Dated report:** This file records the May 2026 Benchmarks Game harness. Use [current validation guidance](../../../../VALIDATION.md) for maintained gates.
 
 This directory contains the repeatable harnesses that turn the Benchmarks Game corpus into ios-linuxkit ARM64 smoke tests. The active shape is:
 

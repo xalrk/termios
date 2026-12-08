@@ -199,8 +199,8 @@ The command prints one JSON object with `bundle_id`, `app_folder`, `name`,
 | 4 | No answer to the confirmation, or no complete download within 60 seconds. |
 | 6 | Another command is showing a sheet or alert. |
 
-Unverified on a device: the install-link and launch-link formats and
-behaviour come from reading the installers' source, not from their
-documentation. The launch-link folder name is normally the bundle identifier
-followed by `.app` but can differ. For an installer that is slow to start the
-download, turn on `termios keepalive` first.
+The install-link and launch-link formats and behaviour come from reading the
+installers' source, not from their documentation. The launch-link folder name
+is normally the bundle identifier followed by `.app` but can differ. For an
+installer that is slow to start the download, turn on `termios keepalive`
+first.
