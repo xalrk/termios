@@ -19,6 +19,9 @@ void handle_interrupt(int interrupt);
 int must_check user_read(addr_t addr, void *buf, size_t count);
 int must_check user_write(addr_t addr, const void *buf, size_t count);
 int must_check user_read_task(struct task *task, addr_t addr, void *buf, size_t count);
+// As user_read_task, from an address space the caller holds a reference on
+// (an mm_retain), with no task lock held.
+int must_check user_read_mm_mem(struct mem *mem, addr_t addr, void *buf, size_t count);
 // Also from pages mapped without access, as a debugger reads them (/proc/PID/mem).
 int must_check user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count);
 int must_check user_write_task(struct task *task, addr_t addr, const void *buf, size_t count);
@@ -52,6 +55,9 @@ noreturn void do_exit_group(int status);
 // and waits for them to be gone. _EAGAIN when the process is exiting or
 // another thread's execve is ending this one.
 int exec_end_other_threads(void);
+// Whether a group exit or another thread's execve is ending current (what
+// makes exec_end_other_threads give _EAGAIN).
+bool exec_thread_ending(void);
 dword_t sys_exit_group(dword_t status);
 dword_t sys_wait4(pid_t_ pid, addr_t status_addr, dword_t options, addr_t rusage_addr);
 dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options);
@@ -341,6 +347,7 @@ typedef int64_t (*syscall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 
 // Stub for unimplemented syscalls
 dword_t syscall_stub(void);
+dword_t sys_restart_syscall(void);
 dword_t syscall_silent_stub(void);
 dword_t syscall_success_stub(void);
 dword_t syscall_eperm_stub(void);

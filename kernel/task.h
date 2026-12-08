@@ -39,6 +39,9 @@ struct task {
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];
     char comm[16] __strncpy_safe; // locked by general_lock
+    // When the thread was made, on the clock of /proc/uptime
+    // (task_boot_clock_ns): /proc/PID/stat's start time.
+    uint64_t start_ns;
     bool did_exec; // for that one annoying setsid edge case
 
     struct fdtable *files;
@@ -118,6 +121,22 @@ struct task {
                                  // equals this, so a stale syscall_restartable
                                  // flag can't corrupt PC on a later interrupt.
     bool syscall_restartable; // this syscall returned EINTR and may restart
+    // How it restarts, as Linux's restart classes. With neither, it is
+    // ERESTARTSYS: after a handler with SA_RESTART, or when none ran.
+    // syscall_restart_nohand: only when no handler ran, never after one
+    // (ERESTARTNOHAND: poll, select, an absolute sleep).
+    // syscall_restart_block: the same, through restart_syscall, which goes
+    // on with what is left (ERESTART_RESTARTBLOCK: a relative sleep).
+    // syscall_restart_untaken: only when no signal was taken at all (an
+    // epoll wait woken for a signal another thread took).
+    bool syscall_restart_nohand;
+    bool syscall_restart_block;
+    bool syscall_restart_untaken;
+    // What restart_syscall goes on with: an interrupted relative sleep's
+    // deadline on the monotonic clock, and where its remainder goes.
+    bool restart_sleep;
+    struct timespec restart_deadline;
+    addr_t restart_rem_addr;
 
     // locked by pids_lock
     dword_t exit_code;
@@ -187,6 +206,8 @@ static inline void task_set_mm(struct task *task, struct mm *mm) {
 // parent as NULL to create the init process. Returns NULL if out of memory.
 // Ends with an underscore because there's a mach function by the same name
 struct task *task_create_(struct task *parent);
+// The time since boot in nanoseconds, on the clock /proc/uptime shows.
+uint64_t task_boot_clock_ns(void);
 // Removes the process from the process table and frees it. Must be called with pids_lock.
 void task_destroy(struct task *task);
 
@@ -194,6 +215,10 @@ void task_destroy(struct task *task);
 void vfork_notify(struct task *task);
 pid_t_ task_setsid(struct task *task);
 void task_leave_session(struct task *task);
+// Whether the process group pgid is orphaned (pids_lock held): no process in
+// it has a parent in another group of the same session, init aside, so no
+// job control shell can continue it (Linux's is_current_pgrp_orphaned).
+bool pgrp_orphaned_locked(pid_t_ pgid);
 // A session leader ended: its session loses the controlling terminal
 // (pids_lock held).
 void session_drop_tty(pid_t_ sid);
@@ -228,6 +253,11 @@ struct tgroup {
 
     bool stopped;
     cond_t stopped_cond;
+    // Locked by lock: a SIGCONT ended a stop. continued is what a wait with
+    // WCONTINUED reports once; continued_untold that the parent is still to
+    // get its CLD_CONTINUED, which the first thread to go on sends.
+    bool continued;
+    bool continued_untold;
     // SIGCONT and SIGKILL sent to the group so far (atomic). A stop signal
     // taken after a later continue was sent is dropped, as Linux discards a
     // pending stop when SIGCONT is sent (kernel/signal.c).

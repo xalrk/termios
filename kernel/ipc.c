@@ -11,6 +11,7 @@
 #include "kernel/time.h"
 #include "platform/platform.h"
 #include "util/sync.h"
+#include "util/timer.h"
 #include "fs/poll.h"
 
 #define IPC_PRIVATE_ 0
@@ -175,6 +176,15 @@ static lock_t shm_lock = LOCK_INITIALIZER;
 static cond_t msg_cond = COND_INITIALIZER;
 static cond_t sem_cond = COND_INITIALIZER;
 static cond_t mq_cond = COND_INITIALIZER;
+// wait_for measures its slices on the monotonic clock, which a condition
+// gets from cond_init only: on Linux the static initializer's is the wall
+// clock, so every slice ended at once and each wait spun (and a timed one
+// ended at once).
+static void __attribute__((constructor)) init_ipc_conds(void) {
+    cond_init(&msg_cond);
+    cond_init(&sem_cond);
+    cond_init(&mq_cond);
+}
 static int next_shmid = 1;
 static int next_msgid = 1;
 static int next_semid = 1;
@@ -961,9 +971,20 @@ int_t sys_semtimedop(int_t semid, addr_t sops_addr, size_t nsops, addr_t timeout
             free(ops);
             return _EFAULT;
         }
+        if ((int64_t) ts.sec < 0 || (int64_t) ts.nsec < 0 || (int64_t) ts.nsec >= 1000000000) {
+            free(ops);
+            return _EINVAL;
+        }
         timeout.tv_sec = ts.sec;
         timeout.tv_nsec = ts.nsec;
         timeout_ptr = &timeout;
+    }
+    // The timeout counts from the call, not from each wakeup: another
+    // process's semop wakes every waiter.
+    struct timespec deadline = {0};
+    if (timeout_ptr != NULL) {
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline = timespec_add_capped(deadline, timeout);
     }
 
     lock(&shm_lock);
@@ -985,6 +1006,15 @@ int_t sys_semtimedop(int_t semid, addr_t sops_addr, size_t nsops, addr_t timeout
                 nowait = true;
         if (err != _EAGAIN || nowait)
             break;
+        if (timeout_ptr != NULL) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            timeout = timespec_subtract(deadline, now);
+            if (!timespec_positive(timeout)) {
+                err = _EAGAIN;
+                break;
+            }
+        }
         current->blocking = true;
         err = wait_for(&sem_cond, &shm_lock, timeout_ptr);
         current->blocking = false;

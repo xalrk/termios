@@ -67,6 +67,22 @@ out:
     return err;
 }
 
+bool pgrp_orphaned_locked(pid_t_ pgid) {
+    struct pid *pid = pid_get(pgid);
+    if (pid == NULL)
+        return true;
+    struct tgroup *tgroup;
+    list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
+        struct task *leader = tgroup->leader;
+        struct task *parent = leader->parent;
+        if (leader->zombie || parent == NULL || parent->group == NULL || parent->tgid == 1)
+            continue;
+        if (parent->group->pgid != pgid && parent->group->sid == tgroup->sid)
+            return false;
+    }
+    return true;
+}
+
 dword_t sys_setpgrp() {
     return sys_setpgid(0, 0);
 }

@@ -15,6 +15,8 @@ typedef qword_t sigset_t_;
 #define SIG_DFL_ 0
 #define SIG_IGN_ 1
 
+#define SA_NOCLDSTOP_ 1
+#define SA_NOCLDWAIT_ 2
 #define SA_SIGINFO_ 4
 #define SA_ONSTACK_ 0x08000000
 #define SA_RESTART_ 0x10000000
@@ -177,6 +179,11 @@ void send_process_signal(struct task *task, int sig, struct siginfo_ info);
 // Frees an entry taken off task's queue (with task's sighand lock held, or
 // by the exiting task itself).
 void sigqueue_free(struct task *task, struct sigqueue *sigqueue);
+// Whether current has a signal pending that will end its process: SIGKILL,
+// a group exit, or one it neither blocks nor handles whose default action
+// ends it (Linux's fatal_signal_pending, which complete_signal makes of
+// those).
+bool signal_fatal_pending(void);
 // send a signal without regard for whether the signal is blocked or ignored
 void deliver_signal(struct task *task, int sig, struct siginfo_ info);
 // Deliver a fault signal; if the task blocks or ignores it, unblock it and
@@ -186,6 +193,14 @@ void force_signal(struct task *task, int sig, struct siginfo_ info);
 // ignored nor blocked. Linux then sends it to the caller's whole process
 // group (and fails the call with EIO when it would not be taken).
 bool background_signal_taken(int sig);
+// With pids_lock held: the SIGCHLD action of the process task belongs to
+// (zero, the default, when none of its threads still has its handlers).
+struct sigaction_ signal_child_action(struct task *task);
+// The parent of current's process is told the process stopped (CLD_STOPPED
+// with the stop signal) or went on (CLD_CONTINUED), as Linux's
+// do_notify_parent_cldstop: its waits wake, and SIGCHLD is sent unless its
+// action has SA_NOCLDSTOP.
+void signal_notify_parent_cldstop(int code, int status);
 // send a signal to all processes in a group, could return ESRCH
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info);
 // The same, with pids_lock held.

@@ -45,6 +45,18 @@ struct task *pid_get_task(dword_t id) {
     return task;
 }
 
+uint64_t task_boot_clock_ns(void) {
+    struct timespec ts;
+#if defined(CLOCK_BOOTTIME)
+    clockid_t clock = CLOCK_BOOTTIME;
+#else
+    clockid_t clock = CLOCK_MONOTONIC;
+#endif
+    if (clock_gettime(clock, &ts) < 0)
+        return 0;
+    return (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
     static int cur_pid = 0;
@@ -76,6 +88,7 @@ struct task *task_create_(struct task *parent) {
         *task = *parent;
     task->pid = pid->id;
     pid->task = task;
+    task->start_ns = task_boot_clock_ns();
     task->started = false;
     task->cpu_time_counted = false;
     task->ended_by_exec = false;

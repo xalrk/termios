@@ -295,6 +295,21 @@ out_poll:
     return res;
 }
 
+// As Linux's poll_select_finish: the time left of a timeout that was not
+// zero goes back to the caller's timespec, whatever the result, so that a
+// wait restarted after a signal goes on with what is left.
+static void poll_timeout_left(addr_t timeout_addr, const struct timespec *timeout, struct timespec start) {
+    if (timeout_addr == 0 || timeout == NULL || timespec_is_zero(*timeout) || timespec_is_forever(*timeout))
+        return;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    struct timespec left = timespec_subtract(timespec_add(start, *timeout), now);
+    if (!timespec_positive(left))
+        left = (struct timespec) {0, 0};
+    struct timespec_ left_ = {.sec = left.tv_sec, .nsec = left.tv_nsec};
+    (void) user_put(timeout_addr, left_);
+}
+
 dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, addr_t timeout_addr, addr_t sigmask_addr) {
     struct timespec_ timeout_timespec;
     struct timespec timeout_ts;
@@ -331,7 +346,11 @@ dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t
             return err;
         sigmask_set_temp(mask);
     }
-    return select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    dword_t res = select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
+    poll_timeout_left(timeout_addr, timeout_ts_addr, start);
+    return res;
 }
 
 dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_addr, dword_t sigsetsize) {
@@ -360,5 +379,9 @@ dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_
 
     STRACE("ppoll(0x%x, %d, %lld.%09lds)", fds, nfds, timeout ? (long long) timeout->tv_sec : -1LL,
             timeout ? (long) timeout->tv_nsec : 0L);
-    return poll_common(fds, nfds, timeout);
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    dword_t res = poll_common(fds, nfds, timeout);
+    poll_timeout_left(timeout_addr, timeout, start);
+    return res;
 }

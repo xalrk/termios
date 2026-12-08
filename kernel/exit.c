@@ -255,6 +255,17 @@ static int end_stuck_threads(struct tgroup *group, bool *stop) {
     return detached;
 }
 
+// Frees an ended process, its leader and its group (pids_lock held): what
+// reaping it leaves.
+static void release_zombie(struct task *leader) {
+    cond_destroy(&leader->group->child_exit);
+    cond_destroy(&leader->group->thread_left);
+    task_leave_session(leader);
+    list_remove(&leader->group->pgroup);
+    free(leader->group);
+    task_destroy(leader);
+}
+
 noreturn void do_exit(int status) {
     // Files whose last mapping went in the call or fault that ends here:
     // this thread never returns to task_run_current, which closes them.
@@ -376,6 +387,9 @@ noreturn void do_exit(int status) {
     bool group_dead = exit_tgroup(current, exit_sighand);
     if (exit_sighand != NULL)
         sighand_release(exit_sighand);
+    // A parent that ignores SIGCHLD, or set SA_NOCLDWAIT, does not wait for
+    // the process: it goes at once, as Linux's do_notify_parent decides.
+    bool autoreap = false;
     if (group_dead) {
         // If already marked zombie by do_exit_group force path, skip
         if (leader->zombie)
@@ -438,9 +452,20 @@ noreturn void do_exit(int status) {
                 .child.stime = clock_from_ns(current->group->ended_cpu_time.system),
             };
             waitid_decode_status(&info);
-            // To the parent's process, as Linux's do_notify_parent.
-            if (leader->exit_signal != 0)
-                send_process_signal_locked(parent, leader->exit_signal, info);
+            // To the parent's process, as Linux's do_notify_parent. Not with
+            // SIGCHLD ignored, which also ends the process unwaited for, as
+            // SA_NOCLDWAIT does with the signal still sent. A traced process
+            // is always left for its tracer.
+            int exit_signal = leader->exit_signal;
+            if (exit_signal == SIGCHLD_ && !leader->ptrace.traced) {
+                struct sigaction_ action = signal_child_action(parent);
+                if (action.handler == SIG_IGN_ || (action.flags & SA_NOCLDWAIT_))
+                    autoreap = true;
+                if (action.handler == SIG_IGN_)
+                    exit_signal = 0;
+            }
+            if (exit_signal != 0)
+                send_process_signal_locked(parent, exit_signal, info);
         }
 
         if (parent != NULL && exit_hook != NULL)
@@ -457,6 +482,11 @@ noreturn void do_exit(int status) {
     current = NULL;
     if (self != leader)
         task_destroy(self);
+    if (autoreap) {
+        // Its waits find no child in it any more, and end with ECHILD when
+        // it was the last.
+        release_zombie(leader);
+    }
     unlock(&pids_lock);
 
     pthread_exit(NULL);
@@ -589,6 +619,58 @@ noreturn void do_exit_group(int status) {
 // thread stuck in a host call must not hold it for ever).
 #define EXEC_END_THREADS_MAX_MS 10000
 
+bool exec_thread_ending(void) {
+    lock(&pids_lock);
+    bool ending = current->group->doing_group_exit || current->ended_by_exec;
+    unlock(&pids_lock);
+    return ending;
+}
+
+// pids_lock held, the other threads gone: an execve from a thread other
+// than the first makes it the process's leader, with the process's id, as
+// Linux's de_thread does. (It kept its own id, gettid() differed from
+// getpid() in the new program, and the process went on as its first
+// thread's, which had exited: /proc/PID refused it, and kill() checked that
+// thread's ids.) Not for a leader that was taken out of the process while
+// stuck in a host call, whose host thread may still use its task, nor a
+// traced one.
+static void exec_take_leader(void) {
+    struct tgroup *group = current->group;
+    struct task *leader = group->leader;
+    if (leader == NULL || leader == current || !leader->exiting || leader->zombie ||
+            leader->mm_release_deferred || leader->mm != NULL ||
+            leader->ptrace.traced || current->ptrace.traced)
+        return;
+    pid_t_ tgid = leader->pid;
+    pid_t_ tid = current->pid;
+    struct pid *tgid_slot = pid_get(tgid);
+    struct pid *tid_slot = pid_get(tid);
+    if (tgid_slot == NULL || tid_slot == NULL || tgid_slot->task != leader || tid_slot->task != current)
+        return;
+    // Its children went to a thread that stays when it exited.
+    if (!list_empty(&leader->children))
+        reparent_children(leader, current);
+    // The ids change hands: the process's id is this thread's, and the
+    // thread's own goes with the old leader.
+    tgid_slot->task = current;
+    tid_slot->task = leader;
+    current->pid = tgid;
+    leader->pid = tid;
+    // The leader's place among its parent's children.
+    list_remove(&current->siblings);
+    list_init(&current->siblings);
+    current->parent = leader->parent;
+    if (leader->parent != NULL)
+        list_add(&leader->parent->children, &current->siblings);
+    list_remove(&leader->siblings);
+    list_init(&leader->siblings);
+    leader->parent = NULL;
+    current->exit_signal = SIGCHLD_;
+    current->start_ns = leader->start_ns;
+    group->leader = current;
+    task_destroy(leader);
+}
+
 int exec_end_other_threads(void) {
     struct tgroup *group = current->group;
     lock(&pids_lock);
@@ -599,6 +681,7 @@ int exec_end_other_threads(void) {
         return _EAGAIN;
     }
     if (other_threads_locked(group) == 0) {
+        exec_take_leader();
         unlock(&pids_lock);
         return 0;
     }
@@ -650,6 +733,8 @@ int exec_end_other_threads(void) {
     }
     group->exec_ending_threads = false;
     bool exiting = group->doing_group_exit;
+    if (!exiting)
+        exec_take_leader();
     unlock(&pids_lock);
     if (exiting)
         return _EAGAIN;
@@ -785,14 +870,7 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     if (options & WNOWAIT_)
         return true;
 
-    // tear down group
-    cond_destroy(&task->group->child_exit);
-    cond_destroy(&task->group->thread_left);
-    task_leave_session(task);
-    list_remove(&task->group->pgroup);
-    free(task->group);
-
-    task_destroy(task);
+    release_zombie(task);
     return true;
 }
 
@@ -808,10 +886,34 @@ static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {
     return true;
 }
 
+// A process that a SIGCONT ended the stop of, once (WCONTINUED).
+static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, int options) {
+    lock(&task->group->lock);
+    bool continued = task->group->continued;
+    if (continued && !(options & WNOWAIT_))
+        task->group->continued = false;
+    unlock(&task->group->lock);
+    if (!continued)
+        return false;
+    info_out->child.status = 0xffff;
+    return true;
+}
+
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
     if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
-        (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options))) {
+        (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options))) {
+        // As Linux's getrusage(RUSAGE_BOTH) of the child: its time so far
+        // and its waited-for children's (pids_lock held, by do_wait).
+        if (rusage_out != NULL) {
+            struct cpu_time time = group_cpu_time(task->group);
+            cpu_time_add(&time, task->group->children_cpu_time);
+            *rusage_out = rusage_from_cpu_time(time);
+        }
+        info_out->sig = SIGCHLD_;
+        return true;
+    }
+    if (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options)) {
         info_out->sig = SIGCHLD_;
         return true;
     }
@@ -1006,8 +1108,8 @@ dword_t sys_wait4(pid_t_ id, addr_t status_addr, dword_t options, addr_t rusage_
     }
 
     struct siginfo_ info = {.child.pid = 0xbaba};
-    // Only a reaped zombie fills this in; a stopped or traced child leaves it
-    // as it is, and it is copied out either way.
+    // A reaped, stopped or continued child fills this in; a traced one
+    // leaves it as it is, and it is copied out either way.
     struct rusage_ rusage = {};
     int_t res = do_wait(idtype, id, &info, &rusage, options | WEXITED_);
     if (res < 0 || (res == 0 && info.child.pid == 0))

@@ -290,6 +290,12 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
 // that signal the first sent. (The first entry of set was taken, whatever
 // its number: a SIGINT sent before a SIGSEGV went first.)
 static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
+    // pending has the bit of every signal queued (sigqueue_add sets it):
+    // with none of set, the queue need not be walked. A process may have
+    // thousands of blocked real-time signals queued, and this runs on the
+    // way out of every system call.
+    if ((__atomic_load_n(pending, __ATOMIC_RELAXED) & set) == 0)
+        return NULL;
     sigset_t_ queued = 0;
     struct sigqueue *sigqueue;
     list_for_each_entry(queue, sigqueue, queue) {
@@ -349,6 +355,8 @@ void signal_group_flush(struct tgroup *group) {
 // an entry was queued; 0 when none was: a standard signal already pending
 // on that queue coalesces, as on Linux; and _EAGAIN when a refusable
 // real-time signal is past the limit.
+#define RT_QUEUE_CEILING 65536
+
 static int sigqueue_add(struct tgroup *group, sigset_t_ *pending, struct list *queue,
         int sig, struct siginfo_ info, bool refusable) {
     if (sig < SIGRTMIN_ && sigset_has(*pending, sig))
@@ -366,6 +374,11 @@ static int sigqueue_add(struct tgroup *group, sigset_t_ *pending, struct list *q
     // are never refused.
     if (sig >= SIGRTMIN_) {
         rlim_t_ limit = __atomic_load_n(&group->limits[RLIMIT_SIGPENDING_].cur, __ATOMIC_RELAXED);
+        // Each entry is host memory outside the guest's own: a process
+        // queues at most RT_QUEUE_CEILING whatever its limit (guest root may
+        // raise that to infinity).
+        if (limit > RT_QUEUE_CEILING)
+            limit = RT_QUEUE_CEILING;
         int queued = __atomic_load_n(&group->rt_queued, __ATOMIC_RELAXED);
         if (queued >= 0 && (rlim_t_) queued >= limit) {
             if (refusable)
@@ -613,6 +626,8 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&task->group->lock);
+        if (sig == SIGCONT_ && task->group->stopped)
+            task->group->continued = task->group->continued_untold = true;
         task->group->stopped = false;
         notify(&task->group->stopped_cond);
         unlock(&task->group->lock);
@@ -622,6 +637,24 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
 
 void send_signal(struct task *task, int sig, struct siginfo_ info) {
     send_signal_status(task, sig, info, false);
+}
+
+bool signal_fatal_pending(void) {
+    if (current->group->doing_group_exit)
+        return true;
+    struct sighand *sighand = current->sighand;
+    if (sighand == NULL)
+        return true;
+    lock(&sighand->lock);
+    sigset_t_ pending = task_pending_signals(current);
+    bool fatal = sigset_has(pending, SIGKILL_);
+    for (int sig = 1; !fatal && sig < NUM_SIGS; sig++) {
+        if (sigset_has(pending, sig) && !sigset_has(current->blocked, sig) &&
+                signal_action(sighand, sig) == SIGNAL_KILL)
+            fatal = true;
+    }
+    unlock(&sighand->lock);
+    return fatal;
 }
 
 // A process-directed signal to the process of task (send_process_signal).
@@ -695,6 +728,8 @@ retry:
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&group->lock);
+        if (sig == SIGCONT_ && group->stopped)
+            group->continued = group->continued_untold = true;
         group->stopped = false;
         notify(&group->stopped_cond);
         unlock(&group->lock);
@@ -1022,7 +1057,11 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
     // is pending it would rewind PC into the middle of ordinary code. Require
     // cpu.pc to still equal the interrupted syscall's return PC (svc_addr+4), so
     // the rewind can only fire when we truly are just past that svc.
-    if ((action->flags & SA_RESTART_) && current->syscall_restartable &&
+    // The ERESTARTNOHAND and restart_syscall classes and epoll waits never
+    // restart after a handler, SA_RESTART or not.
+    bool after_handler = !current->syscall_restart_nohand && !current->syscall_restart_block &&
+        !current->syscall_restart_untaken;
+    if ((action->flags & SA_RESTART_) && current->syscall_restartable && after_handler &&
             current->cpu.pc == current->syscall_restart_pc) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
@@ -1205,7 +1244,9 @@ void receive_signals() {
     // thread may take a shared signal meanwhile. A handler's mask holds off
     // the signals after it, as on Linux, until it returns.
     struct sigqueue *sigqueue;
+    bool took_signal = false;
     while ((sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
+        took_signal = true;
         struct siginfo_ info = sigqueue->info;
         unsigned cont_gen = sigqueue->cont_gen;
         sigqueue_free(current, sigqueue);
@@ -1235,9 +1276,14 @@ void receive_signals() {
     // EINTR stands: the SIGKILL that ends the thread is on its way.
     if (current->syscall_restartable && !current->group->doing_group_exit &&
             current->cpu.pc == current->syscall_restart_pc &&
-            current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR) {
+            current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR &&
+            !(current->syscall_restart_untaken && took_signal)) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
+        // A relative sleep goes on with what is left, as restart_syscall
+        // does on Linux (x8 is the system call number).
+        if (current->syscall_restart_block)
+            current->cpu.regs[8] = 128;
         current->syscall_restartable = false;
     }
 #endif
@@ -1251,6 +1297,7 @@ void receive_signals() {
         // sender of that continue takes after counting it, to clear stopped.
         if (__atomic_load_n(&current->group->cont_gen, __ATOMIC_ACQUIRE) == deferred_stop_gen) {
             current->group->stopped = true;
+            current->group->continued = current->group->continued_untold = false;
             current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
         }
         unlock(&current->group->lock);
@@ -1263,26 +1310,53 @@ void receive_signals() {
         bool now_stopped = current->group->stopped;
         dword_t stop_status = current->group->group_exit_code;
         unlock(&current->group->lock);
-        if (now_stopped) {
-            lock(&pids_lock);
-            // The process's parent: a thread's own parent is the thread
-            // that made it.
-            struct task *leader = current->group->leader;
-            struct task *parent = leader->parent;
-            if (parent != NULL) {
-                notify(&parent->group->child_exit);
-                // As Linux's do_notify_parent_cldstop.
-                struct siginfo_ info = {
-                    .code = CLD_STOPPED_,
-                    .child.pid = leader->pid,
-                    .child.uid = current->uid,
-                    .child.status = (stop_status >> 8) & 0xff,
-                };
-                send_process_signal_locked(parent, leader->exit_signal, info);
-            }
-            unlock(&pids_lock);
-        }
+        if (now_stopped)
+            signal_notify_parent_cldstop(CLD_STOPPED_, (stop_status >> 8) & 0xff);
     }
+}
+
+struct sigaction_ signal_child_action(struct task *task) {
+    struct sigaction_ action = {.handler = SIG_DFL_};
+    // A slot is emptied with pids_lock held (do_exit), so the one found
+    // stays.
+    struct task *thread;
+    list_for_each_entry(&task->group->threads, thread, group_links) {
+        struct sighand *sighand = thread->sighand;
+        if (sighand == NULL)
+            continue;
+        bool locked = !pthread_equal(sighand->lock.owner, pthread_self());
+        if (locked)
+            lock(&sighand->lock);
+        action = sighand->action[SIGCHLD_];
+        if (locked)
+            unlock(&sighand->lock);
+        break;
+    }
+    return action;
+}
+
+void signal_notify_parent_cldstop(int code, int status) {
+    lock(&pids_lock);
+    // The process's parent: a thread's own parent is the thread that made
+    // it.
+    struct task *leader = current->group->leader;
+    struct task *parent = leader->parent;
+    if (parent != NULL) {
+        notify(&parent->group->child_exit);
+        struct siginfo_ info = {
+            .code = code,
+            .child.pid = leader->pid,
+            .child.uid = current->uid,
+            .child.status = status,
+        };
+        // The process's time so far, as Linux gives it.
+        struct cpu_time time = group_cpu_time(current->group);
+        info.child.utime = clock_from_ns(time.user);
+        info.child.stime = clock_from_ns(time.system);
+        if (!(signal_child_action(parent).flags & SA_NOCLDSTOP_))
+            send_process_signal_locked(parent, leader->exit_signal, info);
+    }
+    unlock(&pids_lock);
 }
 
 #if defined(GUEST_ARM64)

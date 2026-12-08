@@ -37,6 +37,7 @@ struct mem_reservation {
 // Sizes of an address space in pages, as /proc reports them.
 struct mem_vm_counts {
     uint64_t size, data, stack;
+    uint64_t resident; // mapped file pages and written anonymous ones
 };
 
 struct mem {
@@ -60,9 +61,14 @@ struct mem {
     // pid.c), good while mmu.changes still equals vm_counts_changes - 1
     // (0: none made yet). Every change these counts follow bumps mmu.changes,
     // as the TLBs need it to. Under vm_counts_lock, taken with lock held.
+    // A first write to an anonymous page changes the resident count without
+    // moving mmu.changes: it moves first_writes (atomic), which the counts
+    // also follow.
     lock_t vm_counts_lock;
     uint64_t vm_counts_changes;
+    uint64_t vm_counts_first_writes;
     struct mem_vm_counts vm_counts;
+    uint64_t first_writes;
 };
 
 // Address space layout for ARM64 guest.

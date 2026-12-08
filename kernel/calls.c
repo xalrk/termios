@@ -99,6 +99,9 @@ void handle_interrupt(int interrupt) {
         // syscall) before doing pc -= 4.
         current->syscall_restart_pc = cpu->pc;
         current->syscall_restartable = false;
+        current->syscall_restart_nohand = false;
+        current->syscall_restart_block = false;
+        current->syscall_restart_untaken = false;
         current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
@@ -186,6 +189,28 @@ void handle_interrupt(int interrupt) {
                         case 32:  // flock: only without LOCK_NB
                             current->syscall_restartable = !(cpu->regs[1] & 4);
                             break;
+                        case 72:  // pselect6
+                        case 73:  // ppoll: their timeout was written back
+                            current->syscall_restartable = true;
+                            current->syscall_restart_nohand = true;
+                            break;
+                        case 101: // nanosleep
+                        case 128: // restart_syscall (of a sleep)
+                            current->syscall_restartable = true;
+                            current->syscall_restart_block = true;
+                            break;
+                        case 115: // clock_nanosleep: an absolute one with its own arguments
+                            current->syscall_restartable = true;
+                            if (cpu->regs[1] & 1 /* TIMER_ABSTIME */)
+                                current->syscall_restart_nohand = true;
+                            else
+                                current->syscall_restart_block = true;
+                            break;
+                        case 22:  // epoll_pwait
+                            current->syscall_restartable = true;
+                            current->syscall_restart_untaken = true;
+                            break;
+                        case 29:  // ioctl (a terminal change from the background)
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
@@ -840,7 +865,11 @@ void handle_interrupt(int interrupt) {
     lock(&group->lock);
     while (group->stopped)
         wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
+    bool tell_continued = group->continued_untold;
+    group->continued_untold = false;
     unlock(&group->lock);
+    if (tell_continued)
+        signal_notify_parent_cldstop(CLD_CONTINUED_, SIGCONT_);
 }
 #ifdef ISH_PROFILE_COUNTERS
 #undef handle_interrupt

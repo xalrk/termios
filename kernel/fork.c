@@ -61,6 +61,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         group->posix_timers[i] = (struct posix_timer) {};
     }
     group->doing_group_exit = false;
+    group->continued = group->continued_untold = false;
     group->child_subreaper = false;
     group->rt_queued = 0;
     // A child starts with nothing pending, as on Linux.
@@ -290,9 +291,28 @@ static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, add
 
     if (flags & CLONE_VFORK_) {
         lock(&vfork.lock);
-        while (!vfork.done)
-            // FIXME this should stop waiting if a fatal signal is received
-            wait_for_ignore_signals(&vfork.cond, &vfork.lock, NULL);
+        // Until the child execs or exits, or a signal is to end this
+        // process (Linux's killable wait), looked for at each slice.
+        while (!vfork.done) {
+            struct timespec slice = {0, 100 * 1000000};
+            wait_for_ignore_signals(&vfork.cond, &vfork.lock, &slice);
+            if (vfork.done || !signal_fatal_pending())
+                continue;
+            // The child must let go of vfork, which is on this stack, before
+            // it goes: vfork_notify drops it under the child's general_lock.
+            unlock(&vfork.lock);
+            lock(&pids_lock);
+            struct task *child = pid_get_task_zombie(pid);
+            if (child != NULL) {
+                lock(&child->general_lock);
+                if (child->vfork == &vfork)
+                    child->vfork = NULL;
+                unlock(&child->general_lock);
+            }
+            unlock(&pids_lock);
+            lock(&vfork.lock);
+            break;
+        }
         // The child let go of vfork when it set done (vfork_notify), and it
         // is not looked at again: by now the child may have been reaped.
         unlock(&vfork.lock);

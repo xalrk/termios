@@ -476,6 +476,29 @@ check regress_timerfd_rearm 'timerfd-rearm: 0 failure(s)'
 build regress_execveat
 LANES='native guest guest-fakefs' check regress_execveat 'execveat: 0 failure(s)'
 
+# The resident size in /proc/PID/statm, stat and status.
+build regress_proc_rss
+check regress_proc_rss 'proc-rss: 0 failure(s)'
+
+# An execve from a thread other than the first runs as the process, with
+# its id.
+build regress_exec_thread_leader
+check regress_exec_thread_leader 'exec-thread-leader: 0 failure(s)'
+
+# At most 65536 queued real-time signals per process, whatever the limit
+# (beyond Linux, which bounds them only by memory: guest lanes only).
+build regress_rt_queue_ceiling
+LANES='guest guest-fakefs' check regress_rt_queue_ceiling 'rt-queue-ceiling: 0 failure(s)'
+
+# SIGKILL or a fatal SIGTERM ends a process waiting in vfork.
+build regress_vfork_kill
+check regress_vfork_kill 'vfork-kill: 0 failure(s)'
+
+# execveat from a descriptor leaves its file position alone; a script
+# through a close-on-exec descriptor fails with ENOENT.
+build regress_execveat_fd
+LANES='native guest guest-fakefs' check regress_execveat_fd 'execveat-fd: 0 failure(s)'
+
 # CPU-time clocks of a thread, of a process (threads that exited included)
 # and of another process; clock_getres for them; getitimer; alarm's return.
 build regress_cpu_clocks
@@ -551,10 +574,25 @@ TIMEOUT_S=180 SAME_AS_NATIVE=1 check regress_exec_clone_race 'exec-clone-race: 0
 build regress_sigchld_info
 check regress_sigchld_info 'sigchld-info: 0 failure(s)'
 
+# The parent's SIGCHLD action: SA_NOCLDSTOP, CLD_CONTINUED and WCONTINUED,
+# and no zombies with SIGCHLD ignored or SA_NOCLDWAIT.
+build regress_sigchld_flags
+check regress_sigchld_flags 'sigchld-flags: 0 failure(s)'
+
+# wait4 for a stopped or continued child, and the SIGCHLD of a stop, carry
+# the child's CPU time so far.
+build regress_wait_stopped_rusage
+check regress_wait_stopped_rusage 'wait-stopped-rusage: 0 failure(s)'
+
 # A background read of the terminal stops the reader's whole process group.
 # It needs a pty, which the bare root of the guest lane has not.
 build regress_ttin_group
 LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
+
+# SIGTTOU for a background write with TOSTOP, tcsetattr, tcflush and
+# tcsetpgrp, unless ignored or blocked; EIO in an orphaned group. A pty too.
+build regress_ttou_group
+LANES='native guest-fakefs' check regress_ttou_group 'ttou-group: 0 failure(s)'
 
 # signalfd gives a POSIX timer's id in ssi_tid; alarm's SIGALRM is SI_KERNEL,
 # and a wait that ends as the alarm comes still takes it.
@@ -570,6 +608,44 @@ check regress_pid_range 'pid-range: 0 failure(s)'
 # wait, and timers set as far ahead do not fire.
 build regress_huge_timeout
 LANES='native guest guest-fakefs' check regress_huge_timeout 'huge-timeout: 0 failure(s)'
+
+# open with O_CREAT and O_EXCL fails with EEXIST on a symbolic link, also a
+# dangling one, and creates nothing.
+build regress_excl_symlink
+LANES='native guest guest-fakefs' check regress_excl_symlink 'excl-symlink: 0 failure(s)'
+
+# /proc for a process with threads: the start time of a process.
+build regress_proc_threads
+check regress_proc_threads 'proc-threads start: 0 failure(s)' start
+# /proc/PID while the first thread has ended and another runs.
+check regress_proc_threads 'proc-threads leader: 0 failure(s)' leader
+# /proc/PID/task lists every thread, each with its own stat and status.
+check regress_proc_threads 'proc-threads task: 0 failure(s)' task
+# /proc lists processes, not the ids of their other threads.
+check regress_proc_threads 'proc-threads root: 0 failure(s)' root
+
+# Which waits restart after a stop or a handler: poll, select and sleeps go
+# on after a stop, epoll_wait does not, none does after a handler.
+build regress_restart_classes
+TIMEOUT_S=180 check regress_restart_classes 'restart-classes: 0 failure(s)'
+
+# futex waits refuse a timespec out of range with EINVAL.
+build regress_futex_timespec
+check regress_futex_timespec 'futex-timespec: 0 failure(s)'
+
+# System V IPC waits sleep, and a semtimedop timeout lasts its time.
+build regress_ipc_wait
+check regress_ipc_wait 'ipc-wait: 0 failure(s)'
+
+# semtimedop's timeout runs from the call, also while other semops wake it;
+# a timeout out of range is EINVAL.
+build regress_semtimedop_deadline
+check regress_semtimedop_deadline 'semtimedop-deadline: 0 failure(s)'
+
+# execve takes argv and envp up to a quarter of the stack limit together,
+# and strings up to 32 pages.
+build regress_arg_max
+check regress_arg_max 'arg-max: 0 failure(s)'
 
 # sigtimedwait refuses a timeout out of range with EINVAL.
 build regress_sigtimedwait_inval

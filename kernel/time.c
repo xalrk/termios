@@ -420,9 +420,29 @@ static dword_t nanosleep_interruptible(struct timespec *req, addr_t rem_addr) {
         rem_ts.sec = left_ns / 1000000000LL;
         rem_ts.nsec = left_ns % 1000000000LL;
     }
+    // What restart_syscall goes on with when no handler runs.
+    if (err == _EINTR) {
+        current->restart_sleep = true;
+        current->restart_deadline = timespec_add_capped(start, *req);
+        current->restart_rem_addr = rem_addr;
+    }
     if (err == _EINTR && rem_addr != 0 && user_put(rem_addr, rem_ts))
         return _EFAULT;
     return err == _ETIMEDOUT ? 0 : err;
+}
+
+dword_t sys_restart_syscall(void) {
+    STRACE("restart_syscall()");
+    // Nothing to go on with (Linux's do_no_restart_syscall).
+    if (!current->restart_sleep)
+        return _EINTR;
+    current->restart_sleep = false;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    struct timespec left = timespec_subtract(current->restart_deadline, now);
+    if (!timespec_positive(left))
+        return 0;
+    return nanosleep_interruptible(&left, current->restart_rem_addr);
 }
 
 dword_t sys_nanosleep(addr_t req_addr, addr_t rem_addr) {

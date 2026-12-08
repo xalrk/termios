@@ -49,13 +49,24 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // host open(): path_normalize resolves the final component itself, so by
     // the time the fs open() runs the symlink is already gone. Leaving it
     // unresolved makes the S_ISLNK check below return ELOOP, as Linux does.
-    int normalize_flags = (flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
+    // O_CREAT with O_EXCL never follows a final symbolic link either: the
+    // link exists, so the open fails with EEXIST (lock files: git's
+    // index.lock, a dangling link left by another program).
+    bool exclusive = (flags & O_CREAT_) && (flags & O_EXCL_);
+    int normalize_flags = (flags & O_NOFOLLOW_ || exclusive ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
         (flags & O_CREAT_ ? N_PARENT_DIR_WRITE : 0);
     int err = fs ? path_normalize_in_fs(fs, at, path_raw, path, normalize_flags) :
         path_normalize(at, path_raw, path, normalize_flags);
     if (err < 0)
         return ERR_PTR(err);
     struct mount *mount = find_mount_and_trim_path(path);
+    if (exclusive && mount->fs->stat != NULL) {
+        struct statbuf existing;
+        if (mount->fs->stat(mount, path, &existing) == 0 && S_ISLNK(existing.mode)) {
+            mount_release(mount);
+            return ERR_PTR(_EEXIST);
+        }
+    }
     // A running program's file is not truncated on open (ETXTBSY). Checked
     // before the open, which would truncate it; other opens for writing are
     // checked below, once the inode is known.
