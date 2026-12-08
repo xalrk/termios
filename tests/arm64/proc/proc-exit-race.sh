@@ -108,6 +108,8 @@ done
 i=0
 while [ "$i" -lt "$readers" ]; do
     read -r n s < "$work/read.$i"
+    # Each reader's own counts, so that a slow one shows in a passing log too.
+    echo "proc-race: reader $i reads=$n ps=$s"
     [ "$n" -gt 0 ] && [ "$s" -gt 0 ] || { echo "proc-race: reader $i made no progress (reads=$n ps=$s)" >&2; exit 1; }
     reads=$((reads + n))
     scans=$((scans + s))
