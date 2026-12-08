@@ -89,6 +89,10 @@ bool journal_memory_watch(int pid, int signal, int parent);
 NSArray<NSDictionary *> *journal_memory_watchers(void);
 // Forgets watchers whose process has exited (checked off the main thread).
 void journal_memory_prune_watchers(void);
+// Whether the process task leads (a task from pid_get_task) still runs:
+// one of its threads has not begun to exit. With pids_lock held.
+struct task;
+bool journal_process_running_locked(struct task *task);
 // Marks the run as ended cleanly.
 void journal_clean_exit(void);
 

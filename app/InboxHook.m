@@ -93,8 +93,7 @@ TermiosInboxHookQueued inbox_hook_arrived(NSString *path, NSString *home, NSStri
         *hook_out = hook;
     TermiosInboxHookLine *line = hook_line();
     if (![line enter]) {
-        journal_event(@"inbox-hook", [NSString stringWithFormat:@"%@ %@: not run, %d already waiting",
-                hook.lastPathComponent, path, INBOX_HOOK_QUEUE_MAX]);
+        journal_event(@"inbox-hook", inbox_hook_full_event(hook, path, INBOX_HOOK_QUEUE_MAX));
         return TermiosInboxHookFull;
     }
     dispatch_async(hook_queue(), ^{

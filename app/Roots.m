@@ -7,6 +7,7 @@
 
 #import <FileProvider/FileProvider.h>
 #import "Roots.h"
+#import "RootsImport.h"
 #import "AppGroup.h"
 #import "NSObject+SaneKVO.h"
 #import "RootsBackup.h"
@@ -222,13 +223,10 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
         [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
         return NO;
     }
-    if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error]) {
-        // Nothing half made stays behind: neither the unpacked copy nor
-        // what a move that copies may have left at the destination.
-        [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
-        [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
+    // Never over a root that is there: the name check before the import
+    // compares names, and a release build has no assertion.
+    if (!roots_import_move(NSFileManager.defaultManager, tempDestination, destination, error))
         return NO;
-    }
     [self applyBackupSetting];
 
     void (^addRoot)(void) = ^{

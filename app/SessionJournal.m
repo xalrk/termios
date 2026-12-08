@@ -656,6 +656,20 @@ NSArray<NSDictionary *> *journal_memory_watchers(void) {
     }
 }
 
+bool journal_process_running_locked(struct task *task) {
+    if (task == NULL || task->zombie || task->group == NULL)
+        return false;
+    // A process runs while any of its threads does: its leader may have
+    // ended (pthread_exit in main) while the others go on. Its threads
+    // change only with pids_lock held.
+    struct task *thread;
+    list_for_each_entry(&task->group->threads, thread, group_links) {
+        if (!thread->exiting)
+            return true;
+    }
+    return false;
+}
+
 // Signals the watchers (send) or only forgets those that have exited. Takes
 // the kernel's pids_lock: never call on the main thread.
 static void signal_watchers(bool send) {
@@ -666,10 +680,11 @@ static void signal_watchers(bool send) {
         lock(&pids_lock);
         struct task *task = pid_get_task(pid);
         // The same pid under another parent is a different process.
-        bool same = task != NULL && !task->zombie && !task->exiting && task->parent != NULL &&
+        bool same = journal_process_running_locked(task) && task->parent != NULL &&
                 task->parent->pid == [watcher[@"parent"] intValue];
         // kill(2) of the process: on its shared queue, taken by whichever
-        // of its threads does not block the signal.
+        // of its threads does not block the signal, also when task, its
+        // leader, has ended.
         if (same && send)
             send_process_signal_locked(task, [watcher[@"signal"] intValue], SIGINFO_NIL);
         unlock(&pids_lock);

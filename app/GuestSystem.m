@@ -689,16 +689,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
-        const char *bytes = data.bytes;
-        size_t remaining = data.length;
-        while (remaining > 0) {
-            ssize_t written = write(stdout_fd, bytes, remaining);
-            if (written <= 0)
-                break;
-            bytes += written;
-            remaining -= (size_t) written;
-        }
-        return remaining == 0 ? 0 : 1;
+        return guest_print_data(stdout_fd, data) ? 0 : 1;
     }
     secret_usage(stderr_fd, name);
     return GUEST_EXIT_USAGE;

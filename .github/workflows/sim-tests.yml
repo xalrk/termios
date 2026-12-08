@@ -581,7 +581,9 @@ jobs:
           output="$OUT/results/output.txt"
           [ -f "$output" ] || output="$OUT/guest-output.txt"
           done_line=$(cat "$OUT/results/done" 2>/dev/null || echo "none")
-          failed=$(sed -n 's/^CHECK FAIL \([^:]*\):.*$/\1/p' "$output" 2>/dev/null || true)
+          # [F]AIL: this step's own text, which the log shows, then does not
+          # match a search for failed checks.
+          failed=$(sed -n 's/^CHECK [F]AIL \([^:]*\):.*$/\1/p' "$output" 2>/dev/null || true)
           fails=$(printf '%s' "$failed" | grep -c . || true)
           {
             echo

@@ -63,6 +63,9 @@ NSArray<NSString *> *inbox_hook_environment(NSString *home, NSString *user, NSSt
 // the start of its output.
 NSString *inbox_hook_event(NSString *hook, NSString *path, NSInteger status, BOOL timed_out, double seconds,
         NSString *_Nullable output, NSString *_Nullable failure);
+// The events.log detail for a file the hook was not run for, since waiting
+// were already queued: the path is cleaned as in inbox_hook_event.
+NSString *inbox_hook_full_event(NSString *hook, NSString *path, int waiting);
 // The line of the notice after a run.
 NSString *inbox_hook_notice(NSString *hook, NSString *path, NSInteger status, BOOL timed_out,
         NSString *_Nullable failure);

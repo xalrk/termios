@@ -69,7 +69,11 @@ every launch from the phone's network settings.
 
 A file counts as edited when it differs from the bundled copy and from what
 the app itself last wrote there (or had bundled when developer mode was
-turned on), so an update of the app still updates files nobody touched. A deleted file, or a link or directory in a file's place,
+turned on), so an update of the app still updates files nobody touched. A
+newer manifest counts as installed only when every file the launch had to
+write was written, as without developer mode
+([Updating Termios](FILES.md#updating-termios)); a
+kept edit counts as written. A deleted file, or a link or directory in a file's place,
 also counts as edited. Developer mode never follows a link or reads a large
 file when it compares.
 

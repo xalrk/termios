@@ -319,6 +319,16 @@ NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (
 // reader that stopped reading. False on an error, or once cancelled says so.
 #define GUEST_WRITE_SLICE_MS 100
 bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
+// A command's reply: written as guest_write_cancellable writes, but
+// cancelled is asked only while fd has no room. What the reader takes is
+// written also after the command was cancelled (a last line after Ctrl-C
+// still arrives), and a reader that stopped reading holds the command only
+// until it is cancelled. False on an error, or once given up.
+bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void));
+// The test guest_write_reply makes of cancelled, for flushAll of a
+// GuestPendingOutput that ends a command: true once cancelled says so and
+// fd has no room now.
+bool (^guest_reply_cancelled(int fd, bool (^cancelled)(void)))(void);
 
 // --- The image slots (GuestImage.m) ---
 
@@ -499,6 +509,15 @@ NSString *guest_toast_text(NSString *text);
 // fuchsia, darkgrey, grey, lightgrey, lime, maroon, navy, olive, purple,
 // silver, teal), in any case. False for anything else.
 bool guest_parse_color(const char *text, uint32_t *argb);
+// The contrast ratio of two colours (0xRRGGBB; any alpha byte is ignored),
+// as WCAG defines it: 1 for the same colour, 21 for black on white.
+double guest_contrast_ratio(uint32_t a, uint32_t b);
+#define GUEST_TOAST_MIN_CONTRAST 3.0
+// The colour of a toast's text on background (0xRRGGBB, drawn opaque): the
+// one asked for when it has a contrast of at least GUEST_TOAST_MIN_CONTRAST
+// with the background (*ignored false), otherwise black or white, whichever
+// reads better (*ignored true when one was asked for).
+uint32_t guest_toast_text_color(uint32_t background, bool asked, uint32_t foreground, bool *ignored);
 
 // --- termios sms (GuestShare.m) ---
 

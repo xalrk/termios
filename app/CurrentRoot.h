@@ -17,4 +17,11 @@ void FsInitialize(void);
 /// Files are written to guest fs when the bundle version exceeds /ish/overlay-version.
 void FsApplyOverlay(void);
 
+/// Records how applying overlay version `version` went, for FsApplyOverlay and
+/// developer mode alike: with no failed file the version goes to
+/// /ish/overlay-version and /ish/overlay-pending is emptied; otherwise the
+/// installed version stays as it was and /ish/overlay-pending lists the failed
+/// files (guest paths), so the next launch tries again.
+void FsRecordOverlayResult(int version, NSArray<NSString *> *failedFiles);
+
 NS_ASSUME_NONNULL_END

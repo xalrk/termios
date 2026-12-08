@@ -57,6 +57,9 @@ jobs:
       - name: Root import with overlong names
         run: bash tests/policy/fakefs-long-path.sh build-arm64-linux/tools/fakefsify
 
+      - name: Overlay files at launch (FIFOs, links, directories)
+        run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/overlay/run.sh
+
   macos:
     name: Core and broker (macOS)
     # Intel Mac runners can do this job; set the repository variable MACOS_RUNNER (for example to

@@ -18,6 +18,7 @@
 #include "fs/stat.h"
 #include "fs/path.h"
 #include "fs/real.h"
+#include "GuestRegularFile.h"
 #include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
@@ -111,20 +112,17 @@ bool guest_stdout_reader_gone(void) {
     return gone;
 }
 
+// A guest signal never interrupts a host write (it only marks the command
+// cancelled), so a plain blocking write to a reader that stopped reading
+// would hold the guest thread for good, Ctrl-C and kill included.
+bool guest_print_data(int fd, NSData *data) {
+    return guest_write_reply(fd, data.bytes, data.length, ^bool { return guest_cancelled(); });
+}
+
 void guest_print_json(int fd, NSDictionary *object) {
-    // One write per line, so lines from different threads do not interleave.
-    NSData *line = guest_json_line(object);
-    const char *bytes = line.bytes;
-    size_t remaining = line.length;
-    while (remaining > 0) {
-        ssize_t written = write(fd, bytes, remaining);
-        if (written < 0 && errno == EINTR)
-            continue;
-        if (written <= 0)
-            return;
-        bytes += written;
-        remaining -= (size_t) written;
-    }
+    // A line of up to GUEST_PENDING_CHUNK bytes is one write, so short lines
+    // from different threads do not interleave.
+    guest_print_data(fd, guest_json_line(object));
 }
 
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -273,6 +271,27 @@ bool guest_on_main(double seconds, void (^block)(void)) {
         dispatch_semaphore_signal(done);
     });
     return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC))) == 0;
+}
+
+bool guest_on_main_or_never(double seconds, void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+        return true;
+    }
+    NSObject *lock = [NSObject new];
+    __block bool abandoned = false, ran = false;
+    guest_on_main(seconds, ^{
+        @synchronized (lock) {
+            if (abandoned)
+                return;
+            block();
+            ran = true;
+        }
+    });
+    @synchronized (lock) {
+        abandoned = true;
+        return ran;
+    }
 }
 
 static UIWindow *foreground_window(bool *inactive) {
@@ -558,12 +577,22 @@ NSData *guest_read_file(const char *path, size_t limit, NSString **error) {
     return data;
 }
 
+// Opens the file a command writes to: links are followed, and anything but
+// a regular file is refused without waiting (a FIFO would hold the thread in
+// the host's open(), beyond any cancel; GuestRegularFile.h).
+static struct fd *open_output(const char *path, NSString **error) {
+    struct fd *fd = guest_regular_open_write(path, 0644, GUEST_FILE_FOLLOW);
+    if (!IS_ERR(fd))
+        return fd;
+    *error = PTR_ERR(fd) == _EINVAL ? [NSString stringWithFormat:@"%@: not a regular file", guest_string(path)] :
+            guest_error(path, PTR_ERR(fd));
+    return NULL;
+}
+
 bool guest_write_file(const char *path, NSData *data, NSString **error) {
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
-    if (IS_ERR(fd)) {
-        *error = guest_error(path, PTR_ERR(fd));
+    struct fd *fd = open_output(path, error);
+    if (fd == NULL)
         return false;
-    }
     const char *bytes = data.bytes;
     size_t remaining = data.length;
     ssize_t n = 0;
@@ -582,8 +611,8 @@ bool guest_write_file(const char *path, NSData *data, NSString **error) {
 
 bool guest_replace_file(const char *path, NSData *data, NSString **error) {
     struct statbuf stat;
-    // A symlink is written through, in place, as cp does; so is anything
-    // that is not a regular file.
+    // A symlink is written through, in place, as cp does; anything else
+    // that is not a regular file is refused there.
     int err = generic_statat(AT_PWD, path, &stat, false);
     if (err == 0 && (stat.mode & S_IFMT) != S_IFREG)
         return guest_write_file(path, data, error);
@@ -624,10 +653,9 @@ bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error) {
         *error = [NSString stringWithFormat:@"cannot read %@", source.lastPathComponent];
         return false;
     }
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
-    if (IS_ERR(fd)) {
+    struct fd *fd = open_output(path, error);
+    if (fd == NULL) {
         fclose(in);
-        *error = guest_error(path, PTR_ERR(fd));
         return false;
     }
     char *buffer = malloc(GUEST_IO_CHUNK);

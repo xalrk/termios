@@ -25,6 +25,11 @@
 #   motd-want kept|replaced  what the launch must have done to /etc/motd
 #   after-block DIR          at the end, replace the folder DIR with a file
 #   after-unblock DIR        at the end, remove that file again
+#   after-fifo PATH...       at the end, put a FIFO at each PATH (the
+#                            overlay's own records), for the next launch
+#   fifo-replaced PATH...    each PATH, a FIFO before this launch, must be a
+#                            regular file again: the launch neither waited
+#                            on it nor left it
 #
 # Every check prints one line in the format of tests/sim/selftest.sh:
 #
@@ -293,6 +298,14 @@ if [ "$(expect pending-empty)" = yes ]; then
     fi
 fi
 
+for path in $(expect fifo-replaced); do
+    if [ -f "$path" ] && [ ! -p "$path" ]; then
+        result PASS "fifo-replaced-${path##*/}" "$path, a FIFO before this launch, is a regular file again: the launch did not wait on it"
+    else
+        result FAIL "fifo-replaced-${path##*/}" "$path is $(stat -c %F "$path" 2>/dev/null || echo missing), want a regular file"
+    fi
+done
+
 # --- What happened to the edited files the app owns.
 # Each round edits both files again at its end (below), so every launch
 # shows what it does to an edit made since the one before.
@@ -341,6 +354,13 @@ dir=$(expect after-unblock)
 if [ -n "$dir" ]; then
     [ -f "$dir" ] && rm -f "$dir" && result INFO after-unblock "removed the file $dir, for the next launch"
 fi
+for path in $(expect after-fifo); do
+    if rm -f "$path" && mkfifo "$path" && [ -p "$path" ]; then
+        result INFO "after-fifo-${path##*/}" "$path is now a FIFO, for the next launch"
+    else
+        result FAIL "after-fifo-${path##*/}" "could not put a FIFO at $path"
+    fi
+done
 echo "update-test: motd edited again after $ROUND" >>/etc/motd && sha /etc/motd >"$D/motd-edited"
 echo "# update-test: resolv.conf edited again after $ROUND" >>/etc/resolv.conf &&
     sha /etc/resolv.conf >"$D/resolv-edited"

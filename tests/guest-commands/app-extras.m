@@ -103,6 +103,9 @@ static void test_hook_text(void) {
     check([bounded rangeOfString:@"\033"].location == NSNotFound, "hook event: control characters removed");
     NSString *notice = inbox_hook_notice(@"/root/bin/termios-inbox-hook", @"/root/Inbox/a\nb.txt", 2, NO, nil);
     check([notice isEqualToString:@"Inbox hook termios-inbox-hook for a b.txt: exit 2"], "hook notice");
+    NSString *full = inbox_hook_full_event(@"/root/bin/hook", @"/root/Inbox/a\u202e\033[2Jb.txt", 16);
+    check([full isEqualToString:@"hook /root/Inbox/a  [2Jb.txt: not run, 16 already waiting"],
+            "hook event: a file not run for has its path cleaned");
 }
 
 static void test_font_helpers(void) {

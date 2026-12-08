@@ -89,6 +89,11 @@ NSString *inbox_hook_event(NSString *hook, NSString *path, NSInteger status, BOO
     return detail;
 }
 
+NSString *inbox_hook_full_event(NSString *hook, NSString *path, int waiting) {
+    return [NSString stringWithFormat:@"%@ %@: not run, %d already waiting", hook.lastPathComponent, clean(path, 300),
+            waiting];
+}
+
 NSString *inbox_hook_notice(NSString *hook, NSString *path, NSInteger status, BOOL timed_out, NSString *failure) {
     return [NSString stringWithFormat:@"Inbox hook %@ for %@: %@", clean(hook.lastPathComponent, 60),
             clean(path.lastPathComponent, 120), ending(status, timed_out, failure)];

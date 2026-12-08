@@ -412,7 +412,10 @@ With **Run the Inbox Hook** on (Settings > Inbox Hook; off by default, and
 guest programs cannot turn it on), Termios runs a program of the user's for
 each file or folder that arrives in `~/Inbox` this way: `~/bin/termios-inbox-hook`,
 or Termux's `~/bin/termux-file-editor` when that is missing, whichever is
-first a file with an execute bit. With neither, nothing runs.
+first a file with an execute bit. With neither, nothing runs. In Termux
+`termux-file-editor` is often a link to an editor such as `nano` or `vim`;
+here it runs with no terminal like any hook, so an editor waits for input it
+never gets until it is stopped after 60 seconds.
 
 - **Argument.** The hook gets one argument, the guest path the item landed
   at, for example `/root/Inbox/report-2.pdf`, under the name the Inbox gave
@@ -423,7 +426,9 @@ first a file with an execute bit. With neither, nothing runs.
   environment variable `TERMIOS_INBOX_FILE`. A folder counts as one item, its
   path the argument. An item whose name holds a line break gets no run, so
   hooks that read paths line by line never see one split; the notice says
-  so.
+  so. Other characters are kept as the sending app named the file, control
+  and bidirectional formatting characters included; only the notice and
+  `events.log` show them as spaces.
 - **User and environment.** The hook runs as the user the terminal logs in
   as, in that user's home directory, with `HOME`, `USER`, `LOGNAME`,
   `PATH` (with `~/bin` first), `SHELL=/bin/sh`, `LANG=C.UTF-8`,
@@ -439,7 +444,9 @@ first a file with an execute bit. With neither, nothing runs.
   most 16 wait; an item that arrives while 16 wait gets no run, and the
   notice and `events.log` say so. A hook still running after 60 seconds is
   stopped with `SIGKILL`, together with the programs it started in its
-  process group. iOS may suspend Termios in the background, which pauses the
+  process group. A hook that ends by itself leaves programs it started in
+  the background running, as a shell script does; the next hook runs at
+  most a second later (output those programs write after that is not kept). iOS may suspend Termios in the background, which pauses the
   hook with everything else; time suspended counts toward the 60 seconds.
 - **When it does not run.** Nothing runs while Linux is not running (the
   items are not imported then either), in safe mode, or once the setting is
@@ -487,10 +494,13 @@ Edits to these files are replaced at such an update; an update with the
 same overlay version keeps them. `/etc/resolv.conf` is also written again
 at every launch from the device's DNS servers, so an edit to it lasts until
 the next launch. When some of the files cannot be written, for example
-because a folder on their path was replaced by a file, the new version is
-not recorded: `/ish/overlay-pending` lists the files that failed, and each
+because a folder on their path was replaced by a file, or something other
+than a regular file is at their place (a link, a FIFO or a folder, which are
+left as they are), the new version is not recorded: `/ish/overlay-pending` lists the files that failed, and each
 later launch writes only those again until all are written. Files written
-at the first attempt, and edited since, are left alone. The `termios`
+at the first attempt, and edited since, are left alone. A launch that
+writes `/ish/overlay-version` or `/ish/overlay-pending` puts a regular file
+in place of anything else it finds there. The `termios`
 command files and the clipboard helpers in `/usr/local/bin` are written at
 every launch, as
 [The Linux system](manual/linux.md#device-backups) describes. Nothing else

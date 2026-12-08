@@ -66,6 +66,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#import "CurrentRoot.h"
 #import "DevModeCore.h"
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
@@ -75,6 +76,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/init.h"
+#include "GuestRegularFile.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
 #include "fs/path.h"
@@ -446,24 +448,24 @@ static bool run_overlay(enum dev_edits_policy policy) {
     int version = [manifest[@"version"] isKindOfClass:NSNumber.class] ? [manifest[@"version"] intValue] : 0;
     if (bundle == nil || version <= 0)
         return false;
+    // Read by the rule CurrentRoot.m reads it by (GuestRegularFile.h).
     char buffer[32] = "";
-    int installed = 0;
-    struct fd *fd = generic_open("/ish/overlay-version", O_RDONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
-    if (!IS_ERR(fd)) {
-        ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, buffer, sizeof(buffer) - 1) : -1;
-        if (n > 0)
-            buffer[n] = '\0';
-        installed = atoi(buffer);
-        fd_close(fd);
-    }
+    ssize_t n = guest_regular_read("/ish/overlay-version", buffer, sizeof(buffer) - 1);
+    if (n > 0)
+        buffer[n] = '\0';
+    int installed = n > 0 ? atoi(buffer) : 0;
     bool newer = installed < version;
     unsigned kept = 0, restored = 0, failed = 0;
     NSMutableArray<NSString *> *unrestored = [NSMutableArray array];
+    // Overlay files not written: the version is recorded only without any,
+    // by the same rule as a launch without developer mode (CurrentRoot.m).
+    NSMutableArray<NSString *> *unwritten = [NSMutableArray array];
     if (dev_launch_needs_pass(policy, newer)) {
         for (DevTrackedFile *file in overlay_files(manifest)) {
             NSData *data = [NSData dataWithContentsOfURL:[bundle.bundleURL URLByAppendingPathComponent:file.bundlePath]];
             if (data == nil) {
                 NSLog(@"[RootfsPatch] SKIP %@ (not found in bundle)", file.bundlePath);
+                [unwritten addObject:file.path];
                 continue;
             }
             enum dev_file_state state = file.tracked ? file_state(file.path.UTF8String, data, NULL) : DEV_FILE_SAME;
@@ -482,6 +484,7 @@ static bool run_overlay(enum dev_edits_policy policy) {
                     if (err < 0) {
                         failed++;
                         [unrestored addObject:file.path];
+                        [unwritten addObject:file.path];
                         NSLog(@"[RootfsPatch] FAIL %@ (error %d)", file.path, err);
                         break;
                     }
@@ -493,11 +496,8 @@ static bool run_overlay(enum dev_edits_policy policy) {
                 }
             }
         }
-        if (newer) {
-            generic_mkdirat(AT_PWD, "/ish", 0755);
-            NSData *text = [[NSString stringWithFormat:@"%d\n", version] dataUsingEncoding:NSUTF8StringEncoding];
-            put_guest_file("/ish/overlay-version", text, 0644);
-        }
+        if (newer)
+            FsRecordOverlayResult(version, unwritten);
     }
     // The managed files: an edit is removed here, and installed fresh by
     // guest_commands_init; one that is kept is skipped there.

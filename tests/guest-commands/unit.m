@@ -16,6 +16,7 @@
 #import "GuestPure.h"
 #import "ShortcutsRun.h"
 #import "SessionsPure.h"
+#import "RootsImport.h"
 
 static int failures, checks;
 
@@ -1234,6 +1235,31 @@ static void test_pending_output(void) {
     ok = guest_write_cancellable(p[1], big.bytes, big.length, nil);
     dispatch_semaphore_wait(read_all, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
     check(ok && [got isEqualToData:big], "cancellable write: everything arrives, in order");
+
+    // A reply is written also once the command is cancelled, while the
+    // reader takes it; a reader that stopped reading holds it only until
+    // the command is cancelled.
+    ok = guest_write_reply(p[1], "last\n", 5, ^bool { return true; });
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && [text isEqualToString:@"last\n"], "reply: written once cancelled while the reader takes it");
+    NSMutableData *reply = [NSMutableData dataWithLength:5000];
+    memset(reply.mutableBytes, 'r', reply.length);
+    fill(p[1]);
+    asked = 0;
+    start = [NSDate date];
+    ok = guest_write_reply(p[1], reply.bytes, reply.length, ^bool { return ++asked >= 3; });
+    waited = -start.timeIntervalSinceNow;
+    check(!ok && asked == 3 && waited >= 0.15 && waited < 2, "reply: a full pipe is left once cancelled");
+    drain(p[0]);
+    asked = 0;
+    ok = guest_write_reply(p[1], reply.bytes, reply.length, ^bool { asked++; return false; });
+    NSData *whole = drain(p[0]);
+    check(ok && [whole isEqualToData:reply], "reply: everything arrives while the reader reads");
+    output = [[GuestPendingOutput alloc] initWithLimit:4];
+    [output add:text_data(@"six\n")];
+    ok = [output flushAll:p[1] cancelled:guest_reply_cancelled(p[1], ^bool { return true; })];
+    text = [[NSString alloc] initWithData:drain(p[0]) encoding:NSUTF8StringEncoding];
+    check(ok && [text isEqualToString:@"six\n"], "pending output: the last lines of a command still arrive");
     output = [[GuestPendingOutput alloc] initWithLimit:4];
     close(p[0]);
 
@@ -1737,6 +1763,21 @@ static void test_toast(void) {
     check(!guest_parse_color("#ff00", &color) && !guest_parse_color("#gg0000", &color) &&
             !guest_parse_color("orange", &color) && !guest_parse_color("", &color) && !guest_parse_color(NULL, &color),
             "color: anything else is refused");
+    check(fabs(guest_contrast_ratio(0x000000, 0xffffff) - 21) < 0.01 && guest_contrast_ratio(0x123456, 0x123456) == 1 &&
+            guest_contrast_ratio(0xff000000u, 0x00000000u) == 1, "contrast: 21 for black on white, 1 for one colour, alpha ignored");
+    bool ignored = true;
+    check(guest_toast_text_color(0x000000, true, 0xffff00, &ignored) == 0xffff00 && !ignored,
+            "toast: a readable text colour is kept");
+    check(guest_toast_text_color(0x000000, true, 0x000000, &ignored) == 0xffffff && ignored,
+            "toast: text in the background colour is replaced by white on black");
+    check(guest_toast_text_color(0xffffff, true, 0xffffff, &ignored) == 0x000000 && ignored,
+            "toast: and by black on white");
+    check(guest_toast_text_color(0x202020, true, 0x303030, &ignored) == 0xffffff && ignored,
+            "toast: a colour close to the background is replaced");
+    check(guest_toast_text_color(0xffff00, false, 0, &ignored) == 0x000000 && !ignored,
+            "toast: without a text colour, the one that reads on the background");
+    check(guest_toast_text_color(0x000000, true, 0x00ffffffu, &ignored) == 0xffffff && !ignored,
+            "toast: the text's alpha is ignored, so a transparent colour shows opaque");
 }
 
 static void test_sms(void) {
@@ -1756,6 +1797,52 @@ static void test_sms(void) {
     check(guest_sms_text(@" \n", &error) == nil && [error containsString:@"no text"], "sms: empty text refused");
     NSString *long_text = [@"" stringByPaddingToLength:GUEST_SMS_TEXT_MAX + 1 withString:@"x" startingAtIndex:0];
     check(guest_sms_text(long_text, &error) == nil && [error containsString:@"longer"], "sms: text limit");
+}
+
+// A root import never replaces a root that is there, also under a name that
+// differs only in Unicode normalization.
+static void test_roots_import(void) {
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *base = [manager.temporaryDirectory URLByAppendingPathComponent:NSProcessInfo.processInfo.globallyUniqueString];
+    [manager createDirectoryAtURL:base withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *(^unpacked)(NSString *) = ^NSURL *(NSString *text) {
+        NSURL *dir = [base URLByAppendingPathComponent:NSProcessInfo.processInfo.globallyUniqueString];
+        [manager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [[text dataUsingEncoding:NSUTF8StringEncoding] writeToURL:[dir URLByAppendingPathComponent:@"marker"] atomically:NO];
+        return dir;
+    };
+    NSString *(^marker)(NSURL *) = ^NSString *(NSURL *dir) {
+        NSData *data = [NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"marker"]];
+        return data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    };
+
+    NSURL *existing = [base URLByAppendingPathComponent:@"alpine"];
+    [manager moveItemAtURL:unpacked(@"mine") toURL:existing error:nil];
+    NSURL *temporary = unpacked(@"imported");
+    NSError *error = nil;
+    check(!roots_import_move(manager, temporary, existing, &error) && error.code == EEXIST,
+            "roots: an import onto a root that is there is refused");
+    check([marker(existing) isEqualToString:@"mine"], "roots: the root that was there is kept, data included");
+    check(![manager fileExistsAtPath:temporary.path], "roots: the unpacked copy is removed");
+
+    NSURL *dangling = [base URLByAppendingPathComponent:@"link"];
+    [manager createSymbolicLinkAtURL:dangling withDestinationURL:[base URLByAppendingPathComponent:@"nowhere"] error:nil];
+    temporary = unpacked(@"imported");
+    check(!roots_import_move(manager, temporary, dangling, NULL) &&
+            [manager destinationOfSymbolicLinkAtPath:dangling.path error:nil] != nil,
+            "roots: a link at the name is refused and kept");
+
+    NSURL *fresh = [base URLByAppendingPathComponent:@"fresh"];
+    temporary = unpacked(@"imported");
+    check(roots_import_move(manager, temporary, fresh, &error) && [marker(fresh) isEqualToString:@"imported"] &&
+            ![manager fileExistsAtPath:temporary.path], "roots: an import under a new name is moved in place");
+    [manager removeItemAtURL:base error:nil];
+
+    NSString *composed = @"Caf\u00e9", *decomposed = @"Cafe\u0301";
+    check(![composed isEqualToString:decomposed], "roots: the two spellings differ as strings");
+    check(roots_name_taken(@[@"alpine", composed], decomposed) && roots_name_taken(@[decomposed], composed),
+            "roots: a name that differs only in normalization is taken");
+    check(!roots_name_taken(@[@"alpine", composed], @"Cafe"), "roots: another name is free");
 }
 
 static void test_contact_list(void) {
@@ -1959,6 +2046,7 @@ int main(void) {
         test_toast();
         test_sms();
         test_contact_list();
+        test_roots_import();
         test_sessions_text();
         test_sessions_names();
         test_sessions_sources();

@@ -1335,6 +1335,23 @@ bool guest_write_cancellable(int fd, const void *bytes, size_t length, bool (^ca
     return true;
 }
 
+bool (^guest_reply_cancelled(int fd, bool (^cancelled)(void)))(void) {
+    if (cancelled == nil)
+        return nil;
+    return ^bool {
+        if (!cancelled())
+            return false;
+        // Cancelled: go on only while the reader takes more now.
+        struct pollfd ready = {.fd = fd, .events = POLLOUT};
+        return !(poll(&ready, 1, 0) == 1 && (ready.revents & POLLOUT) != 0 &&
+                (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0);
+    };
+}
+
+bool guest_write_reply(int fd, const void *bytes, size_t length, bool (^cancelled)(void)) {
+    return guest_write_cancellable(fd, bytes, length, guest_reply_cancelled(fd, cancelled));
+}
+
 // --- The image slots ---
 
 bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket) {
@@ -1878,6 +1895,26 @@ bool guest_parse_color(const char *text, uint32_t *argb) {
         }
     }
     return false;
+}
+
+static double relative_luminance(uint32_t rgb) {
+    double channels[3] = {((rgb >> 16) & 0xff) / 255.0, ((rgb >> 8) & 0xff) / 255.0, (rgb & 0xff) / 255.0};
+    for (int i = 0; i < 3; i++)
+        channels[i] = channels[i] <= 0.03928 ? channels[i] / 12.92 : pow((channels[i] + 0.055) / 1.055, 2.4);
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+double guest_contrast_ratio(uint32_t a, uint32_t b) {
+    double la = relative_luminance(a), lb = relative_luminance(b);
+    return (fmax(la, lb) + 0.05) / (fmin(la, lb) + 0.05);
+}
+
+uint32_t guest_toast_text_color(uint32_t background, bool asked, uint32_t foreground, bool *ignored) {
+    *ignored = false;
+    if (asked && guest_contrast_ratio(background, foreground) >= GUEST_TOAST_MIN_CONTRAST)
+        return foreground & 0xffffff;
+    *ignored = asked;
+    return guest_contrast_ratio(background, 0x000000) >= guest_contrast_ratio(background, 0xffffff) ? 0x000000 : 0xffffff;
 }
 
 // --- termios sms ---

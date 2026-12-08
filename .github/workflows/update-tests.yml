@@ -95,7 +95,7 @@ jobs:
       CONFIGURATION: Release
       BUNDLE_ID: dev.termios.app
       OUT: ${{ github.workspace }}/out
-      ROUNDS: update relaunch reinstall overlay-raised overlay-blocked overlay-retry
+      ROUNDS: update relaunch reinstall overlay-raised overlay-blocked overlay-retry overlay-fifo
       # Seconds to wait for each guest script to finish.
       PREPARE_TIMEOUT: '1500'
       VERIFY_TIMEOUT: '900'
@@ -527,7 +527,8 @@ jobs:
 
           echo "--- round overlay-retry: a relaunch writes only the files that failed"
           verify overlay-retry "$RAISED2_APP" "motd-want kept
-          pending-empty yes"
+          pending-empty yes
+          after-fifo /ish/overlay-version /ish/overlay-pending"
           xcrun simctl spawn "$SIM_UDID" log show --style compact --last 15m \
             --predicate "process == \"$APP_EXECUTABLE\" AND eventMessage CONTAINS \"RootfsPatch\"" > "$OUT/overlay-log.txt" 2>&1 || true
           grep -a 'RootfsPatch\] \(retrying\|done\|applying\)' "$OUT/overlay-log.txt" || true
@@ -536,6 +537,18 @@ jobs:
             host_check PASS overlay-retry retry-log "the app log says: $line"
           else
             host_check FAIL overlay-retry retry-log "no line '$line' in the app log"
+          fi
+
+          echo "--- round overlay-fifo: FIFOs at the overlay's records; the launch must not wait on them"
+          # Neither record can be read, so the launch writes the whole
+          # overlay again and puts regular files in their place.
+          verify overlay-fifo "$RAISED2_APP" "motd-want replaced
+          pending-empty yes
+          fifo-replaced /ish/overlay-version /ish/overlay-pending"
+          if [ -f "$OUT/guest/verify-overlay-fifo.done" ]; then
+            host_check PASS overlay-fifo launch "the launch with FIFOs at /ish/overlay-version and /ish/overlay-pending finished"
+          else
+            host_check FAIL overlay-fifo launch "the launch with FIFOs at /ish/overlay-version and /ish/overlay-pending did not finish: it may wait on a FIFO"
           fi
 
       - name: Collect logs and crash reports

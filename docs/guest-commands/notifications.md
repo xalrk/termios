@@ -38,8 +38,11 @@ later. With `--tap`, a tap on the notification itself also answers, once it
 brought Termios to the front (within 5 seconds; otherwise it does not count):
 the command exits 0 and prints nothing, or `{"kind":"tap","value":""}` with
 `--json`. `--ask` needs at least one `--option`, `--reply` or `--tap`. A
-waiting `--tap` question keeps the app's keep-alive busy for at most 12
-hours, however long it waits. Exit status: 0 for an answer or a posted
+question that waits a set time (`--wait` above 0, without `--tap`) keeps the
+app's keep-alive busy for that time. One that waits without a limit, or for
+a tap, keeps nothing busy: a tap brings Termios to the front, and a button
+or a reply reaches the waiting command once iOS starts Termios to deliver
+it. Exit status: 0 for an answer or a posted
 notification, 1 when the notification is dismissed, opened without an answer,
 removed (`--remove`), replaced by another question with the same id, or
 refused, 2 for a usage error and 4 on timeout.

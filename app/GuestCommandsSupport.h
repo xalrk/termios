@@ -94,7 +94,13 @@ bool guest_stdout_is_terminal(void);
 // discarded, so a command that streams until interrupted asks this as it
 // goes and ends, as a program ended by SIGPIPE would.
 bool guest_stdout_reader_gone(void);
-// Writes one JSON object followed by a newline.
+// Writes a one-shot reply on the command's own thread. The reader may stop
+// reading: it waits for room only until the command is cancelled (what fits
+// is still written after Ctrl-C). Output that goes on for as long as the
+// command runs goes through a GuestPendingOutput instead. False when not
+// everything was written.
+bool guest_print_data(int fd, NSData *data);
+// Writes one JSON object followed by a newline, as guest_print_data does.
 void guest_print_json(int fd, NSDictionary *object);
 // The app's audio session has one kind of user at a time: speech (any number
 // of queued utterances) or one recording. A claim fails while the other kind,
@@ -114,6 +120,10 @@ bool guest_foreground(double settle);
 // timeout, in which case the block may still run later, so it must only touch
 // objects it retains. Use instead of dispatch_sync from guest threads.
 bool guest_on_main(double seconds, void (^block)(void));
+// As guest_on_main, but on timeout the block never runs later: true when it
+// ran (also if it ran while the wait was giving up), false when it never
+// will. For a block that adds something only the caller can take away.
+bool guest_on_main_or_never(double seconds, void (^block)(void));
 
 // Starts UI on the main thread and waits for it to call finish (on the main
 // thread) with an exit status. Guest UI is shown one at a time; presentation

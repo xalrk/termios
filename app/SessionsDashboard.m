@@ -199,18 +199,7 @@ int guest_sessions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         if (json) {
             guest_print_json(stdout_fd, report);
         } else {
-            NSData *table = [sessions_table(report) dataUsingEncoding:NSUTF8StringEncoding];
-            const char *bytes = table.bytes;
-            size_t left = table.length;
-            while (left > 0) {
-                ssize_t written = write(stdout_fd, bytes, left);
-                if (written < 0 && errno == EINTR)
-                    continue;
-                if (written <= 0)
-                    break;
-                bytes += written;
-                left -= (size_t) written;
-            }
+            guest_print_data(stdout_fd, [sessions_table(report) dataUsingEncoding:NSUTF8StringEncoding]);
         }
     }
     return 0;

@@ -457,6 +457,10 @@ token="selftest-$$-$(date +%s)"
 check clipboard-write 0 20 sh -c "printf '%s' '$token' > /dev/clipboard"
 check clipboard-read 0 20 cat /dev/clipboard
 expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was written"
+# A FIFO named as the output file is refused at once, never waited on.
+rm -f "$WORK/clip-fifo" && mkfifo "$WORK/clip-fifo"
+check clipboard-get-fifo 1 20 termios clipboard get -o "$WORK/clip-fifo"
+expect clipboard-get-fifo-says clipboard-get-fifo 'not a regular file' "the refusal says why"
 # A write-only descriptor needs only clipboard.write: it must not learn the
 # clipboard's length (or its text), and closing it unwritten changes nothing.
 if command -v python3 >/dev/null 2>&1; then
@@ -1296,6 +1300,199 @@ if [ -f /usr/local/bin/native-probe ]; then
 fi
 
 # ---------------------------------------------------------------------------
+stage waits "sleeps, signals, timeouts, CPU time and exits, on the host's own wait and clock calls"
+
+# The kernel waits and reads CPU clocks through calls of the host system, and
+# some of those paths exist only on Apple systems, so the simulator is where
+# they run. Every wait here is bounded; a result outside a bound is a WARN
+# until the bounds have been seen on a few runs.
+
+# The seconds since START (an uptime from now), with two decimals.
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.2f", b - a }'; }
+# Whether A <= B for decimal numbers.
+le() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a <= b) }'; }
+# Whether process PID has ended (gone, or a zombie waiting to be reaped).
+ended() {
+    [ -r "/proc/$1/stat" ] || return 0
+    [ "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)" = Z ]
+}
+# gone_within NAME PID SECONDS WHAT: WARN unless PID ends within SECONDS;
+# reaps it, so its status is in $rc.
+gone_within() {
+    _start=$(now)
+    while ! ended "$2" && le "$(since "$_start")" "$(($3 + 2))"; do sleep 0.05; done
+    _took=$(since "$_start")
+    if ended "$2"; then
+        wait "$2" 2>/dev/null
+        rc=$?
+        if le "$_took" "$3"; then result PASS "$1" "$4 ended in ${_took}s (status $rc)"
+        else result WARN "$1" "$4 ended only after ${_took}s, more than $3 s (status $rc)"; fi
+    else
+        result WARN "$1" "$4 still running after ${_took}s"
+        kill -KILL "$2" 2>/dev/null
+        wait "$2" 2>/dev/null
+        rc=$?
+    fi
+}
+
+sleep infinity &
+p=$!
+sleep 3
+if ended "$p"; then
+    wait "$p" 2>/dev/null
+    result WARN sleep-infinity "sleep infinity ended within 3 s (status $?)"
+else
+    result PASS sleep-infinity "sleep infinity still sleeps after 3 s"
+    kill "$p"
+    gone_within sleep-infinity-kill "$p" 1 "sleep infinity, sent SIGTERM,"
+fi
+
+# A program started in the background from a script ignores SIGINT (the
+# shell sets that), so SIGINT needs a program that resets it first.
+for sig in TERM HUP; do
+    sleep 100 &
+    p=$!
+    sleep 0.5
+    kill -"$sig" "$p"
+    gone_within "sleep-sig$sig" "$p" 1 "sleep 100, sent SIG$sig,"
+done
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("sleep", ["sleep", "100"])' &
+    p=$!
+    sleep 2
+    kill -INT "$p"
+    gone_within sleep-sigINT "$p" 1 "sleep 100, sent SIGINT,"
+else
+    result SKIP sleep-sigINT "no python3 to start a program that takes SIGINT"
+fi
+
+# A read that waits on a pipe no one writes to: the shell holds the FIFO's
+# write end open, so cat neither reads nor sees its end.
+rm -f "$WORK/never"
+# A failed redirection of exec would end this shell, so a subshell tries it
+# first.
+if mkfifo "$WORK/never" && (exec 3<>"$WORK/never") 2>/dev/null; then
+    exec 3<>"$WORK/never"
+    for sig in TERM HUP; do
+        cat "$WORK/never" >/dev/null &
+        p=$!
+        sleep 0.5
+        if ended "$p"; then
+            wait "$p" 2>/dev/null
+            result WARN "pipe-read-sig$sig" "cat ended by itself (status $?) before the signal"
+            continue
+        fi
+        kill -"$sig" "$p"
+        gone_within "pipe-read-sig$sig" "$p" 1 "cat waiting on a pipe, sent SIG$sig,"
+    done
+    exec 3>&-
+else
+    result WARN pipe-read "could not open a FIFO in $WORK"
+fi
+rm -f "$WORK/never"
+
+# timeout: BusyBox's sends SIGTERM after the time; it then exits with the
+# program's status, 143, or with 124 where it follows coreutils.
+_start=$(now)
+timeout 2 sleep 10
+rc=$?
+_took=$(since "$_start")
+case $rc in
+    124 | 143) result PASS timeout-status "timeout 2 sleep 10: exit $rc" ;;
+    *) result WARN timeout-status "timeout 2 sleep 10: exit $rc, expected 124 or 143" ;;
+esac
+if le 1.5 "$_took" && le "$_took" 4; then result PASS timeout-time "returned after ${_took}s (2 s asked)"
+else result WARN timeout-time "returned after ${_took}s, expected 1.5 to 4 s"; fi
+
+# CPU time: a shell loop that runs for about a second of wall time, then the
+# user and system time of the shell that ran it, from its /proc/PID/stat and
+# from times.
+sh -c 'read -r start _ </proc/uptime
+end=$(awk -v s="$start" "BEGIN { print s + 1 }")
+i=0
+while :; do
+    i=$((i + 1))
+    if [ $((i % 500)) = 0 ]; then
+        read -r up _ </proc/uptime
+        awk -v u="$up" -v e="$end" "BEGIN { exit !(u >= e) }" && break
+    fi
+done
+read -r stat </proc/$$/stat
+set -- ${stat##*) }
+echo "loops $i utime ${12} stime ${13}"' >"$LOGS/cpu-loop.out" 2>&1
+read -r _ loops _ utime _ stime <"$LOGS/cpu-loop.out"
+case "$utime$stime" in
+    *[!0-9]* | "") result WARN cpu-time "no reading: $(head -c 200 "$LOGS/cpu-loop.out")" ;;
+    *)
+        # Clock ticks of 1/100 s; the loop ran for about a second.
+        if [ "$utime" -ge 10 ] && [ $((utime + stime)) -le 300 ]; then
+            result PASS cpu-time "a busy second: ${utime} ticks user, ${stime} system ($loops loops)"
+        else
+            result WARN cpu-time "a busy second: ${utime} ticks user, ${stime} system ($loops loops); expected 10 to 300 in all, mostly user"
+        fi
+        ;;
+esac
+result INFO cpu-times "times: $(times | tr '\n' ' ')"
+
+read -r up1 _ </proc/uptime
+d1=$(date +%s)
+sleep 3
+read -r up2 _ </proc/uptime
+d2=$(date +%s)
+du=$(awk -v a="$up1" -v b="$up2" 'BEGIN { printf "%.2f", b - a }')
+dd=$((d2 - d1))
+if le 2.5 "$du" && le "$du" 5 && le "$(awk -v a="$du" -v b="$dd" 'BEGIN { d = a - b; print d < 0 ? -d : d }')" 1.1; then
+    result PASS clocks "sleep 3: /proc/uptime advanced ${du}s, date ${dd}s"
+else
+    result WARN clocks "sleep 3: /proc/uptime advanced ${du}s, date ${dd}s; expected about 3 for both"
+fi
+
+# A process with several threads, each blocked in a sleep, ends promptly:
+# by exiting, and by a signal.
+if command -v python3 >/dev/null 2>&1; then
+    run threads-exit 60 python3 -c 'import threading, time
+for _ in range(4):
+    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+time.sleep(0.5)
+print("exiting at", open("/proc/uptime").read().split()[0], flush=True)'
+    _at=$(sed -n 's/^exiting at //p' "$LOGS/threads-exit.out")
+    _done=$(now)
+    if [ "$rc" != 0 ] || [ -z "$_at" ]; then
+        result WARN threads-exit "exit $rc after ${elapsed}s"; show threads-exit
+    elif le "$(awk -v a="$_at" -v b="$_done" 'BEGIN { print b - a }')" 2; then
+        result PASS threads-exit "4 sleeping threads: the process ended $(awk -v a="$_at" -v b="$_done" 'BEGIN { printf "%.2f", b - a }')s after its last line"
+    else
+        result WARN threads-exit "4 sleeping threads: the process ended $(awk -v a="$_at" -v b="$_done" 'BEGIN { printf "%.2f", b - a }')s after its last line, more than 2 s"
+    fi
+    python3 -c 'import threading, time
+for _ in range(4):
+    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+time.sleep(60)' &
+    p=$!
+    sleep 3
+    kill -TERM "$p"
+    gone_within threads-sigTERM "$p" 2 "python3 with 4 sleeping threads, sent SIGTERM,"
+else
+    result SKIP threads-exit "no python3 for a program with threads"
+fi
+
+# Nothing left behind: no zombie children of this shell, and no kernel line
+# about threads that would not end.
+zombies=$(cat /proc/[0-9]*/stat 2>/dev/null | sed 's/.*) //' | awk -v p=$$ '$1 == "Z" && $2 == p' | wc -l)
+if [ "$zombies" = 0 ]; then result PASS no-zombies "no zombie children of the test shell"
+else result WARN no-zombies "$zombies zombie children of the test shell"; fi
+if dmesg >"$LOGS/waits-dmesg.out" 2>&1; then
+    if grep -E 'SAFETY-VALVE|did not end' "$LOGS/waits-dmesg.out" >"$LOGS/waits-valve.out"; then
+        result WARN kernel-log "$(wc -l <"$LOGS/waits-valve.out") kernel lines about threads that would not end"
+        show waits-valve 10
+    else
+        result PASS kernel-log "no SAFETY-VALVE or 'did not end' line in the kernel log"
+    fi
+else
+    result SKIP kernel-log "dmesg cannot be read here"
+fi
+
+# ---------------------------------------------------------------------------
 stage web "the web driver, secrets, downloads and installs, against a page served in the guest"
 
 # A copy of the test page of tests/guest-commands/run.sh, served on
@@ -1554,53 +1751,16 @@ else
     SERVER=
 fi
 
+# ---------------------------------------------------------------------------
+stage termux "toast in front, and the Termux:API additions, off by default"
+
 # termios toast in front: a banner inside the app, no iOS dialog; usage
-# errors are refused. It runs before the notification alert, which takes the
-# app out of the foreground until it is answered.
-timeout 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast" </dev/null >"$LOGS/toast.out" 2>&1
-rc=$?
-case $rc in
-    0) result PASS toast "shown" ;;
-    3) result WARN toast "exit 3: the app was not in the foreground" ; show toast ;;
-    *) result FAIL toast "exit $rc"; show toast ;;
-esac
+# errors are refused. Nothing before this leaves an iOS permission alert
+# open (the notification checks come at the end), so the app is in front.
+check toast 0 20 termios toast -g top -b '#303030' -c white "Termios self-test: a toast"
 shot toast 1
 check toast-usage 2 20 termios toast -g sideways hello
 check toast-empty 2 20 termios toast "  "
-
-shot terminal-before-notify 3
-
-# ---------------------------------------------------------------------------
-stage notify "notifications (permission cannot be granted from the command line)"
-
-timeout 25 termios notify -t "Termios self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
-notify=$!
-sleep 2
-shot notify 2
-wait $notify
-rc=$?
-case $rc in
-    0) result PASS notify "scheduled" ;;
-    1) result WARN notify "exit 1: not allowed (expected without a granted permission)" ;;
-    143|124) result WARN notify "still waiting after 25 s (permission alert unanswered), cancelled" ;;
-    *) result FAIL notify "exit $rc" ;;
-esac
-show notify
-shot after-notify 1
-
-# termios notify --image and --tap: their arguments are read before anything
-# is posted. Each call counts against the notify rate (5 at once).
-printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
-check notify-tap-usage 2 20 termios notify --tap hello
-check notify-image-missing 2 20 termios notify --image "$WORK/no-such.png" hello
-timeout 25 termios notify -t "Termios self-test" --image "$WORK/dot.gif" "an image" </dev/null >"$LOGS/notify-image.out" 2>&1
-rc=$?
-case $rc in
-    0) result PASS notify-image "scheduled with the image" ;;
-    1) result WARN notify-image "exit 1: not allowed or the image was refused" ; show notify-image ;;
-    143|124) result WARN notify-image "still waiting after 25 s (permission alert unanswered), cancelled" ;;
-    *) result FAIL notify-image "exit $rc"; show notify-image ;;
-esac
 
 # The permissions of the Termux:API gaps are off by default: a valid request
 # is refused at once with status 5, before any iOS dialog.
@@ -1967,6 +2127,58 @@ expect quick-action-sessions quick-actions 'app\.termios\.quick-action\.sessions
 
 app_ask font-broken
 expect font-broken-refused font-broken '^refused deleted unlisted: ' "refused, deleted and not listed"
+
+# ---------------------------------------------------------------------------
+stage notify "notifications, after every check that needs the app in front"
+
+# The workflow asks simctl to grant the notification permission, which not
+# every Xcode can do. Without it, the first termios notify shows iOS's
+# permission alert, which nothing here can answer and which keeps the app
+# out of the foreground from then on: so this stage comes after every check
+# that needs the app in front, and its checks are WARN. With the permission
+# granted they are real checks.
+if termios keepalive status --json 2>/dev/null | tr -d ' \n\t' | grep -q '"notifications":"authorized"'; then
+    notify_granted=1
+    result INFO notify-permission "granted before the stage: the notify checks must pass"
+else
+    notify_granted=
+    result INFO notify-permission "not granted: termios notify shows iOS's alert, and the notify checks are WARN"
+fi
+# notify_soft NAME DETAIL: FAIL with the permission granted, else WARN.
+notify_soft() {
+    if [ -n "$notify_granted" ]; then result FAIL "$1" "$2"; else result WARN "$1" "$2"; fi
+}
+
+shot terminal-before-notify 3
+timeout 25 termios notify -t "Termios self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
+notify=$!
+sleep 2
+shot notify 2
+wait $notify
+rc=$?
+case $rc in
+    0) result PASS notify "scheduled" ;;
+    1) notify_soft notify "exit 1: not allowed" ;;
+    143|124) notify_soft notify "still waiting after 25 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify "exit $rc" ;;
+esac
+show notify
+shot after-notify 1
+
+# termios notify --image and --tap: their arguments are read before anything
+# is posted (a refused image is exit 2). Each call counts against the notify
+# rate (5 at once).
+printf 'GIF89a\001\000\001\000\000\000\000;' >"$WORK/dot.gif"
+check notify-tap-usage 2 20 termios notify --tap hello
+check notify-image-missing 2 20 termios notify --image "$WORK/no-such.png" hello
+timeout 25 termios notify -t "Termios self-test" --image "$WORK/dot.gif" "an image" </dev/null >"$LOGS/notify-image.out" 2>&1
+rc=$?
+case $rc in
+    0) result PASS notify-image "scheduled with the image" ;;
+    1) notify_soft notify-image "exit 1: not allowed or the attachment was refused" ; show notify-image ;;
+    143|124) notify_soft notify-image "the image was taken; still waiting after 25 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify-image "exit $rc"; show notify-image ;;
+esac
 
 # ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"

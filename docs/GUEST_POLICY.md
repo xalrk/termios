@@ -125,7 +125,7 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `haptic` | `haptic` | always | off | | 10 per second; `-d` vibrations last at most 5 seconds. Stays on in safe mode. |
 | `say` | `say` | always | off | | `termios say`, `termios voices` and `termios media` (playing the program's own audio files). |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
-| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). Also `termios toast`, which shows no dialog and is only rate limited. |
+| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). Also `termios toast`, which shows no dialog but is refused in the same way: status 6 while a dialog is open, status 7 during the back-off, and the same rates. |
 | `share` | `share` | always | off | | The system sheet is the consent. |
 | `open-in` | `open-in` | always | off | | The system menu is the consent. |
 | `open.web` | `open` | session | ask, off | hosts: always, off | One open every 3 seconds. |
@@ -158,8 +158,8 @@ subcommand's review settles them:
 | `photos` | `pick` | always | ask, session, off | `termios pick`; the system picker is the consent |
 | `camera` | `camera` | always | ask, session, off | `termios camera`, `termios scan`; the user presses the shutter |
 | `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
-| `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera` |
-| `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts` |
+| `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera`. Three at once, then one every 5 seconds |
+| `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts`. Three at once, then one a minute |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` (asked once its arguments are read; `--status` and `--stop` ask nothing), and the microphone for `termios listen` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |

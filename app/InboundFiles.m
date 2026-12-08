@@ -22,6 +22,7 @@
 #import "GuestConsent.h"
 #import "GuestActivity.h"
 #import "InboxHook.h"
+#import "GuestBanner.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
@@ -103,7 +104,10 @@ static int copy_file(const char *host, NSString *guest, const struct stat *st, c
     int in = open(host, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (in < 0)
         return err_map(errno);
-    struct fd *out = generic_open(guest.UTF8String, O_WRONLY_ | O_CREAT_ | O_EXCL_, (st->st_mode & 0111) ? 0755 : 0644);
+    // O_NOFOLLOW_ with O_EXCL_, as open(2) treats a link at the name: it is
+    // refused, never created through.
+    struct fd *out = generic_open(guest.UTF8String, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_,
+            (st->st_mode & 0111) ? 0755 : 0644);
     if (IS_ERR(out)) {
         close(in);
         return (int) PTR_ERR(out);
@@ -655,10 +659,13 @@ static UIWindow *foreground_window(void) {
     self.label.text = [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)];
 }
 
+// Below any standing banner of a guest command (GuestBanner.h), which must
+// stay in sight.
 - (void)layoutInWindow:(UIWindow *)window {
     CGFloat width = MIN(window.bounds.size.width - 32, 560);
     CGSize size = [self.label sizeThatFits:CGSizeMake(width - 24, CGFLOAT_MAX)];
-    self.frame = CGRectMake((window.bounds.size.width - width) / 2, window.safeAreaInsets.top + 8, width, size.height + 20);
+    CGFloat y = guest_banner_bottom(window, window.safeAreaInsets.top + 8);
+    self.frame = CGRectMake((window.bounds.size.width - width) / 2, y, width, size.height + 20);
     self.label.frame = CGRectMake(12, 10, width - 24, size.height);
 }
 
@@ -701,6 +708,7 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     [notice layoutInWindow:window];
     notice.alpha = 0;
     [window addSubview:notice];
+    guest_banners_to_front();
     [UIView animateWithDuration:0.25 animations:^{
         notice.alpha = 1;
     }];

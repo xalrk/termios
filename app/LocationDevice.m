@@ -491,6 +491,9 @@ void location_keepalive_get(struct location_keepalive_state *state) {
 // one taken long before (perhaps before the permission was given) is never
 // printed.
 #define LOCATION_LAST_SECONDS 300
+// Positions of --watch that wait for a slow reader; past this the oldest
+// not yet begun are dropped.
+#define LOCATION_QUEUE_MAX 16
 
 static struct guest_location_fix location_fix(CLLocation *location) {
     struct guest_location_fix fix = {
@@ -584,6 +587,13 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     double start = NSDate.date.timeIntervalSince1970;
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
     dispatch_semaphore_t never = dispatch_semaphore_create(0);
+    // Lines wait here and are written only as far as the reader takes them
+    // without waiting, as termios midi monitor does: a program that stops
+    // reading costs positions (counted on standard error), never a thread
+    // waiting in write with the tracker kept running.
+    GuestPendingOutput *output = [[GuestPendingOutput alloc] initWithLimit:LOCATION_QUEUE_MAX];
+    GuestPendingOutput *notices = [[GuestPendingOutput alloc] initWithLimit:4];
+    unsigned long reported = 0;
     int status = 0;
     bool any = false;
     for (;;) {
@@ -615,14 +625,28 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             NSMutableDictionary *json = [guest_location_json(&fix, NSDate.date.timeIntervalSince1970) mutableCopy];
             if (json != nil) {
                 json[@"precise"] = @(precise);
-                guest_print_json(stdout_fd, json);
+                [output add:guest_json_line(json)];
                 any = true;
             }
             printed = latest;
             if (!watch)
                 break;
+        }
+        if (watch) {
+            bool flushed = [output flushNow:stdout_fd];
+            unsigned long lost = output.dropped;
+            if (lost > reported) {
+                [notices add:[[NSString stringWithFormat:@"%s: %lu positions dropped: the output is read too slowly\n",
+                        name, lost - reported] dataUsingEncoding:NSUTF8StringEncoding]];
+                reported = lost;
+            }
+            [notices flushNow:stderr_fd];
             if (guest_stdout_reader_gone()) {
                 status = 128 + SIGPIPE;
+                break;
+            }
+            if (!flushed) {
+                status = 1;
                 break;
             }
         }
@@ -645,6 +669,12 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         [(__bridge LocationTracker *) owned readerClosed:generation];
         CFRelease(owned);
     });
+    // The one position, or what --watch still holds when it ends, once the
+    // tracker is let go, as a reply: waits for the reader only until the
+    // command is cancelled.
+    [output flushAll:stdout_fd cancelled:guest_reply_cancelled(stdout_fd, ^bool {
+        return guest_cancelled();
+    })];
     return status;
 }
 

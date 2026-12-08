@@ -619,8 +619,7 @@ static void watch_jobs(void) {
         NSMutableArray<NSNumber *> *dead = [NSMutableArray array];
         lock(&pids_lock);
         for (NSNumber *identifier in watched) {
-            struct task *task = pid_get_task(watched[identifier].intValue);
-            if (task == NULL || task->zombie || task->exiting)
+            if (!journal_process_running_locked(pid_get_task(watched[identifier].intValue)))
                 [dead addObject:identifier];
         }
         unlock(&pids_lock);

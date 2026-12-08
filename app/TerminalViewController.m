@@ -360,7 +360,7 @@ static const NSUInteger kMaximumSessions = 9;
 // user planted) and given to that user.
 static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     generic_unlinkat(AT_PWD, path.fileSystemRepresentation);
-    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0600);
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
     fd->ops->write(fd, data.bytes, data.length);

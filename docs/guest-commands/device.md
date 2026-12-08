@@ -108,7 +108,9 @@ prints it; `--last` prints the latest position Termios already has at once
 when it is at most 5 minutes old, and otherwise waits for a new one, so a
 position taken long before (perhaps before the permission was given) is
 never printed; `--watch` prints one line per new position
-until it is interrupted or the reader of its output is gone. `-T SECONDS`
+until it is interrupted or the reader of its output is gone. Up to 16
+positions wait for a slow reader; beyond that the oldest are dropped and
+counted on stderr. `-T SECONDS`
 (default 30, at most 600) limits the wait for a position, with `--watch` the
 wait for the first one; the command exits 4 when it passes.
 
