@@ -141,6 +141,10 @@ struct task {
     // (whole guest address space) from leaking forever when the thread never
     // re-enters do_exit(). Cleared once released so it never double-frees.
     bool mm_release_deferred;
+    // The reference to its sighand of a thread taken out of its process the
+    // same way: it may still be waiting on that sighand's lock, so the
+    // reference goes in the same cleanup handler.
+    struct sighand *sighand_release_deferred;
 
     // this structure is allocated on the stack of the parent's clone() call
     struct vfork_info {

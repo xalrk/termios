@@ -22,11 +22,21 @@ void cond_destroy(cond_t *cond) {
 static bool is_signal_pending(lock_t *lock) {
     if (!current)
         return false;
-    if (lock != &current->sighand->lock)
-        lock(&current->sighand->lock);
+    // No sighand: a group exit or an execve took the thread out of its
+    // process (detach_stuck_thread), and it is being ended. (Its sighand
+    // was dereferenced, at every slice of a wait.)
+    struct sighand *sighand = current->sighand;
+    if (sighand == NULL)
+        return true;
+    if (lock == &sighand->lock)
+        return task_signal_pending(current);
+    // With a reference: the slot may be emptied meanwhile.
+    sighand = task_sighand_lock(current);
+    if (sighand == NULL)
+        return true;
     bool pending = task_signal_pending(current);
-    if (lock != &current->sighand->lock)
-        unlock(&current->sighand->lock);
+    unlock(&sighand->lock);
+    sighand_release(sighand);
     return pending;
 }
 

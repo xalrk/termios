@@ -169,7 +169,9 @@ static void detach_stuck_thread(struct task *task) {
     list_remove(&task->group_links);
     if (stuck_sighand != NULL) {
         unlock(&stuck_sighand->lock);
-        sighand_release(stuck_sighand);
+        // Released by the thread's own cleanup: it may be asleep on this
+        // lock (a pause, a sigtimedwait), and would wake in freed memory.
+        task->sighand_release_deferred = stuck_sighand;
     }
     notify(&task->group->thread_left);
     // [T-ish-mem-uaf-user-write / T-ish-mm-leak-refcount-handoff]

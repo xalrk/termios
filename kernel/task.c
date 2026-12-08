@@ -79,6 +79,8 @@ struct task *task_create_(struct task *parent) {
     task->started = false;
     task->cpu_time_counted = false;
     task->ended_by_exec = false;
+    task->mm_release_deferred = false;
+    task->sighand_release_deferred = NULL;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
     // Offload state belongs to one execution, never a copied/forked child.
@@ -197,6 +199,10 @@ static void task_run_tlb_cleanup(void *arg) {
     // the whole guest address space instead of leaking it forever. `current`
     // is a __thread TLS pointer, still valid inside pthread cleanup.
     struct task *self = current;
+    if (self != NULL && self->sighand_release_deferred != NULL) {
+        sighand_release(self->sighand_release_deferred);
+        self->sighand_release_deferred = NULL;
+    }
     if (self != NULL && self->mm_release_deferred && self->mm != NULL) {
         self->mm_release_deferred = false;
         mm_release(self->mm);
