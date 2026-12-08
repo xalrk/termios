@@ -586,6 +586,11 @@ check regress_pid_range 'pid-range: 0 failure(s)'
 build regress_huge_timeout
 LANES='native guest guest-fakefs' check regress_huge_timeout 'huge-timeout: 0 failure(s)'
 
+# open with O_CREAT and O_EXCL fails with EEXIST on a symbolic link, also a
+# dangling one, and creates nothing.
+build regress_excl_symlink
+LANES='native guest guest-fakefs' check regress_excl_symlink 'excl-symlink: 0 failure(s)'
+
 # execve takes argv and envp up to a quarter of the stack limit together,
 # and strings up to 32 pages.
 build regress_arg_max
