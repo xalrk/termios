@@ -77,6 +77,7 @@ To pass options, add them to `args`, for example
 | `phone_ask_confirm` | `termios dialog confirm` | Yes/No alert. |
 | `phone_ask_input` | `termios dialog input` | Alert with a text field. |
 | `phone_ask_choice` | `termios dialog choose` | Alert with one button per option. |
+| `phone_ask` | `termios notify --ask --wait` | Asks in a notification, answered from the lock screen with one of up to four buttons or a typed reply; works while Termios is in the background. |
 | `phone_share` | `termios share` | Share sheet for text or files. |
 | `phone_open_in` | `termios open-in` | Hands a file to another app. |
 | `phone_speak` | `termios say` | Speaks text with the system voice. |
@@ -92,6 +93,17 @@ action by the user.
 Each tool carries the MCP annotations `readOnlyHint`, `destructiveHint`,
 `idempotentHint` and `openWorldHint`; for example `phone_run_shortcut` is
 marked destructive and open-world, and `phone_device_info` read-only.
+
+`phone_ask` passes `termios notify --ask QUESTION --option LABEL...
+[--reply] --wait SECONDS --json` and returns the chosen label or the typed
+reply. It goes through the same checks as that command: the `notify.ask`
+permission, the notification rate (5 at once, 30 per hour), iOS's
+notification permission, and answers that need the phone unlocked (the tool
+has no way to turn that off). No answer within `timeout_seconds` (5 to 3600,
+default 300) is a normal result, `{"answered": false, "timed_out": true}`,
+and the question is taken off the lock screen; a dismissed notification is
+`{"answered": false, "dismissed": true}`. The tool is listed only when
+`termios notify -h` shows the question options.
 
 Dialogs, share sheets, haptics, Shortcuts and web previews need Termios in the
 foreground. When it is not, the tool reports that the user has to switch back
@@ -111,7 +123,8 @@ clipboard device exists, are listed; `phone_device_info` is always listed.
 
 Options that only newer versions accept are used after checking the
 subcommand's usage line (`termios NAME -h`), read once on first use: `-T`
-for `termios share` and `termios open-in`.
+for `termios share` and `termios open-in`, and the question options of
+`termios notify` for `phone_ask` (read at startup).
 
 ## Permission policy
 
@@ -128,7 +141,8 @@ are read from `{"capabilities": {"NAME": LEVEL}}` (or the same map at the top
 level), where `LEVEL` is a string such as `off`, or an object with a `level`
 string. The capability names are the subcommand names (`notify`, `open`,
 `info`, `dialog`, `share`, `open-in`, `say`, `haptic`, `shortcut`, `preview`,
-`keepalive`) and `clipboard` for the clipboard tools. If the policy cannot be
+`keepalive`), `notify.ask` for `phone_ask` and `clipboard` for the clipboard
+tools. If the policy cannot be
 read, the server lists every tool and leaves enforcement to the commands.
 
 ## Calls, timeouts and cancellation

@@ -421,6 +421,11 @@ def obj(properties, required=()):
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
+# phone_ask: the longest wait for an answer, and the time termios notify may
+# take before it waits (iOS's notification permission alert, posting).
+ASK_TIMEOUT_MAX = 3600
+ASK_SETUP_SECONDS = 150
+
 DIALOG_TIMEOUT = {"type": "integer", "minimum": 5, "maximum": 600, "default": 120,
                   "description": "Seconds to wait for an answer before the dialog is dismissed (default 120)."}
 
@@ -548,6 +553,10 @@ class Tools:
             return tool.available_check()
         return None
 
+    def _ask_check(self):
+        """Questions need a Termios whose termios notify has --ask (its usage lists --option)."""
+        return None if self.runner.supports("notify", "--option") else "termios notify --ask"
+
     def _clipboard_check(self):
         return None if os.path.exists(self.clipboard_path) else self.clipboard_path
 
@@ -614,6 +623,26 @@ class Tools:
                                   "items": string("Button label.", 200)},
                       "timeout_seconds": DIALOG_TIMEOUT}, ["message", "options"]),
                  hints(True, False, False, False), ["dialog"], "dialog", self.ask_choice),
+            Tool("phone_ask", "Ask the user from the lock screen",
+                 "Posts a question as a notification, answered from the lock screen or Notification Center "
+                 "with one of up to four buttons or, with reply, a typed answer, and waits for it. Unlike the "
+                 "phone_ask_* dialogs it works while Termios is in the background, so use it when the user may "
+                 "be away from the app. Answering needs the phone unlocked. No answer within timeout_seconds "
+                 "is a normal result, not an error: the question is then taken off the lock screen." +
+                 NO_SECRETS,
+                 obj({"question": string("Question shown in the notification.", 2000),
+                      "choices": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": True,
+                                  "description": "Button labels, in order (up to four).",
+                                  "items": string("Button label.", 200)},
+                      "reply": {"type": "boolean", "default": False,
+                                "description": "Offer a text field for a typed answer (default false). Give "
+                                               "choices, reply or both."},
+                      "title": string("Notification title; Termios when omitted.", 200),
+                      "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": ASK_TIMEOUT_MAX,
+                                          "default": 300,
+                                          "description": "Seconds to wait for an answer (default 300)."}},
+                     ["question"]),
+                 hints(True, False, False, False), ["notify"], "notify.ask", self.ask, self._ask_check),
             Tool("phone_share", "Share text or files from the phone",
                  "Opens the iOS share sheet with either text or files from the guest filesystem; the user picks "
                  "where to send them (Messages, Mail, AirDrop, Save to Files...) or cancels. Share only what "
@@ -845,6 +874,56 @@ class Tools:
             raise ToolError("%s returned an answer that is not one of the options: %s"
                             % (self.runner.label("dialog"), short(choice, 300)))
         return Result("The user chose: %s" % choice, structured={"cancelled": False, "choice": choice})
+
+    def ask(self, call, args):
+        choices, reply = args.get("choices", []), args.get("reply", False)
+        if not choices and not reply:
+            raise ToolError("Give choices, reply or both: a question needs a way to answer it.")
+        timeout = args.get("timeout_seconds", 300)
+        argv = ["-t", args["title"]] if "title" in args else []
+        argv += ["--ask", args["question"]]
+        for choice in choices:
+            argv += ["--option", choice]
+        if reply:
+            argv.append("--reply")
+        argv += ["--wait", seconds_arg(timeout), "--json"]
+        # termios notify --ask --wait: the notify.ask permission and the
+        # notification rate, iOS's notification permission (asked at the first
+        # use) and the answer, which needs the phone unlocked.
+        label = self.runner.label("notify")
+        done = self.runner.run("notify", argv, call.cancelled, timeout + ASK_SETUP_SECONDS)
+        if done.status == EXIT_TIMEOUT:
+            return Result("No answer in %d s; the question was taken off the lock screen." % timeout,
+                          structured={"answered": False, "timed_out": True})
+        answer = None
+        for line in reversed(done.out.splitlines()):
+            if line.startswith("{"):
+                try:
+                    answer = json.loads(line)
+                except ValueError:
+                    raise ToolError("%s printed something that is not JSON: %s" % (label, short(line, 500)))
+                break
+        kind = answer.get("kind") if isinstance(answer, dict) else None
+        value = answer.get("value") if isinstance(answer, dict) else None
+        if done.status == 0 and kind == "option" and isinstance(value, str):
+            if value not in choices:
+                raise ToolError("%s returned an answer that is not one of the choices: %s" % (label, short(value, 300)))
+            return Result("The user chose: %s" % value,
+                          structured={"answered": True, "timed_out": False, "choice": value})
+        if done.status == 0 and kind == "reply" and isinstance(value, str):
+            return Result("The user replied: %s" % value,
+                          structured={"answered": True, "timed_out": False, "reply": value})
+        if done.status == EXIT_DECLINED and kind in ("dismiss", "open"):
+            what = "dismissed the question" if kind == "dismiss" else "opened the notification"
+            return Result("The user %s without answering." % what,
+                          structured={"answered": False, "timed_out": False, "dismissed": True})
+        if done.status == EXIT_DECLINED:
+            raise ToolError("The question was not asked or not answered%s. If notifications are not allowed, the "
+                            "user can allow them in Settings > Notifications > Termios."
+                            % ((": " + done.err) if done.err else ""))
+        if done.status == 0:
+            raise ToolError("%s printed no answer." % label)
+        raise unexpected(label, done)
 
     @staticmethod
     def _real_file(path):

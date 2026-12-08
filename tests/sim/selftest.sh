@@ -2183,6 +2183,24 @@ case $rc in
     *) result FAIL notify-image "exit $rc"; show notify-image ;;
 esac
 
+# A question nobody answers (what phone_ask of termios mcp runs): no answer
+# in 3 s is exit 4 with nothing on stdout. Exit 5 is the notification rate
+# (5 at once), which the checks above may have used up.
+timeout 40 termios notify -t "Termios self-test" --ask "unanswered question" --option Yes --option No \
+    --wait 3 --json </dev/null >"$LOGS/notify-ask.out" 2>"$LOGS/notify-ask.err"
+rc=$?
+cat "$LOGS/notify-ask.err" >>"$LOGS/notify-ask.out"
+case $rc in
+    4)
+        if grep -q '^{' "$LOGS/notify-ask.out"; then result FAIL notify-ask-no-answer "exit 4 but an answer was printed"
+        else result PASS notify-ask-no-answer "no answer in 3 s: exit 4"; fi
+        expect notify-ask-no-answer-says notify-ask 'no answer within 3 s' "the timeout is reported on stderr" ;;
+    5) result WARN notify-ask-no-answer "exit 5: refused (the notification rate)"; show notify-ask ;;
+    1) notify_soft notify-ask-no-answer "exit 1: not allowed"; show notify-ask ;;
+    143|124) notify_soft notify-ask-no-answer "still waiting after 40 s (permission alert unanswered), cancelled" ;;
+    *) result FAIL notify-ask-no-answer "exit $rc"; show notify-ask ;;
+esac
+
 # ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
