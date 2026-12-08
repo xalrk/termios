@@ -893,7 +893,7 @@ echo %90 > "$STATE/demo.pane"
 case_ 'send --unless-screen: a pattern is needed'; run send demo --unless-screen '' hi; expect_rc 2
 run send demo --unless-screen; expect_rc 2
 case_ 'send --unless-screen: an invalid pattern'; run send demo --unless-screen '[' hi; expect_rc 2
-expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'capture-pane'
+expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'capture-pane'
 printf 'some output\nDo you want to proceed?\n> 1. Yes\n' > "$STUB_SCREEN"
 case_ 'send --unless-screen: matches before the text'
 run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 3
@@ -941,7 +941,7 @@ printf 'some output\nDo you want to proceed?\n' > "$STUB_SCREEN"
 for bad in '(' '['; do
     case_ "send --unless-screen: '$bad' refused by a grep that compiles late"
     RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
-    expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+    expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'load-buffer'
 done
 case_ 'send --unless-screen: a grep that compiles late still matches'
 RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
@@ -952,6 +952,25 @@ for rc in 1 2; do
     expect_err 'could not be checked against the --unless-screen pattern, which counts as a match; nothing was sent'
     expect_nofile "$STUB_LOG" 'load-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
 done
+# GNU grep 3.8 and later warn about some patterns they still use: a warning
+# is no refusal.
+mkdir -p "$TMP/warn"
+cat > "$TMP/warn/grep" <<EOF
+#!/bin/sh
+echo 'grep: warning: stray \\ before /' >&2
+exec "$REAL_GREP" "\$@"
+EOF
+chmod +x "$TMP/warn/grep"
+case_ 'send --unless-screen: a grep warning is not a refusal (no match)'
+rm -f "$TMP/buffer"
+RUN_PATH="$TMP/warn:$PATH_UNDER_TEST" run send demo --unless-screen 'Allow\/Deny' hi; expect_rc 0; buffer_is hi
+case_ 'send --unless-screen: a grep warning is not a refusal (a match)'
+RUN_PATH="$TMP/warn:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
+expect_err 'matches the --unless-screen pattern'
+case_ 'send --unless-screen: the refusal names what grep printed'
+RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen '(' hi; expect_rc 2
+expect_err '(it printed: grep: bad regex)'
+
 # BusyBox grep itself, where it has the applet.
 BUSYBOX=$(command -v busybox 2>/dev/null)
 if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
@@ -961,7 +980,7 @@ if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
     for bad in '(' '['; do
         case_ "send --unless-screen: '$bad' refused under BusyBox grep"
         RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
-        expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+        expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'load-buffer'
     done
     case_ 'send --unless-screen: a match under BusyBox grep'
     RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen 'want to (proceed|go)\?' hi; expect_rc 3

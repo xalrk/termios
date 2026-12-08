@@ -581,6 +581,13 @@ settle() {
     return 0
 }
 
+# grep_trouble TEXT: the lines of grep's standard error that say it could not
+# use the pattern. GNU grep's warnings ("grep: warning: stray \ before /")
+# come with a pattern it still uses, so they do not count.
+grep_trouble() {
+    printf '%s\n' "$1" | sed -e '/^[^ :]*grep: warning: /d' -e '/^$/d'
+}
+
 # screen_check PANE WHEN: with --unless-screen, exit 3 when the pane's
 # screen matches the pattern, or cannot be read (the pane may be gone): a
 # screen that cannot be checked counts as a match. WHEN ends the message.
@@ -595,6 +602,7 @@ screen_check() {
     # grep exits 2 (or, BusyBox grep, 1 with a message) when it cannot use
     # the pattern: that is no answer, and counts as a match, as above.
     err=$({ printf '%s\n' "$shown" | grep -Eq -e "$ere"; } 2>&1) || st=$?
+    err=$(grep_trouble "$err")
     if [ $st -ge 2 ] || [ -n "$err" ]; then
         warn "the screen of $name could not be checked against the --unless-screen pattern, which counts as a match$2"
         exit 3
@@ -641,7 +649,9 @@ cmd_send() {
         # says so on standard error (exit 1 or 2) when it cannot.
         st=0
         err=$({ printf 'x\n' | grep -Eq -e "$ere"; } 2>&1) || st=$?
-        [ $st -le 1 ] && [ -z "$err" ] || usage_error "--unless-screen: not an extended regular expression: $ere"
+        err=$(grep_trouble "$err")
+        [ $st -le 1 ] && [ -z "$err" ] ||
+            usage_error "--unless-screen: grep cannot use the pattern: $ere${err:+ (it printed: $(printf '%s\n' "$err" | head -n 1 | clean_line 200 cut))}"
     fi
     if [ $stdin = 0 ] && { [ $have_text = 0 ] || [ $# = 0 ]; }; then
         [ $have_text = 1 ] && usage_error "no text after --"
