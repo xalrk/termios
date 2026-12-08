@@ -114,7 +114,13 @@ typedef dword_t uid_t_;
 typedef word_t mode_t_;
 typedef sqword_t off_t_;
 typedef sqword_t time_t_;
+// clock_t is a long: 8 bytes on a 64-bit guest (struct tms, the SIGCHLD
+// siginfo).
+#ifdef GUEST_ARM64
+typedef sqword_t clock_t_;
+#else
 typedef dword_t clock_t_;
+#endif
 
 #define uint(size) glue3(uint,size,_t)
 #define sint(size) glue3(int,size,_t)

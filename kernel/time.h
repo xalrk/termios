@@ -77,6 +77,9 @@ struct tms_ {
     clock_t_ tms_cutime; /* user time of children */
     clock_t_ tms_cstime; /* system time of children */
 };
+#ifdef GUEST_ARM64
+_Static_assert(sizeof(struct tms_) == 32, "struct tms on AArch64");
+#endif
 
 int_t sys_setitimer(int_t which, addr_t new_val, addr_t old_val);
 int_t sys_getitimer(int_t which, addr_t val_addr);

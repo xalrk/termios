@@ -129,6 +129,11 @@ struct siginfo_ {
         } timer;
     };
 };
+#if defined(GUEST_ARM64)
+// AArch64 Linux: si_utime and si_stime are longs at offsets 32 and 40.
+_Static_assert(offsetof(struct siginfo_, child.utime) == 32, "siginfo si_utime on AArch64");
+_Static_assert(offsetof(struct siginfo_, child.stime) == 40, "siginfo si_stime on AArch64");
+#endif
 
 // a reasonable default siginfo
 static const struct siginfo_ SIGINFO_NIL = {
