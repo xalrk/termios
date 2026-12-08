@@ -169,7 +169,8 @@ exposure and focus for up to 2 seconds, then the photo is written to `FILE`
 as JPEG, whatever the name, with any location removed. Prints `file`,
 `bytes`, `width`, `height` and `camera` (the id). Stop ends it with exit 1
 and no photo, leaving the front exit 3, and the permission ending (turned
-off, or a session grant ending) exit 5; no photo is taken in either case.
+off, or a session grant ending) exit 5; no photo is written in any of these
+cases, also when the shutter had already sounded.
 Three photos may follow one another, then one every 5 seconds; a photo
 asked for sooner exits 7 and names the wait.
 

@@ -553,7 +553,9 @@ static int capture_main(const char *path, NSString *device_id, bool front, doubl
     guest_banner_end(banner);
     bool gone = watch.gone, stopped = watch.stopped;
     unwatch_capture(watch);
-    if (status == -1 || (status == 0 && delegate.data == nil && (gone || stopped))) {
+    // Stop, or leaving the front, also after the shutter: the photo is
+    // discarded, as the person asked.
+    if (status == -1 || (status == 0 && (gone || stopped))) {
         if (guest_cancelled())
             return 1;
         if (stopped) {
