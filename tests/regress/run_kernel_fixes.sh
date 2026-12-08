@@ -599,6 +599,11 @@ check regress_futex_timespec 'futex-timespec: 0 failure(s)'
 build regress_ipc_wait
 check regress_ipc_wait 'ipc-wait: 0 failure(s)'
 
+# semtimedop's timeout runs from the call, also while other semops wake it;
+# a timeout out of range is EINVAL.
+build regress_semtimedop_deadline
+check regress_semtimedop_deadline 'semtimedop-deadline: 0 failure(s)'
+
 # execve takes argv and envp up to a quarter of the stack limit together,
 # and strings up to 32 pages.
 build regress_arg_max
