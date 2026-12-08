@@ -408,9 +408,13 @@ static bool proc_root_readdir(struct proc_entry *UNUSED(entry), unsigned long *i
     pid_t_ pid = *index - PROC_ROOT_LEN;
     if (pid <= MAX_PID) {
         lock(&pids_lock);
+        // Processes only, as on Linux: a thread's id is found by name
+        // (/proc/TID) but not listed, or ps would show each thread as a
+        // process of its own.
+        struct task *task;
         do {
             pid++;
-        } while (pid <= MAX_PID && pid_get_task_zombie(pid) == NULL);
+        } while (pid <= MAX_PID && ((task = pid_get_task_zombie(pid)) == NULL || task->pid != task->tgid));
         unlock(&pids_lock);
         if (pid > MAX_PID)
             return false;

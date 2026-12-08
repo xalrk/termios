@@ -6,6 +6,8 @@
 //   boot. iSH gave 0, so ps showed every process as started at boot.
 //   /proc/PID stays readable while the first thread has ended and others
 //   run. iSH gave ESRCH, so ps and pgrep lost the process.
+//   /proc lists processes only; a thread's id is found by name. iSH listed
+//   every thread, and ps showed each as a process.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -179,6 +181,41 @@ static void threads_listed(void) {
     check(n == 1 && listed[0] == pid, what);
 }
 
+// /proc lists processes, not threads; /proc/TID is still there by name.
+static void root_listing(void) {
+    pthread_t thread;
+    ready = 0;
+    done = 0;
+    pthread_create(&thread, NULL, worker, (void *) 1L);
+    pthread_mutex_lock(&mutex);
+    while (ready < 1)
+        pthread_cond_wait(&cond, &mutex);
+    pthread_mutex_unlock(&mutex);
+    int self_listed = 0, thread_listed = 0;
+    DIR *dir = opendir("/proc");
+    struct dirent *d;
+    while (dir != NULL && (d = readdir(dir)) != NULL) {
+        if (atoi(d->d_name) == getpid())
+            self_listed = 1;
+        if (atoi(d->d_name) == tids[1])
+            thread_listed = 1;
+    }
+    if (dir != NULL)
+        closedir(dir);
+    check(self_listed, "/proc lists this process");
+    check(!thread_listed, "but not the id of its other thread");
+    char path[64], buf[4096], prefix[32];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int) tids[1]);
+    snprintf(prefix, sizeof(prefix), "%d (", (int) tids[1]);
+    check(read_file(path, buf, sizeof(buf)) > 0 && strncmp(buf, prefix, strlen(prefix)) == 0,
+          "which /proc/TID/stat still finds");
+    pthread_mutex_lock(&mutex);
+    done = 1;
+    pthread_cond_broadcast(&cond);
+    pthread_mutex_unlock(&mutex);
+    pthread_join(thread, NULL);
+}
+
 static void start_time(void) {
     char buf[4096];
     double uptime = 0;
@@ -257,7 +294,7 @@ static void leader_ended(void) {
     check(n == sizeof(result) && (result & 4), "and /proc/PID/task lists the thread still running");
 }
 
-// One part, named by the argument: task, start or leader.
+// One part, named by the argument: task, start, leader or root.
 int main(int argc, char **argv) {
     alarm(60);
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -268,6 +305,8 @@ int main(int argc, char **argv) {
         start_time();
     else if (strcmp(part, "leader") == 0)
         leader_ended();
+    else if (strcmp(part, "root") == 0)
+        root_listing();
     else
         failures = 1;
     printf("proc-threads %s: %d failure(s)\n", part, failures);

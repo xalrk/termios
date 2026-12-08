@@ -598,6 +598,8 @@ check regress_proc_threads 'proc-threads start: 0 failure(s)' start
 check regress_proc_threads 'proc-threads leader: 0 failure(s)' leader
 # /proc/PID/task lists every thread, each with its own stat and status.
 check regress_proc_threads 'proc-threads task: 0 failure(s)' task
+# /proc lists processes, not the ids of their other threads.
+check regress_proc_threads 'proc-threads root: 0 failure(s)' root
 
 # futex waits refuse a timespec out of range with EINVAL.
 build regress_futex_timespec
