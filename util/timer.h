@@ -24,6 +24,24 @@ static inline struct timespec timespec_add(struct timespec x, struct timespec y)
     return x;
 }
 
+// A time from now of this many seconds or more does not end (about 136
+// years; Linux caps a deadline at about 292 years, which comes to the same).
+// Added to the clock as it was, a larger one overflowed and ended at once:
+// busybox's sleep infinity sleeps INT64_MAX seconds.
+#define TIMESPEC_FOREVER_SEC ((time_t) 1 << 32)
+
+static inline bool timespec_is_forever(struct timespec ts) {
+    return ts.tv_sec >= TIMESPEC_FOREVER_SEC;
+}
+
+// x + y, where x is a clock's time and y a time from it: at most
+// TIMESPEC_FOREVER_SEC from x, so that it cannot overflow.
+static inline struct timespec timespec_add_capped(struct timespec x, struct timespec y) {
+    if (timespec_is_forever(y))
+        y = (struct timespec) {TIMESPEC_FOREVER_SEC, 0};
+    return timespec_add(x, y);
+}
+
 static inline struct timespec timespec_subtract(struct timespec x, struct timespec y) {
     struct timespec result;
     if (x.tv_nsec < y.tv_nsec) {

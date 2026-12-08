@@ -48,6 +48,8 @@ static int cond_wait_once(cond_t *cond, lock_t *lock, struct timespec *timeout) 
     struct lock_debug lock_tmp = lock->debug;
     lock->debug = (struct lock_debug) { .initialized = lock->debug.initialized };
 #endif
+    if (timeout != NULL && timespec_is_forever(*timeout))
+        timeout = NULL;
     if (!timeout) {
         pthread_cond_wait(&cond->cond, &lock->m);
     } else {
@@ -82,6 +84,9 @@ static int cond_wait_once(cond_t *cond, lock_t *lock, struct timespec *timeout) 
 #define WAIT_FOR_SIGNAL_CHECK_SEC 1
 
 int wait_for(cond_t *cond, lock_t *lock, struct timespec *timeout) {
+    // So long that the deadline would overflow: no end (sleep infinity).
+    if (timeout != NULL && timespec_is_forever(*timeout))
+        timeout = NULL;
     // Say what we sleep on before looking for a signal: a signal sent after
     // the look then finds the condition to broadcast. (Looking first left a
     // gap in which a signal found neither: the thread slept with it

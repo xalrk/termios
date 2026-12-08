@@ -67,7 +67,7 @@ static void *timer_thread(void *param) {
             timer->callback(timer->data);
         if (timer->active && timespec_positive(timer->interval)) {
             timer->start = timer->end;
-            timer->end = timespec_add(timer->start, timer->interval);
+            timer->end = timespec_add_capped(timer->start, timer->interval);
         } else {
             break;
         }
@@ -112,7 +112,8 @@ int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_s
         *oldspec = timer_get_locked(timer, now);
 
     timer->start = now;
-    timer->end = timespec_add(timer->start, spec.value);
+    // A huge value overflowed the end, and the timer fired at once.
+    timer->end = timespec_add_capped(timer->start, spec.value);
     timer->interval = spec.interval;
     timer->active = !timespec_is_zero(spec.value);
     if (timer->thread_running) {

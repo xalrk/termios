@@ -1815,12 +1815,8 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     struct timespec deadline;
     if (timeout_addr != 0) {
         clock_gettime(CLOCK_MONOTONIC, &deadline);
-        deadline.tv_sec += timeout.tv_sec;
-        deadline.tv_nsec += timeout.tv_nsec;
-        while (deadline.tv_nsec >= 1000000000) {
-            deadline.tv_sec++;
-            deadline.tv_nsec -= 1000000000;
-        }
+        // A huge timeout overflowed the deadline and ended the wait at once.
+        deadline = timespec_add_capped(deadline, timeout);
     }
 
     lock(&current->sighand->lock);

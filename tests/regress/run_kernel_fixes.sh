@@ -539,6 +539,11 @@ TIMEOUT_S=20 check regress_signalfd_timer 'signalfd-timer: 0 failure(s)'
 build regress_pid_range
 check regress_pid_range 'pid-range: 0 failure(s)'
 
+# Waits with a timeout too large to add to the clock (sleep infinity's)
+# wait, and timers set as far ahead do not fire.
+build regress_huge_timeout
+LANES='native guest guest-fakefs' check regress_huge_timeout 'huge-timeout: 0 failure(s)'
+
 # sigtimedwait refuses a timeout out of range with EINVAL.
 build regress_sigtimedwait_inval
 check regress_sigtimedwait_inval 'sigtimedwait-inval: 0 failure(s)'
