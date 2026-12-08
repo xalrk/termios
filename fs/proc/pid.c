@@ -14,12 +14,29 @@ static void proc_pid_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->pid);
 }
 
+// The thread whose state a /proc/PID file shows (pids_lock held): the one
+// named, or, when that is the first thread of a process and has ended while
+// others run on, another thread of the process, as the process lives on
+// (its memory, files and handlers are theirs). NULL for one that is gone or
+// mid-exit, whose sighand or group may already be freed.
+static struct task *proc_live_task(struct task *task) {
+    if (task == NULL || task->group == NULL || task->zombie)
+        return NULL;
+    if (!task->exiting && task->sighand != NULL)
+        return task;
+    if (!task_is_leader(task))
+        return NULL;
+    struct task *thread;
+    list_for_each_entry(&task->group->threads, thread, group_links) {
+        if (!thread->exiting && thread->sighand != NULL)
+            return thread;
+    }
+    return NULL;
+}
+
 static struct task *proc_get_task(struct proc_entry *entry) {
     lock(&pids_lock);
-    struct task *task = pid_get_task(entry->pid);
-    // Also reject tasks that are mid-exit: sighand/group may already be freed.
-    if (task != NULL && (task->exiting || task->sighand == NULL || task->group == NULL))
-        task = NULL;
+    struct task *task = proc_live_task(pid_get_task(entry->pid));
     if (task == NULL)
         unlock(&pids_lock);
     return task;
@@ -37,8 +54,8 @@ static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zomb
     lock(&pids_lock);
     struct task *task = pid_get_task_zombie(entry->pid);
     *zombie = task != NULL && task->zombie && task->group != NULL;
-    if (task != NULL && !*zombie && (task->zombie || task->exiting || task->sighand == NULL || task->group == NULL))
-        task = NULL;
+    if (!*zombie)
+        task = proc_live_task(task);
     if (task == NULL)
         unlock(&pids_lock);
     return task;
@@ -187,7 +204,9 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     lock(&task->general_lock);
     lock(&task->group->lock);
 
-    proc_printf(buf, "%d ", task->pid);
+    // The id named: the process's, also when another of its threads stands
+    // in for a first thread that ended.
+    proc_printf(buf, "%d ", entry->pid);
     proc_printf(buf, "(%.16s) ", task->comm);
     // A process reading its own stat is running, not in a system call.
     proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
@@ -328,7 +347,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     rlim_t_ sigpending_limit = task->group->limits[RLIMIT_SIGPENDING_].cur;
     unlock(&task->group->lock);
 
-    pid_t_ pid = task->pid, tgid = task->tgid;
+    // The id named (see stat).
+    pid_t_ pid = entry->pid, tgid = task->tgid;
     pid_t_ ppid = task->parent != NULL ? task->parent->tgid : 0;
     pid_t_ tracer = task->ptrace.traced ? ppid : 0;
     pid_t_ pgid = task->group->pgid, sid = task->group->sid;

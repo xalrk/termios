@@ -591,9 +591,11 @@ LANES='native guest guest-fakefs' check regress_huge_timeout 'huge-timeout: 0 fa
 build regress_excl_symlink
 LANES='native guest guest-fakefs' check regress_excl_symlink 'excl-symlink: 0 failure(s)'
 
-# /proc for a process with threads: start time.
+# /proc for a process with threads: the start time of a process.
 build regress_proc_threads
 check regress_proc_threads 'proc-threads start: 0 failure(s)' start
+# /proc/PID while the first thread has ended and another runs.
+check regress_proc_threads 'proc-threads leader: 0 failure(s)' leader
 
 # futex waits refuse a timespec out of range with EINVAL.
 build regress_futex_timespec

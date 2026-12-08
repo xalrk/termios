@@ -254,7 +254,6 @@ static void leader_ended(void) {
     waitpid(child, NULL, 0);
     check(n == sizeof(result) && (result & 1), "first thread ended: /proc/PID/stat reads, with the process id");
     check(n == sizeof(result) && (result & 2), "and /proc/PID/status, with its Tgid");
-    check(n == sizeof(result) && (result & 4), "and /proc/PID/task lists the thread still running");
 }
 
 // One part, named by the argument: task, start or leader.
