@@ -407,6 +407,44 @@ static NSString *rectText(CGRect r) {
     [self check:@"full-screen-swipe-keeps-keyboard" ok:self.keyboardShown detail:@"a drag above the keyboard"];
     [NSThread sleepForTimeInterval:10];
 
+    // The other gestures on the terminal still work: long-press selection,
+    // pinch for the font size, the two-finger double tap for full screen.
+    [self type:@"clear; sh t\n"];
+    [self settle];
+    [self.webView pressForDuration:1.2];
+    XCUIElement *copy = self.app.menuItems[@"Copy"];
+    XCUIElement *copyButton = self.app.buttons[@"Copy"];
+    BOOL menu = [self waitUntil:^BOOL { return copy.exists || copyButton.exists; } timeout:4];
+    [self shot:@"long-press"];
+    [self check:@"long-press-selects" ok:menu detail:@"the edit menu with Copy after a long press"];
+    [self tapTerminal];
+    [self settle];
+
+    TouchShot *beforePinch = [self shot:nil];
+    [self.webView pinchWithScale:1.8 velocity:1.5];
+    [self settle];
+    double pinched = [self changedRowsFrom:beforePinch to:[self shot:@"pinch"] rect:self.webView.frame];
+    [self check:@"pinch-changes-font-size" ok:pinched > 0.3
+         detail:[NSString stringWithFormat:@"%.0f%% of the terminal's pixel rows changed", pinched * 100]];
+    [self.webView pinchWithScale:0.55 velocity:-1.5];
+    [self settle];
+
+    // On the web view itself XCUITest cannot place two touches (it looks
+    // for an element at the view's top edge); the window's centre is on the
+    // terminal too.
+    XCUIElement *window = [self.app.windows elementBoundByIndex:0];
+    [window tapWithNumberOfTaps:2 numberOfTouches:2];
+    XCUIElement *hint = self.app.staticTexts[@"Full screen. Two-finger double tap to leave."];
+    BOOL fullScreen = [self waitUntil:^BOOL { return hint.exists; } timeout:4];
+    [self shot:@"two-finger-double-tap"];
+    [self check:@"two-finger-double-tap-full-screen" ok:fullScreen detail:@"the full screen hint"];
+    if (fullScreen) {
+        [self settle];
+        [window tapWithNumberOfTaps:2 numberOfTouches:2];
+        [self waitUntil:^BOOL { return self.app.staticTexts[@"Full screen off."].exists; } timeout:4];
+        [self settle];
+    }
+
     // The terminal diagnostic, for the record (absent before it existed).
     [self showKeyboard];
     [self type:@"termios doctor terminal > /root/touch-doctor-3-end.txt 2>&1; termios doctor terminal\n"];
