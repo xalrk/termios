@@ -421,6 +421,10 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
         struct timespec_ timeout_;
         if (user_get(timeout_or_val2, timeout_))
             return _EFAULT;
+        // As Linux's timespec64_valid, before the futex word is looked at.
+        if ((int64_t) timeout_.sec < 0 || (int64_t) timeout_.nsec < 0 ||
+                (int64_t) timeout_.nsec >= 1000000000)
+            return _EINVAL;
         if (cmd == FUTEX_WAIT_BITSET_) {
             // FUTEX_WAIT_BITSET takes an absolute deadline; convert it to
             // relative for our futex_wait implementation. As on Linux the
