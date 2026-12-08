@@ -68,6 +68,16 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             usage error, 3 the screen matched, 4 tmux failed
                             (the messages say whether the text was typed),
                             5 not ready (the screen never settled)
+       $PROG waiting NAME [TEXT]
+       $PROG waiting NAME --clear
+                            mark the running program NAME as waiting for
+                            you, with TEXT (the question, up to 200 bytes)
+                            shown by list, status, the sessions screen and
+                            the widgets; the mark goes when keys are typed
+                            into it, when send types into it, when it ends
+                            or stops, and with --clear. A program can mark
+                            itself: $PROG waiting "\$TERMIOS_KEEP" TEXT.
+                            Exit statuses as for send
        $PROG screen NAME [--lines N]
                             print the text the running program NAME shows
                             (its last N lines), without control characters;
@@ -105,7 +115,7 @@ valid_name() {
 }
 
 reserved_name() {
-    case $1 in list|ls|status|send|screen|stop|forget|warm|auto|help) return 0 ;; esac
+    case $1 in list|ls|status|send|screen|waiting|stop|forget|warm|auto|help) return 0 ;; esac
     return 1
 }
 
@@ -240,16 +250,18 @@ start() {
     # longer finds its own pane there and leaves NAME.exit alone.
     { printf 'starting\n' > "$STATE/$1.pane"; } 2>/dev/null
     # Started again: the next stop is worth a new login hint.
-    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/.hinted" 2>/dev/null
+    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.waiting" "$STATE/.hinted" 2>/dev/null
     # A trailing space: tmux takes an argument ending in ';' as a separator.
     pane=$(t new-session -d -P -F '#{pane_id}' -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 ") ||
         die "could not start $1"
     case $pane in %[0-9]*) { printf '%s\n' "$pane" > "$STATE/$1.pane"; } 2>/dev/null ;; esac
     mark_seen "$1"
-    local seenf="$STATE/$1.seen"
+    local seenf="$STATE/$1.seen" attf="$STATE/$1.attached"
+    # NAME.attached: when a terminal last attached, which tmux counts as
+    # activity in the session as it counts typed keys (waiting_now).
     case $seenf in
         *[!A-Za-z0-9/._-]*) ;;
-        *) t set-hook -t "=$1:" client-attached "run-shell -b \"touch '$seenf'\"" \; \
+        *) t set-hook -t "=$1:" client-attached "run-shell -b \"touch '$seenf' '$attf'\"" \; \
              set-hook -t "=$1:" client-detached "run-shell -b \"touch '$seenf'\"" 2>/dev/null ;;
     esac
 }
@@ -676,6 +688,8 @@ cmd_send() {
             alive "$name" || die "$name is not running; nothing was sent"
             send_failed "could not send to $name (tmux failed); nothing was sent"
         fi
+        # It has its input: no longer waiting for you.
+        clear_waiting "$name"
     fi
     [ $enter = 1 ] || return 0
     # A program that has just read a paste can take a key that follows at
@@ -686,9 +700,77 @@ cmd_send() {
             send_failed "the text was typed into $name, but Enter could not be pressed (a tmux mode could not be left)"
         screen_check "$pane" ' once the text was typed: the text is in its input, and Enter was not pressed'
     fi
-    t send-keys -t "$pane" Enter 2>/dev/null && return 0
+    t send-keys -t "$pane" Enter 2>/dev/null && { clear_waiting "$name"; return 0; }
     [ -z "$text" ] || send_failed "the text was typed into $name, but Enter could not be pressed (tmux failed)"
     send_failed "could not press Enter in $name (tmux failed)"
+}
+
+# --- Waiting for you ---
+# NAME.waiting holds the time the mark was set (seconds since 1970) on its
+# first line and the cleaned question on its second.
+WAIT_MAX=200
+
+clear_waiting() { rm -f "$STATE/$1.waiting" 2>/dev/null; }
+
+# session_activity NAME: tmux's last activity in the session NAME (typed
+# keys, mouse, an attach), in seconds since 1970, or nothing.
+session_activity() {
+    local a
+    a=$(t display-message -p -t "=$1:" '#{session_activity}' 2>/dev/null)
+    case $a in ''|*[!0-9]*) ;; *) printf '%s' "$a" ;; esac
+}
+
+# waiting_now NAME [ACTIVITY]: true while NAME's mark stands, with w_since
+# and w_text set. It no longer stands once the program ended, or once
+# something was typed into the session after the mark: ACTIVITY (from
+# session_activity) later than the mark and not explained by an attach
+# (NAME.attached, touched by the attach hook in the same second or the next).
+waiting_now() {
+    w_since='' w_text=''
+    [ -f "$STATE/$1.waiting" ] && [ ! -e "$STATE/$1.exit" ] || return 1
+    { IFS= read -r w_since; IFS= read -r w_text; } < "$STATE/$1.waiting" 2>/dev/null
+    case $w_since in ''|*[!0-9]*) return 1 ;; esac
+    case ${2:-} in ''|*[!0-9]*) return 0 ;; esac
+    [ "$2" -gt "$w_since" ] || return 0
+    local att
+    att=$(date -r "$STATE/$1.attached" +%s 2>/dev/null)
+    case $att in ''|*[!0-9]*) return 1 ;; esac
+    [ "$2" -le $((att + 1)) ] && [ "$att" -ge "$w_since" ]
+}
+
+cmd_waiting() {
+    local name='' clear=0 have_text=0 text st tmp
+    [ $# -ge 1 ] || usage_error "a name is needed"
+    name=$1
+    shift
+    case ${1:-} in
+        --clear) [ $# = 1 ] || usage_error "--clear takes nothing more"; clear=1 ;;
+        --) shift; have_text=1 ;;
+        -*) usage_error "unknown option: $1" ;;
+        *) [ $# = 0 ] || have_text=1 ;;
+    esac
+    need_name "$name"
+    if [ $clear = 1 ]; then
+        [ -e "$STATE/$name.conf" ] || { warn "nothing is kept as $name"; exit 2; }
+        clear_waiting "$name"
+        return 0
+    fi
+    text=
+    if [ $have_text = 1 ]; then
+        text=$(printf '%s' "$*" | clean_line "$WAIT_MAX")
+        st=$?
+        [ $st != 3 ] || usage_error "the text is longer than $WAIT_MAX bytes"
+        [ $st = 0 ] || die "could not read the text"
+    fi
+    need_running "$name" '; it was not marked'
+    ensure_state || die "cannot create $STATE"
+    tmp="$STATE/.$name.waiting.$$"
+    if (umask 077 && printf '%s\n%s\n' "$(date +%s)" "$text" > "$tmp") 2>/dev/null &&
+       mv -f "$tmp" "$STATE/$name.waiting" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    die "could not mark $name (disk full?)"
 }
 
 # _run NAME SHELL-COMMAND: inside the session. Runs the program and records
@@ -703,6 +785,7 @@ cmd_run() {
     sh -c "$2"
     local st=$?
     [ -e "$STATE/$name.stopping" ] && exit "$st"
+    clear_waiting "$name"
     if [ -n "$pane" ]; then
         { read -r p < "$STATE/$name.pane"; } 2>/dev/null
         [ -z "$p" ] || [ "$p" = "$pane" ] || exit "$st"
@@ -753,6 +836,7 @@ BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i }
 # sessions screen), as a JSON array. Read-only: last seen is not updated.
 cmd_list_json() {
     local info='' f n state attached activity running seen line name count readable dir cmd resume
+    local waiting since wtext
     if command -v "$TMUX_BIN" >/dev/null 2>&1; then
         info=$(t list-sessions -F '#{session_name} #{session_attached} #{window_activity}' 2>/dev/null)
     fi
@@ -782,14 +866,18 @@ EOF
             case $seen in ''|*[!0-9]*) seen=null ;; esac
         fi
         if read_record "$n"; then readable=true; else readable=false r_warm=0; fi
-        { read -r dir; read -r cmd; read -r resume; } <<EOF
-$(json_lines "$r_dir" "$r_cmd" "$r_resume")
+        waiting=false since=null
+        if [ $state = alive ] && [ -f "$STATE/$n.waiting" ] && waiting_now "$n" "$(session_activity "$n")"; then
+            waiting=true since=$w_since
+        fi
+        { read -r dir; read -r cmd; read -r resume; read -r wtext; } <<EOF
+$(json_lines "$r_dir" "$r_cmd" "$r_resume" "$([ $waiting = true ] && printf '%s' "$w_text")")
 EOF
         [ $first = 1 ] || printf ','
         first=0
-        printf '\n{"name":"%s","state":"%s","warm":%s,"attached":%s,"readable":%s,"last_seen":%s,"last_output":%s,"directory":%s,"command":%s,"resume":%s}' \
+        printf '\n{"name":"%s","state":"%s","warm":%s,"attached":%s,"readable":%s,"last_seen":%s,"last_output":%s,"directory":%s,"command":%s,"resume":%s,"waiting":%s,"waiting_text":%s,"waiting_since":%s}' \
             "$n" "$state" "$([ "$r_warm" = 1 ] && echo true || echo false)" "$attached" "$readable" "$seen" \
-            "$activity" "${dir:-\"\"}" "${cmd:-\"\"}" "${resume:-\"\"}"
+            "$activity" "${dir:-\"\"}" "${cmd:-\"\"}" "${resume:-\"\"}" "$waiting" "${wtext:-\"\"}" "$since"
     done
     printf '\n]\n'
 }
@@ -828,6 +916,10 @@ cmd_list() {
             r_dir='?' r_cmd='(unreadable record)'
         fi
         printf '%-16s %-8s %-16s %-28s %s\n' "$n" "$state" "$(seen "$n")" "$(shown "$r_dir")" "$(shown "$r_cmd")"
+        case $state in
+            alive*) [ ! -f "$STATE/$n.waiting" ] || ! waiting_now "$n" "$(session_activity "$n")" ||
+                printf '%-16s waiting for you%s\n' '' "${w_text:+: $w_text}" ;;
+        esac
     done
     [ $any = 1 ] || echo "Nothing is kept."
 }
@@ -865,6 +957,7 @@ cmd_status() {
         printf '%s: snapshot %s was taken before its first start\n' "$1" "$r_snapshot"
     if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
         mark_seen "$1"
+        [ ! -f "$STATE/$1.waiting" ] || ! waiting_now "$1" "$(session_activity "$1")" || printf '%s is waiting for you%s\n' "$1" "${w_text:+: $w_text}"
         exit 0
     fi
     [ -f "$STATE/$1.conf" ] && exit 1
@@ -878,6 +971,7 @@ cmd_stop() {
     has_session "$1" || die "$1 is not running"
     touch_file "$STATE/$1.stopping"
     mark_seen "$1"
+    clear_waiting "$1"
     t kill-session -t "=$1" || die "could not stop $1"
     printf 'Stopped %s. Start it again with: %s %s\n' "$1" "$PROG" "$1"
 }
@@ -889,7 +983,8 @@ cmd_forget() {
         die "$1 is running; stop it first: $PROG stop $1"
     fi
     [ -e "$STATE/$1.conf" ] || [ -e "$STATE/$1.seen" ] || die "nothing is kept as $1"
-    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.pane" ||
+    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.pane" \
+            "$STATE/$1.waiting" "$STATE/$1.attached" ||
         die "could not remove the record of $1"
     any_warm || boot_line off
     printf 'Forgot %s.\n' "$1"
@@ -1172,6 +1267,7 @@ case $1 in
     status) shift; cmd_status "$@" ;;
     send) shift; cmd_send "$@" ;;
     screen) shift; cmd_screen "$@" ;;
+    waiting) shift; cmd_waiting "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     forget) shift; cmd_forget "$@" ;;
     warm) shift; cmd_warm "$@" ;;
