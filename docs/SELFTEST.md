@@ -163,6 +163,10 @@ macOS runner. Two hooks let it drive the app without a person:
   `/root/.termios-launch-check` at once, which tells the workflow that the
   shell started, records a few terminal checks in
   `/root/.termios-launch-results.txt` and then starts the usual login shell.
+  The command array, with its arguments, must fit in 4096 bytes, as any
+  launch command must: a longer one is never run shortened, and the app
+  shows "could not start session" instead, so a longer script goes in a file
+  that the command runs.
 - **Self-test mode** (`app/SelfTest.m`). It exists only in simulator builds,
   and in device builds made with the preprocessor setting
   `TERMIOS_DEVICE_SELF_TEST` defined, which no configuration in the project
@@ -237,12 +241,14 @@ seconds after writing `done`. The workflow uses this mode to run
 | `doctor` | `termios selftest --quick`, the app's own self-test. |
 | `cancel` | A cancelled native program: the next run waits for it to end. |
 | `web` | The web driver, secrets, downloads and installs, against a page served in the guest. |
-| `notify` | Notifications, whose permission cannot be granted from the command line. |
+| `termux` | `termios toast` while the app is in front, the refusals of the additions for Termux:API that are off by default (`camera --capture`, `contacts --all`, `sms`), `record --status` and `sensor --steps`. |
 | `jit` | `termios jit-exec` is registered and off until the user turns it on. |
 | `dev` | Developer mode is off in a self-test launch and `termios dev` changes nothing. |
 | `listen` | Servers listen on this phone only while `net.listen` is off, the default. |
 | `jobs` | The job spool tools from the overlay, and jobs queued as Queue Job queues them. |
+| `sessions` | `termios sessions` lists the sessions, a kept program and a queued job, and still answers in time, as one JSON object, when one source hangs. |
 | `app-extras` | The Inbox hook runs nothing while off and once, with the guest path as its one argument, while on; the quick actions are set; a broken font is refused and deleted. |
+| `notify` | Notifications, whose permission cannot be granted from the command line: run after every check that needs the app in front, since the permission alert takes the app out of the front. A failure is a warning unless the permission was granted. |
 | `last` | A check that ends the app if the argument limit does not hold. |
 
 The workflow runs on pushes to `integration` that change the app or the
