@@ -879,6 +879,20 @@ NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval gen
 
 // What a widget draws: the snapshot without its time and without the
 // programs' last output times (which only the Live Activity uses).
+NSDictionary *widget_snapshot_without_text(NSDictionary *snapshot) {
+    NSMutableArray *sessions = [NSMutableArray array];
+    for (NSDictionary *session in snapshot[@"sessions"]) {
+        NSMutableDictionary *copy = [session mutableCopy];
+        [copy removeObjectForKey:@"lines"];
+        [copy removeObjectForKey:@"waiting_text"];
+        [sessions addObject:copy];
+    }
+    NSMutableDictionary *copy = [snapshot mutableCopy];
+    copy[@"sessions"] = sessions;
+    copy[@"text"] = @NO;
+    return copy;
+}
+
 static NSDictionary *widget_shown(NSDictionary *snapshot) {
     NSMutableDictionary *shown = [snapshot mutableCopy];
     [shown removeObjectForKey:@"generated"];
@@ -925,6 +939,9 @@ NSDictionary *widget_snapshot_checked(id object) {
         if ((waiting != nil && (!is_bool(waiting) || ![waiting boolValue] || ![session[@"state"] isEqual:@"running"])) ||
                 (waiting_text != nil && (waiting == nil || ![waiting_text isKindOfClass:NSString.class] ||
                 ![widget_snapshot_clean_line(waiting_text, WIDGET_SNAPSHOT_LINE_CHARS) isEqualToString:waiting_text])))
+            return nil;
+        // Text only with the setting on.
+        if (![object[@"text"] boolValue] && (waiting_text != nil || session[@"lines"] != nil))
             return nil;
         [names addObject:session[@"name"]];
         id lines = session[@"lines"];
