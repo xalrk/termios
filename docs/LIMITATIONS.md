@@ -78,7 +78,7 @@ The code tracks guest read, write and execute permissions. Some comments and pat
 
 Self-modifying code is supported when the guest flushes the instruction cache for the address it executes, as the architecture requires. Without a flush, only stores made through gadgets and C helpers are seen (the last written page per block boundary); stores made by natively translated code are not tracked. Blocks are tracked by the address they run at: a program that maps the same code twice, writes it through the writable mapping and flushes only that address keeps running the stale translation of the executable mapping.
 
-In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). This is separate from the compile-time-disabled broad synthetic recovery mode. A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
+In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). This is separate from the compile-time-disabled broad synthetic recovery mode. A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
 ## Host differences
 
@@ -125,13 +125,13 @@ The app has these limits:
 
 Most language and CLI results depend on the packaged distribution, repositories and installed versions. Test scripts can install or update packages in place. A missing class, command or shared library fails the workload. Check package contents before investigating the emulator.
 
-Dated reports under `docs/reports/` record their original rootfs and tool versions where known. They should not be presented as the result of the current package set without rerunning the command.
+Dated reports under `docs/legacy/reports/` record their original rootfs and tool versions where known. They should not be presented as the result of the current package set without rerunning the command.
 
 ## Performance evidence
 
-Historical x86-versus-ARM64 measurements are retained under [`reports/benchmarks/historical/`](reports/benchmarks/historical/). They were collected on earlier source, host and rootfs combinations. Use `make perf-bench` or `make test-arm64-node-bun-perf` for a current comparison and report the host, revision, rootfs, run count and percentile method.
+Historical x86-versus-ARM64 measurements are retained under [`reports/benchmarks/historical/`](legacy/reports/benchmarks/historical/). They were collected on earlier source, host and rootfs combinations. Use `make perf-bench` or `make test-arm64-node-bun-perf` for a current comparison and report the host, revision, rootfs, run count and percentile method.
 
-Executor statistics are diagnostic counters. They do not establish user-visible speed without elapsed-time and workload measurements. The [September load-dispatch pass](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md) measured modest Linux compute gains against 2.1.2; shell startup remained noisy. Do not add percentages from separate optimisation passes or extrapolate them to iOS.
+Executor statistics are diagnostic counters. They do not establish user-visible speed without elapsed-time and workload measurements. The [September load-dispatch pass](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md) measured modest Linux compute gains against 2.1.2; shell startup remained noisy. Do not add percentages from separate optimisation passes or extrapolate them to iOS.
 
 ## AOT constraints
 
@@ -143,7 +143,7 @@ older ish is not loaded: start-up prints "AOT image of ... was made by an ish
 with other conventions or layouts ... not used" and that code runs through
 gadgets until the images are recorded again with the current build. Code without
 a usable translation runs through gadgets. The image tables and native text
-increase binary size and memory use. The [29 September prototype](reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md)
+increase binary size and memory use. The [29 September prototype](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md)
 measured about 12–13% improvement in shell/zlib workloads and a 15% Python
 slowdown, with Python peak RSS rising from 18.3MiB to 54.1MiB.
 

@@ -19,7 +19,7 @@ A fresh Alpine 3.24.2 filesystem was prepared with the checksum-pinned Bun
 pi 1.0.2 was installed separately in `/opt/pi` with package lifecycle scripts
 disabled. This pi installation is not included in the default bundled archive.
 
-The [pi launcher](../../../scripts/guest/pi) is installed executable at
+The [pi launcher](../../../../scripts/guest/pi) is installed executable at
 `/usr/local/bin/pi`. It runs the installed CLI through Bun, without Node.js.
 Both `bun --version` and `pi --version` passed in the macOS gadget guest before
 exporting and importing the filesystem for the phone.
@@ -32,8 +32,8 @@ No provider credentials were included.
 
 ## Repeatable workload
 
-The [host helper](../../../scripts/benchmark-pi-guest.ts) runs the
-[guest workload](../../../tests/arm64/benchmarks/pi-workload.mjs) against a
+The [host helper](../../../../scripts/benchmark-pi-guest.ts) runs the
+[guest workload](../../../../tests/arm64/benchmarks/pi-workload.mjs) against a
 prepared fakefs containing pi:
 
 ```sh

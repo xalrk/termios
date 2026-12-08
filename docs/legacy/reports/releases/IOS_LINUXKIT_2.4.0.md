@@ -180,6 +180,6 @@ make test-xcode-gadget-guard test-aot-generator test-aot-kit
 ```
 
 Use separate debug/AOT roots/builds with matching definitions. Follow
-[validation](../../VALIDATION.md) for full procfs, focused and linked-image gates.
+[validation](../../../VALIDATION.md) for full procfs, focused and linked-image gates.
 Linux 4 KiB proof does not establish Darwin 16 KiB protection, footprint/jetsam,
 app foreground/background, archive signing or physical-device behaviour.

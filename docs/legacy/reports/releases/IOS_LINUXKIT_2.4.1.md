@@ -33,7 +33,7 @@ App Store upload or physical-device validation is recorded.
   normal initialisation reports `ready=1`. No recording relabelling.
 
 Maintained documentation is refreshed before tagging: README/security, all
-12 existing guides, new [offload contracts](../../NATIVE_OFFLOAD.md), current
+12 existing guides, new [offload contracts](../../../NATIVE_OFFLOAD.md), current
 indexes, release procedure and Apple handoff. Historical reports, upstream and
 vendored notes retain their original evidence. Current commands reference 2.4.1;
 Apple contract observations remain separate from Linux values.

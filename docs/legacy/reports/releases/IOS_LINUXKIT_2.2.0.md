@@ -128,7 +128,7 @@ UID-changing syscall matrix requires root or noninteractive sudo.
   package/runtime-suite pass is claimed by these focused results.
 - The load-PC fixture unmaps both isolated pages; it does not establish
   second-page-only or PROT_NONE fault correctness. Existing near-neighbour
-  read-fault recovery remains documented in [LIMITATIONS.md](../../LIMITATIONS.md).
+  read-fault recovery remains documented in [LIMITATIONS.md](../../../LIMITATIONS.md).
 - Darwin Mach-right release, app failed-start cleanup and launch environments
   are source-reviewed only. Linux offload tests do not validate Darwin registry,
   host spawning or real in-process FFmpeg cancellation.

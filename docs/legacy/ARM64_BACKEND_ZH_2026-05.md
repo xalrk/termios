@@ -220,7 +220,7 @@ ninja -C build-arm64-release
 
 下面的 x86-vs-ARM64 数字来自 ARM64-only 清理之前的历史对比 harness，在 macOS 26.4.1 /
 Apple Silicon 上用 guest 内置计时（排除启动开销）。该 harness 已经随 x86 后端一起退役；完整历史数据见
-**[历史性能报告](../reports/benchmarks/historical/BENCHMARK_PERF.md)**。
+**[历史性能报告](reports/benchmarks/historical/BENCHMARK_PERF.md)**。
 
 ### 相对原生的开销（按负载类型）
 
@@ -248,7 +248,7 @@ Apple Silicon 上用 guest 内置计时（排除启动开销）。该 harness �
 
 历史兼容性对比覆盖 205 项测试、18 个分类（基础 OS、文件操作、文本处理、构建、Python、Node.js、
 Go/Rust/Perl/…、网络、VCS、编辑器、Shell、数据库、多媒体、加密、系统监控、调试、
-包管理、信号）。完整历史报告见 **[历史兼容性报告](../reports/benchmarks/historical/BENCHMARK_COMPAT.md)**。
+包管理、信号）。完整历史报告见 **[历史兼容性报告](reports/benchmarks/historical/BENCHMARK_COMPAT.md)**。
 当前验证入口是 [VALIDATION.md](../VALIDATION.md)。
 
 | 架构 | 通过 | 失败 | 通过率 |

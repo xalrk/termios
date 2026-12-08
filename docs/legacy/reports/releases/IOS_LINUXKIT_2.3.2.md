@@ -22,7 +22,7 @@ merging the divergent OpenMinis branch:
 `ISH_NETLINK_STUB=1` remains off by default. Requests/replies are bounded at
 4096 bytes; oversized snapshots fail explicitly. Route dumps are still empty;
 multicast notifications, individual queries and host network mutations are not
-implemented. The [guide](../../NETLINK_TAILSCALE.md) gives commands and limits.
+implemented. The [guide](../../../NETLINK_TAILSCALE.md) gives commands and limits.
 
 ## Local validation
 

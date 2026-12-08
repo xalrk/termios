@@ -131,8 +131,8 @@ Pending on Apple: isolated scheme/Meson flags, shared struct defines, app exact
 fault recovery, static Mach-O membership/constructor retention, no-emitter
 compile and mapping audit, normal signing/entitlements, exact guest packaging,
 physical-device correctness/proc/lifecycle/foreground/memory tests and size/
-performance/thermal/energy comparisons. See [artifact kit](../../NATIVE_AOT_ARTIFACT_KIT.md)
-and [rollout plan](../../NATIVE_AOT_BUILD_PLAN.md). Existing Xcode schemes stay off.
+performance/thermal/energy comparisons. See [artifact kit](../../../NATIVE_AOT_ARTIFACT_KIT.md)
+and [rollout plan](../../../NATIVE_AOT_BUILD_PLAN.md). Existing Xcode schemes stay off.
 
 ## Retained failed diagnostics
 

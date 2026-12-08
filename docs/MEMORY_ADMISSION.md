@@ -36,7 +36,7 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
 - Under the memory write lock, protection/reservation mutations publish once
   per operation, including completed prefixes before a later failure. No-op
   operations do not publish. TLB invalidation and partial-failure semantics
-  remain mandatory; see the [optimisation evidence](reports/audits/AOT_RSS_OPTIM_2026-11-16.md).
+  remain mandatory; see the [optimisation evidence](legacy/reports/audits/AOT_RSS_OPTIM_2026-11-16.md).
 - Existing resident backing may be counted both by headroom and retained debt.
   This knowingly refuses earlier; optimising settlement requires residency or
   equivalent evidence, not merely a newer `memory.current` reading.
@@ -294,6 +294,6 @@ make test-arm64-heldout-contract
 BUILD_DIR="$PWD/build-arm64-linux" bash tests/arm64/upstream/run-offload-io.sh
 ```
 
-See [Linux held-out qualification](reports/audits/HELDOUT_LINUX_2026-11-15.md)
-and [Linux admission receipt](reports/audits/MEMORY_ADMISSION_LINUX_2026-11-15.md)
+See [Linux held-out qualification](legacy/reports/audits/HELDOUT_LINUX_2026-11-15.md)
+and [Linux admission receipt](legacy/reports/audits/MEMORY_ADMISSION_LINUX_2026-11-15.md)
 for exact evidence and its limitations.

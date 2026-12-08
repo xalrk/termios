@@ -66,7 +66,7 @@ The maintained guides describe current `master`:
 - `docs/LIMITATIONS.md` for known constraints;
 - `docs/RELEASES.md` for version and tag changes.
 
-Put a dated investigation or benchmark under `docs/reports/` when its values depend on a revision, host, rootfs or package set. Do not turn a dated report into current guidance by linking it without its date and scope.
+Put a dated investigation or benchmark under `docs/legacy/reports/` when its values depend on a revision, host, rootfs or package set. Do not turn a dated report into current guidance by linking it without its date and scope.
 
 Lead with the fact. Use British English, concrete nouns and active verbs. Keep
 commands, paths and identifiers exact. Put the revision, hardware and test scope

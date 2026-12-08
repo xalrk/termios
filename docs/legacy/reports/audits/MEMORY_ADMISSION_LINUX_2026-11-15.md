@@ -2,7 +2,7 @@
 
 Post-2.6.0 source tranche, not a new app release. Baseline: published
 `b8e8cb72` / `v2.6.0`, build 827. No tag, app version or default execution mode
-was changed. Maintained contract: [MEMORY_ADMISSION.md](../../MEMORY_ADMISSION.md).
+was changed. Maintained contract: [MEMORY_ADMISSION.md](../../../MEMORY_ADMISSION.md).
 
 ## Target and boundaries
 

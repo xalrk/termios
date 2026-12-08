@@ -26,7 +26,7 @@ an incompatible emulator change; retrain after changing the target guest files.
 The September 2026 prototype measured shell **1.12×**, zlib **1.13×** and Python
 **0.87×** versus gadgets. Its AOT executable was 40.9MiB; Python peak RSS rose
 from 18.3MiB to 54.1MiB. These are short host workloads. Raw samples and test
-scope are in the [artifact report](reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md).
+scope are in the [artifact report](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md).
 
 ## Prepare the host
 
@@ -147,7 +147,7 @@ unchanged. Untrained modules have zero reported representation. Never tune
 this budget using the evaluation inputs/results, relabel stale recordings or
 assume removed translations imply runtime code emission.
 
-The [November RSS/timing report](reports/audits/AOT_RSS_OPTIM_2026-11-16.md)
+The [November RSS/timing report](legacy/reports/audits/AOT_RSS_OPTIM_2026-11-16.md)
 shows measured memory savings but no demonstrated application break-even.
 Selection may make sustained execution slower, particularly Bun.
 
@@ -243,10 +243,10 @@ The tested Linux PIC/pinned ABI is `3babd760`, code version 15, 20 prologue word
 entry offset 76 and 16 pinned registers. Collect values separately for a different
 build; never relabel recordings. An Apple contract additionally requires actual
 SDK/platform, binary SHA-256 and calling-context evidence. The
-[shared-recovery report](reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md)
+[shared-recovery report](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md)
 records Linux exact restart and native-only app-adapter tests; the app adapter
 is now installed by the isolated Apple bootstrap, with real Darwin static-fault
-tests described in the [Apple report](reports/audits/APPLE_AOT_2026-10-04.md).
+tests described in the [Apple report](legacy/reports/audits/APPLE_AOT_2026-10-04.md).
 
 ## Measure and update
 
@@ -272,7 +272,7 @@ For startup-inclusive/steady-state comparisons, use explicit frozen gadget,
 full and selected build identities with
 `bun tests/arm64/native-aot/break-even.ts CONFIG NEW_EVIDENCE`. Counts default
 to 1/8/32, with monotonic phases, exact checksums and raw GNU time RSS/faults.
-The [harness contract](reports/audits/AOT_BREAK_EVEN_2026-11-15.md) describes
+The [harness contract](legacy/reports/audits/AOT_BREAK_EVEN_2026-11-15.md) describes
 configuration, distinct per-image selection and bounded process-group timeouts.
 Keep native references separate when runtime versions differ; do not extrapolate
 a fitted crossing outside the measured range.
@@ -291,7 +291,7 @@ Offset bounds assume a constant relationship, exclude uncertain boundaries and
 fail on incompatible anchors. Native-image samples include stubs/checkpoints
 and TLB guards: they are not instruction/dispatch coverage. Keep these runs
 separate from uninstrumented timing/RSS series. The
-[fresh-profile report](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) records
+[fresh-profile report](legacy/reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) records
 full/selected observations through count64, mixed block-hash gains and the
 rejected RSS-regressing page-invalidation candidate.
 

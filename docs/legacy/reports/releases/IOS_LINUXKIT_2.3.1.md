@@ -21,9 +21,9 @@ Two release fixes accompany the documentation review: recorder inventory uses
 APK3's installed-version query, and refusing an existing publication destination
 preserves validated build directories and pending metadata. Both have regressions.
 
-The [Linux AOT guide](../../NATIVE_AOT_BUILD_PLAN.md),
-[artifact guide](../../NATIVE_AOT_ARTIFACT_KIT.md) and
-[iOS guide](../../NATIVE_AOT_IOS.md) give commands, prerequisites, failure handling
+The [Linux AOT guide](../../../NATIVE_AOT_BUILD_PLAN.md),
+[artifact guide](../../../NATIVE_AOT_ARTIFACT_KIT.md) and
+[iOS guide](../../../NATIVE_AOT_IOS.md) give commands, prerequisites, failure handling
 and test requirements. The [documentation review](../audits/DOCUMENTATION_REVIEW_2026-09-30.md)
 records all 13 maintained documents, corrected discrepancies, writing rules and
 checks. Historical reports and vendor text keep their original observations.

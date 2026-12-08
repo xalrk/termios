@@ -113,7 +113,7 @@ retains the same default-off switch and packaged Alpine pin.
 
 ## Evidence and remaining checks
 
-The [2.3.2 release report](reports/releases/IOS_LINUXKIT_2.3.2.md) records the
+The [2.3.2 release report](legacy/reports/releases/IOS_LINUXKIT_2.3.2.md) records the
 local results. The official Tailscale 1.102.4 ARM64 archive was checked against
 the publisher's SHA-256:
 

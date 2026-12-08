@@ -129,7 +129,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 
 ### Reports
 
-Dated reports under [`docs/reports/`](docs/reports/README.md) record measurements for the revisions they name.
+Dated reports under [`docs/legacy/reports/`](docs/legacy/reports/README.md) record measurements for the revisions they name.
 
 The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to Termios.
 
