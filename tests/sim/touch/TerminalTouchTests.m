@@ -32,6 +32,8 @@ static BOOL isBlue(int r, int g, int b) { return b > 170 && r < 90 && g > 90 && 
 @property NSString *outDir;
 @property NSUInteger step;
 @property NSUInteger failures;
+// While a check fails on purpose, or XCUITest may fail in a known way.
+@property BOOL issueExpected;
 @end
 
 @implementation TerminalTouchTests
@@ -68,9 +70,23 @@ static BOOL isBlue(int r, int g, int b) { return b > 170 && r < 90 && g > 90 && 
     [self log:[NSString stringWithFormat:@"CHECK %@ %@: %@", ok ? @"PASS" : @"FAIL", name, detail]];
     if (!ok) {
         self.failures++;
+        self.issueExpected = YES;
         XCTFail(@"%@: %@", name, detail);
+        self.issueExpected = NO;
     }
     return ok;
+}
+
+// Any other failure, such as XCUITest timing out on a query because the app
+// stopped answering, is a failed check too; it also ends the test, so the
+// SUMMARY line is missing.
+- (void)recordIssue:(XCTIssue *)issue {
+    if (!self.issueExpected) {
+        self.failures++;
+        NSString *detail = [issue.compactDescription stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        [self log:[NSString stringWithFormat:@"CHECK FAIL test-framework: %@", detail]];
+    }
+    [super recordIssue:issue];
 }
 
 - (void)info:(NSString *)name detail:(NSString *)detail {
@@ -260,9 +276,11 @@ static NSString *rectText(CGRect r) {
         failed = YES;
         return YES;
     };
+    self.issueExpected = YES;
     XCTExpectFailureWithOptionsInBlock(@"XCUITest may not synthesize a two-finger tap", options, ^{
         [[self.app.windows elementBoundByIndex:0] tapWithNumberOfTaps:2 numberOfTouches:2];
     });
+    self.issueExpected = NO;
     return !failed;
 }
 
