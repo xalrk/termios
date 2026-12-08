@@ -2205,6 +2205,30 @@ case $rc in
     *) result FAIL notify-ask-no-answer "exit $rc"; show notify-ask ;;
 esac
 
+# Busy jobs ended with --notify: notifications under the notify permission
+# and its rate (5 at once), like termios notify's. Six in a row, after the
+# checks above: at least one is refused, and every job still ends.
+: >"$LOGS/busy-notify.out"
+_refused=0 _ended=0
+for _i in 1 2 3 4 5 6; do
+    _job=$(termios keepalive job begin -- "selftest-busy-notify" 2>>"$LOGS/busy-notify.out")
+    if termios keepalive job end "$_job" --notify >>"$LOGS/busy-notify.out" 2>&1; then
+        _ended=$((_ended + 1))
+    fi
+done
+_refused=$(grep -c 'ended without a notification' "$LOGS/busy-notify.out")
+if [ "$_ended" = 6 ] && [ "$_refused" -ge 1 ]; then
+    result PASS busy-notify-limited "6 jobs ended; $_refused notifications refused by the notify rate"
+else
+    result FAIL busy-notify-limited "$_ended of 6 jobs ended, $_refused notifications refused (expected at least 1)"
+    show busy-notify
+fi
+if termios keepalive job list 2>/dev/null | grep -q selftest-busy-notify; then
+    result FAIL busy-notify-ended "a job is still listed after its end"
+else
+    result PASS busy-notify-ended "no job left"
+fi
+
 # ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 

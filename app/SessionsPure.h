@@ -126,6 +126,9 @@ NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSStri
 // The same snapshot with every running program marked stopped: what is true
 // once the app, and with it the guest, has ended.
 NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval generated);
+// The same snapshot with the text setting off: no screen lines and no
+// questions of programs that wait for you; the waiting marks stay.
+NSDictionary *widget_snapshot_without_text(NSDictionary *snapshot);
 // Its file content: JSON with sorted keys.
 NSData *widget_snapshot_data(NSDictionary *snapshot);
 // Whether two snapshots draw the same widgets: the snapshot's time and the

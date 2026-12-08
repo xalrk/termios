@@ -893,7 +893,7 @@ echo %90 > "$STATE/demo.pane"
 case_ 'send --unless-screen: a pattern is needed'; run send demo --unless-screen '' hi; expect_rc 2
 run send demo --unless-screen; expect_rc 2
 case_ 'send --unless-screen: an invalid pattern'; run send demo --unless-screen '[' hi; expect_rc 2
-expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'capture-pane'
+expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'capture-pane'
 printf 'some output\nDo you want to proceed?\n> 1. Yes\n' > "$STUB_SCREEN"
 case_ 'send --unless-screen: matches before the text'
 run send demo --unless-screen 'want to proceed\?' -- hello; expect_rc 3
@@ -941,7 +941,7 @@ printf 'some output\nDo you want to proceed?\n' > "$STUB_SCREEN"
 for bad in '(' '['; do
     case_ "send --unless-screen: '$bad' refused by a grep that compiles late"
     RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
-    expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+    expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'load-buffer'
 done
 case_ 'send --unless-screen: a grep that compiles late still matches'
 RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
@@ -952,6 +952,25 @@ for rc in 1 2; do
     expect_err 'could not be checked against the --unless-screen pattern, which counts as a match; nothing was sent'
     expect_nofile "$STUB_LOG" 'load-buffer'; expect_nofile "$STUB_LOG" 'send-keys'
 done
+# GNU grep 3.8 and later warn about some patterns they still use: a warning
+# is no refusal.
+mkdir -p "$TMP/warn"
+cat > "$TMP/warn/grep" <<EOF
+#!/bin/sh
+echo 'grep: warning: stray \\ before /' >&2
+exec "$REAL_GREP" "\$@"
+EOF
+chmod +x "$TMP/warn/grep"
+case_ 'send --unless-screen: a grep warning is not a refusal (no match)'
+rm -f "$TMP/buffer"
+RUN_PATH="$TMP/warn:$PATH_UNDER_TEST" run send demo --unless-screen 'Allow\/Deny' hi; expect_rc 0; buffer_is hi
+case_ 'send --unless-screen: a grep warning is not a refusal (a match)'
+RUN_PATH="$TMP/warn:$PATH_UNDER_TEST" run send demo --unless-screen 'want to proceed\?' hi; expect_rc 3
+expect_err 'matches the --unless-screen pattern'
+case_ 'send --unless-screen: the refusal names what grep printed'
+RUN_PATH="$TMP/lazy:$PATH_UNDER_TEST" run send demo --unless-screen '(' hi; expect_rc 2
+expect_err '(it printed: grep: bad regex)'
+
 # BusyBox grep itself, where it has the applet.
 BUSYBOX=$(command -v busybox 2>/dev/null)
 if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
@@ -961,7 +980,7 @@ if [ -n "$BUSYBOX" ] && echo x | "$BUSYBOX" grep -Eq x 2>/dev/null; then
     for bad in '(' '['; do
         case_ "send --unless-screen: '$bad' refused under BusyBox grep"
         RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen "$bad" hi; expect_rc 2
-        expect_err 'not an extended regular expression'; expect_nofile "$STUB_LOG" 'load-buffer'
+        expect_err 'grep cannot use the pattern'; expect_nofile "$STUB_LOG" 'load-buffer'
     done
     case_ 'send --unless-screen: a match under BusyBox grep'
     RUN_PATH="$TMP/bbgrep:$PATH_UNDER_TEST" run send demo --unless-screen 'want to (proceed|go)\?' hi; expect_rc 3
@@ -1205,6 +1224,44 @@ run demo --detached; expect_rc 0; expect_gone "$STATE/demo.waiting"
 case_ 'waiting: forget removes it'
 rm -f "$TMP/sessions/demo"; printf '1\nold\n' > "$STATE/demo.waiting"; run forget demo; expect_rc 0
 expect_gone "$STATE/demo.waiting"
+
+# A mark written by another program: cleaned on every read, a time only when
+# it is plain decimal, and never a reason for list --json to be invalid.
+reset
+rm -f "$STUB_ACTIVITY"
+record demo "$TMP/home/proj" "'prog'" ''
+record other "$TMP/home/proj" "'prog2'" ''
+echo %90 > "$TMP/sessions/demo"; echo %91 > "$TMP/sessions/other"
+echo %90 > "$STATE/demo.pane"; echo %91 > "$STATE/other.pane"
+printf '0123\n\033]0;title\007Q\033[2J?\302\205\n' > "$STATE/demo.waiting"
+case_ 'waiting by hand: list prints the text cleaned'; run list; expect_rc 0
+expect_out 'waiting for you: ]0;titleQ[2J?'; expect_no "$(printf '\033')"; expect_no "$(printf '\302\205')"
+case_ 'waiting by hand: status prints it cleaned'; run status demo; expect_rc 0
+expect_out 'demo is waiting for you: ]0;titleQ'; expect_no "$(printf '\033')"
+case_ 'waiting by hand: a time with a leading zero is no time'; run list --json; expect_rc 0
+expect_out '"waiting":true,"waiting_text":"]0;titleQ[2J?","waiting_since":null'
+expect_out '"name":"other"'
+for since in 0123 '+5' '-5' ' 5' 5x '' 12345678901 \
+        "$(head -c 300 /dev/zero | tr '\0' 9)"; do
+    printf '%s\nQ\n' "$since" > "$STATE/demo.waiting"
+    case_ "waiting by hand: time '$(printf '%s' "$since" | cut -c1-12)' gives valid JSON"
+    run list --json; expect_rc 0; expect_out '"waiting_since":null'
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$OUT" | python3 -c 'import json, sys; rows = json.load(sys.stdin); assert len(rows) == 2' && ok || no
+    fi
+done
+case_ 'waiting by hand: a plain time stays'; printf '1700000000\nQ\n' > "$STATE/demo.waiting"
+run list --json; expect_out '"waiting":true,"waiting_text":"Q","waiting_since":1700000000'
+case_ 'waiting by hand: a long text is cut'
+{ printf '1700000000\n'; head -c 5000 /dev/zero | tr '\0' y; printf '\n'; } > "$STATE/demo.waiting"
+run list; expect_rc 0; expect_out 'yyy...'
+[ "$(printf '%s\n' "$OUT" | awk '/waiting for you/ { print length($0) }')" -le 240 ] && ok || no
+case_ 'waiting by hand: NUL bytes and no newline'
+printf '17\000\nA\000B' > "$STATE/demo.waiting"; run list --json; expect_rc 0
+expect_out '"waiting_text":"AB","waiting_since":17'
+case_ 'list --json drops C1 controls from a record'
+record other "$TMP/home/proj" "$(printf 'a\302\205b')" ''
+run list --json; expect_out '"command":"ab"'
 
 # ---------------------------------------------------------------------------
 # Attaching, on a terminal.

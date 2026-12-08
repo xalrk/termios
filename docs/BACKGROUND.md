@@ -331,7 +331,11 @@ event. `termios notify --ask --wait SECONDS` counts as a busy job while it
 waits, for the wait's length; a wait without a limit (`--wait 0`) or for a
 tap (`--tap`) does not, since its answer does not need the app held. Completion notifications appear only once notifications are
 allowed; the first `termios notify` asks for that permission, `termios busy`
-never does.
+never does. They count as notifications from Linux: `--notify` (of `busy
+run`, `job begin` and `job end`) goes through the Notifications permission
+and its rate (5 at once, 30 per hour) as `termios notify` does. A refusal
+drops only the notification: the job still begins or ends, and a message
+on standard error says so.
 
 With `termios keepalive set progress-notifications on` (off by default),
 `termios busy progress PERCENT` also updates one quiet notification per job

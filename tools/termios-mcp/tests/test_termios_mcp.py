@@ -815,9 +815,21 @@ class BusyJobTests(ServerTestCase):
         self.assertEqual(self.argv_of("termios-keepalive"), ["job", "begin", "--", "nightly build"])
         result = self.busy({"action": "end", "status": 3, "notify": True})
         self.assertToolOk(result)
-        self.assertEqual(result["structuredContent"], {"job_id": 12, "running": False, "ended_now": True})
+        self.assertEqual(result["structuredContent"],
+                         {"job_id": 12, "running": False, "ended_now": True, "notified": True})
         self.assertEqual(self.argv_of("termios-keepalive"), ["job", "end", "12", "--status", "3", "--notify"])
         self.assertToolError(self.busy({"action": "end"}), "no busy job to end")
+
+    def test_notification_refused_by_the_command(self):
+        self.busy({"action": "begin"}, {"job_id": 9})
+        refusal = ("termios keepalive: rate limit (notify)\n"
+                   "termios keepalive: job 9 ended without a notification\n")
+        result = self.busy({"action": "end", "notify": True}, {"stderr": refusal})
+        self.assertToolOk(result)
+        self.assertEqual(result["structuredContent"]["ended_now"], True)
+        self.assertEqual(result["structuredContent"]["notified"], False)
+        self.assertIn("rate limit", result["structuredContent"]["notification_refused"])
+        self.assertIn("no notification was sent", text_of(result))
 
     def test_end_by_id_and_newest(self):
         self.busy({"action": "begin"}, {"job_id": 4})
@@ -854,6 +866,23 @@ class BusyJobTests(ServerTestCase):
                           {"action": "end", "status": 256}, {"action": "begin", "label": "x" * 201}):
             response = self.client.request("tools/call", {"name": "phone_busy_job", "arguments": arguments})
             self.assertTrue("error" in response or response["result"]["isError"], arguments)
+
+
+class BusyJobNotifyOffTests(ServerTestCase):
+    client_args = {"control": {
+        "termios-keepalive": {"usage": KEEPALIVE_USAGE},
+        "termios-permissions": {"stdout": json.dumps({"capabilities": {"busy": "always", "notify": "off"}})}}}
+
+    def test_notify_off_ends_without_notification(self):
+        self.client.control({"termios-keepalive": {"usage": KEEPALIVE_USAGE, "job_id": 3},
+                             "termios-permissions": {"stdout": json.dumps(
+                                 {"capabilities": {"busy": "always", "notify": "off"}})}})
+        self.assertToolOk(self.client.call("phone_busy_job", {"action": "begin"}))
+        result = self.client.call("phone_busy_job", {"action": "end", "notify": True})
+        self.assertToolOk(result)
+        self.assertEqual(self.argv_of("termios-keepalive"), ["job", "end", "3"])
+        self.assertEqual(result["structuredContent"]["notified"], False)
+        self.assertIn("Notifications off", text_of(result))
 
 
 class BusyJobUnsupportedTests(ServerTestCase):

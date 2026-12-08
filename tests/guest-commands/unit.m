@@ -2031,6 +2031,16 @@ static void test_widget_snapshot(void) {
     check(!widget_snapshot_same(ask, widget_snapshot(sessions_kept_list(@[asking[0]]), nil, YES, 1797244300)) &&
             !widget_snapshot_same(widget_snapshot(asking, nil, NO, 1), widget_snapshot(@[@{@"name": @"agent",
             @"state": @"alive"}, asking[1]], nil, NO, 1)), "widgets: a new or ended mark is a change");
+    // The setting turned off: the questions go at once with the lines.
+    NSDictionary *withLines = widget_snapshot(asking, @{@"agent": @"hello\n"}, YES, 1797244300);
+    NSDictionary *off = widget_snapshot_without_text(withLines);
+    check([off[@"text"] isEqual:@NO] && [off[@"sessions"][0][@"waiting"] isEqual:@YES] &&
+            off[@"sessions"][0][@"waiting_text"] == nil && off[@"sessions"][0][@"lines"] == nil &&
+            widget_snapshot_checked(off) != nil, "widgets: text off removes the questions and the lines");
+    NSMutableDictionary *textOff = [withLines mutableCopy];
+    textOff[@"text"] = @NO;
+    check(widget_snapshot_checked(textOff) == nil,
+            "widgets: a snapshot with text off that holds a question or lines is refused");
     NSDictionary *askStopped = widget_snapshot_stopped(ask, 1797244400);
     check(askStopped[@"sessions"][0][@"waiting"] == nil && askStopped[@"sessions"][0][@"waiting_text"] == nil,
             "widgets: when the app ends, no program waits");

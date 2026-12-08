@@ -165,19 +165,6 @@ static void publish(NSDictionary *snapshot) {
     update_activity(snapshot);
 }
 
-static NSDictionary *without_text(NSDictionary *snapshot) {
-    NSMutableArray *sessions = [NSMutableArray array];
-    for (NSDictionary *session in snapshot[@"sessions"]) {
-        NSMutableDictionary *copy = [session mutableCopy];
-        [copy removeObjectForKey:@"lines"];
-        [sessions addObject:copy];
-    }
-    NSMutableDictionary *copy = [snapshot mutableCopy];
-    copy[@"sessions"] = sessions;
-    copy[@"text"] = @NO;
-    return copy;
-}
-
 // One guest command; its standard output, or nil when it failed.
 static NSString *run_guest(NSString *command) {
     TermiosRunRequest *request = [TermiosRunRequest new];
@@ -300,7 +287,7 @@ static void settings_changed(void) {
     activitySetting = activity;
     // Text leaves the widgets at once, without waiting for the guest.
     if (textOff && lastSnapshot != nil && UIApplication.sharedApplication.protectedDataAvailable)
-        publish(without_text(lastSnapshot));
+        publish(widget_snapshot_without_text(lastSnapshot));
     update_activity(lastSnapshot);
     request_refresh();
 }

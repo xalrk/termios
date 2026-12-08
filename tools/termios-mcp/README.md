@@ -108,8 +108,13 @@ and the question is taken off the lock screen; a dismissed notification is
 
 `phone_busy_job` does what `termios busy begin` and `end` do, under the
 same `busy` permission. A job it begins belongs to the server's own process,
-so it also ends when the server exits, and after 12 hours; `end` takes only
-jobs the server began, the newest without `job_id`. `phone_keepalive`
+so it also ends when the server exits, and at the maximum job age (12 hours
+unless `termios keepalive set job-max-hours` changed it); `end` takes only
+jobs the server began, the newest without `job_id`. With `notify`, the
+completion notification goes through the `notify` permission and its rate,
+as `phone_notify` does: when the policy has `notify` off, or the command
+refuses the notification, the job still ends and the result has
+`"notified": false` and the reason. `phone_keepalive`
 with `on` uses the saved mode (initially `auto`: audio, plus location only
 when location permission was already given) and holds the app until `off`;
 for one long job, a busy job is the better fit. The tool is listed only when `termios keepalive -h` shows `job begin`.
@@ -134,7 +139,7 @@ Options that only newer versions accept are used after checking the
 subcommand's usage line (`termios NAME -h`), read once on first use: `-T`
 for `termios share` and `termios open-in`, and the question options of
 `termios notify` for `phone_ask` and `job begin` of `termios keepalive` for
-`phone_busy_job` (read at startup).
+`phone_busy_job` (read once, when the tools are first listed).
 
 ## Permission policy
 
