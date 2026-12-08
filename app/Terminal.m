@@ -45,6 +45,11 @@ typedef struct linux_tty *tty_t;
     // Output waiting for the page; lock with dataLock for !linux and
     // @synchronized(self) for linux
     TerminalOutputBuffer _output;
+#if !ISH_LINUX
+    // The line mode last put in the output (see sendOutput:length:lineMode:),
+    // or -1 when the page has not been told.
+    int _lineModeSent;
+#endif
     BOOL _onScreen;
     CFAbsoluteTime _lastOutputTime;
 }
@@ -270,6 +275,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
             self.refreshTask = [[DelayedUITask alloc] initWithTarget:self action:@selector(refresh)];
 #if !ISH_LINUX
             lock_init(&_dataLock);
+            _lineModeSent = -1;
             cond_init(&_dataConsumed);
 #endif
 
@@ -575,6 +581,12 @@ static CFAbsoluteTime spareCreated;
     if ([message.name isEqualToString:@"load"]) {
         NSLog(@"terminal frontend loaded");
         self.loaded = YES;
+#if !ISH_LINUX
+        // A new page starts without the line mode; the next output tells it.
+        lock(&_dataLock);
+        _lineModeSent = -1;
+        unlock(&_dataLock);
+#endif
         [self flushPendingSnapshot];
         if (self.needsReplay) {
             self.needsReplay = NO;
@@ -863,6 +875,14 @@ static CFAbsoluteTime spareCreated;
 
 - (int)sendOutput:(const void *)buf length:(int)len {
 #if !ISH_LINUX
+    return [self sendOutput:buf length:len lineMode:-1];
+}
+
+// lineMode: 1 while the program reads whole lines with echo (canonical mode,
+// as a shell runs its commands), 0 otherwise, -1 if not known. A change is
+// put in the output where it happens, as OSC 6974, for the page's word wrap
+// (xterm-term-bridge.js): only such output is wrapped at words.
+- (int)sendOutput:(const void *)buf length:(int)len lineMode:(int)lineMode {
     lock(&_dataLock);
     if (!NSThread.isMainThread) {
         // The main thread is the only one that can unblock this, so sleeping here would be a deadlock.
@@ -871,6 +891,12 @@ static CFAbsoluteTime spareCreated;
         // view may be throttled or frozen by the system.
         while (terminal_output_writer_must_wait(&_output, _onScreen, BUF_SIZE))
             wait_for_ignore_signals(&_dataConsumed, &_dataLock, NULL);
+    }
+    if (lineMode >= 0 && lineMode != _lineModeSent) {
+        char mode[16];
+        int length = snprintf(mode, sizeof(mode), "\x1b]6974;%d\a", lineMode);
+        if (terminal_output_append(&_output, mode, (size_t) length, !_onScreen))
+            _lineModeSent = lineMode;
     }
     terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
     _lastOutputTime = CFAbsoluteTimeGetCurrent();
@@ -1200,7 +1226,8 @@ static int ios_tty_init(struct tty *tty) {
 
 static int ios_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
     Terminal *terminal = (__bridge Terminal *) tty->data;
-    return [terminal sendOutput:buf length:(int) len];
+    bool lines = (tty->termios.lflags & (ICANON_ | ECHO_)) == (ICANON_ | ECHO_);
+    return [terminal sendOutput:buf length:(int) len lineMode:lines];
 }
 
 static void ios_tty_cleanup(struct tty *tty) {

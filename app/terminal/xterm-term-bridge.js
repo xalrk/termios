@@ -371,11 +371,611 @@ const TerminalBridgeHelpers = (() => {
         return end >= start ? {start, end} : null;
     }
 
+    // Wrap at words: a long line of plain output moves its last word to the
+    // next row instead of splitting it. Only output written while the
+    // program reads whole lines with echo (the shell's commands, told by the
+    // app with OSC 6974) is wrapped so, on the normal screen, with
+    // wraparound on, insert mode off, and until the program moves the
+    // cursor on that line. Line editors, editors, pagers and the alternate
+    // screen therefore see the rows exactly as without it, and a program
+    // that moves the cursor up or to a row first gets the lines it can reach
+    // laid out by characters, as it counts them. The grid, stty size and
+    // cursor reports are unchanged; only where a row ends differs.
+    //
+    // This hooks into xterm.js internals (6.0): the input handler's print,
+    // carriage return, line feed and backspace, BufferLine cells and
+    // translateToString.
+    // A cell that only fills the rest of a row whose last word moved on is a
+    // pad: no content, width 0 (link detection, which counts cells of width
+    // 1 or 2, skips it as it skips the second half of a wide character), and
+    // bit 31 of its background word set, a bit xterm.js does not use. The
+    // same bit on a content cell marks the first cell of a line printed as
+    // plain output, so that a resize lays the line out by words again.
+    function installWordWrap(term, options = {}) {
+        const core = term._core;
+        const handler = core._inputHandler;
+        const bufferService = core._bufferService;
+        const coreService = core.coreService || core._coreService;
+        const MARK = 0x80000000 | 0;
+        const CONTENT = 0x3fffff; // code point and the combined flag
+        const WIDTH_SHIFT = 22;
+        const COMBINED = 0x200000; // in the content word
+        const EXTENDED = 0x10000000; // in the background word
+        const state = {enabled: options.enabled ?? true, plain: false, addressed: false, busy: false};
+
+        const normal = () => core.buffers.normal;
+        const isNormal = () => core.buffers.active === core.buffers.normal;
+        const cols = () => bufferService.cols;
+
+        function active() {
+            return state.enabled && state.plain && !state.addressed && isNormal() &&
+                coreService.decPrivateModes.wraparound && !coreService.modes.insertMode;
+        }
+
+        // Cell words of a BufferLine.
+        const cellContent = (line, x) => line._data[x * 3];
+        const cellBg = (line, x) => line._data[x * 3 + 2];
+        const isPad = (line, x) => (cellBg(line, x) & MARK) !== 0 && (cellContent(line, x) & CONTENT) === 0;
+        const isMarked = (line, x) => (cellBg(line, x) & MARK) !== 0;
+
+        // Copying, search and links: a row's trailing pads are not text.
+        const lineProto = Object.getPrototypeOf(normal().lines.get(0));
+        const translateToString = lineProto.translateToString;
+        lineProto.translateToString = function (trimRight, startCol = 0, endCol = this.length, outColumns) {
+            let end = this.length;
+            while (end > 0 && isPad(this, end - 1))
+                end--;
+            if (end === this.length)
+                return translateToString.call(this, trimRight, startCol, endCol, outColumns);
+            // The spaces before the pads are text: the row is wrapped.
+            return translateToString.call(this, false, startCol, Math.min(endCol, end), outColumns);
+        };
+
+        // ── Layout ───────────────────────────────────────────────────────────────
+        // A unit is one cell, or a wide character and its placeholder. Units
+        // are kept in flat arrays: their widths, whether each is a space, and
+        // where its cells start in the cell words (with the whole cell where
+        // it has combining characters or extended attributes).
+        // stop: on the last row, read at least this far (the cursor); exact:
+        // read only that far. atStop: the units before stop.
+        function readUnits(buffer, first, last, stop, exact = false) {
+            const lastLine = buffer.lines.get(last);
+            const size = (last - first) * cols() + Math.max(lastLine.length, stop ?? 0) + 1;
+            const units = {
+                count: 0, atStop: -1, cells: 0,
+                width: new Uint8Array(size), space: new Uint8Array(size), start: new Uint32Array(size + 1),
+                words: new Uint32Array(size * 3), whole: [],
+            };
+            const Cell = buffer.getNullCell().constructor;
+            const {width: widths, space, start, words, whole} = units;
+            let cells = 0;
+            const read = (line, data, x) => {
+                words[cells * 3] = data[x * 3];
+                words[cells * 3 + 1] = data[x * 3 + 1];
+                words[cells * 3 + 2] = data[x * 3 + 2];
+                if ((data[x * 3] & COMBINED) || (data[x * 3 + 2] & EXTENDED))
+                    whole[cells] = line.loadCell(x, new Cell());
+                cells++;
+            };
+            let count = 0;
+            for (let y = first; y <= last; y++) {
+                const line = buffer.lines.get(y);
+                const data = line._data;
+                let end = line.length;
+                if (y === last)
+                    end = exact ? Math.min(stop, line.length) : Math.max(line.getTrimmedLength(), stop ?? 0);
+                for (let x = 0; x < end; x++) {
+                    if (y === last && x === stop)
+                        units.atStop = count;
+                    const content = data[x * 3];
+                    if ((data[x * 3 + 2] & MARK) && !(content & CONTENT))
+                        continue; // a pad
+                    const width = content >>> WIDTH_SHIFT;
+                    if (width === 0)
+                        continue;
+                    start[count] = cells;
+                    read(line, data, x);
+                    if (width === 2 && x + 1 < line.length)
+                        read(line, data, x + 1);
+                    const cp = content & CONTENT;
+                    widths[count] = width;
+                    space[count] = cp === 0 || cp === 32 ? 1 : 0;
+                    count++;
+                }
+                // A wide character that did not fit left one empty cell before
+                // the wrap; it is not text.
+                if (y < last && count && !isPad(line, line.length - 1)) {
+                    const next = buffer.lines.get(y + 1);
+                    if (next.getWidth(0) === 2 && widths[count - 1] === 1 && (cellContent(line, line.length - 1) & CONTENT) === 0) {
+                        count--;
+                        cells = start[count];
+                        whole.length = Math.min(whole.length, cells);
+                    }
+                }
+            }
+            units.count = count;
+            units.cells = cells;
+            if (units.atStop < 0)
+                units.atStop = count;
+            start[count] = cells;
+            return units;
+        }
+
+        // Rows of units, as [first unit, end) pairs.
+        function layoutUnits(units, width, byWords) {
+            const rows = [];
+            const {width: widths, space} = units;
+            let rowStart = 0;
+            let used = 0;
+            for (let i = 0; i < units.count; i++) {
+                if (used + widths[i] > width && i > rowStart) {
+                    let at = -1;
+                    const last = i - 1;
+                    if (byWords && !space[i] && (space[last] || widths[i] === 2 || widths[last] === 2)) {
+                        at = i;
+                    } else if (byWords && !space[last]) {
+                        // Inside a word, or a space that would begin the next
+                        // row: the row's last word moves on.
+                        for (let k = last; k > rowStart; k--)
+                            if (space[k - 1] || widths[k - 1] === 2 || widths[k] === 2) {
+                                at = k;
+                                break;
+                            }
+                    }
+                    if (at < 0)
+                        at = i;
+                    rows.push([rowStart, at]);
+                    used = 0;
+                    for (let k = at; k < i; k++)
+                        used += widths[k];
+                    rowStart = at;
+                }
+                used += widths[i];
+            }
+            rows.push([rowStart, units.count]);
+            return rows;
+        }
+
+        // Lays out the rows first..last (one wrapped line, or its tail) again.
+        // cursorUnit: the cursor's place in the units when it is in these rows.
+        // units: those of the rows, when already read.
+        function relayout(buffer, first, last, cursorUnit, byWords = true, units = null) {
+            const width = cols();
+            const cursorOnLast = cursorUnit !== undefined && buffer.ybase + buffer.y === last;
+            units = units || readUnits(buffer, first, last, cursorOnLast ? buffer.x : undefined);
+            const rows = layoutUnits(units, width, byWords);
+            const erase = handler._eraseAttrData();
+            const firstWrapped = buffer.lines.get(first).isWrapped;
+            const have = last - first + 1;
+            const need = rows.length;
+            let inserted = 0;
+            let trimmed = 0;
+            if (need > have) {
+                const extra = [];
+                for (let i = 0; i < need - have; i++)
+                    extra.push(buffer.getBlankLine(erase, true));
+                // A full scrollback drops its oldest rows, which renumbers the rest.
+                trimmed = Math.max(0, buffer.lines.length + extra.length - buffer.lines.maxLength);
+                buffer.lines.splice(last + 1, 0, ...extra);
+                first -= trimmed;
+                inserted = need - have;
+            } else if (need < have) {
+                buffer.lines.splice(first + need, have - need);
+                inserted = need - have;
+            }
+            const padBg = erase.bg | MARK;
+            for (let r = 0; r < need; r++) {
+                // Rows the scrollback dropped (first < 0) are gone.
+                if (first + r < 0)
+                    continue;
+                const line = buffer.lines.get(first + r);
+                const data = line._data;
+                line.isWrapped = r === 0 ? firstWrapped : true;
+                let x = 0;
+                for (let c = units.start[rows[r][0]]; c < units.start[rows[r][1]]; c++, x++) {
+                    if (units.whole[c]) {
+                        line.setCell(x, units.whole[c]);
+                    } else {
+                        data[x * 3] = units.words[c * 3];
+                        data[x * 3 + 1] = units.words[c * 3 + 1];
+                        data[x * 3 + 2] = units.words[c * 3 + 2];
+                    }
+                }
+                // Pads after a row whose next word moved on; blank cells at
+                // the end of the line.
+                const last = r === need - 1;
+                for (; x < line.length; x++) {
+                    data[x * 3] = last ? 1 << WIDTH_SHIFT : 0;
+                    data[x * 3 + 1] = erase.fg;
+                    data[x * 3 + 2] = last ? erase.bg : padBg;
+                }
+            }
+            let cursor = null;
+            if (cursorUnit !== undefined) {
+                for (let r = 0; r < need; r++) {
+                    const [from, to] = rows[r];
+                    if (cursorUnit < to || r === need - 1) {
+                        let x = 0;
+                        for (let k = from; k < Math.min(cursorUnit, to); k++)
+                            x += units.width[k];
+                        cursor = {y: first + r, x};
+                        break;
+                    }
+                }
+            }
+            return {inserted, trimmed, first, cursor, rows};
+        }
+
+        // Moves the screen after rows were added or removed at row `at`.
+        function settle(buffer, inserted, at, cursorAbs) {
+            const rows = bufferService.rows;
+            const wasAtBottom = buffer.ydisp === buffer.ybase;
+            if (inserted > 0) {
+                // Blank rows at the end of the screen below the cursor take the
+                // new rows first.
+                let spare = 0;
+                for (let y = buffer.lines.length - 1; y > cursorAbs && spare < inserted; y--) {
+                    const line = buffer.lines.get(y);
+                    if (line.isWrapped || line.getTrimmedLength() > 0 || y < buffer.ybase + rows)
+                        break;
+                    spare++;
+                }
+                if (spare)
+                    buffer.lines.splice(buffer.lines.length - spare, spare);
+            }
+            while (buffer.lines.length < rows)
+                buffer.lines.push(buffer.getBlankLine(handler._eraseAttrData()));
+            let ybase = Math.max(0, buffer.lines.length - rows);
+            if (cursorAbs - ybase >= rows)
+                ybase = cursorAbs - rows + 1;
+            if (cursorAbs < ybase)
+                ybase = Math.max(0, cursorAbs);
+            if (at < buffer.ydisp && !wasAtBottom)
+                buffer.ydisp = Math.max(0, Math.min(ybase, buffer.ydisp + inserted));
+            buffer.ybase = ybase;
+            if (wasAtBottom)
+                buffer.ydisp = ybase;
+            buffer.y = Math.max(0, Math.min(rows - 1, cursorAbs - ybase));
+        }
+
+        // ── Printing ─────────────────────────────────────────────────────────────
+        // Rows dropped from the top of the full scrollback, counted.
+        let trims = 0;
+        let watchedLines = null;
+        function watchTrims(lines) {
+            if (lines === watchedLines)
+                return;
+            watchedLines = lines;
+            lines.onTrim((amount) => {
+                if (lines === watchedLines)
+                    trims += amount;
+            });
+        }
+
+        const print = handler.print;
+        handler.print = function (data, start, end) {
+            settleReturn();
+            if (!active() || state.busy)
+                return print.call(this, data, start, end);
+            const buffer = this._activeBuffer;
+            watchTrims(buffer.lines);
+            const startAbs = buffer.ybase + buffer.y;
+            const trimsBefore = trims;
+            print.call(this, data, start, end);
+            const cursorAbs = buffer.ybase + buffer.y;
+            const cursorLine = buffer.lines.get(cursorAbs);
+            // The row where this text began; rows the full scrollback dropped
+            // renumber the rest, and with very long output that row is gone too,
+            // so the line's rows still kept are laid out.
+            let first = startAbs - (trims - trimsBefore);
+            if (first < 0) {
+                first = cursorAbs;
+                while (first > 0 && buffer.lines.get(first).isWrapped)
+                    first--;
+            }
+            // Mark the first cell of the line as plain output.
+            let lineStart = first;
+            while (lineStart > 0 && buffer.lines.get(lineStart).isWrapped)
+                lineStart--;
+            const head = buffer.lines.get(lineStart);
+            if (head.getWidth(0) > 0 && (cellContent(head, 0) & CONTENT) !== 0)
+                head._data[2] |= MARK;
+            if (first === cursorAbs || !cursorLine.isWrapped)
+                return;
+            state.busy = true;
+            try {
+                // The cursor's place: units before it on the rows first..cursor.
+                const units = readUnits(buffer, first, cursorAbs, buffer.x);
+                const result = relayout(buffer, first, cursorAbs, units.atStop, true, units);
+                if (result.cursor) {
+                    if (result.trimmed)
+                        buffer.ydisp = Math.max(0, buffer.ydisp - result.trimmed);
+                    settle(buffer, result.inserted, result.first, result.cursor.y);
+                    buffer.x = result.cursor.x;
+                }
+                term.refresh(0, bufferService.rows - 1);
+            } finally {
+                state.busy = false;
+            }
+        };
+
+        // A line whose cursor was moved by the program is laid out as it says.
+        // A program that moves the cursor up or to a row counts rows as xterm.js
+        // lays them out, by characters: the lines it can reach are laid out so
+        // first.
+        const addressed = () => {
+            state.addressed = true;
+            return false;
+        };
+        const screenRow = () => normal().y;
+        const firstParam = (params) => (Array.isArray(params[0]) ? params[0][0] : params[0]) || 1;
+        const reach = {
+            A: (params) => [screenRow() - firstParam(params), screenRow()],
+            F: (params) => [screenRow() - firstParam(params), screenRow()],
+            H: (params) => [firstParam(params) - 1, screenRow()],
+            f: (params) => [firstParam(params) - 1, screenRow()],
+            d: (params) => [firstParam(params) - 1, screenRow()],
+            u: () => [0, bufferService.rows - 1],
+        };
+        for (const final of 'ABCDEFGHfdea`suLMSTr@PXn')
+            term.parser.registerCsiHandler({final}, (params) => {
+                settleReturn();
+                if (reach[final])
+                    unwrap(...reach[final](params));
+                return addressed();
+            });
+        for (const final of '78MDE')
+            term.parser.registerEscHandler({final}, () => {
+                settleReturn();
+                if (final === '8')
+                    unwrap(0, bufferService.rows - 1);
+                else if (final === 'M')
+                    unwrap(screenRow() - 1, screenRow());
+                return addressed();
+            });
+
+        function hasPads(buffer, first, last) {
+            for (let y = first; y <= last; y++) {
+                const line = buffer.lines.get(y);
+                if (line.isWrapped || y < last)
+                    if (isPad(line, line.length - 1))
+                        return true;
+            }
+            return false;
+        }
+
+        // Lays out by characters the lines on the screen rows from..to that are
+        // wrapped at words, keeping the cursor on its screen row.
+        function unwrap(from, to) {
+            if (!isNormal() || state.busy)
+                return;
+            const buffer = normal();
+            const rows = bufferService.rows;
+            const top = Math.max(0, Math.min(from, to));
+            const bottom = Math.min(rows - 1, Math.max(from, to));
+            let first = buffer.ybase + top;
+            let last = buffer.ybase + bottom;
+            while (first > 0 && buffer.lines.get(first).isWrapped)
+                first--;
+            while (last + 1 < buffer.lines.length && buffer.lines.get(last + 1).isWrapped)
+                last++;
+            if (!hasPads(buffer, first, last))
+                return;
+            const cursorRow = buffer.y;
+            const wasAtBottom = buffer.ydisp === buffer.ybase;
+            let cursorAbs = buffer.ybase + buffer.y;
+            state.busy = true;
+            try {
+                let y = first;
+                while (y <= last) {
+                    let end = y;
+                    while (end + 1 < buffer.lines.length && buffer.lines.get(end + 1).isWrapped)
+                        end++;
+                    if (hasPads(buffer, y, end)) {
+                        const holdsCursor = cursorAbs >= y && cursorAbs <= end;
+                        const unit = holdsCursor ? readUnits(buffer, y, cursorAbs, buffer.x, true).count : undefined;
+                        const result = relayout(buffer, y, end, unit, false);
+                        if (holdsCursor && result.cursor) {
+                            cursorAbs = result.cursor.y;
+                            buffer.x = result.cursor.x;
+                        } else if (y < cursorAbs) {
+                            cursorAbs += result.inserted;
+                        }
+                        end += result.inserted;
+                        last += result.inserted;
+                    }
+                    y = end + 1;
+                }
+                // Rows taken out leave the cursor on its screen row, with the
+                // scrollback moving down or blank rows added at the end.
+                const ybase = Math.max(0, cursorAbs - cursorRow);
+                while (buffer.lines.length < ybase + rows)
+                    buffer.lines.push(buffer.getBlankLine(handler._eraseAttrData()));
+                buffer.ybase = ybase;
+                buffer.y = cursorAbs - ybase;
+                buffer.ydisp = wasAtBottom ? ybase : Math.min(buffer.ydisp, ybase);
+                term.refresh(0, rows - 1);
+            } finally {
+                state.busy = false;
+            }
+        }
+        // A full reset starts afresh.
+        term.parser.registerEscHandler({final: 'c'}, () => {
+            state.addressed = false;
+            pendingReturn = null;
+            return false;
+        });
+
+        // A carriage return on a line wrapped at words goes, for the program,
+        // to the start of the row it would be on wrapped by characters. With
+        // a line feed next, as at the end of most lines, that changes
+        // nothing; with anything else next (a progress line redrawn), the
+        // line is first laid out by characters and the cursor put there, and
+        // text written over it is the program's own layout.
+        let pendingReturn = null;
+        const carriageReturn = handler.carriageReturn;
+        handler.carriageReturn = function (...args) {
+            pendingReturn = null;
+            if (this._activeBuffer.x > 0)
+                state.addressed = true;
+            if (!state.busy && isNormal()) {
+                const buffer = normal();
+                const cursorAbs = buffer.ybase + buffer.y;
+                const [first, last] = lineRows(buffer, cursorAbs);
+                if (hasPads(buffer, first, last))
+                    pendingReturn = {line: buffer.lines.get(first), row: cursorAbs - first, x: buffer.x};
+            }
+            return carriageReturn.apply(this, args);
+        };
+        function settleReturn() {
+            const pending = pendingReturn;
+            pendingReturn = null;
+            if (!pending || !isNormal() || state.busy)
+                return;
+            const buffer = normal();
+            const [first, last] = lineRows(buffer, buffer.ybase + buffer.y);
+            if (buffer.lines.get(first) !== pending.line || first + pending.row > last)
+                return;
+            state.busy = true;
+            try {
+                // The units before the cursor where the return was.
+                const before = readUnits(buffer, first, first + pending.row, pending.x, true).count;
+                const result = relayout(buffer, first, last, undefined, false);
+                // The row of the last unit before the cursor.
+                let row = 0;
+                while (row < result.rows.length - 1 && result.rows[row][1] < before)
+                    row++;
+                settle(buffer, result.inserted, result.first, result.first + row);
+                buffer.x = 0;
+                term.refresh(0, bufferService.rows - 1);
+            } finally {
+                state.busy = false;
+            }
+        }
+        function lineRows(buffer, y) {
+            let first = y;
+            while (first > 0 && buffer.lines.get(first).isWrapped)
+                first--;
+            let last = y;
+            while (last + 1 < buffer.lines.length && buffer.lines.get(last + 1).isWrapped)
+                last++;
+            return [first, last];
+        }
+
+        const lineFeed = handler.lineFeed;
+        handler.lineFeed = function (...args) {
+            pendingReturn = null;
+            const result = lineFeed.apply(this, args);
+            state.addressed = false;
+            return result;
+        };
+        const backspace = handler.backspace;
+        handler.backspace = function (...args) {
+            settleReturn();
+            state.addressed = true;
+            return backspace.apply(this, args);
+        };
+
+        // ── Resizing ─────────────────────────────────────────────────────────────
+        // xterm.js reflows by characters (pads included); lines printed as
+        // plain output are laid out by words again.
+        term.onResize(() => {
+            if (state.enabled)
+                relayoutAll(true);
+        });
+
+        // byWords false puts lines back as xterm.js lays them out (the setting
+        // turned off); their marks stay for turning it on again.
+        function relayoutAll(byWords) {
+            const buffer = normal();
+            let cursorAbs = buffer.ybase + buffer.y;
+            let cursorLineStart = cursorAbs;
+            while (cursorLineStart > 0 && buffer.lines.get(cursorLineStart).isWrapped)
+                cursorLineStart--;
+            let moved = 0;
+            state.busy = true;
+            try {
+                let y = 0;
+                while (y < buffer.lines.length) {
+                    let end = y;
+                    while (end + 1 < buffer.lines.length && buffer.lines.get(end + 1).isWrapped)
+                        end++;
+                    if (y !== cursorLineStart && groupMarked(buffer, y, end)) {
+                        const result = relayout(buffer, y, end, undefined, byWords);
+                        if (result.trimmed) {
+                            buffer.ydisp = Math.max(0, buffer.ydisp - result.trimmed);
+                            cursorAbs -= result.trimmed;
+                            cursorLineStart -= result.trimmed;
+                        }
+                        if (result.first < cursorLineStart) {
+                            cursorAbs += result.inserted;
+                            cursorLineStart += result.inserted;
+                            moved += result.inserted;
+                        }
+                        end = result.first + (end - y) + result.inserted;
+                    }
+                    y = end + 1;
+                }
+                if (moved)
+                    settle(buffer, moved, 0, cursorAbs);
+                term.refresh(0, bufferService.rows - 1);
+            } finally {
+                state.busy = false;
+            }
+        }
+
+        function groupMarked(buffer, first, last) {
+            for (let y = first; y <= last; y++) {
+                const line = buffer.lines.get(y);
+                for (let x = 0; x < line.length; x++)
+                    if (isMarked(line, x))
+                        return true;
+            }
+            return false;
+        }
+
+        return {
+            setEnabled(on) {
+                on = !!on;
+                if (on === state.enabled)
+                    return;
+                state.enabled = on;
+                relayoutAll(on);
+            },
+            setPlain(on) {
+                state.plain = !!on;
+            },
+            // Lines on the normal screen and in its scrollback that are
+            // wrapped at words, for termios doctor terminal.
+            wrappedLines() {
+                const buffer = normal();
+                let count = 0;
+                for (let y = 0; y < buffer.lines.length; y++) {
+                    const line = buffer.lines.get(y);
+                    if (!line.isWrapped && y + 1 < buffer.lines.length && buffer.lines.get(y + 1).isWrapped) {
+                        let end = y + 1;
+                        while (end + 1 < buffer.lines.length && buffer.lines.get(end + 1).isWrapped)
+                            end++;
+                        if (hasPads(buffer, y, end))
+                            count++;
+                        y = end;
+                    }
+                }
+                return count;
+            },
+            get state() {
+                return {...state};
+            },
+            relayoutAll,
+        };
+    }
+
     return {
         announcement, modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
+        installWordWrap,
     };
 })();
 
@@ -556,6 +1156,12 @@ if (typeof module === 'object' && module.exports)
             native.searchResults([results?.resultIndex ?? -1, results?.resultCount ?? 0]));
     }
     term.loadAddon(new WebLinksAddon());
+    const wordWrap = TerminalBridgeHelpers.installWordWrap(term, {enabled: styleState.wrapAtWords !== false});
+    // Whether the program reads whole lines with echo, from the app.
+    term.parser.registerOscHandler(6974, (data) => {
+        wordWrap.setPlain(data === '1');
+        return true;
+    });
 
     term.onData((data) => {
         // Replayed output was answered once already; do not answer its
@@ -847,6 +1453,7 @@ if (typeof module === 'object' && module.exports)
             if ((styleState.renderer === 'webgl' ? 'webgl' : 'canvas') !== rendererName)
                 await useRenderer(styleState.renderer);
             await useInlineImages(!!styleState.inlineImages);
+            wordWrap.setEnabled(styleState.wrapAtWords !== false);
 
             fitTerminal();
             if (previewSelection)
@@ -1391,6 +1998,8 @@ if (typeof module === 'object' && module.exports)
             'scroll height and top sent': [lastNativeScrollHeight ?? null, lastNativeScrollTop ?? null].map((v) => v === null ? null : round(v)),
             'page scrolled by': round(document.scrollingElement?.scrollTop),
             'renderer': styleState.renderer,
+            'wrap at words': `${styleState.wrapAtWords !== false ? 'on' : 'off'}; ${wordWrap.wrappedLines()} lines wrapped at words; ` +
+                `the program ${wordWrap.state.plain ? 'reads lines' : 'reads keys'}`,
         };
     }
 
