@@ -669,6 +669,15 @@ if (typeof module === 'object' && module.exports)
         return true;
     });
 
+    // The layout report of termios doctor terminal (OSC 6973 with "?"): the
+    // page sends its part to the app, which adds the views and the keyboard
+    // and answers the program.
+    term.parser.registerOscHandler(6973, (data) => {
+        if (data === '?' && !replaying)
+            native.terminalReport(layoutReport());
+        return true;
+    });
+
     term.open(terminalElement);
     mark('opened');
     installNativeFocusAdapter();
@@ -1354,6 +1363,26 @@ if (typeof module === 'object' && module.exports)
         if (oldProps[name] !== value)
             native.propUpdate(name, value);
         oldProps[name] = value;
+    }
+
+    // Sizes in CSS pixels (points) as the page sees them.
+    function layoutReport() {
+        const buffer = term.buffer.active;
+        const cell = getCellSize();
+        const viewport = window.visualViewport;
+        const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
+        return {
+            'inner size': [window.innerWidth, window.innerHeight],
+            'visual viewport': viewport ? [viewport.width, viewport.height, viewport.offsetTop].map(round) : null,
+            'terminal element': [terminalElement.clientWidth, terminalElement.clientHeight],
+            'columns and rows': [term.cols, term.rows],
+            'cell': [cell.width, cell.height].map(round),
+            'screen': buffer.type,
+            'lines, first in scrollback, first shown': [buffer.length, buffer.baseY, buffer.viewportY],
+            'scroll height and top sent': [lastNativeScrollHeight ?? null, lastNativeScrollTop ?? null].map((v) => v === null ? null : round(v)),
+            'page scrolled by': round(document.scrollingElement?.scrollTop),
+            'renderer': styleState.renderer,
+        };
     }
 
     function getCellSize() {

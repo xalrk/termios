@@ -7,6 +7,7 @@
 #   termios selftest                  every check that needs no person
 #   termios selftest --interactive    the guided checks that need a person
 #   termios selftest --resume [...]   continue the latest run where it stopped
+#   termios doctor terminal           the terminal's layout, asked of the app
 #
 # Each check runs in its own process under a time limit and is recorded as it
 # finishes, so a hang or crash costs one check, not the run. The report is
@@ -18,6 +19,50 @@ OUT=${TERMIOS_SELFTEST_OUT:-$HOME}
 PORT=${TERMIOS_SELFTEST_PORT:-8765}
 CLIPBOARD=${TERMIOS_SELFTEST_CLIPBOARD:-/dev/clipboard}
 HEARTBEAT=${TERMIOS_SELFTEST_HEARTBEAT:-90}
+
+# termios doctor terminal: the app answers OSC 6973 "?" on the terminal with
+# its layout report, base64-encoded, as input; it is read here in raw mode.
+terminal_report() {
+    if ! saved=$(stty -g < /dev/tty 2>/dev/null); then
+        echo "termios doctor terminal: needs to run in a terminal" >&2
+        return 2
+    fi
+    trap 'stty "$saved" < /dev/tty' EXIT
+    trap 'exit 130' INT TERM HUP
+    # Each read waits up to 5 s; the answer may wait behind output the
+    # terminal is still drawing. Gives up after 15 s without a byte.
+    stty raw -echo min 0 time 50 < /dev/tty
+    bel=$(printf '\007')
+    printf '\033]6973;?\007' > /dev/tty
+    reply= waits=0
+    while [ "$waits" -lt 3 ]; do
+        chunk=$(dd bs=4096 count=1 < /dev/tty 2>/dev/null)
+        if [ -z "$chunk" ]; then
+            waits=$((waits + 1))
+            continue
+        fi
+        waits=0
+        reply=$reply$chunk
+        case $reply in *"$bel"*) break ;; esac
+    done
+    stty "$saved" < /dev/tty
+    trap - EXIT
+    case $reply in
+    *"]6973;"*"$bel"*)
+        body=${reply#*]6973;}
+        printf '%s' "${body%%"$bel"*}" | base64 -d
+        echo "guest: stty size $(stty size < /dev/tty 2>/dev/null), TERM ${TERM:-unset}"
+        ;;
+    *)
+        echo "termios doctor terminal: the terminal did not answer (a Termios without this report, or a program such as tmux in between)" >&2
+        return 1 ;;
+    esac
+}
+
+if [ "${1-}" = terminal ]; then
+    terminal_report
+    exit
+fi
 
 interactive=0
 resume=0
@@ -32,6 +77,7 @@ for argument in "$@"; do
     -h|--help|help)
         cat <<'EOF'
 usage: termios selftest [--interactive] [--resume] [--no-memory] [--quick]
+       termios doctor terminal
 Checks what works on this device and writes ~/termios-selftest-RUN.json and
 ~/termios-selftest-RUN.txt.
   (no option)     run every check that needs no person (about two minutes)
@@ -40,6 +86,8 @@ Checks what works on this device and writes ~/termios-selftest-RUN.json and
   --resume        continue the latest run, skipping checks already recorded
   --no-memory     leave out the memory ceiling measurements
   --quick         leave out the memory measurements and the benchmarks
+termios doctor terminal prints the terminal's layout as the app sees it: the
+views, the keyboard and the page's grid, in points.
 EOF
         exit 0 ;;
     *) echo "termios selftest: unknown option $argument (see termios selftest -h)" >&2; exit 2 ;;

@@ -134,6 +134,9 @@ struct rowcol {
 @property UILabel *findCount;
 @property UIButton *findCase;
 @property CGFloat pinchStartFontSize;
+// The keyboard's frame in screen coordinates from its last notification
+// (CGRectNull once it has hidden), for termios doctor terminal.
+@property CGRect lastKeyboardFrame;
 @property (copy) NSString *appliedTerminalSettings;
 
 @property (nullable) NSString *markedText;
@@ -243,6 +246,11 @@ struct rowcol {
                selector:@selector(applicationWillResignActive:)
                    name:UIApplicationWillResignActiveNotification
                  object:UIApplication.sharedApplication];
+    self.lastKeyboardFrame = CGRectNull;
+    [center addObserver:self selector:@selector(keyboardFrameChanged:)
+                   name:UIKeyboardDidChangeFrameNotification object:nil];
+    [center addObserver:self selector:@selector(keyboardFrameChanged:)
+                   name:UIKeyboardDidHideNotification object:nil];
 }
 
 - (void)dealloc {
@@ -261,7 +269,7 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"searchResults"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"searchResults", @"terminalReport"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
@@ -606,6 +614,11 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
     }
+    if ([message.name isEqualToString:@"terminalReport"]) {
+        if ([message.body isKindOfClass:NSDictionary.class])
+            [self answerTerminalReport:message.body];
+        return;
+    }
     if ([message.name isEqualToString:@"searchResults"]) {
         NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
         if (body.count == 2 && [body[0] isKindOfClass:NSNumber.class] && [body[1] isKindOfClass:NSNumber.class])
@@ -700,6 +713,103 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     } else {
         self.scrollbarView.indicatorStyle = UIScrollViewIndicatorStyleWhite;
     }
+}
+
+#pragma mark Layout report
+
+- (void)keyboardFrameChanged:(NSNotification *)notification {
+    if ([notification.name isEqualToString:UIKeyboardDidHideNotification])
+        self.lastKeyboardFrame = CGRectNull;
+    else
+        self.lastKeyboardFrame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+}
+
+static NSString *reportRect(CGRect rect) {
+    if (CGRectIsNull(rect))
+        return @"none";
+    return [NSString stringWithFormat:@"x %.1f y %.1f, %.1f x %.1f (bottom %.1f)", rect.origin.x, rect.origin.y,
+            rect.size.width, rect.size.height, CGRectGetMaxY(rect)];
+}
+
+static NSString *reportValue(id value) {
+    if (value == nil || value == NSNull.null)
+        return @"none";
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (id item in value)
+            [parts addObject:reportValue(item)];
+        return [parts componentsJoinedByString:@", "];
+    }
+    if ([value isKindOfClass:NSNumber.class])
+        return [NSString stringWithFormat:@"%g", [value doubleValue]];
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *text = value;
+        return [[text componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
+    }
+    return @"?";
+}
+
+// A view's frame in its window's coordinates; for a view in another window
+// (the key bar is in the keyboard's), through the screen's.
+- (CGRect)windowFrameOf:(UIView *)view {
+    UIWindow *window = self.window;
+    if (view == nil || view.window == nil || window == nil)
+        return CGRectNull;
+    if (view.window == window)
+        return [view convertRect:view.bounds toView:nil];
+    UIScreen *screen = window.screen;
+    CGRect onScreen = [view convertRect:view.bounds toCoordinateSpace:screen.coordinateSpace];
+    return [window convertRect:onScreen fromCoordinateSpace:screen.coordinateSpace];
+}
+
+// The answer to the page's OSC 6973 query: device, views, keyboard and the
+// page's own sizes, in the window's points. No names, nothing typed.
+- (void)answerTerminalReport:(NSDictionary *)page {
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"Termios terminal report 1"];
+    UIDevice *device = UIDevice.currentDevice;
+    NSString *idiom = device.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" :
+            device.userInterfaceIdiom == UIUserInterfaceIdiomPhone ? @"iPhone" : @"other";
+    [lines addObject:[NSString stringWithFormat:@"system: iOS %@ on an %@", device.systemVersion, idiom]];
+    UIWindow *window = self.window;
+    UIScreen *screen = window.screen ?: UIScreen.mainScreen;
+    UIEdgeInsets safe = window.safeAreaInsets;
+    [lines addObject:[NSString stringWithFormat:@"screen: %.1f x %.1f at %gx; window %@; safe area top %.1f bottom %.1f",
+            screen.bounds.size.width, screen.bounds.size.height, screen.scale, reportRect(window.frame), safe.top, safe.bottom]];
+    UITextInputMode *mode = self.textInputMode;
+    NSString *modeClass = mode != nil ? NSStringFromClass(mode.class) : @"none";
+    NSString *kind = mode == nil ? @"none" : [modeClass containsString:@"Extension"] ? @"third-party" : @"system";
+    [lines addObject:[NSString stringWithFormat:@"keyboard focus: %@; input mode class %@ (%@)",
+            self.isFirstResponder ? @"terminal" : @"elsewhere", modeClass, kind]];
+    CGRect keyboard = self.lastKeyboardFrame;
+    if (!CGRectIsNull(keyboard) && window != nil)
+        keyboard = [window convertRect:keyboard fromCoordinateSpace:screen.coordinateSpace];
+    [lines addObject:[NSString stringWithFormat:@"keyboard (last notification): %@", reportRect(keyboard)]];
+    [lines addObject:[NSString stringWithFormat:@"key bar: %@", reportRect([self windowFrameOf:self.inputAccessoryView])]];
+    for (UIResponder *responder = self.nextResponder; responder != nil; responder = responder.nextResponder) {
+        if ([responder conformsToProtocol:@protocol(TerminalLayoutReporting)]) {
+            [lines addObjectsFromArray:[(id<TerminalLayoutReporting>) responder terminalLayoutReportLines]];
+            break;
+        }
+    }
+    [lines addObject:[NSString stringWithFormat:@"terminal view: %@", reportRect([self windowFrameOf:self])]];
+    ScrollbarView *scroll = self.scrollbarView;
+    [lines addObject:[NSString stringWithFormat:@"scrolling: %@; content height %.1f, offset %.1f of at most %.1f; "
+            "swipe down hides the keyboard: %@; full-screen program scrolling: %@",
+            scroll.scrollEnabled ? @"on" : @"off", scroll.contentSize.height, scroll.contentOffset.y,
+            MAX(0, scroll.contentSize.height - scroll.bounds.size.height),
+            scroll.keyboardDismissMode == UIScrollViewKeyboardDismissModeInteractive ? @"yes" : @"no",
+            self.applicationScrollRecognizer.enabled ? @"on" : @"off"]];
+    WKWebView *webView = self.terminal.webView;
+    [lines addObject:[NSString stringWithFormat:@"web view: %@; its own offset %.1f, inset bottom %.1f",
+            reportRect([self windowFrameOf:webView]), webView.scrollView.contentOffset.y,
+            webView.scrollView.adjustedContentInset.bottom]];
+    for (NSString *key in [page.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([key isKindOfClass:NSString.class])
+            [lines addObject:[NSString stringWithFormat:@"page %@: %@", reportValue(key), reportValue(page[key])]];
+    }
+    NSData *text = [[[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *reply = [NSString stringWithFormat:@"\033]6973;%@\a", [text base64EncodedStringWithOptions:0]];
+    [self.terminal sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 #pragma mark Keyboard Input

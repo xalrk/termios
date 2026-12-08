@@ -43,7 +43,7 @@ static void scheduleSigningExpiryNotification(void);
 }
 @end
 
-@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate, TerminalSessionsDelegate>
+@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate, TerminalSessionsDelegate, TerminalLayoutReporting>
 @property NSLayoutConstraint *terminalAboveKeyboard;
 @property TerminalComposeView *composeView;
 
@@ -1399,6 +1399,26 @@ static void scheduleSigningExpiryNotification(void) {
                          }
                          completion:nil];
     }
+}
+
+// For termios doctor terminal: what holds the terminal's bottom edge, in
+// the window's points.
+- (NSArray<NSString *> *)terminalLayoutReportLines {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSString *guide = @"none";
+    if (@available(iOS 15.0, *)) {
+        UILayoutGuide *keyboardGuide = self.view.keyboardLayoutGuide;
+        CGRect frame = [self.view convertRect:keyboardGuide.layoutFrame toView:nil];
+        guide = [NSString stringWithFormat:@"x %.1f y %.1f, %.1f x %.1f (top %.1f)", frame.origin.x, frame.origin.y,
+                frame.size.width, frame.size.height, CGRectGetMinY(frame)];
+    }
+    NSString *edge = self.composeView.superview != nil ? @"compose box" :
+            self.terminalAboveKeyboard.active ? @"keyboard layout guide" :
+            [NSString stringWithFormat:@"keyboard notifications (%.1f from the bottom)", self.bottomConstraint.constant];
+    [lines addObject:[NSString stringWithFormat:@"keyboard layout guide: %@", guide]];
+    [lines addObject:[NSString stringWithFormat:@"terminal bottom follows: %@; hardware keyboard: %@; full screen: %@",
+            edge, self.hasExternalKeyboard ? @"yes" : @"no", self.fullScreen ? @"yes" : @"no"]];
+    return lines;
 }
 
 - (void)setHasExternalKeyboard:(BOOL)hasExternalKeyboard {
