@@ -45,6 +45,7 @@
 #import "GuestPolicy.h"
 #import "GuestWebNavigation.h"
 #include "GuestJitCore.h"
+#include "GuestRegularFile.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
@@ -441,7 +442,7 @@ static int guest_jit_lstat(void *context, const char *path, struct jit_stat *out
 
 static int guest_jit_list(void *context, const char *path, char ***names, size_t *count) {
     (void) context;
-    struct fd *fd = generic_open(path, O_RDONLY_ | O_DIRECTORY_, 0);
+    struct fd *fd = generic_open(path, O_RDONLY_ | O_DIRECTORY_ | O_NONBLOCK_, 0);
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
     if (fd->ops->readdir == NULL) {
@@ -493,7 +494,10 @@ static long guest_jit_readlink(void *context, const char *path, char *buffer, si
 
 static int guest_jit_read(void *context, const char *path, size_t limit, uint8_t **data, size_t *length) {
     (void) context;
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
+    // Non-blocking, and only a regular file is read: a FIFO put in the
+    // tree would otherwise hold the command in open() or read() beyond any
+    // cancel (GuestRegularFile.h). Links are followed, as os.stat does.
+    struct fd *fd = guest_regular_only(generic_open(path, O_RDONLY_ | O_NONBLOCK_, 0));
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
     if (fd->ops->read == NULL) {
