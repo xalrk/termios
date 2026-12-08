@@ -296,12 +296,19 @@ static NSString *rectText(CGRect r) {
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:500 thenHoldForDuration:0.3];
 }
 
-// A drag from the terminal down to near the bottom edge of the screen.
-- (void)dragDownToBottomEdge {
+// A drag from the terminal down to three quarters of the way into the
+// keyboard: far enough that it hides, and clear of the home indicator at the
+// screen's bottom edge, where a touch can reach the system's own gestures.
+- (void)dragDownOntoKeyboard {
     CGRect screen = self.app.frame;
+    CGFloat y = CGRectGetMaxY(screen) - 120;
+    if (self.keyboardShown) {
+        CGRect keyboard = self.app.keyboards.firstMatch.frame;
+        y = MIN(y, CGRectGetMinY(keyboard) + CGRectGetHeight(keyboard) * 0.75);
+    }
     XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)];
     XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
-    XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(screen), CGRectGetMaxY(screen) - 30)];
+    XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(screen), y)];
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:600 thenHoldForDuration:0.1];
 }
 
@@ -409,16 +416,16 @@ static NSString *rectText(CGRect r) {
     [self type:@"printf '\\033[3J'; clear; sh t\n"];
     [NSThread sleepForTimeInterval:4];
     [self shot:@"before-drag-to-keyboard"];
-    [self dragDownToBottomEdge];
+    [self dragDownOntoKeyboard];
     [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:4];
     [self settle];
-    [self check:@"drag-down-hides-keyboard" ok:!self.keyboardShown detail:@"a drag from the terminal to the bottom edge"];
+    [self check:@"drag-down-hides-keyboard" ok:!self.keyboardShown detail:@"a drag from the terminal into the keyboard"];
     [self shot:@"after-drag-to-keyboard"];
 
     [self showKeyboard];
     [self type:@"printf '\\033[3J'; clear\n"];
     [NSThread sleepForTimeInterval:2];
-    [self dragDownToBottomEdge];
+    [self dragDownOntoKeyboard];
     [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:4];
     [self settle];
     [self check:@"drag-down-hides-keyboard-no-scrollback" ok:!self.keyboardShown
