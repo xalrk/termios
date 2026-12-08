@@ -290,6 +290,12 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
 // that signal the first sent. (The first entry of set was taken, whatever
 // its number: a SIGINT sent before a SIGSEGV went first.)
 static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
+    // pending has the bit of every signal queued (sigqueue_add sets it):
+    // with none of set, the queue need not be walked. A process may have
+    // thousands of blocked real-time signals queued, and this runs on the
+    // way out of every system call.
+    if ((__atomic_load_n(pending, __ATOMIC_RELAXED) & set) == 0)
+        return NULL;
     sigset_t_ queued = 0;
     struct sigqueue *sigqueue;
     list_for_each_entry(queue, sigqueue, queue) {
