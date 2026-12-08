@@ -6,6 +6,8 @@
 #   sh a   a full-screen program on the alternate screen: it waits for the
 #          first key and shows a blue block if that key is an arrow, which is
 #          what a swipe there turns into
+#   sh w   long lines of words, then a green block if termios doctor terminal
+#          counts lines wrapped at words
 # The input the program received goes to /root/touch-alt-input.txt.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
 cd /root || exit 1
@@ -29,6 +31,17 @@ stty raw -echo min 0 time 3
 while [ "$(dd bs=256 count=1 2>/dev/null | wc -c)" -gt 0 ]; do :; done
 stty "$old"
 printf '\033[?1049l'
+EOF
+cat > /root/w <<'EOF'
+for i in 1 2 3; do
+    echo "Wrap at words: a long line of plain output moves each word that does not fit to the next row, so that words such as extraordinary, interconnected and typewriter stay whole."
+done
+count=$(termios doctor terminal 2>/dev/null | sed -n 's/.* \([0-9][0-9]*\) lines wrapped at words.*/\1/p')
+if [ "${count:-0}" -gt 0 ]; then
+    printf '\033[48;2;0;200;80m        \033[0m %s lines wrapped at words\n' "$count"
+else
+    echo "no lines wrapped at words: ${count:-no report}"
+fi
 EOF
 PS1="$(printf '\033[48;2;220;0;220m')>>>>$(printf '\033[0m') "
 export PS1
