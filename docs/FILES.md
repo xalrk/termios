@@ -487,10 +487,13 @@ Edits to these files are replaced at such an update; an update with the
 same overlay version keeps them. `/etc/resolv.conf` is also written again
 at every launch from the device's DNS servers, so an edit to it lasts until
 the next launch. When some of the files cannot be written, for example
-because a folder on their path was replaced by a file, the new version is
-not recorded: `/ish/overlay-pending` lists the files that failed, and each
+because a folder on their path was replaced by a file, or something other
+than a regular file is at their place (a link, a FIFO or a folder, which are
+left as they are), the new version is not recorded: `/ish/overlay-pending` lists the files that failed, and each
 later launch writes only those again until all are written. Files written
-at the first attempt, and edited since, are left alone. The `termios`
+at the first attempt, and edited since, are left alone. A launch that
+writes `/ish/overlay-version` or `/ish/overlay-pending` puts a regular file
+in place of anything else it finds there. The `termios`
 command files and the clipboard helpers in `/usr/local/bin` are written at
 every launch, as
 [The Linux system](manual/linux.md#device-backups) describes. Nothing else

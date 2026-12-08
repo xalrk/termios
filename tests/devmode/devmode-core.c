@@ -301,9 +301,11 @@ static void test_tree(const char *project) {
     char *devmode = slurp(path, &length);
     CHECK(devmode != NULL);
     CHECK(strstr(devmode, "FsRecordOverlayResult(version, ") != NULL);
-    // It only reads the version.
+    // It only reads the version, with the reader that never waits on a
+    // FIFO or follows a link (app/GuestRegularFile.h).
     for (char *name = strstr(devmode, "\"/ish/overlay-"); name != NULL; name = strstr(name + 1, "\"/ish/overlay-"))
-        CHECK(strncmp(name, "\"/ish/overlay-version\", O_RDONLY_", 33) == 0);
+        CHECK(strncmp(name - 19, "guest_regular_read(\"/ish/overlay-version\", ", 43) == 0);
+    CHECK(strstr(devmode, "generic_open(\"/ish/") == NULL);
     free(devmode);
     snprintf(path, sizeof(path), "%s/app/CurrentRoot.m", project);
     char *current_root = slurp(path, &length);
@@ -313,6 +315,11 @@ static void test_tree(const char *project) {
     CHECK(rule != NULL && write != NULL && write > rule && strstr(write + 1, "\"/ish/overlay-version\", [NSString") == NULL);
     char *skip = strstr(rule, "if (failedFiles.count > 0) {");
     CHECK(skip != NULL && skip < write && strstr(skip, "return;") < write);
+    // The overlay opens guest files only through that header.
+    CHECK(strstr(current_root, "generic_open(") == NULL);
+    CHECK(strstr(current_root, "return guest_regular_read(path, buf, size);") != NULL);
+    CHECK(strstr(current_root, "guest_regular_write(path, buf, size, 0644, GUEST_FILE_NO_LINK)") != NULL);
+    CHECK(strstr(current_root, "guest_regular_write(path, buf, size, 0644, GUEST_FILE_REPLACE)") != NULL);
     free(current_root);
     // The bundled front end is what app/terminal has.
     const char *const *lists[] = {dev_frontend_xterm_files, dev_frontend_ghostty_files, dev_frontend_fonts};

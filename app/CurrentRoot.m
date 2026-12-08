@@ -15,28 +15,28 @@
 #import "DevMode.h"
 
 #if !ISH_LINUX
+#include "GuestRegularFile.h"
+
+// The overlay runs on the main thread at launch, so a FIFO, a link or a
+// device that a guest program put at one of its paths must neither stop the
+// launch nor redirect a write (GuestRegularFile.h). Its own records are made
+// new when something else is in their place; a destination that is not a
+// regular file is refused and counts as failed.
 static ssize_t read_file(const char *path, char *buf, size_t size) {
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
-    if (IS_ERR(fd))
-        return PTR_ERR(fd);
-    ssize_t n = fd->ops->read(fd, buf, size);
-    fd_close(fd);
-    if (n == size)
-        return _ENAMETOOLONG;
-    return n;
+    return guest_regular_read(path, buf, size);
 }
 
 static ssize_t write_file(const char *path, const char *buf, size_t size) {
-    struct fd *fd = generic_open(path, O_WRONLY_|O_CREAT_|O_TRUNC_, 0644);
-    if (IS_ERR(fd))
-        return PTR_ERR(fd);
-    ssize_t n = fd->ops->write(fd, buf, size);
-    fd_close(fd);
-    return n;
+    return guest_regular_write(path, buf, size, 0644, GUEST_FILE_NO_LINK);
+}
+
+static ssize_t write_record(const char *path, const char *buf, size_t size) {
+    return guest_regular_write(path, buf, size, 0644, GUEST_FILE_REPLACE);
 }
 #else
 #define read_file linux_read_file
 #define write_file linux_write_file
+#define write_record linux_write_file
 #define create_directory(path, mode) linux_create_directory(path, mode)
 #endif
 
@@ -64,7 +64,7 @@ void FsInitialize(void) {
 #define OVERLAY_PENDING "/ish/overlay-pending"
 
 static void write_guest_text(const char *path, NSString *text) {
-    write_file(path, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    write_record(path, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 }
 
 // The files OVERLAY_PENDING lists for version, or nil when it lists none for
@@ -189,7 +189,7 @@ void FsApplyOverlay(void) {
 #if !ISH_LINUX
             // Optional permissions, e.g. 493 (0755) for scripts.
             if ([entry[@"mode"] isKindOfClass:NSNumber.class])
-                generic_setattrat(AT_PWD, dst.UTF8String, make_attr(mode, (mode_t_) ([entry[@"mode"] unsignedIntValue] & 07777)), true);
+                generic_setattrat(AT_PWD, dst.UTF8String, make_attr(mode, (mode_t_) ([entry[@"mode"] unsignedIntValue] & 07777)), false);
 #endif
         }
     }
@@ -212,10 +212,11 @@ void FsRecordOverlayResult(int version, NSArray<NSString *> *failedFiles) {
         return;
     }
     write_guest_text("/ish/overlay-version", [NSString stringWithFormat:@"%d\n", version]);
-    // Empty the list, also one left by an earlier version.
+    // Empty the list, also one left by an earlier version, and put a file
+    // in place of anything else found there.
     char probe[2];
     ssize_t pending = read_file(OVERLAY_PENDING, probe, sizeof(probe));
-    if (pending > 0 || pending == _ENAMETOOLONG)
+    if (pending != 0 && pending != _ENOENT)
         write_guest_text(OVERLAY_PENDING, @"");
 }
 

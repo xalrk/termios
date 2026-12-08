@@ -76,6 +76,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/init.h"
+#include "GuestRegularFile.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
 #include "fs/path.h"
@@ -447,16 +448,12 @@ static bool run_overlay(enum dev_edits_policy policy) {
     int version = [manifest[@"version"] isKindOfClass:NSNumber.class] ? [manifest[@"version"] intValue] : 0;
     if (bundle == nil || version <= 0)
         return false;
+    // Read by the rule CurrentRoot.m reads it by (GuestRegularFile.h).
     char buffer[32] = "";
-    int installed = 0;
-    struct fd *fd = generic_open("/ish/overlay-version", O_RDONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
-    if (!IS_ERR(fd)) {
-        ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, buffer, sizeof(buffer) - 1) : -1;
-        if (n > 0)
-            buffer[n] = '\0';
-        installed = atoi(buffer);
-        fd_close(fd);
-    }
+    ssize_t n = guest_regular_read("/ish/overlay-version", buffer, sizeof(buffer) - 1);
+    if (n > 0)
+        buffer[n] = '\0';
+    int installed = n > 0 ? atoi(buffer) : 0;
     bool newer = installed < version;
     unsigned kept = 0, restored = 0, failed = 0;
     NSMutableArray<NSString *> *unrestored = [NSMutableArray array];
