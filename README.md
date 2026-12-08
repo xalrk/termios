@@ -7,13 +7,13 @@
 
 Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
-Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit). ios-linuxkit is a fork of [ish-arm64](https://github.com/OpenMinis/ish-arm64), the fork of [iSH](https://ish.app/) that added the ARM64 Linux engine.
+Termios began as a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit) and is now developed as an independent project. ios-linuxkit is a fork of [ish-arm64](https://github.com/OpenMinis/ish-arm64), the fork of [iSH](https://ish.app/) that added the ARM64 Linux engine.
 
 ## Status
 
-Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It is based on ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
-What this fork adds to ios-linuxkit:
+What Termios adds to ios-linuxkit:
 
 - an [IPA build workflow](#on-github-actions) that builds and packages the app on a hosted macOS runner, so a Mac is not required;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, their file access held inside the guest's files; every build carries a native `rg` (ripgrep);
@@ -147,9 +147,9 @@ Dated reports under [`docs/reports/`](docs/reports/README.md) record measurement
 
 The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to Termios.
 
-## Upstream
+## Origins
 
-Termios builds on the work of the ios-linuxkit, ish-arm64 and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by any of these projects.
+Termios builds on the work of the ios-linuxkit, ish-arm64 and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent project and is not affiliated with or endorsed by any of these projects.
 
 ## Licence
 

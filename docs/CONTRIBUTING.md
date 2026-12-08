@@ -85,7 +85,7 @@ play-by-play, team shorthand and unexplained project jargon in documentation
 or release notes. Retain commands, requirements, failure conditions and known
 limitations. Explain necessary technical terms where they first appear.
 
-When moving a document, update relative links in the moved file and every maintained guide. Preserve upstream translations under `docs/legacy/`; do not silently rewrite them as current fork documentation.
+When moving a document, update relative links in the moved file and every maintained guide. Preserve upstream translations under `docs/legacy/`; do not silently rewrite them as current documentation.
 
 ## Before commit
 

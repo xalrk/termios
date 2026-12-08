@@ -20,10 +20,10 @@ month.
 
 `MARKETING_VERSION` in `app/AppARM64.xcconfig` (2.6.1) and the
 `CURRENT_PROJECT_VERSION` entries in `iSH.xcodeproj/project.pbxproj` (828) are
-the ios-linuxkit version this fork tracks. The release workflow does not change
+the ios-linuxkit version Termios is based on. The release workflow does not change
 these files; it passes the release version and build number to `xcodebuild` for
-the release package only. Tags of the form `v2.6.1` belong to ios-linuxkit, the
-upstream project, and are not Termios releases.
+the release package only. Tags of the form `v2.6.1` belong to ios-linuxkit and
+are not Termios releases.
 
 ## Release workflow
 
