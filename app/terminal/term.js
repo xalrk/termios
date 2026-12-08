@@ -248,12 +248,12 @@ function preferredDevicePixelRatio() {
 function installFocusBridge() {
     // Only a tap brings up the keyboard: the outer scroll view's pan does not
     // cancel the page's touch events, so the end of a swipe arrives here too.
+    // Nothing is prevented at touchstart: WebKit would then fail every other
+    // gesture on the touch, the outer scroll view's included.
     let touchStart = null;
     terminalElement.addEventListener('touchstart', (event) => {
         const touch = event.touches.length === 1 ? event.touches[0] : null;
         touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
-        if (!term.hasSelection())
-            event.preventDefault();
     }, {capture: true});
     terminalElement.addEventListener('touchend', (event) => {
         const touch = event.changedTouches[0];

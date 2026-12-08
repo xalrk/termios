@@ -1018,11 +1018,20 @@ if (typeof module === 'object' && module.exports)
 
     function installFocusBridge() {
         let touchStart = null;
+        // The app's own gestures (scrolling, selection, pinch, the two-finger
+        // double tap) do the work; xterm.js's touch scrolling would scroll a
+        // second time, and its preventDefault at touchstart makes WebKit fail
+        // every other gesture on the touch, the outer scroll view's included.
+        // The synthetic click is still prevented at touchend.
         terminalElement.addEventListener('touchstart', (event) => {
             const touch = event.touches.length === 1 ? event.touches[0] : null;
             touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             if (!term.hasSelection())
-                event.preventDefault();
+                event.stopPropagation();
+        }, {capture: true});
+        terminalElement.addEventListener('touchmove', (event) => {
+            if (!term.hasSelection())
+                event.stopPropagation();
         }, {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
             const touch = event.changedTouches[0];
