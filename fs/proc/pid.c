@@ -205,12 +205,14 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "%lu ", 0l); // major faults
     proc_printf(buf, "%lu ", 0l); // children major faults
 
-    // values that would be returned from getrusage
-    // finding these for a given process isn't too easy
-    proc_printf(buf, "%lu ", 0l); // user time
-    proc_printf(buf, "%lu ", 0l); // system time
-    proc_printf(buf, "%ld ", 0l); // children user time
-    proc_printf(buf, "%ld ", 0l); // children system time
+    // The CPU time of the whole process, as times() gives it, in clock
+    // ticks (pids_lock is held, from proc_get_task_or_zombie).
+    struct cpu_time self = group_cpu_time(task->group);
+    struct cpu_time children = task->group->children_cpu_time;
+    proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.user));
+    proc_printf(buf, "%llu ", (unsigned long long) clock_from_ns(self.system));
+    proc_printf(buf, "%lld ", (long long) clock_from_ns(children.user));
+    proc_printf(buf, "%lld ", (long long) clock_from_ns(children.system));
 
     proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
     proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
