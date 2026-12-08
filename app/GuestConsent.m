@@ -551,7 +551,9 @@ static bool request_cancelled(void) {
         return false;
     sigset_t_ fatal = sig_mask(SIGINT_) | sig_mask(SIGTERM_) | sig_mask(SIGHUP_) | sig_mask(SIGQUIT_) |
             sig_mask(SIGKILL_);
-    return (task->pending & fatal) != 0;
+    // The thread's own signals and the process's (kill, the terminal's
+    // Ctrl-C and SIGHUP go to the process), blocked ones included.
+    return (task_pending_signals(task) & fatal) != 0;
 }
 
 static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
