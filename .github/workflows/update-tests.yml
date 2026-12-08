@@ -235,11 +235,16 @@ jobs:
             mkdir -p "$(dirname "$copy")"
             cp -R "build/apps/new/$app_name" "$copy"
             plutil -replace version -integer $((version + step)) "$copy/RootfsPatch.bundle/manifest.plist"
+            # The two copies' manifests must differ in size as well: with
+            # the same size and the same second of writing, the simulator
+            # kept the first copy's manifest when the second was installed.
+            plutil -insert copy -string "$(printf '%0*d' "$step" 0)" "$copy/RootfsPatch.bundle/manifest.plist"
             # A build number of its own, as a release has: the simulator
             # kept the previous copy's files when only the overlay differed.
             build=$(plutil -extract CFBundleVersion raw -o - "$copy/Info.plist")
             plutil -replace CFBundleVersion -string "$build.$step" "$copy/Info.plist"
             codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$copy"
+            touch -t "$(date -v-"${step}"H +%Y%m%d%H%M.%S)" "$copy/RootfsPatch.bundle/manifest.plist"
             echo "RAISED${step}_APP=$copy" >> "$GITHUB_ENV"
           done
           echo "NEW_OVERLAY=$version" >> "$GITHUB_ENV"
