@@ -129,7 +129,8 @@ void guest_banners_to_front(void) {
 long guest_banner_begin(NSString *text, void (^stop)(void)) {
     static long next;
     __block long token = 0;
-    guest_on_main(5, ^{
+    // A banner added after the wait gave up would have no token to end it.
+    guest_on_main_or_never(5, ^{
         UIWindow *window = guest_presenter().view.window;
         if (window == nil)
             return;
@@ -330,7 +331,9 @@ int guest_toast_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     }
     __block bool shown = false, busy = false, ignored = false;
     double seconds = short_toast ? TOAST_SHORT_SECONDS : TOAST_LONG_SECONDS;
-    guest_on_main(5, ^{
+    // Shown late, after the command said it was not, the toast would
+    // contradict its exit status.
+    guest_on_main_or_never(5, ^{
         UIWindow *window = guest_presenter().view.window;
         if (window == nil)
             return;

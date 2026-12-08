@@ -273,6 +273,27 @@ bool guest_on_main(double seconds, void (^block)(void)) {
     return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC))) == 0;
 }
 
+bool guest_on_main_or_never(double seconds, void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+        return true;
+    }
+    NSObject *lock = [NSObject new];
+    __block bool abandoned = false, ran = false;
+    guest_on_main(seconds, ^{
+        @synchronized (lock) {
+            if (abandoned)
+                return;
+            block();
+            ran = true;
+        }
+    });
+    @synchronized (lock) {
+        abandoned = true;
+        return ran;
+    }
+}
+
 static UIWindow *foreground_window(bool *inactive) {
     UIApplication *application = UIApplication.sharedApplication;
     *inactive = application.applicationState == UIApplicationStateInactive;

@@ -120,6 +120,10 @@ bool guest_foreground(double settle);
 // timeout, in which case the block may still run later, so it must only touch
 // objects it retains. Use instead of dispatch_sync from guest threads.
 bool guest_on_main(double seconds, void (^block)(void));
+// As guest_on_main, but on timeout the block never runs later: true when it
+// ran (also if it ran while the wait was giving up), false when it never
+// will. For a block that adds something only the caller can take away.
+bool guest_on_main_or_never(double seconds, void (^block)(void));
 
 // Starts UI on the main thread and waits for it to call finish (on the main
 // thread) with an exit status. Guest UI is shown one at a time; presentation
