@@ -566,6 +566,11 @@ check regress_wait_stopped_rusage 'wait-stopped-rusage: 0 failure(s)'
 build regress_ttin_group
 LANES='native guest-fakefs' check regress_ttin_group 'ttin-group: 0 failure(s)'
 
+# SIGTTOU for a background write with TOSTOP, tcsetattr, tcflush and
+# tcsetpgrp, unless ignored or blocked; EIO in an orphaned group. A pty too.
+build regress_ttou_group
+LANES='native guest-fakefs' check regress_ttou_group 'ttou-group: 0 failure(s)'
+
 # signalfd gives a POSIX timer's id in ssi_tid; alarm's SIGALRM is SI_KERNEL,
 # and a wait that ends as the alarm comes still takes it.
 build regress_signalfd_timer

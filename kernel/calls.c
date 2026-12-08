@@ -186,6 +186,7 @@ void handle_interrupt(int interrupt) {
                         case 32:  // flock: only without LOCK_NB
                             current->syscall_restartable = !(cpu->regs[1] & 4);
                             break;
+                        case 29:  // ioctl (a terminal change from the background)
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv

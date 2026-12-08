@@ -467,7 +467,12 @@ static bool tty_is_current(struct tty *tty) {
     return is_current;
 }
 
-static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, int sig) {
+// Linux's tty_check_change, with tty->lock held: a process of a background
+// group that reads its controlling terminal (SIGTTIN), writes to it with
+// TOSTOP set or changes its settings (SIGTTOU) stops with its whole group.
+// A SIGTTOU it ignores or blocks lets the call go on; a SIGTTIN it ignores
+// or blocks, or a group that is orphaned, fails it with EIO.
+static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, bool orphaned, int sig) {
     // you can apparently access a terminal that's not your controlling
     // terminal all you want
     if (!tty_is_current(tty))
@@ -477,6 +482,8 @@ static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, int si
         return 0;
 
     if (!background_signal_taken(sig))
+        return sig == SIGTTIN_ ? _EIO : 0;
+    if (orphaned)
         return _EIO;
     // To the whole process group, as Linux's tty_check_change: the rest of
     // a background pipeline stops with it (it went to the caller's process
@@ -504,8 +511,9 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     }
 
     pid_t_ current_pgid = current->group->pgid;
+    bool orphaned = pgrp_orphaned_locked(current_pgid);
     unlock(&pids_lock);
-    err = tty_signal_if_background(tty, current_pgid, SIGTTIN_);
+    err = tty_signal_if_background(tty, current_pgid, orphaned, SIGTTIN_);
     if (err < 0)
         goto error;
 
@@ -591,8 +599,29 @@ error:
     return err;
 }
 
+// tty_signal_if_background for SIGTTOU, with neither pids_lock nor tty->lock
+// held.
+static int tty_check_change(struct tty *tty) {
+    lock(&pids_lock);
+    pid_t_ current_pgid = current->group->pgid;
+    bool orphaned = pgrp_orphaned_locked(current_pgid);
+    unlock(&pids_lock);
+    lock(&tty->lock);
+    int err = tty_signal_if_background(tty, current_pgid, orphaned, SIGTTOU_);
+    unlock(&tty->lock);
+    return err;
+}
+
 static ssize_t tty_write(struct fd *fd, const void *buf, size_t bufsize) {
     struct tty *tty = fd->tty;
+    lock(&tty->lock);
+    bool tostop = tty->termios.lflags & TOSTOP_;
+    unlock(&tty->lock);
+    if (tostop) {
+        int err = tty_check_change(tty);
+        if (err < 0)
+            return err;
+    }
     lock(&tty->lock);
     if (tty->hung_up || pty_is_half_closed_master(tty)) {
         unlock(&tty->lock);
@@ -785,6 +814,19 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     int err = 0;
     pid_t_ winch_group = 0;
     struct tty *tty = fd->tty;
+    // Changes to the terminal from a background group, as Linux checks
+    // them: the settings and the foreground group on the terminal side of
+    // a pty pair, a flush on the side named.
+    switch (cmd) {
+        case TCSETS_: case TCSETSW_: case TCSETSF_: case TIOCSPGRP_:
+            err = tty_check_change(tty->driver == &pty_master ? tty->pty.other : tty);
+            break;
+        case TCFLSH_:
+            err = tty_check_change(tty);
+            break;
+    }
+    if (err < 0)
+        return err;
     lock(&tty->lock);
     if (tty->hung_up) {
         unlock(&tty->lock);

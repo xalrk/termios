@@ -194,6 +194,10 @@ void task_destroy(struct task *task);
 void vfork_notify(struct task *task);
 pid_t_ task_setsid(struct task *task);
 void task_leave_session(struct task *task);
+// Whether the process group pgid is orphaned (pids_lock held): no process in
+// it has a parent in another group of the same session, init aside, so no
+// job control shell can continue it (Linux's is_current_pgrp_orphaned).
+bool pgrp_orphaned_locked(pid_t_ pgid);
 // A session leader ended: its session loses the controlling terminal
 // (pids_lock held).
 void session_drop_tty(pid_t_ sid);
