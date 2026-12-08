@@ -49,7 +49,8 @@ struct KeptEntry: TimelineEntry {
     // The widget gallery's picture: made-up programs, never real ones.
     static let sample = KeptEntry(date: Date(), status: .ready(KeptSnapshot(generated: Date(), text: true, sessions: [
         KeptSession(name: "agent", state: "running", attached: false, lastOutput: Date(),
-                    lines: ["$ make test", "ok   42 tests", "> waiting for input"]),
+                    lines: ["$ make test", "ok   42 tests", "> waiting for input"],
+                    waiting: true, waitingText: "Apply the migration?"),
         KeptSession(name: "build", state: "stopped", attached: false, lastOutput: nil, lines: []),
     ])), chosen: nil, stale: false, sample: true)
 }
@@ -112,7 +113,12 @@ enum KeptLink {
 
 func keptStateText(_ session: KeptSession) -> String {
     switch session.state {
-    case "running": return session.attached ? "running, attached" : "running"
+    case "running":
+        // Marked with termios keep waiting: that comes first.
+        if session.waiting {
+            return session.attached ? "waiting for you, attached" : "waiting for you"
+        }
+        return session.attached ? "running, attached" : "running"
     case "stopped": return "stopped"
     case "ended": return "ended"
     default: return "unknown"
@@ -427,6 +433,14 @@ struct SessionView: View {
 
     @ViewBuilder
     private func lines(of session: KeptSession) -> some View {
+        if !session.waitingText.isEmpty {
+            // The question of a program marked with termios keep waiting.
+            Text(session.waitingText)
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(KeptPalette.foreground)
+                .lineLimit(2)
+                .privacySensitive()
+        }
         if session.lines.isEmpty {
             Text(session.state != "running" ? "Not running." : snapshot?.text == true ? "No text on its screen." :
                     "Session text is off (Settings › Terminal › Show Session Text in Widgets).")

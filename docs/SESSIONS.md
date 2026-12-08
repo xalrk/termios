@@ -17,7 +17,7 @@ navigation bar. The screen has these groups:
 |---|---|---|---|
 | Questions | Questions asked with `termios notify --ask` that have no answer yet, with their text while the notification is shown | Answer with the question's own buttons, or a reply when the question takes one | Answer |
 | Sessions | Each terminal session of the window: its number, title, the program in the foreground, time since the last output, directory; a check mark on the one shown | Switch to it | Close it; when a program other than the shell is in the foreground, after a confirmation that names it |
-| Kept Programs | Each program kept with `termios keep`: running or stopped, attached or not, last output, directory | Attach in a new session (`termios keep NAME` typed into a session the app opens) | Attach in a session that is at its prompt (refused when a program has started there since); stop it, after a confirmation |
+| Kept Programs | Each program kept with `termios keep`: running or stopped, attached or not, waiting for you and its question ([`termios keep waiting`](KEEP.md#waiting-for-you)), last output, directory | Attach in a new session (`termios keep NAME` typed into a session the app opens) | Attach in a session that is at its prompt (refused when a program has started there since); stop it, after a confirmation |
 | Jobs | Queued and running jobs of the job spool: ID, state, label or template, start time | Show the last 40 lines of its output | Cancel it, after a confirmation |
 | Busy | Busy jobs (`termios busy`), with their time and progress | | |
 

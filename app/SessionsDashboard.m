@@ -609,7 +609,16 @@ static NSString *join(NSArray<NSString *> *parts) {
             if ([row[@"warm"] boolValue])
                 shown = [shown stringByAppendingString:@", warm"];
             NSString *output = [self ageSince:row[@"last_output"]];
-            cell.detailTextLabel.text = join(@[shown, output.length > 0 ? [@"output " stringByAppendingString:output] : @"",
+            // Waiting for you (termios keep waiting) comes first, with the
+            // program's question, isolated as other guest text is.
+            NSString *waiting = @"";
+            if ([row[@"waiting"] boolValue]) {
+                NSString *question = row[@"waiting_text"];
+                waiting = [question length] > 0 ?
+                        [@"waiting for you: " stringByAppendingString:sessions_isolate(question)] : @"waiting for you";
+            }
+            cell.detailTextLabel.text = join(@[waiting, shown,
+                    output.length > 0 ? [@"output " stringByAppendingString:output] : @"",
                     sessions_clean_path(row[@"directory"], 60)]);
             break;
         }

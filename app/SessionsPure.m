@@ -415,6 +415,13 @@ NSArray<NSDictionary *> *sessions_kept_list(id list) {
             row[@"resume"] = sessions_clean_text(entry[@"resume"], SESSIONS_COMMAND_CHARS);
         put(row, @"last_seen", time_value(entry[@"last_seen"]));
         put(row, @"last_output", time_value(entry[@"last_output"]));
+        // Waiting for you (termios keep waiting): only a running program.
+        if ([state isEqual:@"alive"] && is_bool(entry[@"waiting"]) && [entry[@"waiting"] boolValue]) {
+            row[@"waiting"] = @YES;
+            row[@"waiting_text"] = is_text(entry[@"waiting_text"]) ?
+                    sessions_clean_text(entry[@"waiting_text"], SESSIONS_WAITING_CHARS) : @"";
+            put(row, @"waiting_since", time_value(entry[@"waiting_since"]));
+        }
         [rows addObject:row];
     }
     return rows;
@@ -648,6 +655,11 @@ NSString *sessions_table(NSDictionary *report) {
         NSString *attached = row[@"attached"] == nil ? @"-" : [row[@"attached"] boolValue] ? @"yes" : @"no";
         line(out, @[@" ", cell(row[@"name"], 16), cell(state, 13), cell(attached, 8),
                 cell(age_since(report, row[@"last_output"]), 7), sessions_clean_path(row[@"directory"], 40)]);
+        if ([row[@"waiting"] boolValue]) {
+            NSString *text = row[@"waiting_text"];
+            [out appendFormat:@"  %@ waiting for you%@\n", [@"" stringByPaddingToLength:16 withString:@" " startingAtIndex:0],
+                    [text length] > 0 ? [@": " stringByAppendingString:text] : @""];
+        }
     }
     NSArray *jobs = report[@"jobs"];
     [out appendString:@"\nJOBS\n"];
@@ -817,6 +829,13 @@ NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSStri
             @"attached": @((BOOL) ([state isEqual:@"running"] && is_bool(row[@"attached"]) && [row[@"attached"] boolValue])),
         } mutableCopy];
         put(session, @"last_output", time_value(row[@"last_output"]));
+        // Waiting for you: shown always; the question is text from the
+        // program, so only with the setting on, as the lines are.
+        if ([state isEqual:@"running"] && is_bool(row[@"waiting"]) && [row[@"waiting"] boolValue]) {
+            session[@"waiting"] = @YES;
+            if (text && is_text(row[@"waiting_text"]) && [row[@"waiting_text"] length] > 0)
+                session[@"waiting_text"] = widget_snapshot_clean_line(row[@"waiting_text"], WIDGET_SNAPSHOT_LINE_CHARS);
+        }
         NSString *screen = [screens isKindOfClass:NSDictionary.class] ? screens[row[@"name"]] : nil;
         if (text && [state isEqual:@"running"] && [screen isKindOfClass:NSString.class])
             session[@"lines"] = widget_snapshot_lines(screen, WIDGET_SNAPSHOT_LINES);
@@ -833,6 +852,10 @@ NSDictionary *widget_snapshot(NSArray<NSDictionary *> *kept, NSDictionary<NSStri
             sessions[(NSUInteger) i][@"lines"] = [lines copy];
         }
     }
+    // Still over (long questions with many marks): the questions go too.
+    for (NSInteger i = (NSInteger) sessions.count - 1;
+            i >= 0 && widget_snapshot_data(snapshot).length > WIDGET_SNAPSHOT_BYTES; i--)
+        [sessions[(NSUInteger) i] removeObjectForKey:@"waiting_text"];
     return snapshot;
 }
 
@@ -845,6 +868,8 @@ NSDictionary *widget_snapshot_stopped(NSDictionary *snapshot, NSTimeInterval gen
             copy[@"state"] = @"stopped";
             copy[@"attached"] = @NO;
             [copy removeObjectForKey:@"lines"];
+            [copy removeObjectForKey:@"waiting"];
+            [copy removeObjectForKey:@"waiting_text"];
         }
         [sessions addObject:copy];
     }
@@ -895,6 +920,11 @@ NSDictionary *widget_snapshot_checked(id object) {
                 [names containsObject:session[@"name"]] || ![states containsObject:session[@"state"]] ||
                 !is_bool(session[@"attached"]) ||
                 (session[@"last_output"] != nil && !widget_time_valid(session[@"last_output"])))
+            return nil;
+        id waiting = session[@"waiting"], waiting_text = session[@"waiting_text"];
+        if ((waiting != nil && (!is_bool(waiting) || ![waiting boolValue] || ![session[@"state"] isEqual:@"running"])) ||
+                (waiting_text != nil && (waiting == nil || ![waiting_text isKindOfClass:NSString.class] ||
+                ![widget_snapshot_clean_line(waiting_text, WIDGET_SNAPSHOT_LINE_CHARS) isEqualToString:waiting_text])))
             return nil;
         [names addObject:session[@"name"]];
         id lines = session[@"lines"];

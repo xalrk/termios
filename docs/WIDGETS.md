@@ -36,8 +36,8 @@ program is kept (`termios keep NAME COMMAND`).
 
 | Widget | Sizes | Shows | Tap |
 |---|---|---|---|
-| Kept Sessions | Small, medium; Lock Screen rectangular, inline and circular (iOS 16 and later) | Every kept program, up to five rows: its name and whether it is running (attached or not), stopped or ended. The circular one shows how many run. | Opens the sessions dashboard. On the medium size each row opens the dashboard at that program. |
-| Kept Session | Medium, large; Lock Screen rectangular (iOS 17 and later) | One program: its name and state and, with **Show Session Text in Widgets** on, the last lines of its screen (5 on medium, 12 on large). | Opens the sessions dashboard at that program. |
+| Kept Sessions | Small, medium; Lock Screen rectangular, inline and circular (iOS 16 and later) | Every kept program, up to five rows: its name and whether it is running (attached or not), waiting for you, stopped or ended. The circular one shows how many run. | Opens the sessions dashboard. On the medium size each row opens the dashboard at that program. |
+| Kept Session | Medium, large; Lock Screen rectangular (iOS 17 and later) | One program: its name and state and, with **Show Session Text in Widgets** on, the question of a program that waits for you and the last lines of its screen (5 on medium, 12 on large). | Opens the sessions dashboard at that program. |
 
 Text is monospaced and uses the app's colours (Termios Light and Termios
 Dark, following the phone's appearance). States are a green dot for
@@ -64,7 +64,8 @@ crash, it ends at the next start of Termios.
 
 - **Show Session Text in Widgets** (Settings > Terminal, off by default):
   only with this on does the snapshot hold the last lines of running
-  programs. Turning it off removes them from the snapshot at once.
+  programs and the questions of programs that wait for you. Turning it off
+  removes them from the snapshot at once.
 - Names and text are marked privacy sensitive: iOS hides them where it
   hides such content, for example on a locked phone's Lock Screen widgets
   when the phone's settings ask for it.
@@ -88,8 +89,9 @@ Widgets cannot run code in the app, so Termios writes a snapshot file,
 `widgets/snapshot.json`, into its app group container, and the widgets
 read it. The snapshot holds, for each kept program: its name, its state
 (`running`, `stopped`, `ended` or `unknown`), whether it is attached, the
-time of its last output and, only with the text setting on, its last
-lines.
+time of its last output, whether it waits for you (marked with
+[`termios keep waiting`](KEEP.md#waiting-for-you)) and, only with the text
+setting on, its question and its last lines.
 
 Termios builds the snapshot by running `termios keep list --json` in the
 guest and, with the text setting on, `termios keep screen NAME --lines 12`
@@ -109,7 +111,7 @@ the widgets asked to reload: iOS allows each app a limited number of widget
 reloads a day.
 
 Bounds: at most 12 programs, 12 lines per program, 60 characters per line
-and 16 KiB for the file. Control characters, escape sequences,
+(and per question) and 16 KiB for the file. Control characters, escape sequences,
 bidirectional controls and other invisible characters are removed from the
 text before it is written, and the widgets check every field again when
 they read it.

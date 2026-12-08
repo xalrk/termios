@@ -16,6 +16,10 @@ struct KeptSession: Hashable {
     let lastOutput: Date?
     // Empty unless "Show Session Text in Widgets" is on.
     let lines: [String]
+    // A running program marked with termios keep waiting, and its question
+    // (empty unless "Show Session Text in Widgets" is on).
+    var waiting: Bool = false
+    var waitingText: String = ""
 }
 
 struct KeptSnapshot: Hashable {
@@ -98,9 +102,12 @@ enum KeptSnapshotStore {
             if text, state == "running", let raw = entry["lines"] as? [Any] {
                 lines = raw.suffix(maxLines).compactMap { $0 as? String }.map(clean)
             }
+            let waiting = state == "running" && (entry["waiting"] as? Bool ?? false)
+            let waitingText = waiting && text ? clean(entry["waiting_text"] as? String ?? "") : ""
             sessions.append(KeptSession(name: name, state: state,
                                         attached: state == "running" && (entry["attached"] as? Bool ?? false),
-                                        lastOutput: date(entry["last_output"]), lines: lines))
+                                        lastOutput: date(entry["last_output"]), lines: lines,
+                                        waiting: waiting, waitingText: waitingText))
         }
         return KeptSnapshot(generated: generated, text: text, sessions: sessions)
     }
