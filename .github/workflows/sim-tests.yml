@@ -188,6 +188,9 @@ jobs:
       # The simulator build keeps the widget extension (docs/WIDGETS.md), so
       # the launch below runs the app with it present.
       - name: Check widget extension
+        # A touch-only run skips this and the two launch steps below; the
+        # touch checks install and start the app themselves.
+        if: env.TOUCH_ONLY != 'true'
         run: |
           if [ -f app/Widgets/Info.plist ]; then
             python3 harness/tools/widgets/check_appex.py "$APP_PATH"
@@ -226,6 +229,7 @@ jobs:
           xcrun simctl location "$udid" set 48.8584,2.2945 || echo "simctl location unavailable"
 
       - name: Launch check
+        if: env.TOUCH_ONLY != 'true'
         run: |
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
           xcrun simctl privacy "$SIM_UDID" grant location "$BUNDLE_ID" || true
@@ -271,6 +275,7 @@ jobs:
           [ "$outcome" = shell ] || { echo "::error::launch check: $outcome"; exit 1; }
 
       - name: Terminal checks and relaunch
+        if: env.TOUCH_ONLY != 'true'
         run: |
           running() {
             pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
