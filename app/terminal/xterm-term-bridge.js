@@ -443,11 +443,12 @@ const TerminalBridgeHelpers = (() => {
             const size = (last - first) * cols() + Math.max(lastLine.length, stop ?? 0) + 1;
             const units = {
                 count: 0, atStop: -1, cells: 0,
-                width: new Uint8Array(size), space: new Uint8Array(size), start: new Uint32Array(size + 1),
+                width: new Uint8Array(size), space: new Uint8Array(size), punct: new Uint8Array(size),
+                start: new Uint32Array(size + 1),
                 words: new Uint32Array(size * 3), whole: [],
             };
             const Cell = buffer.getNullCell().constructor;
-            const {width: widths, space, start, words, whole} = units;
+            const {width: widths, space, punct, start, words, whole} = units;
             let cells = 0;
             const read = (line, data, x) => {
                 words[cells * 3] = data[x * 3];
@@ -480,6 +481,8 @@ const TerminalBridgeHelpers = (() => {
                     const cp = content & CONTENT;
                     widths[count] = width;
                     space[count] = cp === 0 || cp === 32 ? 1 : 0;
+                    punct[count] = (cp >= 33 && cp <= 47) || (cp >= 58 && cp <= 64) ||
+                        (cp >= 91 && cp <= 96) || (cp >= 123 && cp <= 126) ? 1 : 0;
                     count++;
                 }
                 // A wide character that did not fit left one empty cell before
@@ -504,26 +507,50 @@ const TerminalBridgeHelpers = (() => {
         // Rows of units, as [first unit, end) pairs.
         function layoutUnits(units, width, byWords) {
             const rows = [];
-            const {width: widths, space} = units;
+            const {width: widths, space, punct} = units;
             let rowStart = 0;
             let used = 0;
+            // A word of one or two punctuation marks (". ~/.profile",
+            // "a | b", "x && y") stays with the word after it rather than
+            // ending a row on its own.
+            const glued = (k) => {
+                let j = k - 1;
+                while (j >= rowStart && space[j])
+                    j--;
+                let marks = 0;
+                for (; j >= rowStart && !space[j]; j--)
+                    if (!punct[j] || ++marks > 2)
+                        return false;
+                return marks > 0;
+            };
             for (let i = 0; i < units.count; i++) {
                 if (used + widths[i] > width && i > rowStart) {
                     let at = -1;
+                    let fallback = -1;
                     const last = i - 1;
                     if (byWords && !space[i] && (space[last] || widths[i] === 2 || widths[last] === 2)) {
-                        at = i;
-                    } else if (byWords && !space[last]) {
+                        if (space[last] && glued(i))
+                            fallback = i;
+                        else
+                            at = i;
+                    }
+                    if (at < 0 && byWords && (fallback >= 0 || !space[last])) {
                         // Inside a word, or a space that would begin the next
                         // row: the row's last word moves on.
-                        for (let k = last; k > rowStart; k--)
-                            if (space[k - 1] || widths[k - 1] === 2 || widths[k] === 2) {
-                                at = k;
-                                break;
+                        for (let k = last; k > rowStart; k--) {
+                            if (space[k] || !(space[k - 1] || widths[k - 1] === 2 || widths[k] === 2))
+                                continue;
+                            if (space[k - 1] && glued(k)) {
+                                if (fallback < 0)
+                                    fallback = k;
+                                continue;
                             }
+                            at = k;
+                            break;
+                        }
                     }
                     if (at < 0)
-                        at = i;
+                        at = fallback >= 0 ? fallback : i;
                     rows.push([rowStart, at]);
                     used = 0;
                     for (let k = at; k < i; k++)
