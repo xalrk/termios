@@ -48,6 +48,9 @@ dword_t sys_vfork(void);
 dword_t sys_execve(addr_t file, addr_t argv, addr_t envp);
 dword_t sys_execveat(fd_t dirfd, addr_t file, addr_t argv, addr_t envp, int_t flags);
 int do_execve(const char *file, size_t argc, const char *argv, const char *envp);
+// Set around a do_execve that must start the program in secure mode
+// (AT_SECURE) even when its ids do not change: the native run-as step.
+extern __thread bool exec_force_secure;
 dword_t sys_exit(dword_t status);
 noreturn void do_exit(int status);
 noreturn void do_exit_group(int status);

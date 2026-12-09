@@ -178,6 +178,25 @@ static addr_t find_hole_for_elf(exec_elf_header *header, exec_prg_header *ph) {
     return pt_find_hole(current->mem, size) << PAGE_BITS;
 }
 
+// The ids the program being started will have, for its auxiliary vector,
+// set by do_execve_file before the program is loaded. secure (AT_SECURE)
+// makes the C library ignore LD_PRELOAD, LD_LIBRARY_PATH and the like: set
+// when the exec raises the effective ids (a setuid or setgid program) and
+// for every exec_force_secure exec.
+static __thread struct {
+    uid_t_ uid, euid, gid, egid;
+    bool secure;
+} exec_ids;
+__thread bool exec_force_secure;
+
+static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
+    exec_ids.uid = current->uid;
+    exec_ids.gid = current->gid;
+    exec_ids.euid = euid;
+    exec_ids.egid = egid;
+    exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
+}
+
 static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
     int err = 0;
 
@@ -391,11 +410,11 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
         {AX_BASE, interp_base},
         {AX_FLAGS, 0},
         {AX_ENTRY, bias + header.entry_point},
-        {AX_UID, 0},
-        {AX_EUID, 0},
-        {AX_GID, 0},
-        {AX_EGID, 0},
-        {AX_SECURE, 0},
+        {AX_UID, exec_ids.uid},
+        {AX_EUID, exec_ids.euid},
+        {AX_GID, exec_ids.gid},
+        {AX_EGID, exec_ids.egid},
+        {AX_SECURE, exec_ids.secure},
         {AX_RANDOM, random_addr},
         {AX_HWCAP2, 0}, // suck that too
         {AX_EXECFN, file_addr},
@@ -655,25 +674,34 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     if (!(stat.mode & 0111))
         return _EACCES;
 
+    // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set or the task
+    // is traced (its tracer could change the raised program), and only for
+    // a program, never for a script (as on Linux: the script could be
+    // swapped between the check and the interpreter opening it).
+    bool raise = !current->no_new_privs && !current->ptrace.traced;
+    uid_t_ euid = raise && (stat.mode & S_ISUID) ? stat.uid : current->euid;
+    uid_t_ egid = raise && (stat.mode & S_ISGID) ? stat.gid : current->egid;
+    exec_ids_set(euid, egid);
     err = format_exec(fd, file, argv, envp);
-    if (err == _ENOEXEC)
+    if (err == _ENOEXEC) {
+        raise = false;
+        euid = current->euid;
+        egid = current->egid;
+        exec_ids_set(euid, egid);
         err = shebang_exec(fd, file, argv, envp);
+    }
     if (err < 0)
         return err;
 
-    // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set
-    bool raise = !current->no_new_privs;
-    if (raise && (stat.mode & S_ISUID))
-        current->euid = stat.uid;
-    if (raise && (stat.mode & S_ISGID))
-        current->egid = stat.gid;
+    current->euid = euid;
+    current->egid = egid;
     // Every execve copies the effective ids to the saved ones, as on Linux.
     current->suid = current->euid;
     current->sgid = current->egid;
     current->fsuid = current->euid;
     current->fsgid = current->egid;
     // A new program is dumpable again, as on Linux, unless it raised its ids.
-    current->group->not_dumpable = raise && (stat.mode & (S_ISUID | S_ISGID));
+    current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_force_secure;
 
     // save current->comm
     lock(&current->general_lock);
