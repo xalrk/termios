@@ -115,7 +115,7 @@ right:
 | Your keys | A strip of keys that scrolls sideways. |
 | Settings | Opens Settings. |
 | Paste | Pastes the clipboard. |
-| Hide keyboard | iPhone only. Dragging down from the terminal onto the keyboard also hides it, as in Messages. |
+| Hide keyboard | iPhone only. Dragging down from the terminal onto the keyboard also hides it, with the key bar, as in Messages. |
 
 The strip of your own keys starts with the **Agents** preset: compose ✎,
 sessions ⧉, Shift-Tab ⇤, ⌥ (Alt, used like ⌃), Shift-Return ⇧↵, ^C, the

@@ -328,6 +328,28 @@ static NSString *rectText(CGRect r) {
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:600 thenHoldForDuration:0.1];
 }
 
+// After the keyboard hides, nothing of it is left: the key bar went down
+// with it (its Settings button is gone from the screen) and the terminal
+// reaches down to the home indicator.
+- (void)checkKeyboardAllTheWayDown:(NSString *)name {
+    XCUIElement *settings = self.app.buttons[@"Settings"];
+    BOOL bar = settings.exists && !CGRectIsEmpty(settings.frame) &&
+        CGRectGetMinY(settings.frame) < CGRectGetMaxY(self.app.frame);
+    CGFloat gap = CGRectGetMaxY(self.app.frame) - CGRectGetMaxY(self.webView.frame);
+    [self check:name ok:!self.keyboardShown && !bar && gap <= 40 detail:[NSString stringWithFormat:
+            @"%.1f pt between the terminal and the screen's bottom; %@", gap, self.layoutText]];
+}
+
+// A tap after a hide brings back the keyboard with the key bar on it.
+- (void)checkTapBringsKeyboardBack:(NSString *)name {
+    [self tapTerminal];
+    BOOL back = [self waitUntil:^BOOL { return self.keyboardShown; } timeout:8];
+    [self settle];
+    XCUIElement *settings = self.app.buttons[@"Settings"];
+    BOOL bar = settings.exists && settings.isHittable;
+    [self check:name ok:back && bar detail:self.layoutText];
+}
+
 - (NSString *)layoutText {
     CGRect web = self.webView.frame;
     NSString *keyboard = self.keyboardShown ? rectText(self.app.keyboards.firstMatch.frame) : @"hidden";
@@ -386,6 +408,7 @@ static NSString *rectText(CGRect r) {
     // 5. The hide-keyboard button: the terminal grows and stays at the bottom.
     [self hideKeyboardWithButton];
     [self check:@"hide-button-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
+    [self checkKeyboardAllTheWayDown:@"hide-button-takes-key-bar-down"];
     [self checkPromptAtBottom:@"hide-keeps-bottom" shot:[self shot:@"after-hide-button"]];
 
     // A tap brings the keyboard back; the terminal shrinks and stays at the
@@ -437,6 +460,8 @@ static NSString *rectText(CGRect r) {
     [self settle];
     [self check:@"drag-down-hides-keyboard" ok:!self.keyboardShown detail:@"a drag from the terminal into the keyboard"];
     [self shot:@"after-drag-to-keyboard"];
+    [self checkKeyboardAllTheWayDown:@"drag-down-takes-key-bar-down"];
+    [self checkTapBringsKeyboardBack:@"tap-after-drag-shows-keyboard"];
 
     [self showKeyboard];
     [self type:@"printf '\\033[3J'; clear\n"];
@@ -447,6 +472,7 @@ static NSString *rectText(CGRect r) {
     [self check:@"drag-down-hides-keyboard-no-scrollback" ok:!self.keyboardShown
          detail:@"the same drag in a terminal with no scrollback"];
     [self shot:@"after-drag-no-scrollback"];
+    [self checkKeyboardAllTheWayDown:@"drag-down-takes-key-bar-down-no-scrollback"];
 
     // A full-screen program on the alternate screen gets the swipe as arrow
     // keys.

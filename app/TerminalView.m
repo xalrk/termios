@@ -188,7 +188,7 @@ struct rowcol {
     // stays in place whatever the offset (ScrollbarView), so bouncing shows
     // only on the scroll indicator; it lets the drag start, and so hide the
     // keyboard, when there is no scrollback yet.
-    scrollbarView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    scrollbarView.keyboardDismissMode = [self dragKeyboardDismissMode];
     scrollbarView.alwaysBounceVertical = YES;
     scrollbarView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.clipsToBounds = YES;
@@ -641,12 +641,23 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }
 
+// Since iOS 16 the plain interactive mode hides only the keyboard: the key
+// bar (the input accessory view) stays docked at the bottom of the screen
+// and the terminal keeps the keyboard focus, as with a hardware keyboard.
+// The accessory mode takes the key bar down with the keyboard and ends the
+// focus, so a drag leaves no half-hidden keyboard behind.
+- (UIScrollViewKeyboardDismissMode)dragKeyboardDismissMode {
+    if (@available(iOS 16.0, *))
+        return UIScrollViewKeyboardDismissModeInteractiveWithAccessory;
+    return UIScrollViewKeyboardDismissModeInteractive;
+}
+
 - (void)updateApplicationScroll {
     BOOL applicationScroll = self.terminal.applicationScroll;
     self.scrollbarView.scrollEnabled = !applicationScroll;
     // A program that takes the swipes keeps the keyboard where it is.
     self.scrollbarView.keyboardDismissMode = applicationScroll ?
-        UIScrollViewKeyboardDismissModeNone : UIScrollViewKeyboardDismissModeInteractive;
+        UIScrollViewKeyboardDismissModeNone : [self dragKeyboardDismissMode];
     self.applicationScrollRecognizer.enabled = applicationScroll;
     if (!applicationScroll)
         [self stopMomentum];
@@ -808,7 +819,9 @@ static NSString *reportValue(id value) {
             "swipe down hides the keyboard: %@; full-screen program scrolling: %@",
             scroll.scrollEnabled ? @"on" : @"off", scroll.contentSize.height, scroll.contentOffset.y,
             MAX(0, scroll.contentSize.height - scroll.bounds.size.height),
-            scroll.keyboardDismissMode == UIScrollViewKeyboardDismissModeInteractive ? @"yes" : @"no",
+            scroll.keyboardDismissMode == UIScrollViewKeyboardDismissModeNone ? @"no" :
+                scroll.keyboardDismissMode == UIScrollViewKeyboardDismissModeInteractive ? @"yes, keyboard only" :
+                @"yes, with the key bar",
             self.applicationScrollRecognizer.enabled ? @"on" : @"off"]];
     WKWebView *webView = self.terminal.webView;
     [lines addObject:[NSString stringWithFormat:@"web view: %@; its own offset %.1f, inset bottom %.1f",
