@@ -62,6 +62,7 @@ defaults:
 | `clipboard.read` | session | Reading the clipboard. |
 | `location` | off | Reading `/dev/location` and `termios location`. |
 | `install.link` | ask | Installing through an installer's link; always needs authentication. |
+| `admin` | ask | Administrator commands: `sudo` runs one command as `root` after Face ID, Touch ID or the passcode; no "Always" level. Off: `sudo` asks for the Linux password (`doas`) instead ([Users and administrator commands](linux.md#users-and-administrator-commands)). |
 | `photos`, `camera`, `contacts` | always | The system picker, or the shutter the user presses, is the consent. |
 | `camera.capture` | off | Photos taken with no camera view and no shutter to press (`termios camera --capture`, `termux-camera-photo`), only while Termios is in front; a banner names the program while the camera is on. |
 | `contacts.list` | off | The name and first phone number of every contact, without a picker (`termios contacts --all`, `termux-contact-list`). At `always`, every Linux program can read all your contacts without asking. |
