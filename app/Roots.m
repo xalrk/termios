@@ -11,6 +11,7 @@
 #import "AppGroup.h"
 #import "NSObject+SaneKVO.h"
 #import "RootsBackup.h"
+#import "LinuxUserSetup.h"
 #include "tools/fakefs.h"
 
 static NSURL *RootsDir(void) {
@@ -113,6 +114,10 @@ static void on_main_thread(dispatch_block_t block) {
     if (![self importRootFromArchive:archive name:kBundledRoot error:&error progressReporter:nil])
         return [NSString stringWithFormat:@"The Linux system that comes with Termios could not be unpacked: %@",
                 error.localizedDescription ?: @"unknown error"];
+    // A new system: the setup screen comes up before its first session.
+    on_main_thread(^{
+        linux_setup_mark_new(kBundledRoot);
+    });
     return nil;
 }
 
@@ -268,6 +273,7 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
     NSAssert([self.roots containsObject:name], @"root does not exist: %@", name);
     if (![NSFileManager.defaultManager removeItemAtURL:[self rootUrl:name] error:error])
         return NO;
+    linux_setup_forget(name);
     [[self mutableOrderedSetValueForKey:@"roots"] removeObject:name];
     return YES;
 }
@@ -303,6 +309,7 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
     }
     NSUInteger index = [self.roots indexOfObject:name];
     [[self mutableOrderedSetValueForKey:@"roots"] replaceObjectAtIndex:index withObject:newName];
+    linux_setup_rename(name, newName);
     return YES;
 }
 

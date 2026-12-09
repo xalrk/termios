@@ -19,6 +19,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestImage.h"
 #import "UserPreferences.h"
+#import "LinuxUserSetup.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
 #import "InboxHook.h"
@@ -303,6 +304,8 @@ static void find_default_user(NSString *user, int *uid, int *gid, NSString **hom
 }
 
 static NSString *login_user(NSArray<NSString *> *command) {
+    if (command.count == 2 && [command[0] isEqualToString:@"/usr/local/sbin/termios-login"])
+        return command[1];
     NSUInteger flag = [command indexOfObject:@"-f"];
     if (command.count > 0 && [command[0].lastPathComponent isEqualToString:@"login"] &&
             flag != NSNotFound && flag + 1 < command.count)
@@ -311,7 +314,7 @@ static NSString *login_user(NSArray<NSString *> *command) {
 }
 
 void inbound_default_user(int *uid, int *gid, NSString **home, NSString **name) {
-    NSString *user = login_user(UserPreferences.shared.launchCommand);
+    NSString *user = login_user(linux_setup_launch_command());
     find_default_user(user, uid, gid, home);
     if (name != NULL)
         *name = user;
@@ -472,7 +475,7 @@ static void import_done(struct task *task, struct task *saved) {
 static void import_items(NSArray<TermiosInboundItem *> *items) {
     if (items.count == 0)
         return;
-    NSString *user = login_user(UserPreferences.shared.launchCommand);
+    NSString *user = login_user(linux_setup_launch_command());
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
         NSMutableArray<NSString *> *failures = [NSMutableArray array];

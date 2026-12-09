@@ -344,6 +344,11 @@
 		5EC011020000000000A00004 /* GuestActivity.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00004 /* GuestActivity.m */; };
 		5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00005 /* GuestPolicyViewController.m */; };
 		5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00006 /* GuestPermissionsCommand.m */; };
+		5E5E7F020000000000A00001 /* LinuxUserCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 5E5E7F010000000000A00001 /* LinuxUserCore.c */; };
+		5E5E7F020000000000A00002 /* LinuxUserSetup.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5E7F010000000000A00002 /* LinuxUserSetup.m */; };
+		5E5E7F020000000000A00003 /* GuestSudo.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5E7F010000000000A00003 /* GuestSudo.m */; };
+		5E5E7F030000000000A00001 /* LinuxUserCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 5E5E7F010000000000A00001 /* LinuxUserCore.c */; };
+		5E5E7F030000000000A00002 /* LinuxUserSetup.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5E7F010000000000A00002 /* LinuxUserSetup.m */; };
 		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
 		D3E10A000000000000000002 /* DevMode.m in Sources */ = {isa = PBXBuildFile; fileRef = D3E10A000000000000000001 /* DevMode.m */; };
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
@@ -957,6 +962,9 @@
 		5EC011010000000000A00004 /* GuestActivity.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestActivity.m; sourceTree = "<group>"; };
 		5EC011010000000000A00005 /* GuestPolicyViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPolicyViewController.m; sourceTree = "<group>"; };
 		5EC011010000000000A00006 /* GuestPermissionsCommand.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPermissionsCommand.m; sourceTree = "<group>"; };
+		5E5E7F010000000000A00001 /* LinuxUserCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = LinuxUserCore.c; sourceTree = "<group>"; };
+		5E5E7F010000000000A00002 /* LinuxUserSetup.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LinuxUserSetup.m; sourceTree = "<group>"; };
+		5E5E7F010000000000A00003 /* GuestSudo.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSudo.m; sourceTree = "<group>"; };
 		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
 		D3E10A000000000000000001 /* DevMode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DevMode.m; sourceTree = "<group>"; };
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
@@ -1596,6 +1604,9 @@
 				5EC011010000000000A00004 /* GuestActivity.m */,
 				5EC011010000000000A00005 /* GuestPolicyViewController.m */,
 				5EC011010000000000A00006 /* GuestPermissionsCommand.m */,
+				5E5E7F010000000000A00001 /* LinuxUserCore.c */,
+				5E5E7F010000000000A00002 /* LinuxUserSetup.m */,
+				5E5E7F010000000000A00003 /* GuestSudo.m */,
 				5EC011010000000000A00007 /* GuestCommandPolicy.c */,
 				BA5E000E00000000000000A1 /* SafeFile.c */,
 				BA5E000F00000000000000A1 /* SafeFile.h */,
@@ -2759,6 +2770,9 @@
 				5EC011020000000000A00004 /* GuestActivity.m in Sources */,
 				5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */,
 				5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */,
+				5E5E7F020000000000A00001 /* LinuxUserCore.c in Sources */,
+				5E5E7F020000000000A00002 /* LinuxUserSetup.m in Sources */,
+				5E5E7F020000000000A00003 /* GuestSudo.m in Sources */,
 				5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */,
 				BA5E000E00000000000000B1 /* SafeFile.c in Sources */,
 				BA5E001000000000000000B1 /* JournalRecord.m in Sources */,
@@ -2863,6 +2877,8 @@
 				BB28C79926896B1F00BDC834 /* DelayedUITask.m in Sources */,
 				497A08C029633FFA00B323CF /* hook.c in Sources */,
 				BB28C7BF2689799800BDC834 /* Roots.m in Sources */,
+				5E5E7F030000000000A00001 /* LinuxUserCore.c in Sources */,
+				5E5E7F030000000000A00002 /* LinuxUserSetup.m in Sources */,
 				BB28C79A26896B1F00BDC834 /* Terminal.m in Sources */,
 				BB28C79B26896B1F00BDC834 /* FontPickerViewController.m in Sources */,
 				BB28C79D26896B1F00BDC834 /* SceneDelegate.m in Sources */,

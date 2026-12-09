@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "AboutViewController.h"
+#import "LinuxUserSetup.h"
 #import "AppDelegate.h"
 #import "AppGroup.h"
 #import "Roots.h"
@@ -482,6 +483,7 @@ static NSString *fault_log_path(void) {
             [self presentViewController:errAlert animated:YES completion:nil];
             return;
         }
+        linux_setup_mark_new(defaultRoot);
     }
 
     roots.defaultRoot = defaultRoot;

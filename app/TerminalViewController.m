@@ -25,6 +25,7 @@
 #import "TerminalBarLayout.h"
 #import "InboundFiles.h"
 #import "DevMode.h"
+#import "LinuxUserSetup.h"
 #import <UserNotifications/UserNotifications.h>
 #include "SigningExpiry.h"
 #include "kernel/init.h"
@@ -268,6 +269,14 @@ static const NSUInteger kMaximumSessions = 9;
 - (void)startNewSession {
     if ([self restoreSavedSessions])
         return;
+    // A new Linux system shows its setup screen before the first session.
+    if (linux_setup_needed()) {
+        __weak TerminalViewController *weakSelf = self;
+        linux_setup_present(self, ^{
+            [weakSelf openSessionPreparing:nil];
+        });
+        return;
+    }
     [self openSessionPreparing:nil];
 }
 
@@ -433,7 +442,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 #endif
 
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
-    NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
+    NSArray<NSString *> *command = linux_setup_launch_command();
     if (command.count == 0) {
         NSLog(@"terminal session launch command is empty");
         return _EINVAL;
@@ -463,6 +472,8 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (err < 0)
         return err;
     tty_release(tty);
+    // The user Set Up asked for, for termios-login to create.
+    linux_setup_write_request();
 
     // NUL-separated, ending with an empty string.
     NSMutableData *envp = [NSMutableData new];
