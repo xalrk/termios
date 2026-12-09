@@ -1,0 +1,57 @@
+name: Setup flow tests
+
+# The first-launch setup and sudo: the C core (user names, the password
+# hash, sudo's arguments), termios-login with stand-in system commands, the
+# guest policy tests (the admin capability), and the kernel's run-as step
+# (native_offload_handler_then_exec) built against the command-line runtime.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - work/first-launch-setup
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-flow-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Core, scripts and run-as step (Linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang gcc make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
+
+      - name: Setup core and termios-login
+        run: CC=gcc bash tests/setup-flow/run.sh
+
+      - name: Policy core and command coverage
+        run: CC=gcc bash tests/policy/run.sh
+
+      - name: Overlay bundle matches its sources
+        run: python3 tools/setup/sync-overlay.py --check
+
+      - name: Build command-line runtime
+        run: make build-arm64-linux CC=clang
+
+      - name: Run-as step of sudo
+        run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/arm64/upstream/run-offload-then-exec.sh
+
+      - name: Overlay files at launch
+        run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/overlay/run.sh
