@@ -26,9 +26,12 @@ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat) {
     lock(&pids_lock);
     struct task *task = pid_get_task_zombie(entry->pid);
 
-    if (task != NULL) {
-        stat->uid = task->uid;
-        stat->gid = task->gid;
+    // Owned by the effective ids, as on Linux; a process that raised its ids
+    // (a setuid program, sudo's command) belongs to root, so its memory and
+    // descriptors stay closed to the user who started it.
+    if (task != NULL && !(task->group != NULL && task->group->not_dumpable)) {
+        stat->uid = task->euid;
+        stat->gid = task->egid;
     } // else the memset above will have initialized memory to zero, which is the root uid/gid
 
     unlock(&pids_lock);
