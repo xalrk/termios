@@ -492,6 +492,54 @@ async function main() {
             expectEqual((await named('log')).filter((line) => /error|failed/i.test(line)), [], 'no errors');
         });
 
+        await check('the system scroll indicator is the only scrollbar', async () => {
+            await write(Array.from({length: 200}, (_, i) => `scroll ${i}\r\n`).join(''));
+            await settle();
+            const shown = await devtools.evaluate(`[...document.querySelectorAll('.xterm-scrollable-element > .scrollbar')]
+                .filter((bar) => getComputedStyle(bar).display !== 'none').length`);
+            expectEqual(shown, 0, 'xterm.js scrollbars displayed');
+        });
+
+        // A resize clears the canvas; the bridge paints again before the
+        // frame ends, so the keyboard coming or going never shows an empty
+        // terminal for a frame.
+        await check('a resize repaints the terminal in the same frame', async () => {
+            await write(`${ESC}[2J${ESC}[H` + 'painted '.repeat(8) + '\r\n');
+            await settle();
+            await devtools.evaluate(`(() => {
+                const painted = () => [...document.querySelectorAll('#terminal canvas')].some((canvas) => {
+                    const context = canvas.getContext('2d');
+                    if (!context || !canvas.width || !canvas.height)
+                        return false;
+                    const pixels = context.getImageData(0, 0, canvas.width, Math.min(canvas.height, 200)).data;
+                    for (let i = 3; i < pixels.length; i += 4)
+                        if (pixels[i] !== 0)
+                            return true;
+                    return false;
+                });
+                window.__paintedAtResize = [];
+                window.webkit.messageHandlers = new Proxy({}, {
+                    get: (_, name) => ({postMessage: (body) => {
+                        // Looked at once the current task (the frame's
+                        // fit) has run to its end, before the frame shows.
+                        if (name === 'resize')
+                            queueMicrotask(() => window.__paintedAtResize.push(painted()));
+                        window.__messages.push([name, body]);
+                    }}),
+                });
+            })()`);
+            await devtools.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 380, deviceScaleFactor: 1, mobile: false});
+            await waitFor('resize to the smaller size', async () => (await named('resize')).length > 0);
+            await devtools.send('Emulation.clearDeviceMetricsOverride');
+            await waitFor('resize back', async () => (await named('resize')).length > 1);
+            const painted = await devtools.evaluate('window.__paintedAtResize');
+            await devtools.evaluate(`window.webkit.messageHandlers = new Proxy({}, {
+                get: (_, name) => ({postMessage: (body) => window.__messages.push([name, body])}),
+            })`);
+            if (!painted.length || painted.includes(false))
+                throw new Error(`canvas painted when each resize was reported: ${JSON.stringify(painted)}`);
+        });
+
         await check('a tap on a link asks the app to open it instead of focusing', async () => {
             await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
             const tap = async (x, y) => {

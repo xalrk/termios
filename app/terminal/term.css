@@ -88,6 +88,13 @@ body {
     overflow: hidden;
 }
 
+/* The app shows the system's scroll indicator; xterm.js's own scrollbar
+   would be a second one beside it. */
+#terminal .xterm .xterm-scrollable-element > .scrollbar,
+#terminal .xterm .xterm-scrollable-element > .shadow {
+    display: none !important;
+}
+
 #terminal .xterm .xterm-viewport::-webkit-scrollbar {
     width: 0;
     height: 0;

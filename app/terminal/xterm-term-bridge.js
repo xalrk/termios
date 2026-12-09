@@ -1330,9 +1330,27 @@ if (typeof module === 'object' && module.exports)
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = null;
             fitAddon.fit();
+            renderNow();
             native.resize();
             scheduleScrollSync();
         });
+    }
+
+    // A resize clears the renderer's canvas, and xterm.js paints it again in
+    // the next animation frame, so the page would show one empty frame: a
+    // flash each time the keyboard comes or goes. Paint now instead, in the
+    // same frame. Uses xterm.js internals; without them the usual repaint
+    // follows a frame later.
+    function renderNow() {
+        const debouncer = term._core?._renderService?._renderDebouncer;
+        if (!debouncer?._animationFrame || typeof debouncer._innerRefresh !== 'function')
+            return;
+        try {
+            window.cancelAnimationFrame(debouncer._animationFrame);
+            debouncer._innerRefresh();
+        } catch (e) {
+            console.warn('terminal: immediate repaint failed', e);
+        }
     }
 
     const ro = new ResizeObserver(() => fitTerminal());

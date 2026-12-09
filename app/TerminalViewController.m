@@ -1485,7 +1485,12 @@ static void scheduleSigningExpiryNotification(void) {
     self.composeAboveKeyboard.constant = -keyBarOverlap;
 }
 
+// Called for every keyboard notification; the style (colours, key bar,
+// session strip) is redone only when the answer changes, not each time the
+// keyboard moves.
 - (void)setHasExternalKeyboard:(BOOL)hasExternalKeyboard {
+    if (_hasExternalKeyboard == hasExternalKeyboard)
+        return;
     _hasExternalKeyboard = hasExternalKeyboard;
     [self _updateStyleFromPreferences:YES];
 }

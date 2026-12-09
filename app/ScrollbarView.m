@@ -77,11 +77,20 @@
     self.adjustingLayout = adjusting;
     // The terminal renders its own scrollback. Keep its web view at the
     // visible viewport size, including while the keyboard resizes this view.
-    self.contentView.frame = (CGRect) {
+    // The new size is set at once, outside the keyboard's animation: a web
+    // view whose frame is animated shows its old page stretched and then
+    // redraws, which flashes. This view clips, so the terminal's last rows
+    // come into view as the keyboard moves away, and go under it as it rises.
+    CGRect frame = (CGRect) {
         .origin = CGPointMake(self.contentOffset.x + self.contentViewOrigin.x,
                               self.contentOffset.y + self.contentViewOrigin.y),
         .size = self.bounds.size,
     };
+    if (self.contentView == nil || CGRectEqualToRect(self.contentView.frame, frame))
+        return;
+    [UIView performWithoutAnimation:^{
+        self.contentView.frame = frame;
+    }];
 }
 
 - (id<UIScrollViewDelegate>)delegate {
