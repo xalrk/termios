@@ -1376,7 +1376,9 @@ static void scheduleSigningExpiryNotification(void) {
     if (@available(iOS 15.0, *)) {
         // UIKit's layout guide handles keyboard movement and safe areas; the
         // key bar is checked once the keyboard has settled.
-        if (!intersects)
+        // A keyboard coming up ends any lowering past a stale guide at
+        // once, so the terminal moves up with it.
+        if (!intersects || self.keyBarOverlap < 0)
             self.keyBarOverlap = 0;
         if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification])
             [self updateKeyBarOverlap];
@@ -1426,7 +1428,7 @@ static void scheduleSigningExpiryNotification(void) {
     }
     NSString *edge = self.composeView.superview != nil ? @"compose box" :
             self.terminalAboveKeyboard.active ?
-                [NSString stringWithFormat:@"keyboard layout guide, raised %.1f for the key bar", self.keyBarOverlap] :
+                [NSString stringWithFormat:@"keyboard layout guide, raised %.1f for the key bar", MAX(0, self.keyBarOverlap)] :
             [NSString stringWithFormat:@"keyboard notifications (%.1f from the bottom)", self.bottomConstraint.constant];
     [lines addObject:[NSString stringWithFormat:@"keyboard layout guide: %@", guide]];
     UIView *bar = self.termView.inputAccessoryView;
@@ -1438,8 +1440,10 @@ static void scheduleSigningExpiryNotification(void) {
         barText = [NSString stringWithFormat:@"x %.1f y %.1f, %.1f x %.1f%@", frame.origin.x, frame.origin.y,
                 frame.size.width, frame.size.height, bar.hidden ? @" (hidden)" : @""];
     }
-    [lines addObject:[NSString stringWithFormat:@"keyboard focus: %@; key bar: %@; safe area bottom %.1f",
-            self.termView.isFirstResponder ? @"terminal" : @"elsewhere", barText, self.view.safeAreaInsets.bottom]];
+    [lines addObject:[NSString stringWithFormat:@"keyboard focus: %@; key bar: %@; safe area bottom %.1f; "
+            "terminal lowered %.1f past a stale guide",
+            self.termView.isFirstResponder ? @"terminal" : @"elsewhere", barText, self.view.safeAreaInsets.bottom,
+            MAX(0, -self.keyBarOverlap)]];
     [lines addObject:[NSString stringWithFormat:@"terminal bottom follows: %@; hardware keyboard: %@; full screen: %@",
             edge, self.hasExternalKeyboard ? @"yes" : @"no", self.fullScreen ? @"yes" : @"no"]];
     return lines;
@@ -1462,7 +1466,7 @@ static void scheduleSigningExpiryNotification(void) {
     if (@available(iOS 15.0, *)) {
         // Also once the keyboard has gone: the room kept for the key bar
         // must go with it, or the terminal ends short of the screen's bottom.
-        if (self.keyBarCheckPending || (!self.termView.isFirstResponder && self.keyBarOverlap == 0))
+        if (self.keyBarCheckPending)
             return;
         self.keyBarCheckPending = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1483,6 +1487,16 @@ static void scheduleSigningExpiryNotification(void) {
         CGFloat guideTop = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
         if (frame.size.width >= self.view.bounds.size.width - 1)
             overlap = MIN(MAX(0, guideTop - CGRectGetMinY(frame)), frame.size.height + 24);
+    } else if (!self.termView.isFirstResponder && self.hasExternalKeyboard) {
+        // After the hide button the guide can keep the key bar's room (82
+        // points on a phone: the bar and the bottom safe area) with the bar
+        // gone and no keyboard notification to follow. With no software
+        // keyboard on screen, the terminal reaches the safe area instead:
+        // a negative overlap lowers it.
+        [self.view layoutIfNeeded];
+        CGFloat guideTop = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
+        CGFloat safeBottom = CGRectGetMaxY(self.view.safeAreaLayoutGuide.layoutFrame);
+        overlap = MIN(0, guideTop - safeBottom);
     }
     if (fabs(overlap - self.keyBarOverlap) < 0.5)
         return;
