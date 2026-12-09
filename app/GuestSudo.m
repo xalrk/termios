@@ -89,7 +89,8 @@ static NSString *guest_cwd(void) {
         return @"/";
     int err = generic_getpath(pwd, buffer);
     fd_close(pwd);
-    return err < 0 ? @"/" : @(buffer);
+    NSString *path = err < 0 ? nil : @(buffer);
+    return path ?: @"/";
 }
 
 // The absolute path of the program a command names: a name with a slash as
@@ -210,6 +211,14 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             break;
         }
 
+        // Arguments become NSStrings below: text that is not UTF-8 is refused
+        // here rather than lost there.
+        for (int i = 0; i < argc; i++) {
+            if (argv[i] == NULL || @(argv[i]) == nil) {
+                guest_printf(stderr_fd, "sudo: arguments must be UTF-8 text\n");
+                return 1;
+            }
+        }
         long uid = (long) current->uid, gid = (long) current->gid;
         NSString *user = passwd_field(nil, uid, 0) ?: [NSString stringWithFormat:@"%ld", uid];
         NSString *cwd = guest_cwd();
