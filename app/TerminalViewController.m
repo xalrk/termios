@@ -1378,7 +1378,7 @@ static void scheduleSigningExpiryNotification(void) {
         // key bar is checked once the keyboard has settled.
         if (!intersects)
             self.keyBarOverlap = 0;
-        else if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification])
+        if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification])
             [self updateKeyBarOverlap];
         return;
     }
@@ -1449,7 +1449,9 @@ static void scheduleSigningExpiryNotification(void) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     if (@available(iOS 15.0, *)) {
-        if (self.keyBarCheckPending || !self.termView.isFirstResponder)
+        // Also once the keyboard has gone: the room kept for the key bar
+        // must go with it, or the terminal ends short of the screen's bottom.
+        if (self.keyBarCheckPending || (!self.termView.isFirstResponder && self.keyBarOverlap == 0))
             return;
         self.keyBarCheckPending = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
