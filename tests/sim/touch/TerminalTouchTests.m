@@ -359,6 +359,36 @@ static NSString *rectText(CGRect r) {
     [self check:name ok:back && bar detail:self.layoutText];
 }
 
+// A slow drag from the terminal that ends a share of the way into the
+// keyboard, released without a flick. Afterwards the keyboard is either all
+// the way up, with the terminal above the key bar, or all the way down,
+// with the terminal at the bottom: never stopped partway.
+- (void)checkSlowDragInto:(CGFloat)share name:(NSString *)name {
+    [self showKeyboard];
+    CGRect keyboard = self.app.keyboards.firstMatch.frame;
+    CGFloat y = CGRectGetMinY(keyboard) + CGRectGetHeight(keyboard) * share;
+    XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)];
+    XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
+    XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(self.app.frame), y)];
+    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:60 thenHoldForDuration:1.0];
+    [self settle];
+    [NSThread sleepForTimeInterval:1];
+    CGRect web = self.webView.frame;
+    CGFloat screenBottom = CGRectGetMaxY(self.app.frame);
+    BOOL ok;
+    if (self.keyboardShown) {
+        CGRect now = self.app.keyboards.firstMatch.frame;
+        XCUIElement *settings = self.app.buttons[@"Settings"];
+        ok = fabs(CGRectGetMaxY(now) - screenBottom) < 1 && settings.exists &&
+            CGRectGetMaxY(web) <= CGRectGetMinY(settings.frame) + 0.5;
+    } else {
+        ok = screenBottom - CGRectGetMaxY(web) <= 40;
+    }
+    [self check:name ok:ok detail:[NSString stringWithFormat:@"released %.0f%% into the keyboard; %@",
+            share * 100, self.layoutText]];
+    [self shot:name];
+}
+
 - (NSString *)layoutText {
     CGRect web = self.webView.frame;
     NSString *keyboard = self.keyboardShown ? rectText(self.app.keyboards.firstMatch.frame) : @"hidden";
@@ -487,6 +517,12 @@ static NSString *rectText(CGRect r) {
          detail:@"the same drag in a terminal with no scrollback"];
     [self shot:@"after-drag-no-scrollback"];
     [self checkKeyboardAllTheWayDown:@"drag-down-takes-key-bar-down-no-scrollback"];
+
+    // Slow drags that stop partway into the keyboard.
+    [self checkSlowDragInto:0.35 name:@"slow-drag-into-keyboard-settles"];
+    [self checkSlowDragInto:0.8 name:@"slow-drag-deep-into-keyboard-settles"];
+    if (!self.keyboardShown)
+        [self checkTapBringsKeyboardBack:@"tap-after-slow-drag-shows-keyboard"];
 
     // A full-screen program on the alternate screen gets the swipe as arrow
     // keys.
