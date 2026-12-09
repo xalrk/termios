@@ -31,6 +31,7 @@
 #import "KeepAlive.h"
 void guest_consent_install(void);
 void guest_permissions_command_init(void);
+void guest_sudo_init(void);
 #else
 #define _EPERM (-1)
 #define _EACCES (-13)
@@ -1308,6 +1309,7 @@ void guest_policy_init(void) {
         keepalive_set_disabled(true);
     guest_consent_install();
     guest_permissions_command_init();
+    guest_sudo_init();
     // Before the first unlock the Keychain item cannot be read, so the policy
     // is in safe mode; it is read again as soon as the phone is unlocked.
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
