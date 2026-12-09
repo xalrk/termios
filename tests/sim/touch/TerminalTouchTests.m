@@ -445,13 +445,8 @@ static NSString *rectText(CGRect r) {
     [self doctor:@"1-keyboard-up"];
 
     // 5. The hide-keyboard button: the terminal grows and stays at the bottom.
-    // A layout report is saved while the keyboard is hidden.
-    // It runs in the foreground (it reads the terminal's answer), after
-    // a pause long enough for the keyboard to go.
-    [self type:@"sleep 4; termios doctor terminal > /root/touch-doctor-1b-hidden.txt 2>&1\n"];
     [self hideKeyboardWithButton];
     [self check:@"hide-button-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
-    [NSThread sleepForTimeInterval:9];
     [self checkKeyboardAllTheWayDown:@"hide-button-takes-key-bar-down"];
     [self checkPromptAtBottom:@"hide-keeps-bottom" shot:[self shot:@"after-hide-button"]];
 
