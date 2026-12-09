@@ -500,6 +500,11 @@ async function main() {
             expectEqual(shown, 0, 'xterm.js scrollbars displayed');
         });
 
+        await check('the space under the last row has the terminal background', async () => {
+            const color = await devtools.evaluate(`getComputedStyle(document.querySelector('.xterm-viewport')).backgroundColor`);
+            expectEqual(color, 'rgba(0, 0, 0, 0)', 'viewport background');
+        });
+
         // A resize clears the canvas; the bridge paints again before the
         // frame ends, so the keyboard coming or going never shows an empty
         // terminal for a frame.

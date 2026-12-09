@@ -1429,6 +1429,17 @@ static void scheduleSigningExpiryNotification(void) {
                 [NSString stringWithFormat:@"keyboard layout guide, raised %.1f for the key bar", self.keyBarOverlap] :
             [NSString stringWithFormat:@"keyboard notifications (%.1f from the bottom)", self.bottomConstraint.constant];
     [lines addObject:[NSString stringWithFormat:@"keyboard layout guide: %@", guide]];
+    UIView *bar = self.termView.inputAccessoryView;
+    NSString *barText = @"none";
+    if (bar != nil && bar.window == nil)
+        barText = @"not in a window";
+    else if (bar != nil) {
+        CGRect frame = [bar convertRect:bar.bounds toView:nil];
+        barText = [NSString stringWithFormat:@"x %.1f y %.1f, %.1f x %.1f%@", frame.origin.x, frame.origin.y,
+                frame.size.width, frame.size.height, bar.hidden ? @" (hidden)" : @""];
+    }
+    [lines addObject:[NSString stringWithFormat:@"keyboard focus: %@; key bar: %@; safe area bottom %.1f",
+            self.termView.isFirstResponder ? @"terminal" : @"elsewhere", barText, self.view.safeAreaInsets.bottom]];
     [lines addObject:[NSString stringWithFormat:@"terminal bottom follows: %@; hardware keyboard: %@; full screen: %@",
             edge, self.hasExternalKeyboard ? @"yes" : @"no", self.fullScreen ? @"yes" : @"no"]];
     return lines;

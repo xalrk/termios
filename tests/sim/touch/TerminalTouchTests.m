@@ -18,6 +18,7 @@ typedef BOOL (*ColorTest)(int r, int g, int b);
 static BOOL isMagenta(int r, int g, int b) { return r > 150 && b > 150 && g < 110; }
 static BOOL isBlue(int r, int g, int b) { return b > 170 && r < 90 && g > 90 && g < 215; }
 static BOOL isGreen(int r, int g, int b) { return g > 150 && r < 90 && b > 40 && b < 140; }
+static BOOL isBlack(int r, int g, int b) { return r < 3 && g < 3 && b < 3; }
 
 @interface TouchShot : NSObject
 @property NSMutableData *pixels;
@@ -338,6 +339,14 @@ static NSString *rectText(CGRect r) {
     CGFloat gap = CGRectGetMaxY(self.app.frame) - CGRectGetMaxY(self.webView.frame);
     [self check:name ok:!self.keyboardShown && !bar && gap <= 40 detail:[NSString stringWithFormat:
             @"%.1f pt between the terminal and the screen's bottom; %@", gap, self.layoutText]];
+    // Under the last row the terminal shows its background (light in these
+    // checks), not a black band across its width.
+    CGRect web = self.webView.frame;
+    CGRect strip = CGRectMake(CGRectGetMinX(web), CGRectGetMaxY(web) - 24, CGRectGetWidth(web), 24);
+    CGRect black = [self find:isBlack in:[self shot:nil] rect:strip];
+    BOOL band = !CGRectIsNull(black) && CGRectGetWidth(black) >= CGRectGetWidth(web) * 0.9;
+    [self check:[name stringByAppendingString:@"-no-black-band"] ok:!band detail:[NSString stringWithFormat:
+            @"black pixels in the terminal's last 24 pt: %@", CGRectIsNull(black) ? @"none" : rectText(black)]];
 }
 
 // A tap after a hide brings back the keyboard with the key bar on it.
@@ -406,8 +415,13 @@ static NSString *rectText(CGRect r) {
     [self doctor:@"1-keyboard-up"];
 
     // 5. The hide-keyboard button: the terminal grows and stays at the bottom.
+    // A layout report is saved while the keyboard is hidden.
+    // It runs in the foreground (it reads the terminal's answer), after
+    // a pause long enough for the keyboard to go.
+    [self type:@"sleep 4; termios doctor terminal > /root/touch-doctor-1b-hidden.txt 2>&1\n"];
     [self hideKeyboardWithButton];
     [self check:@"hide-button-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
+    [NSThread sleepForTimeInterval:9];
     [self checkKeyboardAllTheWayDown:@"hide-button-takes-key-bar-down"];
     [self checkPromptAtBottom:@"hide-keeps-bottom" shot:[self shot:@"after-hide-button"]];
 

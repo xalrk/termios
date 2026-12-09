@@ -86,6 +86,9 @@ body {
 
 #terminal .xterm .xterm-viewport {
     overflow: hidden;
+    /* xterm.css paints it black; under the last row, where the rows do not
+       fill the terminal's height, it showed as a black band. */
+    background-color: transparent !important;
 }
 
 /* The app shows the system's scroll indicator; xterm.js's own scrollbar
