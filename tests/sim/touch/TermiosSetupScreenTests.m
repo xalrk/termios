@@ -1,16 +1,17 @@
 // The first-launch setup screen in the simulator: it comes up on a new Linux
 // system, refuses root as the user name, and both Set Up (with a test user)
 // and Skip lead to a terminal session. The setup state is given as pending
-// for each launch through the argument domain, so the order of the tests and
-// the touch tests' own launches do not matter.
+// for each launch through the argument domain. The class name sorts after
+// TerminalTouchTests, so the sessions these launches leave behind come after
+// the touch checks, which expect a freshly installed app.
 
 #import <XCTest/XCTest.h>
 
-@interface SetupScreenTests : XCTestCase
+@interface TermiosSetupScreenTests : XCTestCase
 @property (nonatomic) XCUIApplication *app;
 @end
 
-@implementation SetupScreenTests
+@implementation TermiosSetupScreenTests
 
 - (void)setUp {
     self.continueAfterFailure = NO;
