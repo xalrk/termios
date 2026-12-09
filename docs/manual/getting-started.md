@@ -47,9 +47,35 @@ the files; the app opens with them again once it is signed again.
 ## First launch
 
 On the first launch Termios unpacks the Linux system that is built into the
-app, Alpine Linux 3.24.2 for 64-bit ARM, starts it, and logs in as `root`. No
-network connection is needed for this. The shell is BusyBox `sh`, and the
-home directory is `/root`. The welcome text comes from `/etc/motd`.
+app, Alpine Linux 3.24.2 for 64-bit ARM, and shows a setup screen before the
+first terminal session:
+
+| Field | What it does |
+|---|---|
+| User name | The user every new session logs in as. Prefilled with `mobile`. Lower-case letters, digits, `-` and `_`, at most 32 characters, starting with a letter or `_`; `root` and the names the system keeps for itself are refused. |
+| Password, twice | The user's Linux password. Termios turns it into a SHA-512 hash on the device and passes only the hash to the Linux system. |
+| Use Face ID for sudo | On: `sudo` asks for Face ID, Touch ID or the device passcode. Off: `sudo` asks for the password. Shown only on a device with Face ID or Touch ID. |
+| Install | Essentials (the `base` profile, always), Coding agents (`agent-cli` and `node`), Python, Node.js, and the other profiles under **More Tools**. |
+
+**Set Up** creates the user as a member of the `wheel` group, with
+`/home/USER` as its home and BusyBox `ash` as its shell, and opens the first
+session as that user. The session first installs the chosen tools and shows
+their progress. Without a network connection the user is created anyway; the
+tools install at the next session start that has a network connection, and
+the session says so.
+
+**Skip** keeps the previous behaviour: sessions log in as `root` and nothing
+is installed. The screen does not come back after Set Up or Skip. A system
+imported from an archive, and a system that was already set up, never shows
+it. **Reset Rootfs** in Settings unpacks a fresh system, which shows the screen again.
+
+Commands that change the system run as administrator with `sudo`
+([Users and administrator commands](linux.md#users-and-administrator-commands)):
+
+```sh
+sudo apk add git         # Termios shows "Run as administrator: apk add git"
+sudo -i                  # a root shell
+```
 
 Try a few commands:
 
@@ -395,8 +421,11 @@ keyboard:
 A start in full screen shows the way out for a moment.
 
 Holding the Settings button for five seconds adds an advanced section:
-**Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
-`/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
+**Launch cmd** (default `/bin/login -f root`; on a system set up with a user,
+sessions run `/usr/local/libexec/termios/login-as USER` while it is left at the
+default), **Boot cmd** (default `/sbin/init`), **Export container** and
+**Reset ios mounts**. A changed launch command is used as it is, and the
+setup screen is not shown while it is changed. A wrong launch
 or boot command can stop the terminal from starting. Each command, with its
 arguments, must fit in 4096 bytes; a longer one is never run shortened:
 Termios shows "could not start session" (launch command) or "could not

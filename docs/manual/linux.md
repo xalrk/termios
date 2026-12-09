@@ -32,10 +32,63 @@ for what it lacks. Language package managers (`pip`, `npm`, `cargo`, `go`)
 work in the same way as on Alpine. Updating the app does not update the
 installed packages; run `apk upgrade` for that.
 
-Users other than `root` are created with BusyBox `adduser`. To log in as
-another user in every new session, change **Launch cmd** in the advanced
-settings (see [Settings](getting-started.md#settings)) to
-`/bin/login -f USER`.
+## Users and administrator commands
+
+A system set up on the first launch
+([First launch](getting-started.md#first-launch)) has a normal user, a member
+of `wheel`, and every session logs in as that user. `root` can change and
+read everything in the guest, and some tools refuse to run as `root`, so
+everyday work runs as the user and only single commands run as
+administrator.
+
+`sudo` runs one command as `root`:
+
+```sh
+sudo apk add git         # one command
+sudo -i                  # root's login shell, in /root
+sudo -s                  # root's shell in the current folder
+sudo -i apk upgrade      # a command run by root's login shell
+sudo -n true             # fails instead of asking
+```
+
+Each time, Termios shows the command, the folder and the user ("Run as
+administrator: apk add git") and asks for Face ID, Touch ID or the device
+passcode. Only after that does the command start, as `root`, in place of
+`sudo`. The command runs with a fresh environment: `PATH` is
+`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (a command
+name is looked up there, never in the caller's `PATH`), `HOME` is `/root`,
+`SUDO_USER`, `SUDO_UID`, `SUDO_GID` and `SUDO_COMMAND` say who asked for
+what, and only the terminal, language and time zone settings are kept.
+`sudo -u` accepts only `root`; `-E`, `-H`, `-P` and `-S` are accepted and
+ignored.
+
+The approval is the **Administrator commands** permission in Settings >
+Permissions ([Permissions](permissions.md)):
+
+| Level | `sudo` |
+|---|---|
+| Ask every time (default) | Each command asks. |
+| Ask once per session | One approval covers every `sudo` until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it. Off by default. |
+| Off | `sudo` asks for the user's password through `doas` instead. |
+
+There is no "Always": no program gets `root` without the device owner.
+"Use Face ID for sudo" on the setup screen sets this permission. When the
+prompt is cancelled, or Face ID fails, `sudo` falls back to the password
+through `doas` (`permit :wheel` in `/etc/doas.d/termios.conf`, asking every
+time). `doas` comes from the Alpine `main` repository, so it is installed
+with the chosen tools once a network connection is there; until then only
+the approval on the device works. `doas` can also be used directly.
+
+`sudo` refuses to run for a program that is being traced (debugged), since a
+tracer could change the command after the approval. A system that was not
+set up, or where Skip was chosen, logs in as `root`; `sudo` then runs the
+command without asking.
+
+Further users are created with BusyBox `adduser`. To log in as another user
+in every new session, change **Launch cmd** in the advanced settings (see
+[Settings](getting-started.md#settings)) to `/bin/login -f USER`.
+
+## Services
 
 `/sbin/init` starts the guest, but the minimal root filesystem has no service
 manager. Installing OpenRC is possible, but it mounts a fresh `/run`, which
@@ -80,6 +133,7 @@ they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
 | Guest path | What it is |
 |---|---|
 | `/` | The guest filesystem, stored in the app's own storage on the device. |
+| `/home/USER` | The home directory of the user made on the first launch. |
 | `/root` | The home directory of `root`. |
 | `~/Inbox` | Files sent to Termios from other apps ([Files in and out](files.md#the-inbox)). |
 | `/mnt/NAME` | Folders mounted from the Files app ([Files in and out](files.md#folders-from-the-files-app)). |

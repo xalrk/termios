@@ -23,6 +23,16 @@ On a new phone, run:
 termios setup base
 ```
 
+On a system set up on the first launch
+([First launch](manual/getting-started.md#first-launch)), the profiles
+chosen on the setup screen are applied for the new user in its first session
+by `/usr/local/libexec/termios/login-as`, which Termios runs as `root` at the
+start of each session before it logs the user in. Without a network
+connection the choice is kept in `/var/lib/termios-login` and applied at the
+next session start that has one. Later profiles need `root` for their
+packages: run `sudo termios setup apply PROFILE`; the per-user files then go
+to the user who ran `sudo`.
+
 These files are managed by the app: an app update that ships a newer
 `termios setup` replaces them, so local edits there do not last. Custom
 profiles belong in `~/.config/termios-setup/profiles` (see
