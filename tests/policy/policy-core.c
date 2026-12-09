@@ -66,8 +66,19 @@ static void test_table(void) {
         {"jit", "jit", GUEST_LEVEL_OFF}, {"midi", "midi", GUEST_LEVEL_ASK},
         {"web.persistent", "web", GUEST_LEVEL_OFF}, {"bluetooth", "bluetooth", GUEST_LEVEL_OFF},
         {"camera.capture", "camera", GUEST_LEVEL_OFF}, {"contacts.list", "contacts", GUEST_LEVEL_OFF},
+        {"admin", "sudo", GUEST_LEVEL_ASK},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
+    // Root is never given without the owner: no "always", and every prompt
+    // needs authentication.
+    {
+        struct guest_policy admin;
+        guest_policy_defaults(&admin);
+        CHECK(!guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_ALWAYS));
+        CHECK(guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_OFF));
+        CHECK(guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+        CHECK(guest_capability_get(GUEST_CAP_ADMIN)->auth_every_use);
+    }
     reset();
     for (int i = 0; i < GUEST_CAP_COUNT; i++) {
         const struct guest_capability_info *info = guest_capability_get(i);

@@ -67,6 +67,8 @@ static const struct guest_command_rule rules[] = {
     // A sheet of the diff text the command was given, like a local preview.
     DISPATCH("diff", GUEST_CAP_PREVIEW_LOOPBACK),
     HANDLER("install-ipa", NULL),
+    // sudo asks for admin itself, after resolving the command it shows.
+    HANDLER("sudo", NULL),
     ACTIONS("web", web_actions),
     DISPATCH("pick", GUEST_CAP_PHOTOS),
     DISPATCH("camera", GUEST_CAP_CAMERA),

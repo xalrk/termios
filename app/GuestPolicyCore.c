@@ -236,6 +236,14 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs read the name and phone numbers of every contact, without a picker.",
         GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
         .rate = 1.0 / 60.0, .burst = 3},
+    // sudo: every command as root asks and needs authentication. No
+    // "always": root is never given without the owner. Off sends sudo to the
+    // Linux password (doas) instead. "Ask once per session" is the optional
+    // reuse window, off by default.
+    [GUEST_CAP_ADMIN] = {"admin", "sudo", "Administrator commands (sudo)",
+        "sudo runs one command as root after Face ID, Touch ID or the passcode; off: sudo asks for the Linux "
+        "password instead.",
+        GUEST_LEVEL_ASK, OFF_ASK_SESSION, .offer_session = true, .auth_every_use = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

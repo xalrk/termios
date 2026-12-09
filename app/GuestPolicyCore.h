@@ -93,6 +93,9 @@ enum guest_capability {
     GUEST_CAP_CAMERA_CAPTURE,
     // termios contacts --all: the whole address book, without a picker.
     GUEST_CAP_CONTACTS_LIST,
+    // sudo: one command as root, approved with Face ID, Touch ID or the
+    // passcode (app/GuestSudo.m).
+    GUEST_CAP_ADMIN,
     GUEST_CAP_COUNT,
 };
 
