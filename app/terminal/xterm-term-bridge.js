@@ -694,6 +694,8 @@ const TerminalBridgeHelpers = (() => {
                     buffer.x = result.cursor.x;
                 }
                 term.refresh(0, bufferService.rows - 1);
+            } catch (error) {
+                fault(error);
             } finally {
                 state.busy = false;
             }
@@ -795,6 +797,8 @@ const TerminalBridgeHelpers = (() => {
                 buffer.y = cursorAbs - ybase;
                 buffer.ydisp = wasAtBottom ? ybase : Math.min(buffer.ydisp, ybase);
                 term.refresh(0, rows - 1);
+            } catch (error) {
+                fault(error);
             } finally {
                 state.busy = false;
             }
@@ -848,6 +852,8 @@ const TerminalBridgeHelpers = (() => {
                 settle(buffer, result.inserted, result.first, result.first + row);
                 buffer.x = 0;
                 term.refresh(0, bufferService.rows - 1);
+            } catch (error) {
+                fault(error);
             } finally {
                 state.busy = false;
             }
@@ -919,6 +925,8 @@ const TerminalBridgeHelpers = (() => {
                 if (moved)
                     settle(buffer, moved, 0, cursorAbs);
                 term.refresh(0, bufferService.rows - 1);
+            } catch (error) {
+                fault(error);
             } finally {
                 state.busy = false;
             }
@@ -934,9 +942,17 @@ const TerminalBridgeHelpers = (() => {
             return false;
         }
 
+        // A fault in the layout must not stop the terminal's output: word wrap
+        // goes off for this terminal and rows wrap where they end from then on.
+        function fault(error) {
+            state.enabled = false;
+            state.failed = true;
+            options.onFault?.(error);
+        }
+
         return {
             setEnabled(on) {
-                on = !!on;
+                on = !!on && !state.failed;
                 if (on === state.enabled)
                     return;
                 state.enabled = on;
@@ -1156,7 +1172,10 @@ if (typeof module === 'object' && module.exports)
             native.searchResults([results?.resultIndex ?? -1, results?.resultCount ?? 0]));
     }
     term.loadAddon(new WebLinksAddon());
-    const wordWrap = TerminalBridgeHelpers.installWordWrap(term, {enabled: styleState.wrapAtWords !== false});
+    const wordWrap = TerminalBridgeHelpers.installWordWrap(term, {
+        enabled: styleState.wrapAtWords !== false,
+        onFault: (error) => native.log(`terminal word wrap failed, switched off: ${error?.stack || error}`),
+    });
     // Whether the program reads whole lines with echo, from the app.
     term.parser.registerOscHandler(6974, (data) => {
         wordWrap.setPlain(data === '1');
