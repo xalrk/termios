@@ -1278,9 +1278,15 @@ if (typeof module === 'object' && module.exports)
     // The layout report of termios doctor terminal (OSC 6973 with "?"): the
     // page sends its part to the app, which adds the views and the keyboard
     // and answers the program.
+    // At most four answers a second: each is far longer than its query, and
+    // output that repeats the query must not flood the program's input.
+    let lastLayoutReport = 0;
     term.parser.registerOscHandler(6973, (data) => {
-        if (data === '?' && !replaying)
+        const now = Date.now();
+        if (data === '?' && !replaying && now - lastLayoutReport >= 250) {
+            lastLayoutReport = now;
             native.terminalReport(layoutReport());
+        }
         return true;
     });
 
