@@ -197,6 +197,8 @@ struct rowcol {
     // Takes over from the scroll view's pan when the program handles
     // scrolling itself. Touch only: pointer and trackpad scrolling already
     // reach xterm.js as wheel events.
+    [scrollbarView.panGestureRecognizer addTarget:self action:@selector(terminalPanChanged:)];
+
     UIPanGestureRecognizer *applicationScrollRecognizer = self.applicationScrollRecognizer =
         [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleApplicationScroll:)];
     applicationScrollRecognizer.enabled = NO;
@@ -639,6 +641,23 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     if (self.updatingTerminalScroll || self.scrollbarView.adjustingLayout)
         return;
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
+}
+
+- (void)terminalPanChanged:(UIPanGestureRecognizer *)recognizer {
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan:
+            if (self.dragChanged)
+                self.dragChanged(YES);
+            break;
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed:
+            if (self.dragChanged)
+                self.dragChanged(NO);
+            break;
+        default:
+            break;
+    }
 }
 
 // Since iOS 16 the plain interactive mode hides only the keyboard: the key

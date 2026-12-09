@@ -57,6 +57,10 @@ enum OverrideAppearance {
 
 @property (nonatomic) Terminal *terminal;
 
+// Called with YES when a finger starts dragging the terminal and with NO
+// when it lifts (or the drag is cancelled).
+@property (nonatomic, copy) void (^dragChanged)(BOOL dragging);
+
 @end
 
 // Lets a terminal web view load the fonts imported in the font picker from

@@ -6,6 +6,7 @@
 //
 
 #import "TerminalViewController.h"
+@import GameController;
 #import "AppDelegate.h"
 #import "TerminalView.h"
 #import "BarButton.h"
@@ -50,6 +51,13 @@ static void scheduleSigningExpiryNotification(void);
 // updateKeyBarOverlap); 0 when the guide counts the key bar.
 @property (nonatomic) CGFloat keyBarOverlap;
 @property (nonatomic) BOOL keyBarCheckPending;
+// While a finger drags the terminal, its bottom edge is held where it was
+// (see terminalDragChanged:).
+@property NSLayoutConstraint *frozenTerminalBottom;
+@property (nonatomic) BOOL terminalDragging;
+@property NSUInteger dragGeneration;
+// Keyboard repairs (see repairKeyboardIfNeeded), for the rate limit.
+@property NSMutableArray<NSDate *> *keyboardRepairs;
 @property TerminalComposeView *composeView;
 
 @property UITapGestureRecognizer *tapRecognizer;
@@ -120,6 +128,10 @@ static void scheduleSigningExpiryNotification(void);
         self.bottomConstraint.active = NO;
         self.terminalAboveKeyboard = [self.termView.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor];
         self.terminalAboveKeyboard.active = YES;
+        __weak typeof(self) weakSelf = self;
+        self.termView.dragChanged = ^(BOOL dragging) {
+            [weakSelf terminalDragChanged:dragging];
+        };
     }
 
 #if !ISH_LINUX
@@ -155,6 +167,8 @@ static void scheduleSigningExpiryNotification(void);
     scheduleSigningExpiryNotification();
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(signingExpiryMayHaveChanged:)
                                                name:UIApplicationWillEnterForegroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scheduleKeyboardRepairCheck)
+                                               name:UIApplicationDidBecomeActiveNotification object:nil];
     [self startPeriodicSaves];
     [self showRestoreHintIfNeeded];
 #if TERMIOS_DEV_MODE
@@ -226,6 +240,7 @@ static void scheduleSigningExpiryNotification(void);
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self scheduleKeyboardRepairCheck];
     [self askAboutGuestKeys];
     // A start in full screen says once how to leave it.
     if (self.fullScreen && !self.fullScreenHintShownAtStart)
@@ -1380,8 +1395,11 @@ static void scheduleSigningExpiryNotification(void) {
         // once, so the terminal moves up with it.
         if (!intersects || self.keyBarOverlap < 0)
             self.keyBarOverlap = 0;
-        if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification])
-            [self updateKeyBarOverlap];
+        if ([notification.name isEqualToString:UIKeyboardDidChangeFrameNotification]) {
+            if (!self.terminalDragging)
+                [self updateKeyBarOverlap];
+            [self scheduleKeyboardRepairCheck];
+        }
         return;
     }
 
@@ -1466,7 +1484,7 @@ static void scheduleSigningExpiryNotification(void) {
     if (@available(iOS 15.0, *)) {
         // Also once the keyboard has gone: the room kept for the key bar
         // must go with it, or the terminal ends short of the screen's bottom.
-        if (self.keyBarCheckPending)
+        if (self.keyBarCheckPending || self.terminalDragging)
             return;
         self.keyBarCheckPending = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1504,6 +1522,95 @@ static void scheduleSigningExpiryNotification(void) {
     [UIView animateWithDuration:0.2 animations:^{
         [self.view layoutIfNeeded];
     }];
+}
+
+// A drag that reaches the keyboard moves it with the finger (the
+// interactive dismissal), and the keyboard layout guide follows. Were the
+// terminal to follow the guide too, the scroll view under the finger would
+// change size on every frame, the terminal would refit and move its scroll
+// position, and the key bar check would animate, all inside the gesture;
+// a slow drag could then leave the keyboard stopped partway down. So the
+// terminal keeps its size until the finger lifts and the keyboard has
+// settled, and follows the guide again from there.
+- (void)terminalDragChanged:(BOOL)dragging API_AVAILABLE(ios(15.0)) {
+    self.terminalDragging = dragging;
+    NSUInteger generation = ++self.dragGeneration;
+    if (dragging) {
+        if (self.frozenTerminalBottom != nil || !self.terminalAboveKeyboard.active ||
+                self.composeView.superview != nil || !self.termView.isFirstResponder)
+            return;
+        [self.view layoutIfNeeded];
+        CGRect frame = [self.view convertRect:self.termView.bounds fromView:self.termView];
+        self.frozenTerminalBottom = [self.termView.bottomAnchor constraintEqualToAnchor:self.view.topAnchor
+                                                                              constant:CGRectGetMaxY(frame)];
+        self.terminalAboveKeyboard.active = NO;
+        self.frozenTerminalBottom.active = YES;
+        return;
+    }
+    if (self.frozenTerminalBottom == nil)
+        return;
+    // The keyboard finishes its own animation (down, or back up) first.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.terminalDragging || self.dragGeneration != generation || self.frozenTerminalBottom == nil)
+            return;
+        self.frozenTerminalBottom.active = NO;
+        self.frozenTerminalBottom = nil;
+        if (self.composeView.superview == nil)
+            self.terminalAboveKeyboard.active = YES;
+        [UIView animateWithDuration:0.2 animations:^{
+            [self.view layoutIfNeeded];
+        }];
+        [self updateKeyBarOverlap];
+        [self scheduleKeyboardRepairCheck];
+    });
+}
+
+// Sometimes iOS shows the key bar alone at the bottom, without the
+// keyboard, as it does with a hardware keyboard, though none is attached:
+// on opening the app, for one. Taking the keyboard focus away and giving it
+// back brings the keyboard. At most three times a minute, in case a
+// keyboard the system does not report is attached after all.
+- (void)scheduleKeyboardRepairCheck {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self repairKeyboardIfNeeded];
+    });
+}
+
+- (BOOL)keyBarAloneAtBottom {
+    UIView *bar = self.termView.inputAccessoryView;
+    UIScreen *screen = self.view.window.screen;
+    if (bar == nil || bar.window == nil || bar.hidden || screen == nil)
+        return NO;
+    CGRect onScreen = [bar convertRect:bar.bounds toCoordinateSpace:screen.coordinateSpace];
+    return CGRectGetMaxY(onScreen) >= CGRectGetMaxY(screen.bounds) - 60;
+}
+
+- (void)repairKeyboardIfNeeded {
+    // On an iPad a floating keyboard leaves the key bar at the bottom.
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone)
+        return;
+    if (self.terminalDragging || !self.termView.isFirstResponder || self.fullScreen ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            self.presentedViewController != nil)
+        return;
+    if (@available(iOS 14.0, *)) {
+        if (GCKeyboard.coalescedKeyboard != nil)
+            return;
+    }
+    if (!self.keyBarAloneAtBottom)
+        return;
+    if (self.keyboardRepairs == nil)
+        self.keyboardRepairs = [NSMutableArray array];
+    NSDate *minuteAgo = [NSDate dateWithTimeIntervalSinceNow:-60];
+    [self.keyboardRepairs filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDate *date, NSDictionary *bindings) {
+        return [date compare:minuteAgo] == NSOrderedDescending;
+    }]];
+    if (self.keyboardRepairs.count >= 3)
+        return;
+    [self.keyboardRepairs addObject:[NSDate date]];
+    NSLog(@"terminal: key bar shown without the keyboard; asking for the keyboard again");
+    [self.termView resignFirstResponder];
+    [self.termView becomeFirstResponder];
 }
 
 - (void)setKeyBarOverlap:(CGFloat)keyBarOverlap {
