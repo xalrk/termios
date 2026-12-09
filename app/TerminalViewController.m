@@ -472,7 +472,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (err < 0)
         return err;
     tty_release(tty);
-    // The user Set Up asked for, for termios-login to create.
+    // The user Set Up asked for, for login-as to create.
     linux_setup_write_request();
 
     // NUL-separated, ending with an empty string.

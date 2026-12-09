@@ -2,8 +2,8 @@
 #define LINUX_USER_SETUP_H
 
 // First-launch setup of a new Linux system: the setup screen, the user
-// sessions log in as, and the request termios-login acts on
-// (tools/setup/termios-login). See docs/manual/getting-started.md.
+// sessions log in as, and the request login-as acts on
+// (tools/setup/login-as). See docs/manual/getting-started.md.
 
 #import <UIKit/UIKit.h>
 
@@ -22,7 +22,7 @@ BOOL linux_setup_needed(void);
 
 // The launch command of a session: Settings' launch command when it was
 // changed there; otherwise, on a system set up with a user,
-// /usr/local/sbin/termios-login USER; otherwise the default (root).
+// /usr/local/libexec/termios/login-as USER; otherwise the default (root).
 NSArray<NSString *> *linux_setup_launch_command(void);
 
 // In a new session's task, before its launch command runs (root, the

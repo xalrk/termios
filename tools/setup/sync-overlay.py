@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy termios-setup, termios-login and the job spool tools (tools/guest: termios-job,
+"""Copy termios-setup, login-as and the job spool tools (tools/guest: termios-job,
 termios-jobd, termios-service) into the app's guest overlay
 (app/RootfsPatch.bundle) and list the copies in its manifest, so a new
 installation has them.
@@ -28,7 +28,7 @@ GUEST_TOOLS = ('termios-job', 'termios-jobd', 'termios-service')
 def wanted():
     """(source path, guest destination, mode or None)"""
     files = [(os.path.join(SETUP, 'termios-setup'), '/usr/local/bin/termios-setup', 0o755),
-             (os.path.join(SETUP, 'termios-login'), '/usr/local/sbin/termios-login', 0o755),
+             (os.path.join(SETUP, 'login-as'), '/usr/local/libexec/termios/login-as', 0o755),
              (os.path.join(SETUP, 'doctor.sh'), f'{SHARE}/doctor.sh', None)]
     for name in sorted(os.listdir(os.path.join(SETUP, 'profiles'))):
         if name.endswith('.sh'):
@@ -40,7 +40,7 @@ def wanted():
 
 
 def ours(dst):
-    return (dst in ('/usr/local/bin/termios-setup', '/usr/local/sbin/termios-login') or dst.startswith(SHARE + '/') or
+    return (dst in ('/usr/local/bin/termios-setup', '/usr/local/libexec/termios/login-as') or dst.startswith(SHARE + '/') or
             dst == '/etc/profile.d/termios-setup.sh' or dst in {f'/usr/local/bin/{n}' for n in GUEST_TOOLS})
 
 

@@ -14,9 +14,9 @@
 		</dict>
 		<dict>
 			<key>dst</key>
-			<string>/usr/local/sbin/termios-login</string>
+			<string>/usr/local/libexec/termios/login-as</string>
 			<key>src</key>
-			<string>files/usr/local/sbin/termios-login</string>
+			<string>files/usr/local/libexec/termios/login-as</string>
 			<key>mode</key>
 			<integer>493</integer>
 		</dict>
@@ -173,6 +173,14 @@
 			<string>/usr/local/bin/termios-service</string>
 			<key>src</key>
 			<string>files/usr/local/bin/termios-service</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/sbin/termios-login</string>
+			<key>src</key>
+			<string>files/usr/local/sbin/termios-login</string>
 			<key>mode</key>
 			<integer>493</integer>
 		</dict>

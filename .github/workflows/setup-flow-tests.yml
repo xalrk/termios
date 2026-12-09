@@ -1,7 +1,7 @@
 name: Setup flow tests
 
 # The first-launch setup and sudo: the C core (user names, the password
-# hash, sudo's arguments), termios-login with stand-in system commands, the
+# hash, sudo's arguments), login-as with stand-in system commands, the
 # guest policy tests (the admin capability), and the kernel's run-as step
 # (native_offload_handler_then_exec) built against the command-line runtime.
 
@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             clang gcc make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
 
-      - name: Setup core and termios-login
+      - name: Setup core and login-as
         run: CC=gcc bash tests/setup-flow/run.sh
 
       - name: Policy core and command coverage

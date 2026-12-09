@@ -1,10 +1,10 @@
 #!/bin/sh
-# Tests of tools/setup/termios-login with stand-in system commands: user
+# Tests of tools/setup/login-as with stand-in system commands: user
 # creation from a request, the password hash on standard input only, pending
 # tools with and without network, and refusals of bad requests.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-SCRIPT=$HERE/../../tools/setup/termios-login
+SCRIPT=$HERE/../../tools/setup/login-as
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/run" "$T/state" "$T/etc"

@@ -304,7 +304,7 @@ static void find_default_user(NSString *user, int *uid, int *gid, NSString **hom
 }
 
 static NSString *login_user(NSArray<NSString *> *command) {
-    if (command.count == 2 && [command[0] isEqualToString:@"/usr/local/sbin/termios-login"])
+    if (command.count == 2 && [command[0] isEqualToString:@"/usr/local/libexec/termios/login-as"])
         return command[1];
     NSUInteger flag = [command indexOfObject:@"-f"];
     if (command.count > 0 && [command[0].lastPathComponent isEqualToString:@"login"] &&

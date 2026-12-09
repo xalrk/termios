@@ -1,5 +1,5 @@
 #!/bin/sh
-# termios-login USER: how Termios starts a terminal session on a Linux
+# login-as USER: how Termios starts a terminal session on a Linux
 # system that was set up with a user of its own (first-launch setup).
 #
 # Termios runs it as root at the start of each session. It
@@ -12,7 +12,7 @@
 # Run by anyone else it only logs in.
 
 TL_REQUEST=${TERMIOS_LOGIN_REQUEST:-/run/termios-setup/request}
-TL_STATE=${TERMIOS_LOGIN_STATE:-/var/lib/termios-login}
+TL_STATE=${TERMIOS_LOGIN_STATE:-/var/lib/login-as}
 TL_LOGIN=${TERMIOS_LOGIN_PROGRAM:-/bin/login}
 TL_DOAS_CONF=${TERMIOS_LOGIN_DOAS_CONF:-/etc/doas.d/termios.conf}
 
@@ -74,7 +74,7 @@ tl_create_user() {
     printf '%s:%s\n' "$TL_R_USER" "$TL_R_HASH" | chpasswd -e || return 1
     # The password route of sudo: doas for members of wheel, asking every time.
     mkdir -p "$(dirname "$TL_DOAS_CONF")"
-    printf '# Written by termios-login: members of wheel run commands as root\n# with their password (sudo falls back to doas).\npermit :wheel\n' > "$TL_DOAS_CONF"
+    printf '# Written by login-as: members of wheel run commands as root\n# with their password (sudo falls back to doas).\npermit :wheel\n' > "$TL_DOAS_CONF"
     chmod 0600 "$TL_DOAS_CONF"
     mkdir -p "$TL_STATE"
     chmod 0700 "$TL_STATE"

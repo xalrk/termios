@@ -121,6 +121,9 @@ ts_own() {
 ts_need_root() {
     [ "$TS_DRY" = 1 ] && return 0
     [ "$(id -u)" = 0 ] && return 0
+    if ts_have sudo; then
+        ts_die "this step installs packages; run it as root: sudo termios setup $TS_ARGS"
+    fi
     if ts_have doas; then
         ts_die "this step installs packages; run it as root: doas termios setup $TS_ARGS"
     fi

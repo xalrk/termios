@@ -17,7 +17,7 @@
 #endif
 
 static NSString *const kSetupStateKey = @"Linux Setup State";
-static NSString *const kLoginProgram = @"/usr/local/sbin/termios-login";
+static NSString *const kLoginProgram = @"/usr/local/libexec/termios/login-as";
 static NSString *const kRequestDirectory = @"/run/termios-setup";
 static NSString *const kRequestPath = @"/run/termios-setup/request";
 
