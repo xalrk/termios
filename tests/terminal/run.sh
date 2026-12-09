@@ -32,6 +32,8 @@ node tests/terminal/diff_view_browser.js "$@"
 
 if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
     node tests/terminal/browser-test.js "$@"
+    node tests/terminal/word-wrap-test.js "$@"
 else
     node --experimental-websocket tests/terminal/browser-test.js "$@"
+    node --experimental-websocket tests/terminal/word-wrap-test.js "$@"
 fi

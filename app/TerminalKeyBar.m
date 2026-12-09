@@ -11,6 +11,7 @@ NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
+NSString *const TerminalWrapAtWordsKey = @"Wrap at Words";
 NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
 NSString *const TerminalBellHapticKey = @"Haptic on Bell";
 NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
@@ -212,6 +213,9 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
         @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
           @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
           @"default": @NO},
+        @{@"key": TerminalWrapAtWordsKey, @"title": @"Wrap at Words",
+          @"footer": @"Moves a word that does not fit on a row to the next row, in the output of commands run from the shell. Programs that place text themselves, such as editors, pagers and the line you type at the prompt, wrap where the row ends.",
+          @"default": @YES},
         @{@"key": TerminalWebGLRendererKey, @"title": @"WebGL Renderer",
           @"footer": @"Draws the terminal with WebGL instead of Canvas. It can be faster with a lot of output; it falls back to Canvas where WebGL fails.",
           @"default": @NO},

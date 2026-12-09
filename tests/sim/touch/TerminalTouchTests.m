@@ -17,6 +17,7 @@ typedef BOOL (*ColorTest)(int r, int g, int b);
 
 static BOOL isMagenta(int r, int g, int b) { return r > 150 && b > 150 && g < 110; }
 static BOOL isBlue(int r, int g, int b) { return b > 170 && r < 90 && g > 90 && g < 215; }
+static BOOL isGreen(int r, int g, int b) { return g > 150 && r < 90 && b > 40 && b < 140; }
 
 @interface TouchShot : NSObject
 @property NSMutableData *pixels;
@@ -485,6 +486,20 @@ static NSString *rectText(CGRect r) {
          detail:[NSString stringWithFormat:@"%.0f%% of the terminal's pixel rows changed", pinched * 100]];
     [self.webView pinchWithScale:0.55 velocity:-1.5];
     [self settle];
+
+    // Wrap at Words: long lines of command output wrap at words on a
+    // phone-wide terminal (termios doctor terminal counts them; guest.sh
+    // then shows a green block). The screenshot shows the rows.
+    [self showKeyboard];
+    [self type:@"clear; sh w\n"];
+    __block CGRect green = CGRectNull;
+    [self waitUntil:^BOOL {
+        green = [self find:isGreen in:[self shot:nil] rect:self.webView.frame];
+        return !CGRectIsNull(green);
+    } timeout:20];
+    [self shot:@"wrap-at-words"];
+    [self check:@"wrap-at-words" ok:!CGRectIsNull(green)
+         detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
 
     // The terminal diagnostic, for the record (absent before it existed).
     [self showKeyboard];

@@ -204,6 +204,11 @@ below them. The programs that were running are not restored. With the
 setting off, the first launch after the app was closed shows a hint with a
 **Settings** button.
 
+**Wrap at Words** (Settings > Terminal, on by default) moves a word that
+does not fit at the end of a row to the next row in the output of commands;
+editors, pagers, the line being typed and other text a program places itself
+wrap where the row ends, and copying gives the original lines.
+
 ### Search
 
 ⌘F, or **Find** in the menu that appears after selecting text, opens a find
@@ -355,7 +360,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 |---|---|
 | Appearance | Theme, font, size, accent, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
-| Terminal | Key Bar, Full Screen, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell; in the widget build also Show Session Text in Widgets and Live Activity for Kept Sessions (both off by default, see [Widgets](../WIDGETS.md)). |
+| Terminal | Key Bar, Full Screen, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, Wrap at Words, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell; in the widget build also Show Session Text in Widgets and Live Activity for Kept Sessions (both off by default, see [Widgets](../WIDGETS.md)). |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
