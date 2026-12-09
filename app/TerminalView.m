@@ -867,6 +867,15 @@ static BOOL consumeStickyKey(UIButton *key) {
     if (modifiers & TerminalModAlt)
         text = [@"\x1b" stringByAppendingString:text];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendUserInput:data];
+}
+
+// Typed input brings a terminal that was scrolled back to its last line, as
+// terminals do. Answers the app sends for the page do not come this way.
+- (void)sendUserInput:(NSData *)data {
+    ScrollbarView *scroll = self.scrollbarView;
+    if (scroll.scrollEnabled && scroll.contentOffset.y < scroll.contentSize.height - scroll.bounds.size.height - 0.5)
+        [self.terminal.webView evaluateJavaScript:@"exports.scrollToBottom()" completionHandler:nil];
     [self.terminal sendInput:data];
 }
 
@@ -896,7 +905,7 @@ static BOOL consumeStickyKey(UIButton *key) {
     char bytes[TERMINAL_KEY_BUFFER];
     size_t length = terminal_encode_text_key(base, shifted, modifiers, &mode, bytes, sizeof(bytes));
     if (length > 0)
-        [self.terminal sendInput:[NSData dataWithBytes:bytes length:length]];
+        [self sendUserInput:[NSData dataWithBytes:bytes length:length]];
     return YES;
 }
 
@@ -1497,7 +1506,7 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
     self.markedText = nil;
     NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length > 0)
-        [self.terminal sendInput:data];
+        [self sendUserInput:data];
 }
 
 - (void)handleKeyCommand:(UIKeyCommand *)command {
