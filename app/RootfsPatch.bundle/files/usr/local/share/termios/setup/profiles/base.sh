@@ -195,10 +195,11 @@ alias ll='ls -lh' la='ls -lAh' l='ls -CF' ..='cd ..'
 alias gs='git status -sb' gl='git log --oneline --graph -20' gd='git diff'
 # Two-line prompt: the directory gets its own line, so commands keep the
 # whole width of a narrow screen.
+# The directory in blue, as in other terminals.
 if [ -n "$ZSH_VERSION" ]; then
-    PROMPT=$'%~\n%# '
+    PROMPT=$'%B%F{blue}%~%f%b\n%# '
 else
-    PS1='\w
+    PS1='\[\033[1;34m\]\w\[\033[0m\]
 \$ '
 fi
 EOF

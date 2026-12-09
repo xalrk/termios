@@ -458,7 +458,7 @@ cmd_apply() {
     fi
     if [ "$TS_DRY" = 0 ]; then
         ts_say ""
-        ts_say "Finished. Start a new login shell (or run: . ~/.profile) to pick up the changes."
+        ts_say "Finished. The changes apply to new sessions: open one with the sessions key ⧉ on the key bar, or type . ~/.profile to load them in this one."
     fi
 }
 

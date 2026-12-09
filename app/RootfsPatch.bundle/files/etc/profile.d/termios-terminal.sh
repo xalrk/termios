@@ -17,6 +17,12 @@ if [ -z "$TERM_PROGRAM_VERSION" ] && [ -r /proc/ish/version ]; then
 	TERM_PROGRAM_VERSION=$(sed -n 's/^[^ ]* \([^ ]*\).*/\1/p' /proc/ish/version)
 	[ -n "$TERM_PROGRAM_VERSION" ] && export TERM_PROGRAM_VERSION || unset TERM_PROGRAM_VERSION
 fi
+# Colours in Alpine's default prompt (host:directory$), as in other
+# terminals: the host name green, the directory blue. A prompt set anywhere
+# else is left alone.
+if [ "$PS1" = '\h:\w\$ ' ]; then
+	PS1='\[\033[1;32m\]\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
+fi
 # Values the app hands a new session's login shell, which login does not
 # pass on: TZ, the app version, the directory to start in and a command to
 # run first (from the Open Terminal with Command action in Shortcuts).

@@ -165,6 +165,12 @@ async function main() {
             expectEqual(await textRows(), ['a', 'x'.repeat(cols), 'xxxxx b'], 'rows');
         });
 
+        await check('a lone punctuation word stays with the next word', async () => {
+            const filler = 'a'.repeat(cols - 3);
+            await write(`${LINES}${filler} . ~/.profile) next\r\n`);
+            expectEqual(await textRows(), [filler, '. ~/.profile) next'], 'rows');
+        });
+
         await check('a URL that moves to the next row stays one link', async () => {
             const url = `https://example.com/${'path/'.repeat(Math.ceil(cols / 5))}end`;
             await write(`${LINES}see the page ${url} for more\r\n`);

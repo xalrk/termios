@@ -72,6 +72,18 @@ got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
 	printf "%s|%s|%s" "${termios_key-unset}" "${termios_stale-unset}" "${TZ-unset}"' sh "$profile")
 check "no session file" "$got" "unset|unset|unset"
 
+# Alpine's default prompt gets colours; any other prompt is kept.
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
+	PS1='"'"'\h:\w\$ '"'"'
+	. "$1"
+	printf "%s" "$PS1"' sh "$profile")
+check "coloured default prompt" "$got" '\[\033[1;32m\]\h\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]\$ '
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
+	PS1="mine> "
+	. "$1"
+	printf "%s" "$PS1"' sh "$profile")
+check "own prompt kept" "$got" "mine> "
+
 if [ "$failures" -ne 0 ]; then
 	echo "$failures failure(s)"
 	exit 1
