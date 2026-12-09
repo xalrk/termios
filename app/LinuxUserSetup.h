@@ -16,7 +16,8 @@ void linux_setup_mark_new(NSString *root);
 void linux_setup_forget(NSString *root);
 void linux_setup_rename(NSString *from, NSString *to);
 
-// Main thread: whether the default Linux system waits for its setup screen.
+// Main thread: whether the default Linux system waits for its setup screen
+// (never while Settings' launch command is changed).
 BOOL linux_setup_needed(void);
 
 // The launch command of a session: Settings' launch command when it was

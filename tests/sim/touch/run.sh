@@ -33,7 +33,7 @@ link=(-framework XCTest)
 xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator \
     -fobjc-arc -fmodules -bundle -Wall \
     -F "$frameworks" "${link[@]}" -framework UIKit -framework CoreGraphics \
-    -o "$xctest/$name" "$here/$name.m"
+    -o "$xctest/$name" "$here/$name.m" "$here/SetupScreenTests.m"
 cat > "$xctest/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -63,7 +63,10 @@ static NSString *pending_root;
 
 BOOL linux_setup_needed(void) {
 #if LINUX_SETUP_GUEST
-    return pending_user == nil && [setup_state(Roots.instance.defaultRoot)[@"state"] isEqualToString:@"pending"];
+    // A launch command changed in Settings (or for one launch, as the
+    // simulator checks do) is the user's choice of session: no screen.
+    return pending_user == nil && !UserPreferences.shared.hasChangedLaunchCommand &&
+            [setup_state(Roots.instance.defaultRoot)[@"state"] isEqualToString:@"pending"];
 #else
     return NO;
 #endif
