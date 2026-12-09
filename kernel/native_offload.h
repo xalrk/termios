@@ -149,6 +149,17 @@ int native_offload_set_path_args(const char *guest_name, const struct native_pat
 // whether the guest's descriptor 0, 1 or 2 is a terminal.
 const char *native_offload_handler_getenv(const char *name);
 bool native_offload_handler_isatty(int fd);
+// For a context handler while it runs, on its own thread: once the handler
+// returns, its task executes PATH with argv and envp (NULL-ended) in place of
+// ending, as a program calling execve would. With as_root the task first gets
+// the ids of root (user, group, saved and file system ids; no supplementary
+// groups) and the program starts in secure mode (AT_SECURE), unless the task
+// is traced or has no_new_privs set, which ends it. When the exec fails the
+// task ends with status 127: the program that executed the handler never
+// continues, raised or not. Returns 0, or -1 outside a handler, for a
+// relative path, a second call or no memory.
+int native_offload_handler_then_exec(const char *path, const char *const *argv, const char *const *envp,
+        bool as_root);
 
 // How long, in milliseconds, output of a legacy handler with
 // NATIVE_HANDLER_EXACT_OUTPUT has been waiting for its guest reader (a full

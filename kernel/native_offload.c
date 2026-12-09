@@ -106,6 +106,10 @@ bool native_offload_forward_signal(struct task *task, int sig) {
 }
 const char *native_offload_handler_getenv(const char *name) { (void)name; return NULL; }
 bool native_offload_handler_isatty(int fd) { (void)fd; return false; }
+int native_offload_handler_then_exec(const char *path, const char *const *argv, const char *const *envp,
+        bool as_root) {
+    (void)path; (void)argv; (void)envp; (void)as_root; return -1;
+}
 long long native_offload_output_stalled_ms(void) { return 0; }
 int native_offload_guest_dir(const char *host_dir, char *guest_dir, size_t size) {
     (void)host_dir; (void)guest_dir; (void)size; return NATIVE_DIR_OTHER;
@@ -1405,6 +1409,89 @@ bool native_offload_handler_isatty(int fd) {
     return fd >= 0 && fd < 3 && handler_tty[fd];
 }
 
+// What a context handler asked its task to execute once it returns
+// (native_offload_handler_then_exec), instead of ending.
+struct handler_next_exec {
+    char *path;
+    char *argv; // NUL-separated
+    size_t argc;
+    char *envp; // NUL-separated, ending with an empty string
+    bool as_root;
+};
+static __thread bool handler_running;
+static __thread struct handler_next_exec *handler_next;
+
+static void handler_next_free(struct handler_next_exec *next) {
+    if (next == NULL)
+        return;
+    free(next->path);
+    free(next->argv);
+    free(next->envp);
+    free(next);
+}
+
+// Joins strings, each with its NUL, plus a final empty string when
+// terminate is set. NULL when out of memory.
+static char *join_strings(const char *const *list, size_t *count, bool terminate) {
+    size_t size = 1, n = 0;
+    for (; list[n] != NULL; n++)
+        size += strlen(list[n]) + 1;
+    char *out = malloc(size);
+    if (out == NULL)
+        return NULL;
+    char *p = out;
+    for (size_t i = 0; i < n; i++) {
+        size_t length = strlen(list[i]) + 1;
+        memcpy(p, list[i], length);
+        p += length;
+    }
+    if (terminate)
+        *p = '\0';
+    if (count != NULL)
+        *count = n;
+    return out;
+}
+
+int native_offload_handler_then_exec(const char *path, const char *const *argv, const char *const *envp,
+        bool as_root) {
+    if (!handler_running || handler_next != NULL || path == NULL || path[0] != '/' || argv == NULL ||
+            argv[0] == NULL || envp == NULL)
+        return -1;
+    struct handler_next_exec *next = calloc(1, sizeof(*next));
+    if (next == NULL)
+        return -1;
+    next->path = strdup(path);
+    next->argv = join_strings(argv, &next->argc, false);
+    next->envp = join_strings(envp, NULL, true);
+    next->as_root = as_root;
+    if (next->path == NULL || next->argv == NULL || next->envp == NULL) {
+        handler_next_free(next);
+        return -1;
+    }
+    handler_next = next;
+    return 0;
+}
+
+// Runs what the handler asked for. With as_root the task gets the ids of
+// root first, and the program starts in secure mode. Returns 0 once the new
+// program is in place; on an error the caller ends the task, so the program
+// that executed the handler never runs again with raised ids.
+static int handler_next_run(struct handler_next_exec *next) {
+    if (next->as_root) {
+        // A tracer could change the raised program; a task that gave up
+        // raising its ids keeps that promise.
+        if (current->ptrace.traced || current->no_new_privs)
+            return _EPERM;
+        current->uid = current->euid = current->suid = current->fsuid = 0;
+        current->gid = current->egid = current->sgid = current->fsgid = 0;
+        current->ngroups = 0;
+    }
+    exec_force_secure = next->as_root;
+    int err = do_execve(next->path, next->argc, next->argv, next->envp);
+    exec_force_secure = false;
+    return err;
+}
+
 // Whether a guest descriptor is a terminal: TCGETS works on it, as isatty
 // asks.
 static bool guest_fd_isatty(struct fd *fd) {
@@ -1568,11 +1655,15 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     handler_envp = envp;
     for (unsigned i = 0; i < 3; i++)
         handler_tty[i] = guest_fd_isatty(stdio[i]);
+    handler_running = entry->context_handler != NULL;
     int ret = entry->context_handler ?
         entry->context_handler(entry->context, guest_file, (int)argc, handler_argv,
             stdin_fd, output[0].ends[1], output[1].ends[1]) :
         handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
     handler_envp = NULL;
+    handler_running = false;
+    struct handler_next_exec *next = handler_next;
+    handler_next = NULL;
     if (host_paths)
         thread_cwd_leave(saved_cwd);
     finish_offload_pipe(&output[0]);
@@ -1585,6 +1676,13 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     free_pairs(pairs, pair_count);
     if (!guest_args)
         register_new_files(argc, argv);
+    if (next != NULL) {
+        int next_err = handler_next_run(next);
+        handler_next_free(next);
+        if (next_err == 0)
+            return 0;
+        ret = 127;
+    }
     do_exit((ret & 0xff) << 8);
     __builtin_unreachable();
 
