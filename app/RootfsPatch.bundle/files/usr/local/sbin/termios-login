@@ -1,0 +1,141 @@
+#!/bin/sh
+# termios-login USER: how Termios starts a terminal session on a Linux
+# system that was set up with a user of its own (first-launch setup).
+#
+# Termios runs it as root at the start of each session. It
+#   1. creates the user from the setup request Termios left in
+#      /run/termios-setup/request (root only; the password arrives as a
+#      SHA-512 crypt hash, never in clear), the first time;
+#   2. installs the tools chosen on the setup screen, with visible progress,
+#      when they are still pending and the network answers;
+#   3. logs USER in.
+# Run by anyone else it only logs in.
+
+TL_REQUEST=${TERMIOS_LOGIN_REQUEST:-/run/termios-setup/request}
+TL_STATE=${TERMIOS_LOGIN_STATE:-/var/lib/termios-login}
+TL_LOGIN=${TERMIOS_LOGIN_PROGRAM:-/bin/login}
+TL_DOAS_CONF=${TERMIOS_LOGIN_DOAS_CONF:-/etc/doas.d/termios.conf}
+
+tl_say() { printf 'termios: %s\n' "$*"; }
+
+tl_valid_name() {
+    case $1 in
+        ''|root|*[!a-z0-9_-]*|[!a-z_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ]
+}
+
+tl_user_exists() {
+    grep -q "^$1:" /etc/passwd 2>/dev/null
+}
+
+# Reads KEY=VALUE lines of the request file into TL_R_USER, TL_R_HASH and
+# TL_R_PROFILES. Values are data: nothing in them is run.
+tl_read_request() {
+    TL_R_USER= TL_R_HASH= TL_R_PROFILES=
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case $_line in
+            user=*) TL_R_USER=${_line#user=} ;;
+            hash=*) TL_R_HASH=${_line#hash=} ;;
+            profiles=*) TL_R_PROFILES=${_line#profiles=} ;;
+        esac
+    done < "$1"
+}
+
+tl_valid_profiles() {
+    for _p in $1; do
+        case $_p in *[!a-z0-9-]*|'') return 1 ;; esac
+    done
+    return 0
+}
+
+# Creates the user of the request. Returns non-zero when the user could not
+# be made; the request then stays for the next session.
+tl_create_user() {
+    tl_read_request "$TL_REQUEST"
+    if ! tl_valid_name "$TL_R_USER"; then
+        tl_say "the setup request names no usable user; removing it"
+        rm -f "$TL_REQUEST"
+        return 1
+    fi
+    case $TL_R_HASH in
+        '$6$'*) ;;
+        *) tl_say "the setup request holds no password hash; removing it"; rm -f "$TL_REQUEST"; return 1 ;;
+    esac
+    case $TL_R_HASH in *:*|*' '*) tl_say "the password hash is malformed"; rm -f "$TL_REQUEST"; return 1 ;; esac
+    tl_valid_profiles "$TL_R_PROFILES" || TL_R_PROFILES=base
+    if ! tl_user_exists "$TL_R_USER"; then
+        tl_say "creating the user $TL_R_USER"
+        adduser -D -s /bin/ash -h "/home/$TL_R_USER" "$TL_R_USER" || return 1
+    fi
+    grep -q '^wheel:' /etc/group 2>/dev/null || addgroup -S wheel 2>/dev/null
+    addgroup "$TL_R_USER" wheel || return 1
+    # The hash goes to chpasswd on standard input: never on a command line.
+    printf '%s:%s\n' "$TL_R_USER" "$TL_R_HASH" | chpasswd -e || return 1
+    # The password route of sudo: doas for members of wheel, asking every time.
+    mkdir -p "$(dirname "$TL_DOAS_CONF")"
+    printf '# Written by termios-login: members of wheel run commands as root\n# with their password (sudo falls back to doas).\npermit :wheel\n' > "$TL_DOAS_CONF"
+    chmod 0600 "$TL_DOAS_CONF"
+    mkdir -p "$TL_STATE"
+    chmod 0700 "$TL_STATE"
+    # doas joins the chosen tools: it needs the network as well.
+    printf '%s\n' "$TL_R_PROFILES" > "$TL_STATE/pending-profiles"
+    printf '%s\n' "$TL_R_USER" > "$TL_STATE/user"
+    rm -f "$TL_REQUEST"
+    tl_say "user $TL_R_USER created (member of wheel; sudo runs commands as root)"
+    return 0
+}
+
+tl_online() {
+    if [ -n "${TERMIOS_LOGIN_ONLINE:-}" ]; then
+        [ "$TERMIOS_LOGIN_ONLINE" = 1 ]
+        return
+    fi
+    apk update --quiet >/dev/null 2>&1
+}
+
+# Installs pending tools, once, in the first session that gets there.
+tl_apply_pending() {
+    _pending=$TL_STATE/pending-profiles
+    [ -s "$_pending" ] || return 0
+    # A lock left by a session that ended half way lapses after an hour.
+    find "$TL_STATE/applying" -maxdepth 0 -mmin +60 -exec rmdir {} \; 2>/dev/null
+    mkdir "$TL_STATE/applying" 2>/dev/null || return 0
+    _profiles=$(cat "$_pending")
+    tl_valid_profiles "$_profiles" || _profiles=base
+    if ! tl_online; then
+        tl_say "no network: the chosen tools ($_profiles) install at the next session start with network"
+        rmdir "$TL_STATE/applying"
+        return 0
+    fi
+    tl_say "installing the chosen tools: $_profiles"
+    if ! command -v doas >/dev/null 2>&1; then
+        apk add --quiet doas || tl_say "doas could not be installed: sudo approves on the screen only"
+    fi
+    # shellcheck disable=SC2086 # one profile per word
+    if TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles; then
+        rm -f "$_pending"
+        tl_say "setup finished"
+    else
+        tl_say "some tools did not install; they are tried again at the next session start (or run: sudo termios setup apply $_profiles)"
+    fi
+    rmdir "$TL_STATE/applying"
+}
+
+main() {
+    _user=$1
+    if [ "$(id -u)" != 0 ]; then
+        exec "$TL_LOGIN" -f "$_user"
+    fi
+    if [ -f "$TL_REQUEST" ]; then
+        tl_create_user || tl_say "the user could not be created; the session starts as root"
+    fi
+    if tl_valid_name "$_user" && tl_user_exists "$_user"; then
+        tl_apply_pending "$_user"
+        exec "$TL_LOGIN" -f "$_user"
+    fi
+    tl_say "user ${_user:-?} does not exist on this system; the session starts as root"
+    exec "$TL_LOGIN" -f root
+}
+
+main "$@"
