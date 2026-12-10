@@ -57,6 +57,13 @@ void linux_setup_rename(NSString *from, NSString *to) {
     set_setup_state(to, state);
 }
 
+// Whether the launch command is the default one. Compared with the value
+// itself: a launch command given for one launch (the argument domain, as the
+// simulator checks pass it) is a changed one too.
+static BOOL default_launch_command(void) {
+    return [UserPreferences.shared.launchCommand isEqualToArray:@[@"/bin/login", @"-f", @"root"]];
+}
+
 // The request Set Up made, until a session has written it into the guest.
 static NSString *pending_user, *pending_hash, *pending_profiles;
 static NSString *pending_root;
@@ -65,7 +72,7 @@ BOOL linux_setup_needed(void) {
 #if LINUX_SETUP_GUEST
     // A launch command changed in Settings (or for one launch, as the
     // simulator checks do) is the user's choice of session: no screen.
-    return pending_user == nil && !UserPreferences.shared.hasChangedLaunchCommand &&
+    return pending_user == nil && default_launch_command() &&
             [setup_state(Roots.instance.defaultRoot)[@"state"] isEqualToString:@"pending"];
 #else
     return NO;
@@ -75,7 +82,7 @@ BOOL linux_setup_needed(void) {
 NSArray<NSString *> *linux_setup_launch_command(void) {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
 #if LINUX_SETUP_GUEST
-    if (UserPreferences.shared.hasChangedLaunchCommand)
+    if (!default_launch_command())
         return command;
     NSString *root = Roots.instance.defaultRoot;
     NSString *user = [pending_root isEqualToString:root] ? pending_user : nil;
