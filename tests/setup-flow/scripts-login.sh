@@ -43,7 +43,8 @@ chmod +x "$T/bin/grep"
 echo "wheel:x:10:root" > "$T/etc/group"
 
 run() {
-    PATH="$T/bin:$PATH" TERMIOS_LOGIN_REQUEST="$T/run/request" TERMIOS_LOGIN_STATE="$T/state" \
+    PATH="$T/bin:$PATH" TERMIOS_LOGIN_PATH="$T/bin:$PATH" TERMIOS_LOGIN_REQUEST="$T/run/request" \
+        TERMIOS_LOGIN_STATE="$T/state" \
         TERMIOS_LOGIN_PROGRAM="$T/bin/login" TERMIOS_LOGIN_DOAS_CONF="$T/doas.d/termios.conf" \
         TERMIOS_LOGIN_ONLINE=${ONLINE:-0} sh "$SCRIPT" "$@" > "$T/out" 2>&1
 }
@@ -62,6 +63,9 @@ grep -q 'login \[-f\] \[mobile\]' "$LOG" || fail "login as mobile"
 grep -qx 'base agent-cli node' "$T/state/pending-profiles" || fail "pending profiles"
 grep -qx 'permit :wheel' "$T/doas.d/termios.conf" || fail "doas rule"
 grep -q 'no network' "$T/out" || fail "offline message"
+# The marker the app reads: the user exists, no failure.
+grep -qx 'mobile' "$T/state/user" || fail "user marker"
+[ ! -e "$T/state/failed" ] || fail "failure marker after success"
 ! grep -q '^termios-setup' "$LOG" || fail "applied offline"
 # The hash is never an argument.
 ! grep -F "[$HASH]" "$LOG" >/dev/null || fail "hash on a command line"
@@ -87,6 +91,8 @@ for bad in 'user=root' 'user=Bad Name' 'user=x;reboot' 'user=../../etc'; do
     ! grep -q '^adduser' "$LOG" || fail "adduser for $bad"
     [ ! -e "$T/run/request" ] || fail "bad request kept: $bad"
     grep -q 'login \[-f\] \[root\]' "$LOG" || fail "no fallback for $bad"
+    [ -s "$T/state/failed" ] || fail "no failure marker for $bad"
+    rm -f "$T/state/failed"
 done
 printf 'user=ok\nhash=plain\n' > "$T/run/request"
 : > "$LOG"

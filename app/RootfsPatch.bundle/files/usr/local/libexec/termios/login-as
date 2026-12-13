@@ -11,6 +11,11 @@
 #   3. logs USER in.
 # Run by anyone else it only logs in.
 
+# The app starts this with no PATH of its own: a fixed one, so that the
+# system commands below and the package scripts apk runs are found.
+PATH=${TERMIOS_LOGIN_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+export PATH
+
 TL_REQUEST=${TERMIOS_LOGIN_REQUEST:-/run/termios-setup/request}
 TL_STATE=${TERMIOS_LOGIN_STATE:-/var/lib/login-as}
 TL_LOGIN=${TERMIOS_LOGIN_PROGRAM:-/bin/login}
@@ -49,29 +54,39 @@ tl_valid_profiles() {
     return 0
 }
 
+# A request that could not be carried out: the reason goes to
+# TL_STATE/failed, which the app reads at the next session start to bring
+# the setup screen back with it, and the request is removed.
+tl_fail() {
+    tl_say "$1"
+    mkdir -p "$TL_STATE" && chmod 0700 "$TL_STATE"
+    printf '%s\n' "$1" > "$TL_STATE/failed"
+    rm -f "$TL_REQUEST"
+    return 1
+}
+
 # Creates the user of the request. Returns non-zero when the user could not
-# be made; the request then stays for the next session.
+# be made.
 tl_create_user() {
     tl_read_request "$TL_REQUEST"
     if ! tl_valid_name "$TL_R_USER"; then
-        tl_say "the setup request names no usable user; removing it"
-        rm -f "$TL_REQUEST"
+        tl_fail "the setup request names no usable user"
         return 1
     fi
     case $TL_R_HASH in
         '$6$'*) ;;
-        *) tl_say "the setup request holds no password hash; removing it"; rm -f "$TL_REQUEST"; return 1 ;;
+        *) tl_fail "the setup request holds no password hash"; return 1 ;;
     esac
-    case $TL_R_HASH in *:*|*' '*) tl_say "the password hash is malformed"; rm -f "$TL_REQUEST"; return 1 ;; esac
+    case $TL_R_HASH in *:*|*' '*) tl_fail "the password hash is malformed"; return 1 ;; esac
     tl_valid_profiles "$TL_R_PROFILES" || TL_R_PROFILES=base
     if ! tl_user_exists "$TL_R_USER"; then
         tl_say "creating the user $TL_R_USER"
-        adduser -D -s /bin/ash -h "/home/$TL_R_USER" "$TL_R_USER" || return 1
+        adduser -D -s /bin/ash -h "/home/$TL_R_USER" "$TL_R_USER" || { tl_fail "adduser failed"; return 1; }
     fi
     grep -q '^wheel:' /etc/group 2>/dev/null || addgroup -S wheel 2>/dev/null
-    addgroup "$TL_R_USER" wheel || return 1
+    addgroup "$TL_R_USER" wheel || { tl_fail "the user could not join the group wheel"; return 1; }
     # The hash goes to chpasswd on standard input: never on a command line.
-    printf '%s:%s\n' "$TL_R_USER" "$TL_R_HASH" | chpasswd -e || return 1
+    printf '%s:%s\n' "$TL_R_USER" "$TL_R_HASH" | chpasswd -e || { tl_fail "the password could not be set"; return 1; }
     # The password route of sudo: doas for members of wheel, asking every time.
     mkdir -p "$(dirname "$TL_DOAS_CONF")"
     printf '# Written by login-as: members of wheel run commands as root\n# with their password (sudo falls back to doas).\npermit :wheel\n' > "$TL_DOAS_CONF"
@@ -80,8 +95,9 @@ tl_create_user() {
     chmod 0700 "$TL_STATE"
     # doas joins the chosen tools: it needs the network as well.
     printf '%s\n' "$TL_R_PROFILES" > "$TL_STATE/pending-profiles"
+    # The app reads this at the next session start: the user exists.
     printf '%s\n' "$TL_R_USER" > "$TL_STATE/user"
-    rm -f "$TL_REQUEST"
+    rm -f "$TL_STATE/failed" "$TL_REQUEST"
     tl_say "user $TL_R_USER created (member of wheel; sudo runs commands as root)"
     return 0
 }
@@ -91,7 +107,13 @@ tl_online() {
         [ "$TERMIOS_LOGIN_ONLINE" = 1 ]
         return
     fi
-    apk update --quiet >/dev/null 2>&1
+    # Bounded: on a network that does not answer, a new session waits at
+    # most this long before it logs in.
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "${TERMIOS_LOGIN_ONLINE_WAIT:-10}" apk update --quiet >/dev/null 2>&1
+    else
+        apk update --quiet >/dev/null 2>&1
+    fi
 }
 
 # Installs pending tools, once, in the first session that gets there.
