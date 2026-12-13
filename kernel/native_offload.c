@@ -1488,6 +1488,16 @@ static int handler_next_run(struct handler_next_exec *next) {
         int unshared = exec_unshare_files_fs(true);
         if (unshared < 0)
             return unshared;
+        // As sudo does: the raised program keeps standard input, output
+        // and error only (the rest close at the exec below), and the files
+        // it makes are not writable by group or others unless it asks.
+        struct fdtable *table = current->files;
+        lock(&table->lock);
+        for (fd_t f = 3; (unsigned) f < table->size; f++)
+            if (table->files[f] != NULL)
+                bit_set(f, table->cloexec);
+        unlock(&table->lock);
+        current->fs->umask |= 022;
         current->uid = current->euid = current->suid = current->fsuid = 0;
         current->gid = current->egid = current->sgid = current->fsgid = 0;
         current->ngroups = 0;

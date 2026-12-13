@@ -2,6 +2,9 @@
 // task executes the program it named, with root's ids and in secure mode
 // only when asked, never while traced, and ends with status 127 when that
 // exec fails, so the program that ran the handler never continues raised.
+// Raised, it starts with a descriptor table and fs state of its own (none
+// shared with a process of the user), descriptors 3 and up marked to close
+// at the exec, and a umask with 022 set.
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -12,6 +15,8 @@
 #include "kernel/native_offload.h"
 #include "fs/real.h"
 #include "fs/path.h"
+#include "fs/fd.h"
+#include "kernel/fs.h"
 
 static jmp_buf exited;
 static int exit_status = -1;
@@ -24,6 +29,10 @@ static int exec_result, exec_calls;
 static char exec_path[256], exec_args[256], exec_env[256];
 static uid_t_ seen_uid, seen_euid, seen_suid, seen_gid, seen_egid;
 static bool seen_secure;
+static struct fdtable *seen_files;
+static struct fs_info *seen_fs;
+static mode_t_ seen_umask;
+static bool seen_close[4];
 static void join(char *out, size_t size, const char *packed, size_t count) {
     out[0] = '\0';
     for (size_t i = 0; count == (size_t) -1 ? *packed != '\0' : i < count; i++) {
@@ -44,6 +53,12 @@ int __wrap_do_execve(const char *file, size_t argc, const char *argv, const char
     seen_gid = current->gid;
     seen_egid = current->egid;
     seen_secure = exec_force_secure;
+    seen_files = current->files;
+    seen_fs = current->fs;
+    seen_umask = current->fs->umask;
+    for (int f = 0; f < 4; f++)
+        seen_close[f] = (unsigned) f < current->files->size && current->files->files[f] != NULL &&
+                bit_test(f, current->files->cloexec);
     return exec_result;
 }
 
@@ -112,6 +127,33 @@ int main(int argc, char **argv) {
     assert(run() == 0);
     assert(exec_calls == 1 && seen_uid == 0 && seen_euid == 0 && seen_suid == 0 && seen_gid == 0 &&
             seen_egid == 0 && seen_secure && !exec_force_secure);
+
+    // Raised with a descriptor table and fs state that a process of the
+    // user shares (clone with CLONE_FILES and CLONE_FS): the raised program
+    // gets copies, descriptors 3 and up close at its exec, and its umask
+    // has 022 set.
+    user_ids();
+    for (int f = 0; f < 4; f++) {
+        struct fd *fd = generic_open("/", O_RDONLY_, 0);
+        assert(!IS_ERR(fd) && f_install(fd, 0) == f);
+    }
+    struct fdtable *shared_files = current->files;
+    struct fs_info *shared_fs = current->fs;
+    shared_files->refcount++;
+    shared_fs->refcount++;
+    current->fs->umask = 0;
+    assert(run() == 0 && exec_calls == 1 && seen_euid == 0);
+    assert(seen_files != shared_files && seen_fs != shared_fs);
+    assert(!seen_close[0] && !seen_close[1] && !seen_close[2] && seen_close[3]);
+    assert(seen_umask == 022 && shared_fs->umask == 0);
+    assert(!bit_test(3, shared_files->cloexec));
+    // Without as_root nothing of this changes.
+    user_ids();
+    as_root = false;
+    current->fs->umask = 0;
+    struct fdtable *files = current->files;
+    assert(run() == 0 && exec_calls == 1 && seen_files == files && seen_umask == 0 && !seen_close[3]);
+    as_root = true;
 
     // A traced task never gets root: it ends with 127, ids unchanged.
     user_ids();
