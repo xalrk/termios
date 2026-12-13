@@ -208,6 +208,17 @@ jobs:
           path: ${{ runner.temp }}/termios-rg-crates
           key: ${{ steps.rg-crates.outputs.cache-primary-key }}
 
+      # What Xcode's own tools made, for builds without Xcode (tools/local-build).
+      - name: Collect Apple tool outputs
+        run: python3 tools/local-build/apple_outputs.py collect "$APP_PATH" "$DERIVED_DATA" build/rg build/apple-outputs.tar
+
+      - name: Upload Apple tool outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-outputs
+          path: build/apple-outputs.tar
+          if-no-files-found: error
+
       # The tools this build used. meson and ninja come unpinned from
       # Homebrew: their formula versions, revisions and homebrew-core commit.
       - name: Record tool versions
