@@ -524,7 +524,7 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                     guest_clean_line(sudo_typed_in(&terminal, native_offload_handler_isatty(0)), 200),
                     guest_clean_line(sudo_asked_by(), 160)];
             if (changeable.count > 0)
-                [rows appendFormat:GUEST_POLICY_ROW "%@ can change: %@", guest_clean_line(user, 64),
+                [rows appendFormat:@GUEST_POLICY_ROW "%@ can change: %@", guest_clean_line(user, 64),
                         guest_clean_line([changeable componentsJoinedByString:@", "], 200)];
             struct statbuf program;
             if (generic_statat(AT_PWD, path.fileSystemRepresentation, &program, true) < 0) {
