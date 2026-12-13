@@ -169,6 +169,42 @@ cmd_detach() {
     fi
 }
 
+# Fields 3 (process group) and 6 (foreground process group of its terminal)
+# of /proc/PID/stat, after the name, which may hold spaces and parentheses.
+stat_field() {
+    local stat which=$2
+    stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    # shellcheck disable=SC2086
+    set -- ${stat##*) }
+    case $which in pgrp) printf '%s\n' "$3" ;; tpgid) printf '%s\n' "$6" ;; esac
+}
+
+# The effective uid of a process, from /proc.
+proc_euid() {
+    awk '/^Uid:/ { print $3; exit }' "/proc/$1/status" 2>/dev/null
+}
+
+# Succeeds when every process in the foreground of the pane whose first
+# process is $1 runs as $2 (the foreground process group of its terminal,
+# or that process alone when it has no terminal). Fails when it cannot tell.
+pane_foreground_is() {
+    local pid=$1 me=$2 fg p found=
+    case $pid in ''|*[!0-9]*) return 1 ;; esac
+    fg=$(stat_field "$pid" tpgid) || return 1
+    case $fg in ''|-*|0|*[!0-9]*)
+        [ "$(proc_euid "$pid")" = "$me" ]
+        return
+        ;;
+    esac
+    for p in /proc/[0-9]*; do
+        p=${p#/proc/}
+        [ "$(stat_field "$p" pgrp)" = "$fg" ] || continue
+        found=1
+        [ "$(proc_euid "$p")" = "$me" ] || return 1
+    done
+    [ -n "$found" ]
+}
+
 cmd_send() {
     [ $# -ge 2 ] || usage_error "send needs a session name and text"
     need_name "$1"
@@ -176,6 +212,12 @@ cmd_send() {
     shift
     have_tmux
     exists "$name" || die "no session named $name"
+    # Text typed into a program of another user (a root shell started with
+    # sudo -s inside the session) would run as that user: refused.
+    local pane_pid
+    pane_pid=$(t display-message -p -t "=$name:" '#{pane_pid}' 2>/dev/null)
+    pane_foreground_is "$pane_pid" "$(id -u)" ||
+        die "the program in front in $name runs as another user (or cannot be checked); nothing was sent"
     # Pasted rather than sent as keys: tmux refuses send-keys while a
     # read-only client (termios session watch) is attached. The paste turns
     # the final newline into Enter.

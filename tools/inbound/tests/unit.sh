@@ -36,7 +36,7 @@ echo "apk $*" >> "$STUB_LOG"
 EOF
 cat > "$TMP/bin/id" <<'EOF'
 #!/bin/sh
-case ${1-} in -u) echo 0 ;; -un) echo root ;; *) echo 'uid=0(root) gid=0(root)' ;; esac
+case ${1-} in -u) echo "${STUB_ID_U:-0}" ;; -un) echo root ;; *) echo 'uid=0(root) gid=0(root)' ;; esac
 EOF
 cat > "$TMP/bin/sshd" <<'EOF'
 #!/bin/sh
@@ -69,12 +69,25 @@ cat > "$TMP/bin/termios-clipboard" <<'EOF'
 #!/bin/sh
 [ "$1" = get ] && cat "$STUB_CLIPBOARD"
 EOF
+# su -s SHELL -c SCRIPT -- USER ARGS...: logs the user and runs SCRIPT as
+# this one (the tests do not run as root).
+cat > "$TMP/bin/su" <<'EOF'
+#!/bin/sh
+script=
+while [ $# -gt 0 ]; do
+    case $1 in -s) shift 2 ;; -c) script=$2; shift 2 ;; --) shift; break ;; *) break ;; esac
+done
+echo "su $1" >> "$STUB_LOG"
+shift
+exec sh -c "$script" "$@"
+EOF
 cat > "$TMP/bin/tmux" <<'EOF'
 #!/bin/sh
 echo "tmux $*" >> "$STUB_LOG"
 case "$1" in
     has-session) [ "$3" = "=$STUB_TMUX_EXISTS" ] ;;
     list-sessions) [ -n "$STUB_TMUX_EXISTS" ] && printf '%s|1|1|now\n' "$STUB_TMUX_EXISTS" ;;
+    display-message) printf '%s\n' "${STUB_PANE_PID:-1}" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -87,7 +100,8 @@ for c in sh awk sed grep cat tr cut head tail mktemp chmod mkdir mv rm ls wc sor
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
 export STUB_LOG="$TMP/stub.log" STUB_RUN="$TMP/sshd.running" STUB_NETWORK= STUB_TMUX_EXISTS= \
-    STUB_CLIPBOARD="$TMP/clipboard"
+    STUB_CLIPBOARD="$TMP/clipboard" STUB_PANE_PID= STUB_ID_U=
+MY_UID=$(id -u)
 
 # ---------------------------------------------------------------------------
 # Harness.
@@ -367,7 +381,7 @@ expect_file "$TMP/shadow" 'dev:*:'; expect_file "$TMP/shadow" 'root:*:'
 expect_file "$TMP/state/sshd_config" 'AllowUsers dev'; expect_file "$TMP/state/sshd_config" 'PermitRootLogin no'
 [ -d "$TMP/devhome/.ssh" ] && ok || no
 case_ 'sshd: add-key goes to that account'; run termios-sshd add-key -y "$TMP/k1.pub"
-expect_rc 0; expect_file "$STUB_LOG" "chown dev $TMP/devhome/.ssh"; expect_file "$TMP/devhome/.ssh/authorized_keys" laptop; [ ! -e "$TMP/home/.ssh/authorized_keys" ] && ok || no
+expect_rc 0; expect_file "$STUB_LOG" "su dev"; expect_file "$TMP/devhome/.ssh/authorized_keys" laptop; [ ! -e "$TMP/home/.ssh/authorized_keys" ] && ok || no
 stop_stub
 
 # ---------------------------------------------------------------------------
@@ -391,9 +405,18 @@ case_ 'session: new with -- and no command'; run termios-session new agent --; e
 case_ 'session: new -d'; run termios-session new -d w2; expect_rc 0; expect_file "$STUB_LOG" 'new-session -d -s w2'
 case_ 'session: list with none'; run termios-session list; expect_rc 0
 case_ 'session: list'; STUB_TMUX_EXISTS=agent run termios-session list; expect_out 'agent                1         1        now'
-case_ 'session: send'; STUB_TMUX_EXISTS=agent run termios-session send agent echo hello
+# The pane's program is this shell, which runs as the caller.
+case_ 'session: send'; STUB_TMUX_EXISTS=agent STUB_PANE_PID=$$ STUB_ID_U=$MY_UID run termios-session send agent echo hello
 expect_rc 0; expect_file "$STUB_LOG" 'set-buffer -b termios-send-'; expect_file "$STUB_LOG" ' -- echo hello'
 expect_file "$STUB_LOG" 'paste-buffer -d -b termios-send-'; expect_file "$STUB_LOG" ' -t =agent:'
+# The caller is another user than this shell's.
+case_ 'session: send refuses a pane whose program runs as another user'
+STUB_TMUX_EXISTS=agent STUB_PANE_PID=$$ STUB_ID_U=$((MY_UID + 1)) run termios-session send agent echo hello
+expect_rc 1; expect_err 'runs as another user'
+if grep -q 'paste-buffer' "$STUB_LOG"; then no "text was sent"; else ok; fi
+case_ 'session: send refuses a pane it cannot check'
+STUB_TMUX_EXISTS=agent STUB_PANE_PID=999999999 run termios-session send agent echo hello
+expect_rc 1; expect_err 'runs as another user'
 case_ 'session: send needs text'; run termios-session send agent; expect_rc 2
 case_ 'session: detach a named session'; STUB_TMUX_EXISTS=agent run termios-session detach agent
 expect_rc 0; expect_file "$STUB_LOG" 'detach-client -s =agent'
