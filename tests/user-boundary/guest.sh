@@ -145,20 +145,25 @@ rm -f /usr/local/bin/sudo "$N/.local/bin/sudo"
 # root's, as fast as it can, while login-as installs a tool whose profile
 # gives ~/.shrc to the user. A root walk by path (chown -R) then lands in
 # root's folder.
-rm -rf /etc/ub-race "$H/.shrc"
+# A file of root's in the user's folder shows whether root walked it at all.
+rm -rf /etc/ub-race "$H/.shrc" /tmp/ub/race-stop
 mkdir -p /etc/ub-race
-as_user mkdir -p "$H/.shrc/a"
+as_user mkdir -p "$H/.shrc/a" "$H/.shrc/b"
+: > "$H/.shrc/b/root-file"
 (cd /etc/ub-race && i=0 && while [ $i -lt 1500 ]; do : > "n$i"; i=$((i + 1)); done)
 as_user sh -c 'cd "$1" && i=0 && while [ $i -lt 1500 ]; do : > "n$i"; i=$((i + 1)); done' sh "$H/.shrc/a"
-as_user "$B/race" "$H/.shrc" /etc/ub-race 300 > /tmp/ub/race.log 2>&1 &
+as_user "$B/race" "$H/.shrc" /etc/ub-race /tmp/ub/race-stop > /tmp/ub/race.log 2>&1 &
 racer=$!
 login_as ubuser lua
-kill "$racer" 2>/dev/null
+: > /tmp/ub/race-stop
 wait "$racer" 2>/dev/null
 cat /tmp/ub/race.log
 taken=$(find /etc/ub-race ! -user 0 | wc -l)
-if [ "$taken" = 0 ]; then
+walked=$(stat -c %u "$H/.shrc/b/root-file")
+if [ "$taken" = 0 ] && [ "$walked" = 0 ]; then
     ok "5r: login-as does not walk the user's folders as root while they change"
+elif [ "$taken" = 0 ]; then
+    bad "5r: root walked the user's ~/.shrc (its file of root's now belongs to uid $walked); the swap did not land"
 else
     bad "5r: root's walk followed a swapped folder: $taken entries of /etc/ub-race now belong to the user"
 fi
