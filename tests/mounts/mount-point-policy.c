@@ -13,6 +13,11 @@ static const struct {
     {"/mnt/a/b", NULL, MOUNT_POINT_ALLOWED},
     {"/media/usb", NULL, MOUNT_POINT_ALLOWED},
     {"/root/src", NULL, MOUNT_POINT_ALLOWED},
+    // Below /root for root only: a program of another user never places a
+    // folder over root's files.
+    {"/root/.ssh", "/home/me", MOUNT_POINT_FORBIDDEN},
+    {"/root/.local/state/termios/keep", "/home/me", MOUNT_POINT_FORBIDDEN},
+    {"/root", "/home/me", MOUNT_POINT_FORBIDDEN},
     {"/home/me/src", "/home/me", MOUNT_POINT_ALLOWED},
     {"/home/me/a/b", "/home/me", MOUNT_POINT_ALLOWED},
     // The user directories themselves would be shadowed.
@@ -58,6 +63,14 @@ static const struct {
 };
 
 int main(void) {
+#ifdef MOUNT_POINT_HAS_OWNER_RULE
+    // Outside /mnt and /media a program that is not root must own the folder.
+    if (mount_point_needs_owner("/mnt/x") || mount_point_needs_owner("/media/usb") ||
+            !mount_point_needs_owner("/home/me/x") || !mount_point_needs_owner("/srv/x")) {
+        printf("FAIL mount_point_needs_owner\n");
+        return 1;
+    }
+#endif
     static const char *const names[] = {"allowed", "needs warning", "forbidden"};
     int failures = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

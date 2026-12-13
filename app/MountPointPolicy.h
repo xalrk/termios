@@ -7,11 +7,15 @@
 // A guest program chooses the mount point, so it could place a folder the
 // user picks over a directory that other programs trust, such as one in PATH
 // or one that cron reads. Mount points are therefore:
-//   - allowed below /mnt, /media, /root and the user's home directory;
+//   - allowed below /mnt, /media and the caller's home directory, and below
+//     /root for root (the app itself, or a program running as root) only;
 //   - never allowed at /, or at or below the system directories listed in
 //     mount_point_system_dirs;
 //   - allowed anywhere else only after the user has seen a warning that names
 //     the exact guest path.
+// Outside /mnt and /media a program that does not run as root may also only
+// use a mount point inside a folder it owns (mount_point_needs_owner; the
+// caller checks the folder).
 
 #include <stdbool.h>
 #include <string.h>
@@ -27,7 +31,7 @@ static const char *const mount_point_system_dirs[] = {
     "/sys", "/var", "/boot",
 };
 
-static const char *const mount_point_user_dirs[] = {"/mnt", "/media", "/root"};
+static const char *const mount_point_user_dirs[] = {"/mnt", "/media"};
 
 // True when path is dir itself or below it.
 static inline bool mount_point_within(const char *path, const char *dir) {
@@ -58,9 +62,10 @@ static inline bool mount_point_normalized(const char *path) {
     return true;
 }
 
-// Classifies a guest mount point. home is the user's home directory, or
-// NULL when it is not known; a home of "/" or one inside a system directory
-// grants nothing.
+// Classifies a guest mount point. home is the home directory of the program
+// that asks when it does not run as root, or NULL for root (the app, or a
+// program running as root); a home of "/" or one inside a system directory
+// grants nothing. Below /root is for root only.
 static inline enum mount_point_class mount_point_classify(const char *path, const char *home) {
     if (path == NULL || !mount_point_normalized(path))
         return MOUNT_POINT_FORBIDDEN;
@@ -74,10 +79,26 @@ static inline enum mount_point_class mount_point_classify(const char *path, cons
         if (mount_point_within(path, dir) && strcmp(path, dir) != 0)
             return MOUNT_POINT_ALLOWED;
     }
+    if (mount_point_within(path, "/root") && home != NULL)
+        return MOUNT_POINT_FORBIDDEN;
+    if (mount_point_within(path, "/root") && strcmp(path, "/root") != 0)
+        return MOUNT_POINT_ALLOWED;
     if (home != NULL && mount_point_normalized(home) && mount_point_classify(home, NULL) != MOUNT_POINT_FORBIDDEN &&
             mount_point_within(path, home) && strcmp(path, home) != 0)
         return MOUNT_POINT_ALLOWED;
     return MOUNT_POINT_NEEDS_WARNING;
+}
+
+// Whether a program that does not run as root must own the folder that
+// will hold path (its deepest existing folder): everywhere but below /mnt
+// and /media, the places the app mounts folders itself.
+#define MOUNT_POINT_HAS_OWNER_RULE 1
+static inline bool mount_point_needs_owner(const char *path) {
+    for (size_t i = 0; i < sizeof(mount_point_user_dirs) / sizeof(mount_point_user_dirs[0]); i++) {
+        if (mount_point_within(path, mount_point_user_dirs[i]))
+            return false;
+    }
+    return true;
 }
 
 // What a launch or a refresh does with the mount point of a Files folder or

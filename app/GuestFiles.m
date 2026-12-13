@@ -406,7 +406,34 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 guest_printf(stderr_fd, "%s: mount points are ASCII paths: %s\n", name, destination);
                 return GUEST_EXIT_USAGE;
             }
-            NSString *home = caller_home();
+            // Root's rules for root (no home: below /root too); a program of
+            // another user has its own home only, and outside /mnt and
+            // /media only a folder it owns.
+            bool root = current->euid == 0;
+            NSString *home = root ? nil : (caller_home() ?: @"/");
+            if (!root && mount_point_needs_owner(destination)) {
+                char parent[MAX_PATH];
+                snprintf(parent, sizeof(parent), "%s", destination);
+                struct statbuf info;
+                bool found = false;
+                for (char *slash = strrchr(parent, '/'); slash != NULL; slash = strrchr(parent, '/')) {
+                    if (slash == parent)
+                        slash[1] = '\0';
+                    else
+                        *slash = '\0';
+                    if (generic_statat(AT_PWD, parent, &info, true) == 0) {
+                        found = true;
+                        break;
+                    }
+                    if (slash == parent)
+                        break;
+                }
+                if (!found || (info.mode & S_IFMT) != S_IFDIR || info.uid != current->euid) {
+                    guest_printf(stderr_fd, "%s: %s is not inside a folder of yours; mount points of a program that "
+                            "is not root are below /mnt, /media or a folder it owns\n", name, destination);
+                    return GUEST_EXIT_USAGE;
+                }
+            }
             switch (mount_point_classify(destination, home.fileSystemRepresentation)) {
                 case MOUNT_POINT_FORBIDDEN:
                     guest_printf(stderr_fd, "%s: %s is a system location; folders are never mounted there\n", name, destination);
@@ -493,7 +520,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                     [names addObject:mount[@"name"]];
                 }
             } else if (!guest_cancelled()) {
-                NSString *path = inbound_copy_into_guest(url, guest_string(destination), nil, false, -1, -1,
+                NSString *path = inbound_copy_into_guest(url, guest_string(destination), nil, false,
                         ^bool { return guest_cancelled(); }, &failure);
                 if (path != nil)
                     [paths addObject:path];
