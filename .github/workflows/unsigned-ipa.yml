@@ -25,6 +25,7 @@ on:
       - vdso/**
       - '*.h'
       - meson.build
+      - tools/ci/**
       - meson_options.txt
       - tools/meson.build
       - tools/fakefs*
@@ -65,9 +66,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install meson ninja
-          meson --version
-          ninja --version
+          sh tools/ci/install-meson.sh
 
       - name: Show toolchain
         run: |

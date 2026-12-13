@@ -113,9 +113,7 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install meson ninja
-          meson --version
-          ninja --version
+          sh tools/ci/install-meson.sh
           xcodebuild -version
 
       - name: Build app (unsigned, device)
