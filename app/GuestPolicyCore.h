@@ -133,6 +133,10 @@ struct guest_capability_info {
     bool session_scoped;
     bool auth_always;    // setting ALWAYS needs device owner authentication
     bool auth_every_use; // every grant needs device owner authentication
+    // The prompt offers only Deny and Confirm (sudo): a refusal refuses that
+    // one request and leaves no hold and no cooldown; nothing beyond the one
+    // use is ever offered.
+    bool confirm_only;
     bool safe_mode;      // stays available in safe mode
     bool flash;          // allowed uses flash the activity indicator
     double rate;         // tokens per second; 0: no rate limit
@@ -202,6 +206,23 @@ enum guest_level guest_policy_effective_level(const struct guest_policy *policy,
 // open this other way to root.
 #define GUEST_POLICY_PASSWORD_ROUTE 1
 bool guest_policy_password_route(const struct guest_policy *policy);
+// "Always Allow" on a prompt makes the same change Settings offers: for a
+// capability with an allow-list, an ALWAYS entry for the request's target
+// (where the list allows one); for any other capability, the level ALWAYS
+// (where the capability allows it). Never for a capability marked
+// confirm_only, auth_every_use or session_scoped, and never for a target no
+// setting can allow. key is the request's canonical key.
+enum guest_always_change {
+    GUEST_ALWAYS_NONE,   // not offered
+    GUEST_ALWAYS_LEVEL,  // the capability's level becomes ALWAYS
+    GUEST_ALWAYS_ENTRY,  // the target's allow-list entry becomes ALWAYS
+};
+enum guest_always_change guest_policy_always_change(enum guest_capability capability, const char *key);
+// Applies that change to policy; false when it is not offered, or in safe
+// mode, or the list is full. The caller authenticates first when
+// guest_policy_change_needs_auth says so, as for any change in Settings.
+bool guest_policy_set_always(struct guest_policy *policy, enum guest_capability capability, const char *key);
+
 // The level of a coarse group: the most restrictive effective level among its
 // capabilities that are not OFF, or OFF when all of them are. -1 when no
 // capability has that group.
@@ -346,7 +367,9 @@ struct guest_decision {
     enum guest_verdict verdict;
     enum guest_reason reason;
     bool offer_session; // with GUEST_VERDICT_PROMPT
-    bool offer_hold;    // with GUEST_VERDICT_PROMPT: "Deny for now" (not when the level is ALWAYS)
+    bool offer_hold;    // with GUEST_VERDICT_PROMPT: "Deny for now" (not when the level is ALWAYS, nor
+                        // for a capability marked confirm_only)
+    bool offer_always;  // with GUEST_VERDICT_PROMPT: "Always Allow" (guest_policy_always_change)
     bool needs_auth;    // allowing needs device owner authentication
     double retry_after; // with RATE_LIMITED, PROMPT_LIMIT or DIALOG_BACKOFF: seconds until it would pass
 };
@@ -376,6 +399,7 @@ enum guest_answer {
     GUEST_ANSWER_CANCELLED,   // the requesting command was cancelled by a signal
     GUEST_ANSWER_AUTH_FAILED, // the user allowed but device owner authentication failed
     GUEST_ANSWER_HOLD,        // "Deny for now": refused, and no prompt for it until the hold ends
+    GUEST_ANSWER_ALWAYS,      // "Always Allow": allowed, and the policy changed to allow it from now on
 };
 
 const char *guest_answer_text(enum guest_answer answer);
@@ -384,7 +408,9 @@ const char *guest_answer_text(enum guest_answer answer);
 // session grant for GUEST_ANSWER_SESSION (an allowed use without a prompt
 // counts as a use of the grant in force), starts a hold for GUEST_ANSWER_HOLD
 // (any allowed use ends a hold), starts a cooldown when a prompt was denied
-// or timed out, and counts prompts. prompted is false for decisions
+// or timed out (neither for a capability marked confirm_only), and counts
+// prompts. GUEST_ANSWER_ALWAYS records like GUEST_ANSWER_ONCE: the caller
+// changes the policy. prompted is false for decisions
 // that needed no prompt (answer is ignored then).
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
         bool allowed, bool prompted, enum guest_answer answer, double now);

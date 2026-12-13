@@ -243,11 +243,13 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     // each command is approved on its own. A stored "session" reads as
     // "ask" (guest_policy_set_level refuses it). Off sends sudo to the Linux
     // password (doas) instead. session_scoped stays as a second lock: a
-    // grant would need a scope.
+    // grant would need a scope. The prompt has only Deny and Confirm, and a
+    // refusal holds back nothing but that command (confirm_only).
     [GUEST_CAP_ADMIN] = {"admin", "sudo", "Administrator commands (sudo)",
         "sudo runs one command as root after Face ID, Touch ID or the passcode; off: sudo asks for the Linux "
         "password instead.",
-        GUEST_LEVEL_ASK, OFF_ASK, .session_scoped = true, .auth_every_use = true, .flash = true},
+        GUEST_LEVEL_ASK, OFF_ASK, .session_scoped = true, .auth_every_use = true, .confirm_only = true,
+        .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};
@@ -288,6 +290,7 @@ static const char *const answer_texts[] = {
     [GUEST_ANSWER_CANCELLED] = "the command was cancelled",
     [GUEST_ANSWER_AUTH_FAILED] = "authentication failed",
     [GUEST_ANSWER_HOLD] = "denied for now by the user",
+    [GUEST_ANSWER_ALWAYS] = "always allowed by the user",
 };
 
 #define PROMPT_RATE (1.0 / 10.0)
@@ -328,7 +331,7 @@ const char *guest_reason_text(enum guest_reason reason) {
 }
 
 const char *guest_answer_text(enum guest_answer answer) {
-    return (unsigned) answer <= GUEST_ANSWER_HOLD ? answer_texts[answer] : "denied";
+    return (unsigned) answer <= GUEST_ANSWER_ALWAYS ? answer_texts[answer] : "denied";
 }
 
 // --- Policy ---
@@ -503,6 +506,39 @@ bool guest_policy_change_needs_auth(const struct guest_policy *from, const struc
             if (listed_level(to, capability, list->entries[j].key) > list->entries[j].level)
                 return true;
         }
+    }
+    return false;
+}
+
+enum guest_always_change guest_policy_always_change(enum guest_capability capability, const char *key) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    char canonical[GUEST_POLICY_KEY_MAX];
+    if (info == NULL || key == NULL || info->confirm_only || info->auth_every_use || info->session_scoped)
+        return GUEST_ALWAYS_NONE;
+    if (info->key_kind != GUEST_KEY_NONE) {
+        // Settings offers Always for one target at a time here.
+        if (key[0] == '\0' || guest_policy_list_index(capability) < 0 ||
+                !(info->key_levels & GUEST_LEVEL_BIT(GUEST_LEVEL_ALWAYS)) ||
+                !guest_policy_canonical_key(capability, key, canonical, sizeof(canonical)) ||
+                strcmp(canonical, key) != 0)
+            return GUEST_ALWAYS_NONE;
+        return GUEST_ALWAYS_ENTRY;
+    }
+    if (key[0] != '\0' || !(info->levels & GUEST_LEVEL_BIT(GUEST_LEVEL_ALWAYS)))
+        return GUEST_ALWAYS_NONE;
+    return GUEST_ALWAYS_LEVEL;
+}
+
+bool guest_policy_set_always(struct guest_policy *policy, enum guest_capability capability, const char *key) {
+    if (policy->safe_mode)
+        return false;
+    switch (guest_policy_always_change(capability, key)) {
+        case GUEST_ALWAYS_LEVEL:
+            return guest_policy_set_level(policy, capability, GUEST_LEVEL_ALWAYS);
+        case GUEST_ALWAYS_ENTRY:
+            return guest_policy_set_entry(policy, capability, key, GUEST_LEVEL_ALWAYS);
+        case GUEST_ALWAYS_NONE:
+            break;
     }
     return false;
 }
@@ -809,9 +845,10 @@ struct guest_decision guest_policy_decide_scoped(const struct guest_policy *poli
         return decision;
     }
     // A hold refuses every program, whatever its requester; never at ALWAYS.
-    if (level != GUEST_LEVEL_ALWAYS && guest_session_has_hold(session, capability, key, now))
+    // A capability marked confirm_only never has a hold or a cooldown.
+    if (!info->confirm_only && level != GUEST_LEVEL_ALWAYS && guest_session_has_hold(session, capability, key, now))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_HELD);
-    if (cooling_down(session, capability, key, requester, now))
+    if (!info->confirm_only && cooling_down(session, capability, key, requester, now))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
     double prompt_rate;
     double prompt_tokens = prompt_tokens_for(session, requester, now, &prompt_rate);
@@ -825,7 +862,9 @@ struct guest_decision guest_policy_decide_scoped(const struct guest_policy *poli
     // A session grant is only honoured at the session level, so only then
     // is it offered.
     decision.offer_session = info->offer_session && level == GUEST_LEVEL_SESSION && scope_usable(info, scope);
-    decision.offer_hold = level != GUEST_LEVEL_ALWAYS;
+    decision.offer_hold = !info->confirm_only && level != GUEST_LEVEL_ALWAYS;
+    decision.offer_always = level != GUEST_LEVEL_ALWAYS &&
+            guest_policy_always_change(capability, key) != GUEST_ALWAYS_NONE;
     return decision;
 }
 
@@ -877,6 +916,9 @@ void guest_session_record_scoped(struct guest_session *session, enum guest_capab
         }
         return;
     }
+    // confirm_only: a refusal refuses this request and nothing more.
+    if (info->confirm_only)
+        return;
     if (prompted && answer == GUEST_ANSWER_HOLD) {
         hold_add(session, capability, key, now);
         return;

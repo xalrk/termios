@@ -1200,6 +1200,151 @@ static void test_admin_scope(void) {
 #endif
 }
 
+// sudo (confirm_only): a refusal of any kind refuses that one command; it
+// leaves no hold and no cooldown, and the prompt offers nothing beyond the
+// one use. The prompt rate limit still applies.
+static void test_confirm_only(void) {
+    reset();
+    for (int c = 0; c < GUEST_CAP_COUNT; c++)
+        CHECK(guest_capability_get((enum guest_capability) c)->confirm_only == (c == GUEST_CAP_ADMIN));
+    const char *tab = "tty 136:0 sid 12";
+    struct guest_decision d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 1);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth);
+    CHECK(!d.offer_session && !d.offer_hold && !d.offer_always);
+    const enum guest_answer refusals[] = {GUEST_ANSWER_DENY, GUEST_ANSWER_HOLD, GUEST_ANSWER_TIMEOUT,
+            GUEST_ANSWER_AUTH_FAILED, GUEST_ANSWER_CANCELLED};
+    for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); i++) {
+        reset();
+        guest_session_record_scoped(&session, GUEST_CAP_ADMIN, "", "", tab, false, true, refusals[i], 1);
+        CHECK(session.grant_count == 0);
+        CHECK(!guest_session_has_hold(&session, GUEST_CAP_ADMIN, "", 2));
+        for (unsigned j = 0; j < GUEST_SESSION_COOLDOWNS; j++)
+            CHECK(session.cooldowns[j].until == 0);
+        d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 1.5);
+        CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.reason == GUEST_REASON_ASK);
+    }
+    // The same for a program on the host bus, with a requester.
+    reset();
+    guest_session_record_for(&session, GUEST_CAP_ADMIN, "", "exe:/usr/bin/x", false, true, GUEST_ANSWER_DENY, 1);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_ADMIN, "", "exe:/usr/bin/x", 1.5).verdict ==
+            GUEST_VERDICT_PROMPT);
+    // Prompts stay rate limited: three at once, then one every 10 s.
+    reset();
+    double t = 1;
+    for (int i = 0; i < 3; i++, t += 0.1) {
+        CHECK(guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, t).verdict ==
+                GUEST_VERDICT_PROMPT);
+        guest_session_record_scoped(&session, GUEST_CAP_ADMIN, "", "", tab, false, true, GUEST_ANSWER_DENY, t);
+    }
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, t);
+    CHECK(d.verdict == GUEST_VERDICT_DENY && d.reason == GUEST_REASON_PROMPT_LIMIT && d.retry_after > 0);
+    // An approval grants nothing beyond the one command.
+    reset();
+    guest_session_record_scoped(&session, GUEST_CAP_ADMIN, "", "", tab, true, true, GUEST_ANSWER_ALWAYS, 1);
+    CHECK(session.grant_count == 0);
+    CHECK(policy.levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_ASK);
+    CHECK(guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 2).verdict ==
+            GUEST_VERDICT_PROMPT);
+    // Other capabilities keep their cooldown after a Deny.
+    reset();
+    guest_session_record(&session, GUEST_CAP_SENSOR, "", false, true, GUEST_ANSWER_DENY, 0);
+    expect(GUEST_CAP_SENSOR, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
+}
+
+// "Always Allow" on a prompt: the change Settings offers, only where the
+// capability or its list allows ALWAYS.
+static void test_always_allow(void) {
+    reset();
+    CHECK(strcmp(guest_answer_text(GUEST_ANSWER_ALWAYS), "always allowed by the user") == 0);
+    for (int c = 0; c < GUEST_CAP_COUNT; c++) {
+        enum guest_capability capability = (enum guest_capability) c;
+        const struct guest_capability_info *info = guest_capability_get(capability);
+        enum guest_always_change change = guest_policy_always_change(capability, "");
+        bool level_ok = info->key_kind == GUEST_KEY_NONE && (info->levels & GUEST_LEVEL_BIT(GUEST_LEVEL_ALWAYS)) &&
+                !info->auth_every_use && !info->confirm_only && !info->session_scoped;
+        CHECK(change == (level_ok ? GUEST_ALWAYS_LEVEL : GUEST_ALWAYS_NONE));
+        struct guest_policy changed = policy;
+        CHECK(guest_policy_set_always(&changed, capability, "") == level_ok);
+        if (level_ok) {
+            CHECK(changed.levels[c] == GUEST_LEVEL_ALWAYS);
+            // Settings asks for authentication for this change.
+            if (policy.levels[c] != GUEST_LEVEL_ALWAYS)
+                CHECK(guest_policy_change_needs_auth(&policy, &changed));
+            // Only that level changed.
+            changed.levels[c] = policy.levels[c];
+            CHECK(memcmp(&changed, &policy, sizeof(policy)) == 0);
+        } else {
+            CHECK(memcmp(&changed, &policy, sizeof(policy)) == 0);
+        }
+        // A prompt offers it exactly then.
+        struct guest_policy saved = policy;
+        if (info->key_kind == GUEST_KEY_NONE && !info->list_only &&
+                guest_policy_set_level(&policy, capability, GUEST_LEVEL_ASK)) {
+            guest_session_reset(&session);
+            struct guest_decision d = decide(capability, "", 0);
+            CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.offer_always == level_ok);
+        }
+        policy = saved;
+    }
+    // Never sudo, whatever is stored.
+    struct guest_policy admin = policy;
+    CHECK(guest_policy_always_change(GUEST_CAP_ADMIN, "") == GUEST_ALWAYS_NONE);
+    CHECK(!guest_policy_set_always(&admin, GUEST_CAP_ADMIN, ""));
+    CHECK(admin.levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_ASK);
+    CHECK(!decide(GUEST_CAP_ADMIN, "", 0).offer_always);
+    CHECK(guest_policy_always_change(GUEST_CAP_SSH_KEY, "") == GUEST_ALWAYS_NONE);
+    CHECK(guest_policy_always_change(GUEST_CAP_SSH_SIGN, "") == GUEST_ALWAYS_NONE);
+    CHECK(guest_policy_always_change(GUEST_CAP_INSTALL, "") == GUEST_ALWAYS_NONE);
+    // Not in safe mode.
+    struct guest_policy safe = policy;
+    safe.safe_mode = true;
+    CHECK(!guest_policy_set_always(&safe, GUEST_CAP_CLIPBOARD_READ, ""));
+
+    // Allow-lists: an ALWAYS entry for this target only, as Settings offers.
+    reset();
+    CHECK(guest_policy_always_change(GUEST_CAP_OPEN_WEB, "example.com") == GUEST_ALWAYS_ENTRY);
+    CHECK(guest_policy_always_change(GUEST_CAP_OPEN_WEB, "") == GUEST_ALWAYS_NONE);
+    CHECK(guest_policy_always_change(GUEST_CAP_OPEN_WEB, "EXAMPLE.com") == GUEST_ALWAYS_NONE); // not canonical
+    CHECK(guest_policy_always_change(GUEST_CAP_SENSOR, "example.com") == GUEST_ALWAYS_NONE);
+    struct decision_case { enum guest_capability capability; const char *key; } lists[] = {
+        {GUEST_CAP_OPEN_WEB, "example.com"}, {GUEST_CAP_PREVIEW_REMOTE, "example.com"},
+        {GUEST_CAP_WEB_REMOTE, "example.com"}, {GUEST_CAP_DOWNLOAD, "example.com"},
+        {GUEST_CAP_SHORTCUT, "Morning"}, {GUEST_CAP_OPEN_SCHEME, "mailto"},
+    };
+    for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+        reset();
+        enum guest_capability capability = lists[i].capability;
+        const char *key = lists[i].key;
+        if (guest_capability_get(capability)->list_only)
+            CHECK(guest_policy_set_entry(&policy, capability, key, GUEST_LEVEL_ASK));
+        struct guest_decision d = decide(capability, key, 0);
+        CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.offer_always);
+        uint8_t level = policy.levels[capability];
+        struct guest_policy changed = policy;
+        CHECK(guest_policy_set_always(&changed, capability, key));
+        CHECK(guest_policy_change_needs_auth(&policy, &changed));
+        CHECK(guest_policy_entry_level(&changed, capability, key) == GUEST_LEVEL_ALWAYS);
+        CHECK(changed.levels[capability] == level);
+        policy = changed;
+        expect(capability, key, 1, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        // Other targets still ask (or, list-only, stay refused).
+        const char *other = capability == GUEST_CAP_SHORTCUT ? "Evening" :
+                capability == GUEST_CAP_OPEN_SCHEME ? "sms" : "example.org";
+        CHECK(decide(capability, other, 1).verdict != GUEST_VERDICT_ALLOW);
+    }
+    // Never for a scheme no setting can allow.
+    CHECK(guest_policy_always_change(GUEST_CAP_OPEN_SCHEME, "shortcuts") == GUEST_ALWAYS_NONE);
+    CHECK(guest_policy_always_change(GUEST_CAP_OPEN_SCHEME, "https") == GUEST_ALWAYS_NONE);
+    // A full list refuses the change.
+    reset();
+    char host[32];
+    for (int i = 0; i < GUEST_POLICY_LIST_MAX; i++) {
+        snprintf(host, sizeof(host), "h%d.example.com", i);
+        CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, host, GUEST_LEVEL_OFF));
+    }
+    CHECK(!guest_policy_set_always(&policy, GUEST_CAP_OPEN_WEB, "example.com"));
+}
+
 static void test_all(void);
 
 int main(int argc, char **argv) {
@@ -1207,6 +1352,8 @@ int main(int argc, char **argv) {
     // fix can be run against the code before it.
     if (argc == 2 && strcmp(argv[1], "admin-scope") == 0) {
         test_admin_scope();
+    test_confirm_only();
+    test_always_allow();
     } else if (argc == 2 && strcmp(argv[1], "password-route") == 0) {
         test_password_route();
     } else {
@@ -1232,5 +1379,7 @@ static void test_all(void) {
     test_review_findings();
     test_navigation();
     test_admin_scope();
+    test_confirm_only();
+    test_always_allow();
     test_password_route();
 }
