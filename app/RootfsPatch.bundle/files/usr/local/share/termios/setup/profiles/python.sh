@@ -31,9 +31,18 @@ profile_apply() {
     if [ -n "$TS_PY_VENV" ]; then
         if [ -x "$TS_PY_VENV/bin/python" ]; then
             ts_info "virtual environment exists: $TS_PY_VENV"
-        else
+        elif [ -n "$(ts_home_owner "$TS_PY_VENV")" ] || [ "$TS_DRY" = 1 ]; then
             ts_user_do "$TS_PY_VENV" python3 -m venv "$TS_PY_VENV" || return 1
+        else
+            # Outside a home: root makes the empty folder, in a folder that
+            # is root's alone, and gives it to the user, who makes the
+            # environment in it.
+            ts_root_place "$(dirname "$TS_PY_VENV")" ||
+                { ts_warn "$TS_PY_VENV: make it in your home, or in a folder that is root's alone"; return 1; }
+            mkdir -p "$TS_PY_VENV" || return 1
             ts_own "$TS_PY_VENV"
+            printf '  + %s\n' "$(ts_quote python3 -m venv "$TS_PY_VENV")"
+            ts_as_user python3 -m venv "$TS_PY_VENV" || return 1
         fi
         ts_block "$TS_HOME/.shrc" python <<EOF
 alias venv='. "$TS_PY_VENV/bin/activate"'

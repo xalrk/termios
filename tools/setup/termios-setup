@@ -156,15 +156,49 @@ ts_init_user() {
 
 # Give files created by root to the target user. Files under a home are
 # made by its user (ts_as_owner) and need nothing; a link is never followed.
+# ts_root_place DIR: DIR and every folder above it are root's, no links, and
+# writable by nobody else, so no other user can swap anything on the way.
+ts_root_place() {
+    _rp=$1
+    while :; do
+        [ -L "$_rp" ] && return 1
+        _rp_info=$(stat -c '%u %a' "$_rp" 2>/dev/null) || return 1
+        # shellcheck disable=SC2086
+        set -- $_rp_info
+        [ "$1" = 0 ] && [ $((0$2 & 022)) = 0 ] || return 1
+        [ "$_rp" = / ] && return 0
+        _rp=$(dirname "$_rp")
+    done
+}
+
+# ts_own PATH...: give PATH, made by root for TS_USER, to TS_USER. Root never
+# walks or changes a tree a user controls: paths in a home are made as their
+# user already and are left alone. Elsewhere only PATH itself changes owner
+# (no walk, no link followed), and only when every folder above it is root's
+# alone.
 ts_own() {
     [ "$TS_DRY" = 1 ] && return 0
     [ "$TS_USER" = root ] && return 0
     [ "$(id -u)" = 0 ] || return 0
     for _own in "$@"; do
+        [ -n "$(ts_home_owner "$_own")" ] && continue
         [ -L "$_own" ] && continue
         [ -e "$_own" ] || continue
-        chown -hR "$TS_USER:$TS_GROUP" "$_own"
+        if ts_root_place "$(dirname "$_own")"; then
+            chown -h "$TS_USER:$TS_GROUP" "$_own"
+        else
+            ts_warn "$_own stays root's: a folder above it is not root's alone"
+        fi
     done
+}
+
+# ts_as_user CMD...: run CMD as TS_USER when root runs this for another user.
+ts_as_user() {
+    if [ "$TS_USER" = root ] || [ "$(id -u)" != 0 ]; then
+        "$@"
+        return
+    fi
+    su -s /bin/sh -c '"$0" "$@"' -- "$TS_USER" "$@"
 }
 
 ts_need_root() {

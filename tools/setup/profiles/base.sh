@@ -181,8 +181,9 @@ export LANG="\${LANG:-C.UTF-8}" CHARSET=UTF-8
 export EDITOR=$_editor VISUAL=$_editor PAGER=less LESS=-FRX
 # zstd on every CPU: 256 MiB took 40 s with one thread, 6 s with four (setup-tests).
 export ZSTD_NBTHREADS=0
+# The system's programs first (sudo among them), then the user's own.
 case ":\$PATH:" in *":/usr/local/bin:"*) ;; *) PATH="/usr/local/bin:\$PATH" ;; esac
-case ":\$PATH:" in *":\$HOME/.local/bin:"*) ;; *) PATH="\$HOME/.local/bin:\$PATH" ;; esac
+case ":\$PATH:" in *":\$HOME/.local/bin:"*) ;; *) PATH="\$PATH:\$HOME/.local/bin" ;; esac
 export PATH
 # Interactive settings: ash reads \$ENV, bash reads ~/.bashrc.
 export ENV="\$HOME/.shrc"
