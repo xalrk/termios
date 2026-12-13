@@ -156,17 +156,15 @@ base_user() {
     if ! id -nG "$_u" 2>/dev/null | tr ' ' '\n' | grep -qx wheel; then
         ts_do addgroup "$_u" wheel
     fi
-    _rule='permit persist :wheel'
+    # No doas rule: sudo asks on the device, and the password makes a member
+    # of wheel root only while "Administrator commands" is Off in Termios,
+    # which writes and removes that rule itself (/etc/doas.d/termios.conf).
     if [ "$TS_DRY" = 0 ] && ts_interactive; then
-        ts_say "Set a password for $_u (doas asks for it):"
-        passwd "$_u" || ts_warn "no password set; doas refuses until one is set (passwd $_u)"
+        ts_say "Set a password for $_u (login asks for it):"
+        passwd "$_u" || ts_warn "no password set; set one with: passwd $_u"
     elif [ "$TS_DRY" = 0 ]; then
-        # No terminal to set a password on: allow doas without one, and say so.
-        _rule="permit nopass $_u"
-        ts_warn "$_u has no password; doas is allowed without one. Set one with: passwd $_u"
+        ts_warn "$_u has no password; set one with: passwd $_u"
     fi
-    printf '%s\n' "$_rule" | ts_block /etc/doas.d/termios-setup.conf user
-    [ "$TS_DRY" = 1 ] || chmod 0400 /etc/doas.d/termios-setup.conf
 }
 
 base_dotfiles() {

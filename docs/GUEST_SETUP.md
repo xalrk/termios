@@ -114,7 +114,7 @@ reaches the shell history, the environment or the screen.
 | `TMUX` | `yes` | Installs tmux and writes a `~/.tmux.conf` with mouse support if none exists. |
 | `MAN` | `no` | Installs `mandoc`, `man-pages` and `apropos`. |
 | `TZ` | current zone, else UTC | Links `/etc/localtime`. |
-| `ADD_USER` | none | Creates a user in the `wheel` group with `doas`. Without a terminal to set a password, `doas` is allowed for that user without one, and the run says so. |
+| `ADD_USER` | none | Creates a user in the `wheel` group and installs `doas`, asking for a password when there is a terminal. It writes no `doas` rule: in Termios `sudo` asks on the device, and the app keeps the rule that lets the password make a member of `wheel` `root` only while "Administrator commands" is Off. |
 | `GIT_NAME`, `GIT_EMAIL` | none | Git identity. |
 
 It always installs `ca-certificates`, `curl`, `git`, `less`, the OpenSSH

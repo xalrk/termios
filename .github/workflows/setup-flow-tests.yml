@@ -169,4 +169,11 @@ jobs:
           sh "$B/tools/inbound/tests/unit.sh" dash > session.log 2>&1 || true
           cat session.log
           expect_fail session.log 'FAIL: session: send refuses a pane whose program runs as another user'
+          # A doas rule that lets the Linux password make the user root while
+          # approval on the device is on (login-as wrote it at setup).
+          mkdir -p "$B/tests/setup-flow"
+          cp tests/setup-flow/scripts-login.sh "$B/tests/setup-flow/scripts-login.sh"
+          sh "$B/tests/setup-flow/scripts-login.sh" > login.log 2>&1 || true
+          cat login.log
+          expect_fail login.log 'login-as wrote a doas rule'
           exit "$missing"

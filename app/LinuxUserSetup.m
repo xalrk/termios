@@ -489,13 +489,12 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
         return;
     }
     NSString *password = self.passwordField.text ?: @"";
-    if (password.length == 0) {
-        [self showProblem:@"Choose a password: sudo and doas ask for it." field:self.passwordField];
-        return;
-    }
-    if ([password rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound ||
-            strlen(password.UTF8String) > 200) {
-        [self showProblem:@"A password has at most 200 bytes and no line breaks." field:self.passwordField];
+    const char *password_problem = linux_user_password_problem(password.UTF8String);
+    if (password_problem == NULL &&
+            [password rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound)
+        password_problem = "A password has at most 200 bytes and no line breaks.";
+    if (password_problem != NULL) {
+        [self showProblem:@(password_problem) field:self.passwordField];
         return;
     }
     if (![password isEqualToString:self.confirmField.text ?: @""]) {

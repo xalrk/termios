@@ -19,7 +19,6 @@ export PATH
 TL_REQUEST=${TERMIOS_LOGIN_REQUEST:-/run/termios-setup/request}
 TL_STATE=${TERMIOS_LOGIN_STATE:-/var/lib/login-as}
 TL_LOGIN=${TERMIOS_LOGIN_PROGRAM:-/bin/login}
-TL_DOAS_CONF=${TERMIOS_LOGIN_DOAS_CONF:-/etc/doas.d/termios.conf}
 
 tl_say() { printf 'termios: %s\n' "$*"; }
 
@@ -87,10 +86,9 @@ tl_create_user() {
     addgroup "$TL_R_USER" wheel || { tl_fail "the user could not join the group wheel"; return 1; }
     # The hash goes to chpasswd on standard input: never on a command line.
     printf '%s:%s\n' "$TL_R_USER" "$TL_R_HASH" | chpasswd -e || { tl_fail "the password could not be set"; return 1; }
-    # The password route of sudo: doas for members of wheel, asking every time.
-    mkdir -p "$(dirname "$TL_DOAS_CONF")"
-    printf '# Written by login-as: members of wheel run commands as root\n# with their password (sudo falls back to doas).\npermit :wheel\n' > "$TL_DOAS_CONF"
-    chmod 0600 "$TL_DOAS_CONF"
+    # No doas rule here: the password makes the user root only while
+    # "Administrator commands" is Off in Termios, and the app writes or
+    # removes that rule (/etc/doas.d/termios.conf) itself.
     mkdir -p "$TL_STATE"
     chmod 0700 "$TL_STATE"
     # doas joins the chosen tools: it needs the network as well.

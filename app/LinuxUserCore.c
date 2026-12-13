@@ -17,6 +17,21 @@ static const char *const reserved_names[] = {
     "sudo", "admin", "doas", "termios", NULL,
 };
 
+const char *linux_user_password_problem(const char *password) {
+    if (password == NULL || password[0] == '\0')
+        return "Choose a password: login asks for it, and doas when Administrator commands is Off.";
+    size_t bytes = strlen(password);
+    if (bytes > LINUX_PASSWORD_MAX_BYTES || strpbrk(password, "\r\n") != NULL)
+        return "A password has at most 200 bytes and no line breaks.";
+    size_t characters = 0;
+    for (const unsigned char *c = (const unsigned char *) password; *c != '\0'; c++)
+        if ((*c & 0xc0) != 0x80)
+            characters++;
+    if (characters < LINUX_PASSWORD_MIN)
+        return "A password has at least 8 characters.";
+    return NULL;
+}
+
 const char *linux_user_name_problem(const char *name, const char *const *existing) {
     if (name == NULL || name[0] == '\0')
         return "Enter a user name.";

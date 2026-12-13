@@ -19,6 +19,17 @@
 // existing (a NULL-ended list, or NULL).
 const char *linux_user_name_problem(const char *name, const char *const *existing);
 
+// --- Password ---
+
+#define LINUX_PASSWORD_MIN 8
+#define LINUX_PASSWORD_MAX_BYTES 200
+
+// Why password (UTF-8) cannot be the new user's, or NULL when it can: at
+// least 8 characters, at most 200 bytes, no line breaks. It guards the
+// login, and with "Administrator commands" Off it is what makes the user
+// root through doas.
+const char *linux_user_password_problem(const char *password);
+
 // --- Password hash ---
 
 // SHA-512 crypt ($6$), the format of Alpine's /etc/shadow. salt: up to 16

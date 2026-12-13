@@ -99,12 +99,23 @@ Permissions ([Permissions](permissions.md)):
 | Off | `sudo` asks for the user's password through `doas` instead. |
 
 There is no "Always": no program gets `root` without the device owner.
-"Use Face ID for sudo" on the setup screen sets this permission. When the
-prompt is cancelled, or Face ID fails, `sudo` falls back to the password
-through `doas` (`permit :wheel` in `/etc/doas.d/termios.conf`, asking every
-time). `doas` comes from the Alpine `main` repository, so it is installed
-with the chosen tools once a network connection is there; until then only
-the approval on the device works. `doas` can also be used directly.
+"Use Face ID for sudo" on the setup screen sets this permission. When Face
+ID fails or is cancelled, the system's own sheet asks for the device
+passcode; cancelling that too refuses the command. The Linux password does
+not make the user `root` while approval is on: only with the level Off does
+`sudo` hand over to `doas`, and only then does the rule for it exist
+(`permit :wheel` in `/etc/doas.d/termios.conf`, asking every time). Termios
+writes that file when the level is set to Off and removes it when the level
+is on again, and checks it at each start. `doas` comes from the Alpine
+`main` repository, so it is installed with the chosen tools once a network
+connection is there. The password has at least 8 characters; it also
+guards the login.
+
+The difference matters for a program running as the user: it can draw a
+password prompt in the terminal that looks exactly like `sudo`'s or
+`doas`'s and read what is typed, but it cannot draw the system's Face ID
+or passcode sheet. With approval on, a password prompt in the terminal is
+never Termios asking.
 
 `sudo` refuses to run for a program that is being traced (debugged), since a
 tracer could change the command after the approval. A system that was not

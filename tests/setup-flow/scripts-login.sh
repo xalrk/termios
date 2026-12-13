@@ -61,7 +61,7 @@ grep -qF "chpasswd [-e] stdin=mobile:$HASH" "$LOG" || fail "chpasswd"
 grep -q 'login \[-f\] \[mobile\]' "$LOG" || fail "login as mobile"
 [ ! -e "$T/run/request" ] || fail "request kept"
 grep -qx 'base agent-cli node' "$T/state/pending-profiles" || fail "pending profiles"
-grep -qx 'permit :wheel' "$T/doas.d/termios.conf" || fail "doas rule"
+[ ! -e "$T/doas.d/termios.conf" ] || fail "login-as wrote a doas rule: the app owns it"
 grep -q 'no network' "$T/out" || fail "offline message"
 # The marker the app reads: the user exists, no failure.
 grep -qx 'mobile' "$T/state/user" || fail "user marker"

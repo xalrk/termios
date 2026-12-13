@@ -9,6 +9,24 @@
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 
+static void test_passwords(void) {
+    CHECK(linux_user_password_problem("12345678") == NULL);
+    CHECK(linux_user_password_problem("correct horse") == NULL);
+    CHECK(linux_user_password_problem("1234567") != NULL);
+    CHECK(linux_user_password_problem("") != NULL);
+    CHECK(linux_user_password_problem(NULL) != NULL);
+    // Characters, not bytes: seven two-byte letters are too short.
+    CHECK(linux_user_password_problem("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9") != NULL);
+    CHECK(linux_user_password_problem("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9") == NULL);
+    CHECK(linux_user_password_problem("12345678\nroot") != NULL);
+    char long_password[202];
+    memset(long_password, 'a', 201);
+    long_password[201] = '\0';
+    CHECK(linux_user_password_problem(long_password) != NULL);
+    long_password[200] = '\0';
+    CHECK(linux_user_password_problem(long_password) == NULL);
+}
+
 static void test_names(void) {
     const char *const existing[] = {"alice", "games2", NULL};
     CHECK(linux_user_name_problem("mobile", existing) == NULL);
@@ -164,6 +182,7 @@ static void test_display(void) {
 
 int main(void) {
     test_names();
+    test_passwords();
     test_hash();
     test_sudo_args();
     test_env();

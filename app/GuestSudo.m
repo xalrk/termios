@@ -6,9 +6,12 @@
 // or the passcode. Only then does the kernel give this task the ids of root
 // and execute the command in it (native_offload_handler_then_exec): there is
 // no setuid helper and no message a guest program could forge, and a task
-// that is traced never gets root. With admin off, or when the prompt was
-// cancelled, sudo hands over to doas, which asks for the Linux password.
-// See docs/manual/linux.md and SECURITY.md.
+// that is traced never gets root. A failed or cancelled Face ID falls back to
+// the device passcode in the system's sheet; a refusal there ends it. Only
+// with admin Off does sudo hand over to doas, which asks for the Linux
+// password, and only then does the doas rule exist: the app writes and
+// removes /etc/doas.d/termios.conf as the setting changes
+// (guest_sudo_sync_password_route). See docs/manual/linux.md and SECURITY.md.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import <Foundation/Foundation.h>
@@ -27,6 +30,8 @@
 #include "fs/devices.h"
 #include "fs/tty.h"
 #include "GuestSudoChecks.h"
+#include "GuestAppWrites.h"
+#include "kernel/init.h"
 #import "Terminal.h"
 #import "TerminalSessions.h"
 
@@ -43,8 +48,8 @@ static const char sudo_usage[] =
 
 static const char sudo_help[] =
     "Runs one command as root. Termios shows the command and asks for Face ID,\n"
-    "Touch ID or the passcode; with \"Administrator commands\" off in Settings >\n"
-    "Permissions, or when the prompt is cancelled, doas asks for your password.\n"
+    "Touch ID or the device passcode. Only with \"Administrator commands\" Off in\n"
+    "Settings > Permissions does doas ask for your Linux password instead.\n"
     "\n"
     "  -i         root's login shell, in /root (with COMMAND: run it there)\n"
     "  -s         root's shell in this folder (with COMMAND: run it there)\n"
@@ -354,7 +359,7 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             guest_printf(stdout_fd, "%s\n%s", sudo_usage, sudo_help);
             return 0;
         case SUDO_VERSION:
-            guest_printf(stdout_fd, "Termios sudo 1 (approval on the device, doas for the password)\n");
+            guest_printf(stdout_fd, "Termios sudo 1 (approval on the device; doas for the password when approval is Off)\n");
             return 0;
         case SUDO_USAGE:
             guest_printf(stderr_fd, "sudo: %s\n%s", args.error, sudo_usage);
@@ -365,9 +370,11 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             guest_policy_end_session_grants();
             return 0;
         case SUDO_LIST:
-            guest_printf(stdout_fd, "%s may run any command as root with sudo, each approved on this device "
-                    "(or with the password through doas).\n",
-                    (passwd_field(nil, (long) current->uid, 0) ?: @"This user").UTF8String);
+            guest_printf(stdout_fd, "%s may run any command as root with sudo, %s.\n",
+                    (passwd_field(nil, (long) current->uid, 0) ?: @"This user").UTF8String,
+                    guest_policy_level_now(GUEST_CAP_ADMIN) == GUEST_LEVEL_OFF ?
+                            "with the password through doas (approval on this device is Off)" :
+                            "each approved on this device");
             return 0;
         default:
             break;
@@ -443,7 +450,6 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
         }
 
         enum guest_level level = guest_policy_level_now(GUEST_CAP_ADMIN);
-        bool asked = false;
         int status = GUEST_EXIT_DENIED;
         struct sudo_terminal terminal = sudo_terminal_now();
         if (level != GUEST_LEVEL_OFF) {
@@ -499,7 +505,6 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             guest_policy_set_scope(sudo_scope(&terminal).UTF8String);
             status = guest_policy_check_rows(-1, "sudo", GUEST_CAP_ADMIN, "", rows.UTF8String);
             guest_policy_set_scope(NULL);
-            asked = true;
             if (status == 0) {
                 // What runs is what was shown: the working folder (this
                 // task's own since the handler started, so only a rename
@@ -529,28 +534,62 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                 guest_printf(stderr_fd, "sudo: asked too often; try again shortly\n");
                 return 1;
             default:
-                break;
+                guest_printf(stderr_fd, "sudo: not approved\n");
+                return 1;
             }
         }
 
-        // The password route.
+        // The password route: only with approval on the device Off.
         if (args.non_interactive) {
             guest_printf(stderr_fd, "sudo: a password is required\n");
             return 1;
         }
         if (!executable(@SUDO_DOAS)) {
-            guest_printf(stderr_fd, "sudo: %s; asking for the password needs doas, which is not installed yet "
-                    "(it installs at the next session start with network)\n",
-                    asked ? "not approved" : "approval on this device is off in Settings > Permissions");
+            guest_printf(stderr_fd, "sudo: approval on this device is off in Settings > Permissions; asking for "
+                    "the password needs doas, which is not installed yet (it installs at the next session start "
+                    "with network)\n");
             return 1;
         }
-        if (asked)
-            guest_printf(stderr_fd, "sudo: not approved on the screen; asking for the password instead\n");
         // argv[0] of the command gives way to its path.
         NSMutableArray<NSString *> *doas = [NSMutableArray arrayWithObjects:@"doas", @"--", path, nil];
         [doas addObjectsFromArray:[command subarrayWithRange:NSMakeRange(1, command.count - 1)]];
         return then_exec(@SUDO_DOAS, doas, caller_environment(), false, stderr_fd);
     }
+}
+
+// The doas rule follows "Administrator commands" (GuestAppWrites.h): written
+// while it is Off, removed otherwise. Run in a task of the app's own, a
+// child of init acting as root, on a queue of its own, so the latest setting
+// wins.
+static void sync_password_route_now(void) {
+    lock(&pids_lock);
+    bool running = pid_get_task(1) != NULL;
+    unlock(&pids_lock);
+    if (!running)
+        return;
+    struct task *saved = current;
+    if (become_new_init_child() < 0) {
+        current = saved;
+        return;
+    }
+    struct task *task = current;
+    bool off = guest_policy_level_now(GUEST_CAP_ADMIN) == GUEST_LEVEL_OFF;
+    if (!guest_doas_rule_sync(off))
+        NSLog(@"sudo: the doas rule could not be %s", off ? "written" : "removed");
+    task_discard_unstarted(task);
+    current = saved;
+}
+
+void guest_sudo_sync_password_route(void);
+void guest_sudo_sync_password_route(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("sudo.password-route", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
+        sync_password_route_now();
+    });
 }
 
 void guest_sudo_init(void);
@@ -561,6 +600,11 @@ void guest_sudo_init(void) {
         return;
     }
     native_command_install_stub("sudo");
+    [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil queue:nil
+            usingBlock:^(NSNotification *note) {
+        (void) note;
+        guest_sudo_sync_password_route();
+    }];
 }
 
 #endif

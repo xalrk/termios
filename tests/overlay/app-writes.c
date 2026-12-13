@@ -5,7 +5,9 @@
 // put at ~/Inbox is refused, and a link the user swaps in below it leads
 // nowhere root's. The sudo prompt's "can change" row
 // (app/GuestSudoChecks.h) names a program the user could change before it
-// runs as root, and only such a program.
+// runs as root, and only such a program. The doas rule that lets the Linux
+// password make a user root exists only while "Administrator commands" is
+// Off, and follows the setting both ways.
 #define ISH_INTERNAL // fs/fake.h
 #include <assert.h>
 #include <stdio.h>
@@ -161,6 +163,36 @@ int main(void) {
     check(guest_sudo_path_changeable("tool"), "a relative path: named");
     check(!guest_sudo_path_changeable("/usr/local/bin/missing"), "a missing program: no row");
     as_root();
+
+    printf("doas rule:\n");
+    // As an earlier setup left it: login-as's rule, and termios-setup's
+    // rule for a user it added without a password.
+    make_dir("/etc/doas.d", 0755);
+    assert(make_file("/etc/doas.d/termios.conf", 0600, 0) == 0);
+    assert(make_file("/etc/doas.d/termios-setup.conf", 0400, 0) == 0);
+    check(guest_doas_rule_sync(false) && !stat_of(GUEST_DOAS_RULE, &info) && !stat_of(GUEST_DOAS_OLD_RULE, &info),
+            "approval on: no rule lets the password make a user root");
+    check(guest_doas_rule_sync(true) && stat_of(GUEST_DOAS_RULE, &info) && info.uid == 0 &&
+            (info.mode & 07777) == 0600 && (info.mode & S_IFMT) == S_IFREG, "approval Off: the rule is root's, 0600");
+    char rule[256] = {0};
+    struct fd *fd = generic_open(GUEST_DOAS_RULE, O_RDONLY_, 0);
+    assert(!IS_ERR(fd));
+    ssize_t got = fd->ops->read(fd, rule, sizeof(rule) - 1);
+    fd_close(fd);
+    check(got > 0 && strstr(rule, "\npermit :wheel\n") != NULL && strstr(rule, "nopass") == NULL,
+            "approval Off: members of wheel, with the password");
+    check(guest_doas_rule_sync(true) && stat_of(GUEST_DOAS_RULE, &info), "Off again: the rule stays");
+    check(guest_doas_rule_sync(false) && !stat_of(GUEST_DOAS_RULE, &info), "on again: the rule is removed");
+    // A link at the rule's name is removed, never written through.
+    assert(generic_symlinkat("/etc/profile.d/doas", AT_PWD, GUEST_DOAS_RULE) == 0);
+    check(guest_doas_rule_sync(true) && stat_of(GUEST_DOAS_RULE, &info) && (info.mode & S_IFMT) == S_IFREG &&
+            !stat_of("/etc/profile.d/doas", &info), "a link at the rule's name is not written through");
+    assert(guest_doas_rule_sync(false));
+    // No /etc/doas.d (doas not installed yet): on leaves it so, Off makes it.
+    assert(generic_rmdirat(AT_PWD, "/etc/doas.d") == 0);
+    check(guest_doas_rule_sync(false) && !stat_of("/etc/doas.d", &info), "on, no doas yet: nothing is made");
+    check(guest_doas_rule_sync(true) && stat_of(GUEST_DOAS_RULE, &info), "Off, no doas yet: the rule is ready");
+    assert(guest_doas_rule_sync(false));
 
     char command[700];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
