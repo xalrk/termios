@@ -19,22 +19,23 @@ What Termios adds to ios-linuxkit, in short:
 
 - **Linux programs connect with the phone.** Through one command, [`termios`](docs/GUEST_COMMANDS.md), programs in the terminal can ask for a set of phone features, each within the permissions described in the next point: notifications, the share sheet, dialogs, speech and dictation, the camera and photo library, text recognition, the clipboard, location, Bluetooth LE devices, MIDI and a web view. [Shortcuts](docs/SHORTCUTS.md) work in both directions: a Linux program runs a shortcut, and a shortcut or automation runs a Linux command. An [MCP server](tools/termios-mcp/README.md) offers the same commands to agent programs, the [host bus](docs/HOST_BUS.md) gives programs an SSH key agent whose keys stay in the Secure Enclave, and [widgets and a Live Activity](docs/WIDGETS.md) show what kept programs are doing.
 - **You decide what they may do.** A [permission policy](docs/GUEST_POLICY.md) in the app, outside Linux, checks every request. Sensitive ones ask in a native prompt, the risky ones are off until you turn them on, and a grant for a session ends when the app goes to the background.
+- **Agents work as a normal user.** On the first launch a [setup screen](docs/manual/getting-started.md#first-launch) creates a normal Linux user and installs the tools you pick, so nothing needs to be typed before work can start. Programs run as that user, and `sudo` is the only way to `root`: the app shows the exact command and you approve it with Face ID or the device passcode, one command at a time. The kernel applies Linux's ownership and permission checks, so a program of the user cannot become `root` without that approval ([SECURITY.md](SECURITY.md), [Users and administrator commands](docs/manual/linux.md#users-and-administrator-commands)).
 - **Files move both ways.** The app has its [own folder in the Files app](docs/FILES.md), mounted in Linux at `/mnt/Termios`. Other folders from Files can be mounted, files can be imported and exported, and files sent from other apps arrive in an Inbox. The emulated kernel has [FUSE](docs/FUSE.md), for `sshfs` and `rclone mount`, and [inotify](docs/FSNOTIFY.md).
 - **Work continues when you look away.** [Background keep-alive and busy jobs](docs/BACKGROUND.md) keep programs running, [kept programs](docs/KEEP.md) start again where they left off after iOS stopped the app, and a [sessions dashboard](docs/SESSIONS.md) shows everything that runs on one screen. A [job spool and services](docs/JOB_SPOOL.md) run commands later or keep servers up, with ready-made definitions for Redis, nginx and PostgreSQL. You can [log in from another computer](docs/INBOUND_ACCESS.md) over SSH and share a terminal session. [Snapshots](docs/SNAPSHOTS.md) and a [session journal](docs/SESSION_JOURNAL.md) record directory trees and what each shell was doing.
 - **Faster where iOS allows it.** iOS does not let an app generate machine code, so Linux programs are interpreted. Termios works around that in three ways. [Native programs](docs/NATIVE_PROGRAMS.md) bundled with the app run as ordinary commands at full speed, and every build carries a native `rg` (ripgrep). The [JIT lane](docs/JIT_LANE.md) runs `tsc` and esbuild in a web view, which has a JIT. [Remote execution](docs/REMOTE_EXECUTION.md) sends chosen commands to a faster machine over SSH.
 - **More Linux software runs.** Fixes in the interpreter and the kernel let more programs run unmodified; [Tool compatibility](docs/TOOL_COMPATIBILITY.md) has the results per tool. [`termios setup`](docs/GUEST_SETUP.md) installs toolchains and tools from profiles, and scripts written for Termux find [`pkg` and the `termux-*` commands](docs/TERMUX_COMPAT.md).
 - **A terminal made for a touch screen.** A [key bar, a compose box, sessions and tabs, search](docs/manual/getting-started.md#the-terminal) and hardware keyboard support.
-- **No Mac needed to build or check it.** An [IPA build workflow](#on-github-actions) packages the app on a hosted runner, the app runs its [self-test](docs/SELFTEST.md) in the iOS simulator in CI and on a device with `termios selftest`, and [developer mode](docs/DEVELOPER_MODE.md) changes the app's own scripts on the phone without a rebuild. There is also [release tooling](docs/RELEASES.md) for an AltStore and SideStore source, and the guest can [build iOS apps](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources.
+- **No Mac needed to build or check it.** An [IPA build workflow](#on-github-actions) packages the app on a hosted runner, the IPA also [builds on Linux without Xcode](tools/local-build/README.md), the app runs its [self-test](docs/SELFTEST.md) in the iOS simulator in CI and on a device with `termios selftest`, and [developer mode](docs/DEVELOPER_MODE.md) changes the app's own scripts on the phone without a rebuild. There is also [release tooling](docs/RELEASES.md) for an AltStore and SideStore source, and the guest can [build iOS apps](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources.
 
 [What Termios adds](docs/manual/what-termios-adds.md) in the manual lists the features one by one, with how far each has been tested.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. The normal-user boundary and `sudo` were reviewed independently in several rounds, each round's findings were fixed, and a CI suite runs those attacks as an ordinary user.
 
 ## How it works
 
 Linux programs run unmodified. The app interprets their AArch64 instructions with the Asbestos threaded-code interpreter and answers their system calls from a Linux-compatible kernel implemented in user space: processes, signals, pipes, sockets and a filesystem with Linux ownership and permissions. The terminal is xterm.js in a web view.
 
-The interpreter works within iOS's restrictions on executable memory, which makes it slower than native code. The iOS app sandbox is the security boundary; the runtime does not isolate hostile guest code from the app. Read [Limitations](docs/LIMITATIONS.md) and [SECURITY.md](SECURITY.md) before relying on it.
+The interpreter works within iOS's restrictions on executable memory, which makes it slower than native code. The iOS app sandbox is the security boundary; the runtime does not isolate hostile guest code from the app. Inside Linux, the normal user keeps programs away from `root`, as far as the emulated kernel is correct. Read [Limitations](docs/LIMITATIONS.md) and [SECURITY.md](SECURITY.md) before relying on it.
 
 [Architecture](docs/ARCHITECTURE.md) describes the interpreter, memory model and kernel in detail.
 
@@ -58,6 +59,10 @@ Workflow builds use the bundle identifier `io.github.xalrk.termios` and the app 
 
 [iOS application](docs/IOS_APPLICATION.md) covers the requirements, schemes, root filesystem packaging and signing settings.
 
+### Without Xcode
+
+[Building the IPA without Xcode](tools/local-build/README.md) builds both IPAs on Linux or macOS with a Swift toolchain, a Darwin SDK bundle and meson. The outputs of Apple's own tools (storyboards, asset catalog, App Intents metadata) and `Rg.framework` come from the `IPA build` workflow's `apple-outputs` artifact, checked against the tree by hash.
+
 ### On AArch64 Linux
 
 The runtime also builds as a command-line program for development and testing:
@@ -75,7 +80,7 @@ CC=clang make build-arm64-linux
 
 Termios is not distributed through the App Store or TestFlight, and no release has been published yet. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
-[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios setup`.
+[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. On the first launch, a setup screen creates your Linux user and installs the tools you pick; [Guest setup](docs/GUEST_SETUP.md) adds more later with `termios setup`.
 
 ## Documentation
 
@@ -108,6 +113,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | Document | Use it for |
 |---|---|
 | [iOS application](docs/IOS_APPLICATION.md) | Xcode schemes, rootfs packaging and host integration. |
+| [Building without Xcode](tools/local-build/README.md) | Building both IPAs on Linux or macOS from the Xcode project, without Xcode. |
 | [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, fakefs creation, command-line use and diagnostics. |
 | [Building iOS apps](docs/BUILDING_IOS_APPS.md) | Building iOS apps in the guest from Objective-C, C and C++ sources. |
 | [JIT lane](docs/JIT_LANE.md) | Running JavaScript tools such as `tsc` and esbuild in a web view with a JIT. |
