@@ -32,7 +32,7 @@ profile_apply() {
         if [ -x "$TS_PY_VENV/bin/python" ]; then
             ts_info "virtual environment exists: $TS_PY_VENV"
         else
-            ts_do python3 -m venv "$TS_PY_VENV" || return 1
+            ts_user_do "$TS_PY_VENV" python3 -m venv "$TS_PY_VENV" || return 1
             ts_own "$TS_PY_VENV"
         fi
         ts_block "$TS_HOME/.shrc" python <<EOF

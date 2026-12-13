@@ -41,6 +41,50 @@ ts_do() {
     "$@"
 }
 
+# ts_home_owner PATH: the user whose home directory holds PATH (not root,
+# not a home of "/"), from /etc/passwd; nothing when there is none.
+ts_home_owner() {
+    awk -F: -v p="$1" '
+        $3 != 0 && $6 != "" && $6 != "/" {
+            h = $6
+            sub(/\/+$/, "", h)
+            if ((p == h || index(p, h "/") == 1) && length(h) > best) { best = length(h); who = $1 }
+        }
+        END { if (who != "") print who }
+    ' /etc/passwd
+}
+
+# ts_as_owner PATH CMD...: run CMD as the user whose home holds PATH when
+# root runs this, else as is. Root never reads or writes through a path
+# that user controls (a link in a home could point at /etc/passwd); the
+# user's own permissions apply to their own files instead.
+ts_as_owner() {
+    _ao_path=$1
+    shift
+    if [ "$(id -u)" != 0 ]; then
+        "$@"
+        return
+    fi
+    _ao_who=$(ts_home_owner "$_ao_path")
+    if [ -z "$_ao_who" ]; then
+        "$@"
+        return
+    fi
+    su -s /bin/sh "$_ao_who" -c '"$0" "$@"' "$@"
+}
+
+# ts_user_do PATH CMD...: ts_do, as the user whose home holds PATH.
+ts_user_do() {
+    _ud_path=$1
+    shift
+    if [ "$TS_DRY" = 1 ]; then
+        printf '  would run: %s\n' "$(ts_quote "$@")"
+        return 0
+    fi
+    printf '  + %s\n' "$(ts_quote "$@")"
+    ts_as_owner "$_ud_path" "$@"
+}
+
 ts_have() { command -v "$1" >/dev/null 2>&1; }
 
 ts_interactive() { [ "$TS_YES" = 0 ] && [ -t 0 ]; }
@@ -110,12 +154,17 @@ ts_init_user() {
     TS_GROUP=$(id -gn "$TS_USER" 2>/dev/null || echo "$TS_USER")
 }
 
-# Give files created by root to the target user.
+# Give files created by root to the target user. Files under a home are
+# made by its user (ts_as_owner) and need nothing; a link is never followed.
 ts_own() {
     [ "$TS_DRY" = 1 ] && return 0
     [ "$TS_USER" = root ] && return 0
     [ "$(id -u)" = 0 ] || return 0
-    chown -R "$TS_USER:$TS_GROUP" "$@"
+    for _own in "$@"; do
+        [ -L "$_own" ] && continue
+        [ -e "$_own" ] || continue
+        chown -hR "$TS_USER:$TS_GROUP" "$_own"
+    done
 }
 
 ts_need_root() {
@@ -144,35 +193,46 @@ ts_block() {
         printf '  would update block "%s" in %s\n' "$_name" "$_file"
         return 0
     fi
-    _dir=$(dirname "$_file")
-    [ -d "$_dir" ] || mkdir -p "$_dir"
-    _tmp="$_file.termios-setup.$$"
-    if [ -f "$_file" ]; then
-        awk -v b="$_begin" -v e="$_end" '
-            $0 == b { skip = 1; next }
-            $0 == e { skip = 0; next }
-            !skip { print }
-        ' "$_file" > "$_tmp"
-    else
-        : > "$_tmp"
-    fi
-    { printf '%s\n' "$_begin"; printf '%s\n' "$_new"; printf '%s\n' "$_end"; } >> "$_tmp"
-    if [ -f "$_file" ] && cmp -s "$_tmp" "$_file"; then
-        rm -f "$_tmp"
-        printf '  unchanged: %s\n' "$_file"
-        return 0
-    fi
-    if [ -f "$_file" ]; then
-        chmod "$(stat -c %a "$_file")" "$_tmp" 2>/dev/null
-    fi
-    mv "$_tmp" "$_file"
-    printf '  updated: %s (block %s)\n' "$_file" "$_name"
+    # As the file's user (ts_as_owner). Only a regular file is changed, never
+    # through a link; the new text goes to a temporary file of its own
+    # (mktemp) beside it, then replaces the file.
+    ts_as_owner "$_file" sh -c '
+        f=$1 b=$2 e=$3 new=$4 name=$5
+        if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+            printf "  skipped: %s is not a regular file\n" "$f"
+            exit 0
+        fi
+        d=$(dirname "$f")
+        [ -d "$d" ] || mkdir -p "$d" || exit 1
+        tmp=$(mktemp "$d/.termios-setup.XXXXXX") || exit 1
+        if [ -f "$f" ]; then
+            awk -v b="$b" -v e="$e" "
+                \$0 == b { skip = 1; next }
+                \$0 == e { skip = 0; next }
+                !skip { print }
+            " "$f" > "$tmp" || { rm -f "$tmp"; exit 1; }
+        fi
+        printf "%s\n" "$b" "$new" "$e" >> "$tmp" || { rm -f "$tmp"; exit 1; }
+        if [ -f "$f" ] && cmp -s "$tmp" "$f"; then
+            rm -f "$tmp"
+            printf "  unchanged: %s\n" "$f"
+            exit 0
+        fi
+        if [ -f "$f" ]; then
+            chmod "$(stat -c %a "$f")" "$tmp" 2>/dev/null
+        else
+            chmod 644 "$tmp"
+        fi
+        mv "$tmp" "$f" || { rm -f "$tmp"; exit 1; }
+        printf "  updated: %s (block %s)\n" "$f" "$name"
+    ' sh "$_file" "$_begin" "$_end" "$_new" "$_name"
 }
 
-# ts_write_new FILE MODE: write stdin to FILE only when FILE does not exist.
+# ts_write_new FILE MODE: write stdin to FILE only when FILE does not exist
+# (a link counts as existing), as the file's user (ts_as_owner).
 ts_write_new() {
     _file=$1 _mode=$2
-    if [ -e "$_file" ]; then
+    if [ -e "$_file" ] || [ -L "$_file" ]; then
         cat > /dev/null
         printf '  kept existing: %s\n' "$_file"
         return 0
@@ -182,9 +242,11 @@ ts_write_new() {
         printf '  would create: %s\n' "$_file"
         return 0
     fi
-    mkdir -p "$(dirname "$_file")"
-    (umask 077; cat > "$_file")
-    chmod "$_mode" "$_file"
+    ts_as_owner "$_file" sh -c '
+        mkdir -p "$(dirname "$1")" || exit 1
+        (umask 077; set -C; cat > "$1") || exit 1
+        chmod "$2" "$1"
+    ' sh "$_file" "$_mode" || return 1
     printf '  created: %s\n' "$_file"
 }
 
@@ -295,7 +357,12 @@ ts_profile_dirs() {
     IFS=:
     for _d in ${TERMIOS_SETUP_PROFILES-}; do [ -n "$_d" ] && printf '%s\n' "$_d"; done
     IFS=$_old_ifs
-    printf '%s\n' "$TS_HOME/.config/termios-setup/profiles" /etc/termios-setup/profiles "$TS_LIBDIR/profiles"
+    # Root working for another user never loads profiles from that user's
+    # home: they would run as root.
+    if [ "$(id -u)" != 0 ] || [ -z "$(ts_home_owner "$TS_HOME")" ]; then
+        printf '%s\n' "$TS_HOME/.config/termios-setup/profiles"
+    fi
+    printf '%s\n' /etc/termios-setup/profiles "$TS_LIBDIR/profiles"
 }
 
 # Print the file that defines profile NAME.
@@ -596,9 +663,7 @@ cmd_run_file() {
     mv "$_tmpdir/profile.sh" "$_target"
     if [ "$TS_SAVE" = 1 ] && [ "$TS_DRY" = 0 ]; then
         _dest="$TS_HOME/.config/termios-setup/profiles/$_name.sh"
-        mkdir -p "$(dirname "$_dest")"
-        cp "$_target" "$_dest"
-        ts_own "$TS_HOME/.config/termios-setup"
+        ts_as_owner "$_dest" sh -c 'mkdir -p "$(dirname "$1")" && cat > "$1"' sh "$_dest" < "$_target"
         ts_say "saved as $_dest"
     fi
     _yes_before=$TS_YES

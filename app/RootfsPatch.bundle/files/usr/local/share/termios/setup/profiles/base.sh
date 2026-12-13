@@ -49,8 +49,8 @@ base_questions() {
         root) TS_ADD_USER= ;;
         *[!a-z0-9_-]*|-*) ts_die "invalid user name: $TS_ADD_USER" ;;
     esac
-    _cur_name=$(git config --file "$TS_HOME/.gitconfig" user.name 2>/dev/null)
-    _cur_email=$(git config --file "$TS_HOME/.gitconfig" user.email 2>/dev/null)
+    _cur_name=$(ts_as_owner "$TS_HOME/.gitconfig" git config --file "$TS_HOME/.gitconfig" user.name 2>/dev/null)
+    _cur_email=$(ts_as_owner "$TS_HOME/.gitconfig" git config --file "$TS_HOME/.gitconfig" user.email 2>/dev/null)
     ts_ask GIT_NAME "Name for git commits (empty to skip)" "$_cur_name"
     ts_ask GIT_EMAIL "Email for git commits (empty to skip)" "$_cur_email"
 }
@@ -227,24 +227,32 @@ set -g default-terminal "tmux-256color"
 set -g status-right "%H:%M"
 EOF
     fi
+    # The files above were written by their user (ts_block); this gives
+    # ones left by older versions, written by root, to the user. Never
+    # through a link.
     if [ "$TS_DRY" = 0 ] && [ "$_owner" != root ]; then
         for _f in .profile .shrc .bashrc .zprofile .zshrc .tmux.conf; do
-            [ -e "$_home/$_f" ] && chown "$_owner:$(id -gn "$_owner")" "$_home/$_f"
+            [ -f "$_home/$_f" ] && [ ! -L "$_home/$_f" ] && chown -h "$_owner:$(id -gn "$_owner")" "$_home/$_f"
         done
     fi
     return 0
 }
 
 base_gitset() {
-    if [ -z "$(git config --file "$1" "$2" 2>/dev/null)" ]; then
-        ts_do git config --file "$1" "$2" "$3"
+    if [ -z "$(ts_as_owner "$1" git config --file "$1" "$2" 2>/dev/null)" ]; then
+        ts_user_do "$1" git config --file "$1" "$2" "$3"
     fi
 }
 
 base_git() {
     _cfg=$1/.gitconfig _owner=$2
-    [ -n "$TS_GIT_NAME" ] && ts_do git config --file "$_cfg" user.name "$TS_GIT_NAME"
-    [ -n "$TS_GIT_EMAIL" ] && ts_do git config --file "$_cfg" user.email "$TS_GIT_EMAIL"
+    # git config follows a link: a .gitconfig that is one is left alone.
+    if [ -L "$_cfg" ]; then
+        ts_warn "$_cfg is a link; git settings not written"
+        return 0
+    fi
+    [ -n "$TS_GIT_NAME" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.name "$TS_GIT_NAME"
+    [ -n "$TS_GIT_EMAIL" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.email "$TS_GIT_EMAIL"
     _editor=nano
     [ "$TS_EDITOR" = vim ] && _editor=vim
     base_gitset "$_cfg" init.defaultBranch main
@@ -254,8 +262,8 @@ base_git() {
     # Index version 4 and the untracked cache: fewer bytes and stat calls per
     # git status (setup-tests: 3 x git status 0.40 s -> 0.30 s in the guest).
     base_gitset "$_cfg" feature.manyFiles true
-    if [ "$TS_DRY" = 0 ] && [ "$_owner" != root ] && [ -f "$_cfg" ]; then
-        chown "$_owner:$(id -gn "$_owner")" "$_cfg"
+    if [ "$TS_DRY" = 0 ] && [ "$_owner" != root ] && [ -f "$_cfg" ] && [ ! -L "$_cfg" ]; then
+        chown -h "$_owner:$(id -gn "$_owner")" "$_cfg"
     fi
     if [ -z "$TS_GIT_NAME" ] || [ -z "$TS_GIT_EMAIL" ]; then
         ts_info "git identity not set for $_owner; later: git config --global user.name 'Your Name'; git config --global user.email you@example.com"

@@ -49,19 +49,19 @@ profile_plan() {
 gitssh_key() {
     _dir=$(dirname "$TS_SSH_KEY")
     if [ "$TS_DRY" = 0 ]; then
-        mkdir -p "$_dir" && chmod 700 "$_dir"
+        ts_as_owner "$_dir/x" sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$_dir"
     fi
     if [ -f "$TS_SSH_KEY" ]; then
         ts_info "using the existing key $TS_SSH_KEY"
     elif [ "$TS_SSH_PASSPHRASE" = none ]; then
-        ts_do ssh-keygen -q -t ed25519 -f "$TS_SSH_KEY" -C "$TS_SSH_COMMENT" -N '' || return 1
+        ts_user_do "$TS_SSH_KEY" ssh-keygen -q -t ed25519 -f "$TS_SSH_KEY" -C "$TS_SSH_COMMENT" -N '' || return 1
     else
         [ -t 0 ] || [ "$TS_DRY" = 1 ] || ts_die "ssh-keygen needs a terminal to ask for the passphrase (or set TERMIOS_SETUP_SSH_PASSPHRASE=none)"
-        ts_do ssh-keygen -t ed25519 -f "$TS_SSH_KEY" -C "$TS_SSH_COMMENT" || return 1
+        ts_user_do "$TS_SSH_KEY" ssh-keygen -t ed25519 -f "$TS_SSH_KEY" -C "$TS_SSH_COMMENT" || return 1
     fi
     [ "$TS_DRY" = 1 ] && return 0
-    chmod 600 "$TS_SSH_KEY"
-    chmod 644 "$TS_SSH_KEY.pub"
+    ts_as_owner "$TS_SSH_KEY" chmod 600 "$TS_SSH_KEY"
+    ts_as_owner "$TS_SSH_KEY" chmod 644 "$TS_SSH_KEY.pub"
     ts_own "$_dir"
 }
 
@@ -85,8 +85,7 @@ gitssh_known_host() {
         ts_say "Compare it with the fingerprint the host publishes before accepting."
         ts_confirm "Trust this host key?" || { ts_warn "host key not trusted; skipping the connection test"; return 1; }
     fi
-    printf '%s\n' "$_scan" >> "$_kh"
-    chmod 644 "$_kh"
+    printf '%s\n' "$_scan" | ts_as_owner "$_kh" sh -c 'cat >> "$1" && chmod 644 "$1"' sh "$_kh"
     ts_own "$_kh"
 }
 
@@ -110,7 +109,7 @@ Host *
     ServerAliveInterval 30
 EOF
     if [ "$TS_DRY" = 0 ]; then
-        chmod 600 "$TS_HOME/.ssh/config"
+        ts_as_owner "$TS_HOME/.ssh/config" chmod 600 "$TS_HOME/.ssh/config"
         ts_own "$TS_HOME/.profile" "$TS_HOME/.ssh/config"
     fi
 }
@@ -118,16 +117,18 @@ EOF
 gitssh_signing() {
     [ "$TS_GIT_SIGNING" = yes ] || return 0
     _cfg=$TS_HOME/.gitconfig
-    _email=$(git config --file "$_cfg" user.email 2>/dev/null)
-    ts_do git config --file "$_cfg" gpg.format ssh
-    ts_do git config --file "$_cfg" user.signingkey "$TS_SSH_KEY.pub"
-    ts_do git config --file "$_cfg" commit.gpgsign true
-    ts_do git config --file "$_cfg" tag.gpgsign true
+    _email=$(ts_as_owner "$_cfg" git config --file "$_cfg" user.email 2>/dev/null)
+    ts_user_do "$_cfg" git config --file "$_cfg" gpg.format ssh
+    ts_user_do "$_cfg" git config --file "$_cfg" user.signingkey "$TS_SSH_KEY.pub"
+    ts_user_do "$_cfg" git config --file "$_cfg" commit.gpgsign true
+    ts_user_do "$_cfg" git config --file "$_cfg" tag.gpgsign true
     if [ -n "$_email" ]; then
         _signers=$TS_HOME/.ssh/allowed_signers
-        ts_do git config --file "$_cfg" gpg.ssh.allowedSignersFile "$_signers"
-        if [ "$TS_DRY" = 0 ] && ! grep -qF "$(cut -d ' ' -f 2 "$TS_SSH_KEY.pub")" "$_signers" 2>/dev/null; then
-            printf '%s namespaces="git" %s\n' "$_email" "$(cut -d ' ' -f 1,2 "$TS_SSH_KEY.pub")" >> "$_signers"
+        ts_user_do "$_cfg" git config --file "$_cfg" gpg.ssh.allowedSignersFile "$_signers"
+        _pub=$(ts_as_owner "$TS_SSH_KEY.pub" cat "$TS_SSH_KEY.pub")
+        if [ "$TS_DRY" = 0 ] && ! ts_as_owner "$_signers" grep -qF "$(printf '%s\n' "$_pub" | cut -d ' ' -f 2)" "$_signers" 2>/dev/null; then
+            printf '%s namespaces="git" %s\n' "$_email" "$(printf '%s\n' "$_pub" | cut -d ' ' -f 1,2)" |
+                ts_as_owner "$_signers" sh -c 'cat >> "$1"' sh "$_signers"
         fi
     else
         ts_warn "git user.email is not set; set it and rerun to let git verify your own signatures"

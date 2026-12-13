@@ -38,12 +38,12 @@ profile_plan() {
     return 0
 }
 
-ghcli_gh() { env HOME="$TS_HOME" gh "$@"; }
+ghcli_gh() { ts_as_owner "$TS_HOME/.config/gh" env HOME="$TS_HOME" gh "$@"; }
 
 profile_apply() {
     ghcli_questions
     if _b=$(ghcli_browser); then
-        ts_do env HOME="$TS_HOME" gh config set browser "$_b"
+        ts_user_do "$TS_HOME/.config/gh" env HOME="$TS_HOME" gh config set browser "$_b"
     fi
     if [ "$TS_GH_LOGIN" = yes ] && [ "$TS_DRY" = 0 ]; then
         if ghcli_gh auth status --hostname github.com >/dev/null 2>&1; then
@@ -54,14 +54,13 @@ profile_apply() {
                 ts_warn "sign-in did not finish; run later: gh auth login --web"
         fi
         if [ "$TS_GH_PROTOCOL" = https ] && ghcli_gh auth status --hostname github.com >/dev/null 2>&1; then
-            ts_do env HOME="$TS_HOME" gh auth setup-git --hostname github.com
+            ts_user_do "$TS_HOME/.config/gh" env HOME="$TS_HOME" gh auth setup-git --hostname github.com
         fi
     elif [ "$TS_GH_LOGIN" != yes ]; then
         ts_info "sign in later with: gh auth login --web"
     fi
     if [ "$TS_DRY" = 0 ] && [ -d "$TS_HOME/.config/gh" ]; then
-        chmod 700 "$TS_HOME/.config/gh"
-        [ -f "$TS_HOME/.config/gh/hosts.yml" ] && chmod 600 "$TS_HOME/.config/gh/hosts.yml"
+        ts_as_owner "$TS_HOME/.config/gh" sh -c 'chmod 700 "$1" && { [ ! -f "$1/hosts.yml" ] || chmod 600 "$1/hosts.yml"; }' sh "$TS_HOME/.config/gh"
         ts_own "$TS_HOME/.config/gh"
         [ -f "$TS_HOME/.gitconfig" ] && ts_own "$TS_HOME/.gitconfig"
     fi
