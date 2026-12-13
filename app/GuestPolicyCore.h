@@ -127,6 +127,10 @@ struct guest_capability_info {
     unsigned key_levels; // levels an allow-list entry can have; 0: no list
     bool list_only;      // only targets on the allow-list are ever allowed
     bool offer_session;  // the prompt offers "Allow for this session"
+    // A session grant covers only requests with the same scope (the one
+    // terminal and its session that approved it, GUEST_SCOPE_MAX); a request
+    // without a scope is never covered by one and never offered one.
+    bool session_scoped;
     bool auth_always;    // setting ALWAYS needs device owner authentication
     bool auth_every_use; // every grant needs device owner authentication
     bool safe_mode;      // stays available in safe mode
@@ -211,7 +215,8 @@ struct guest_bucket {
     double updated;
 };
 
-// "Allow for this session" covers every guest program and ends when the app
+// "Allow for this session" covers every guest program (for a capability
+// marked session_scoped, every request in the same scope) and ends when the app
 // goes to the background (guest_session_end_grants) or when it has not been
 // used for GUEST_SESSION_IDLE_SECONDS, whichever comes first. A lasting grant
 // (self-test mode) ends only with guest_session_reset.
@@ -220,6 +225,10 @@ struct guest_bucket {
 // request for it. While it lasts every program is refused without a prompt,
 // unless the level is ALWAYS; an allowed use ends it.
 #define GUEST_SESSION_IDLE_SECONDS (15.0 * 60.0)
+// A grant of a capability marked session_scoped covers only requests made
+// with the same scope: for sudo, one terminal and its session. A lasting
+// grant (self-test mode) without a scope covers every scope.
+#define GUEST_SCOPE_MAX 64
 
 struct guest_session_grant {
     uint8_t capability;
@@ -227,6 +236,7 @@ struct guest_session_grant {
     bool hold;        // "Deny for now" rather than a grant
     bool hold_logged; // a refusal under this hold is already in the activity log
     char key[GUEST_POLICY_KEY_MAX];
+    char scope[GUEST_SCOPE_MAX]; // "" for a hold and for unscoped capabilities
     double last_used;
 };
 
@@ -344,6 +354,11 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
 // GUEST_REQUESTER_MAX - 1 is invalid.
 struct guest_decision guest_policy_decide_for(const struct guest_policy *policy, const struct guest_session *session,
         enum guest_capability capability, const char *key, const char *requester, double now);
+// The same for a request made in scope (see session_scoped; "" or NULL: no
+// scope). A scope longer than GUEST_SCOPE_MAX - 1 is invalid.
+struct guest_decision guest_policy_decide_scoped(const struct guest_policy *policy,
+        const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
+        const char *scope, double now);
 
 enum guest_answer {
     GUEST_ANSWER_DENY,
@@ -368,6 +383,10 @@ void guest_session_record(struct guest_session *session, enum guest_capability c
         bool allowed, bool prompted, enum guest_answer answer, double now);
 void guest_session_record_for(struct guest_session *session, enum guest_capability capability, const char *key,
         const char *requester, bool allowed, bool prompted, enum guest_answer answer, double now);
+// The same for a request made in scope: a session grant is added for that
+// scope only, and for a session_scoped capability not at all without one.
+void guest_session_record_scoped(struct guest_session *session, enum guest_capability capability, const char *key,
+        const char *requester, const char *scope, bool allowed, bool prompted, enum guest_answer answer, double now);
 
 // Dialogs: one at a time, and a pause after repeated cancels.
 void guest_session_dialog_begin(struct guest_session *session);

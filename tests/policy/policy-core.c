@@ -1151,6 +1151,49 @@ static void test_navigation(void) {
     expect(capability, key, 3, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
 }
 
+// "Ask once per session" for sudo covers only the terminal and session that
+// approved it: a request without one (a program in the background, another
+// program's terminal) is never covered and never offered the grant.
+static void test_admin_scope(void) {
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+    struct guest_decision d = decide(GUEST_CAP_ADMIN, "", 1);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session);
+    guest_session_record(&session, GUEST_CAP_ADMIN, "", true, true, GUEST_ANSWER_SESSION, 1);
+    expect(GUEST_CAP_ADMIN, "", 2, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+#ifdef GUEST_SCOPE_MAX
+    const char *tab = "tty 136:0 sid 12", *other = "tty 136:4 sid 30";
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 3);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.offer_session && d.needs_auth);
+    guest_session_record_scoped(&session, GUEST_CAP_ADMIN, "", "", tab, true, true, GUEST_ANSWER_SESSION, 3);
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 4);
+    CHECK(d.verdict == GUEST_VERDICT_ALLOW && d.reason == GUEST_REASON_SESSION);
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", other, 4);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT);
+    expect(GUEST_CAP_ADMIN, "", 4, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // At "ask every time" the grant is not honoured.
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_ASK));
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 5);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && !d.offer_session);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+    // Going to the background ends it.
+    guest_session_end_grants(&session);
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 6);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT);
+    // A scope too long is refused.
+    char long_scope[GUEST_SCOPE_MAX + 1];
+    memset(long_scope, 'x', GUEST_SCOPE_MAX);
+    long_scope[GUEST_SCOPE_MAX] = '\0';
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", long_scope, 7);
+    CHECK(d.verdict == GUEST_VERDICT_DENY && d.reason == GUEST_REASON_INVALID);
+    // Other capabilities keep one grant for every program.
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_SESSION));
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 8);
+    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_CLIPBOARD_READ, "", "", tab, 9);
+    CHECK(d.verdict == GUEST_VERDICT_ALLOW);
+#endif
+}
+
 int main(void) {
     test_table();
     test_defaults();
@@ -1166,6 +1209,7 @@ int main(void) {
     test_escape();
     test_review_findings();
     test_navigation();
+    test_admin_scope();
     printf("policy-core-ok %u checks\n", checks);
     return 0;
 }

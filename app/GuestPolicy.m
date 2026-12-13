@@ -104,6 +104,13 @@ static const char *requester_id(void) {
     return requester != NULL && requester->id != NULL ? requester->id : "";
 }
 
+// Set by guest_policy_set_scope: the scope of this thread's requests.
+static __thread char request_scope[GUEST_SCOPE_MAX];
+
+void guest_policy_set_scope(const char *scope) {
+    snprintf(request_scope, sizeof(request_scope), "%s", scope != NULL ? scope : "");
+}
+
 bool guest_policy_requester_gone(void) {
     return requester != NULL && requester->wanted != NULL && !requester->wanted(requester->context);
 }
@@ -606,9 +613,10 @@ static int request(enum guest_capability capability, const char *target, const c
         for (;;) {
             pthread_mutex_lock(&policy_lock);
             ensure_loaded_locked();
-            decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now());
+            decision = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(), request_scope,
+                    now());
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                guest_session_record_for(&session, capability, key, requester_id(), true, false,
+                guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
                         GUEST_ANSWER_ONCE, now());
             if (decision.reason == GUEST_REASON_HELD)
                 hold_logged = !guest_session_hold_refused(&session, capability, key, now());
@@ -634,9 +642,10 @@ static int request(enum guest_capability capability, const char *target, const c
                 pthread_mutex_lock(&policy_lock);
                 ensure_loaded_locked();
                 unsigned long epoch = grant_epoch;
-                decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now());
+                decision = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(),
+                        request_scope, now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                    guest_session_record_for(&session, capability, key, requester_id(), true, false,
+                    guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
                         GUEST_ANSWER_ONCE, now());
                 if (decision.reason == GUEST_REASON_HELD)
                     hold_logged = !guest_session_hold_refused(&session, capability, key, now());
@@ -677,11 +686,11 @@ static int request(enum guest_capability capability, const char *target, const c
                     else if (grant_epoch != epoch && answer == GUEST_ANSWER_HOLD)
                         kept = GUEST_ANSWER_DENY;
                     if (!test)
-                        guest_session_record_for(&session, capability, key, requester_id(), allowed, shown, kept,
-                                now());
+                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, allowed,
+                                shown, kept, now());
                     else
-                        guest_session_record_for(&session, capability, key, requester_id(), false, shown,
-                                allowed ? GUEST_ANSWER_CANCELLED : answer, now());
+                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, false,
+                                shown, allowed ? GUEST_ANSWER_CANCELLED : answer, now());
                     pthread_mutex_unlock(&policy_lock);
                 } else {
                     asked = false;
@@ -777,8 +786,8 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    bool allowed = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now()).verdict ==
-            GUEST_VERDICT_ALLOW;
+    bool allowed = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(), request_scope,
+            now()).verdict == GUEST_VERDICT_ALLOW;
     pthread_mutex_unlock(&policy_lock);
     return allowed;
 }
@@ -789,8 +798,8 @@ bool guest_policy_allowed_always(enum guest_capability capability, const char *t
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    struct guest_decision decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(),
-            now());
+    struct guest_decision decision = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(),
+            request_scope, now());
     pthread_mutex_unlock(&policy_lock);
     return decision.verdict == GUEST_VERDICT_ALLOW && decision.reason == GUEST_REASON_ALWAYS;
 }

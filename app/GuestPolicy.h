@@ -62,6 +62,9 @@ int guest_policy_request_for(enum guest_capability capability, const char *targe
 // On the thread of a guest_policy_request_for: whether its program stopped
 // waiting. For the prompt UI's cancel check.
 bool guest_policy_requester_gone(void);
+// The scope of the calling thread's next requests (GuestPolicyCore.h,
+// session_scoped): for sudo, its terminal and session. "" or NULL: none.
+void guest_policy_set_scope(const char *scope);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
 
