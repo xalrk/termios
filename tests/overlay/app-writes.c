@@ -162,6 +162,26 @@ int main(void) {
     check(guest_sudo_path_changeable("/usr/local/bin/linked"), "root's link to the user's program: named");
     check(guest_sudo_path_changeable("tool"), "a relative path: named");
     check(!guest_sudo_path_changeable("/usr/local/bin/missing"), "a missing program: no row");
+    // The folder it runs in: make, git, python3 -m, npm and pip install .
+    // read what is there.
+    check(guest_sudo_path_changeable("/home/u"), "the user's folder as the working folder: named");
+    check(guest_sudo_path_changeable("/opt"), "a folder everyone can write as the working folder: named");
+    check(guest_sudo_path_changeable("/tmp"), "/tmp as the working folder (anyone can add a Makefile): named");
+    check(!guest_sudo_path_changeable("/usr/local/bin"), "a folder of root's as the working folder: no row");
+    // Every argument that names a file or folder, not only the first.
+#ifndef GUEST_SUDO_ARGUMENTS
+    check(false, "every argument that names a file or folder: not checked at this commit");
+#else
+    check(guest_sudo_argument_changeable("/home/u/bin", "tool"), "a relative argument in the user's folder: named");
+    check(!guest_sudo_argument_changeable("/usr/local/bin", "."), "\".\" in a folder of root's: no row");
+    check(guest_sudo_argument_changeable("/home/u", "."), "\".\" in the user's folder: named");
+    check(!guest_sudo_argument_changeable("/usr/local/bin", "install"), "a word that names nothing: no row");
+    check(!guest_sudo_argument_changeable("/", "errexit"), "an option's value that names nothing: no row");
+    check(guest_sudo_argument_changeable("/", "/home/u/bin/tool"), "a later operand of the user's: named");
+    check(guest_sudo_argument_changeable("/", "A=/home/u/bin/tool"), "NAME=VALUE naming a file of the user's: named");
+    check(guest_sudo_argument_changeable("/", "--prefix=/home/u"), "--option=VALUE naming the user's folder: named");
+    check(!guest_sudo_argument_changeable("/", "/usr/local/bin/tool"), "an operand of root's: no row");
+#endif
     as_root();
 
     printf("doas rule:\n");
@@ -193,6 +213,21 @@ int main(void) {
     check(guest_doas_rule_sync(false) && !stat_of("/etc/doas.d", &info), "on, no doas yet: nothing is made");
     check(guest_doas_rule_sync(true) && stat_of(GUEST_DOAS_RULE, &info), "Off, no doas yet: the rule is ready");
     assert(guest_doas_rule_sync(false));
+    // A rule that cannot be removed (here a folder with a file at its
+    // name) while approval is on: doas loses its set-user-ID bit, so the
+    // password makes nobody root.
+    make_dir("/usr/bin", 0755);
+    assert(make_file("/usr/bin/doas", 04755, 0) == 0);
+    make_dir("/etc/doas.d/termios.conf", 0755);
+    assert(make_file("/etc/doas.d/termios.conf/x.conf", 0600, 0) == 0);
+    bool synced = guest_doas_rule_sync(false);
+    check(!synced && stat_of("/usr/bin/doas", &info) && (info.mode & 06000) == 0,
+            "a rule that cannot be removed: doas is no longer set-user-ID");
+    assert(generic_unlinkat(AT_PWD, "/etc/doas.d/termios.conf/x.conf") == 0);
+    assert(generic_rmdirat(AT_PWD, "/etc/doas.d/termios.conf") == 0);
+    check(guest_doas_rule_sync(true) && stat_of("/usr/bin/doas", &info) && (info.mode & 07777) == 04755 &&
+            stat_of(GUEST_DOAS_RULE, &info), "approval Off again: doas is set-user-ID and the rule is back");
+    check(guest_doas_rule_sync(false) && !stat_of(GUEST_DOAS_RULE, &info), "and on again: the rule is gone");
 
     char command[700];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);

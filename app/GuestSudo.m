@@ -15,6 +15,7 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import <Foundation/Foundation.h>
+#include <stdatomic.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
@@ -34,12 +35,17 @@
 #include "kernel/init.h"
 #import "Terminal.h"
 #import "TerminalSessions.h"
+#import "SceneDelegate.h"
 
 // The driver of Termios's own tabs (app/Terminal.m): a pseudo-terminal whose
 // other end is a tab on the screen, not a program.
 extern struct tty_driver ios_pty_driver;
 
 #define SUDO_DOAS "/usr/bin/doas"
+
+// Set while the doas rule could not be removed although the password route
+// is closed: sudo refuses until a later sync removes it.
+static atomic_bool password_rule_stuck;
 
 static const char sudo_usage[] =
     "usage: sudo [-n] [-u root] COMMAND [ARG...]\n"
@@ -49,7 +55,8 @@ static const char sudo_usage[] =
 static const char sudo_help[] =
     "Runs one command as root. Termios shows the command and asks for Face ID,\n"
     "Touch ID or the device passcode. Only with \"Administrator commands\" Off in\n"
-    "Settings > Permissions does doas ask for your Linux password instead.\n"
+    "Settings > Permissions does doas ask for your Linux password instead. In\n"
+    "safe mode sudo refuses.\n"
     "\n"
     "  -i         root's login shell, in /root (with COMMAND: run it there)\n"
     "  -s         root's shell in this folder (with COMMAND: run it there)\n"
@@ -282,13 +289,17 @@ static struct sudo_terminal sudo_terminal_now(void) {
 }
 
 // The tab's place in its window's strip ("tab 2 of 3"), or nil. Tab titles
-// are left out: a program can set them.
-static NSString *sudo_tab_place(Terminal *terminal) {
+// are left out: a program can set them. on_screen: whether it is the tab
+// shown now, which only the app knows and no guest program can change.
+static NSString *sudo_tab_place(Terminal *terminal, bool *on_screen) {
+    *on_screen = false;
     NSUUID *uuid = terminal.uuid;
     if (uuid == nil)
         return nil;
     __block NSString *place = nil;
+    __block bool shown = false;
     void (^find)(void) = ^{
+        shown = [currentTerminalViewController.terminal.uuid isEqual:uuid];
         NSArray<TerminalSession *> *group = [TerminalSessionRegistry groupContainingTerminalUUID:uuid];
         for (NSUInteger i = 0; i < group.count; i++) {
             if ([group[i].terminal.uuid isEqual:uuid])
@@ -300,11 +311,14 @@ static NSString *sudo_tab_place(Terminal *terminal) {
         find();
     else
         dispatch_sync(dispatch_get_main_queue(), find);
+    *on_screen = shown;
     return place;
 }
 
-// The prompt's "Typed in" row.
-static NSString *sudo_typed_in(const struct sudo_terminal *t, bool stdin_tty) {
+// The prompt's "Typed in" row. on_screen: whether the request comes from the
+// tab shown now (false for anything that is not a tab).
+static NSString *sudo_typed_in(const struct sudo_terminal *t, bool stdin_tty, bool *on_screen) {
+    *on_screen = false;
     NSString *where;
     NSString *device = t->major == TTY_PSEUDO_SLAVE_MAJOR ? [NSString stringWithFormat:@"/dev/pts/%d", t->num] :
             [NSString stringWithFormat:@"tty %d:%d", t->major, t->num];
@@ -314,7 +328,7 @@ static NSString *sudo_typed_in(const struct sudo_terminal *t, bool stdin_tty) {
         where = [NSString stringWithFormat:@"NOT a Termios tab: %@ belongs to another program (tmux, ssh, script)",
                 device];
     } else {
-        NSString *place = sudo_tab_place(t->terminal) ?: @"a Termios tab";
+        NSString *place = sudo_tab_place(t->terminal, on_screen) ?: @"a Termios tab";
         where = t->foreground ? [NSString stringWithFormat:@"%@ (%@), its foreground program", place, device] :
                 [NSString stringWithFormat:@"%@ (%@), but by a program in the BACKGROUND", place, device];
     }
@@ -334,11 +348,6 @@ static NSString *sudo_scope(const struct sudo_terminal *t) {
 
 static bool sudo_changeable(NSString *path) {
     return guest_sudo_path_changeable(path.fileSystemRepresentation);
-}
-
-static NSString *sudo_absolute(NSString *name, NSString *cwd) {
-    return [name hasPrefix:@"/"] ? name : [NSString stringWithFormat:@"%@/%@",
-            [cwd isEqualToString:@"/"] ? @"" : cwd, name];
 }
 
 static bool sudo_same_file(NSString *path, const struct statbuf *before) {
@@ -372,7 +381,7 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
         case SUDO_LIST:
             guest_printf(stdout_fd, "%s may run any command as root with sudo, %s.\n",
                     (passwd_field(nil, (long) current->uid, 0) ?: @"This user").UTF8String,
-                    guest_policy_level_now(GUEST_CAP_ADMIN) == GUEST_LEVEL_OFF ?
+                    guest_policy_password_route_now() ?
                             "with the password through doas (approval on this device is Off)" :
                             "each approved on this device");
             return 0;
@@ -449,10 +458,21 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             return 1;
         }
 
-        enum guest_level level = guest_policy_level_now(GUEST_CAP_ADMIN);
+        // Safe mode turns every capability off, but never opens the
+        // password route: sudo refuses.
+        if (guest_policy_safe_mode()) {
+            guest_printf(stderr_fd, "sudo: refused: Termios is in safe mode (Settings > Permissions)\n");
+            return 1;
+        }
+        if (atomic_load(&password_rule_stuck)) {
+            guest_printf(stderr_fd, "sudo: refused: the doas rule (%s) could not be removed while approval on this "
+                    "device is on\n", GUEST_DOAS_RULE);
+            return 1;
+        }
+        bool password_route = guest_policy_password_route_now();
         int status = GUEST_EXIT_DENIED;
         struct sudo_terminal terminal = sudo_terminal_now();
-        if (level != GUEST_LEVEL_OFF) {
+        if (!password_route) {
             guest_policy_set_scope(sudo_scope(&terminal).UTF8String);
             bool allowed_now = guest_policy_allowed_now(GUEST_CAP_ADMIN, "");
             guest_policy_set_scope(NULL);
@@ -469,30 +489,31 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                 return 1;
             }
             NSString *where = args.mode == SUDO_LOGIN ? @"/root" : cwd;
-            // The program, and for "sudo sh x.sh" or "sudo python3 x.py" the
-            // first operand when it is a file: if a process of the caller
-            // can change what runs, the prompt says so, and the owner
-            // approves whatever it will contain.
+            // The folder it runs in, the program, and every argument that
+            // names an existing file or folder ("sudo make install", "sudo
+            // python3 -m pkg", "sudo pip install .", "sudo bash -o errexit
+            // x.sh", "sudo env A=1 ./x"): if a process of the caller can
+            // change what runs or what it reads, the prompt says so, and the
+            // owner approves whatever it will contain.
             NSMutableArray<NSString *> *changeable = [NSMutableArray array];
+            if (args.mode != SUDO_LOGIN && guest_sudo_path_changeable(cwd.fileSystemRepresentation))
+                [changeable addObject:[NSString stringWithFormat:@"the folder it runs in (%@)", cwd]];
             if (sudo_changeable(path))
                 [changeable addObject:path];
             if (args.mode == SUDO_COMMAND) {
                 for (int i = args.command + 1; i < argc; i++) {
-                    if (argv[i][0] == '-')
-                        continue;
-                    NSString *operand = sudo_absolute(@(argv[i]), cwd);
-                    struct statbuf info;
-                    if (generic_statat(AT_PWD, operand.fileSystemRepresentation, &info, true) == 0 &&
-                            (info.mode & S_IFMT) == S_IFREG && sudo_changeable(operand))
+                    if (guest_sudo_argument_changeable(cwd.fileSystemRepresentation, argv[i]))
                         [changeable addObject:@(argv[i])];
-                    break;
                 }
             }
+            bool on_screen = false;
+            NSString *typed_in = sudo_typed_in(&terminal, native_offload_handler_isatty(0), &on_screen);
             NSMutableString *rows = [NSMutableString stringWithFormat:@"Run as administrator: %@" GUEST_POLICY_ROW
                     "In folder: %@" GUEST_POLICY_ROW "As user: %@" GUEST_POLICY_ROW "Typed in: %@" GUEST_POLICY_ROW
-                    "Asked by: %@",
+                    "Its tab on screen: %@" GUEST_POLICY_ROW "Asked by: %@",
                     guest_clean_line(displayed, 0), guest_clean_line(where, 200), guest_clean_line(user, 64),
-                    guest_clean_line(sudo_typed_in(&terminal, native_offload_handler_isatty(0)), 200),
+                    guest_clean_line(typed_in, 200),
+                    on_screen ? @"yes, the tab shown behind this prompt" : @"NO",
                     guest_clean_line(sudo_asked_by(), 160)];
             if (changeable.count > 0)
                 [rows appendFormat:@GUEST_POLICY_ROW "%@ can change: %@", guest_clean_line(user, 64),
@@ -558,9 +579,10 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
 }
 
 // The doas rule follows "Administrator commands" (GuestAppWrites.h): written
-// while it is Off, removed otherwise. Run in a task of the app's own, a
-// child of init acting as root, on a queue of its own, so the latest setting
-// wins.
+// while it is Off (and not in safe mode), removed otherwise. Run in a task
+// of the app's own, a child of init acting as root: at launch before any
+// guest program runs, then on a queue of its own as the setting changes, so
+// the latest setting wins.
 static void sync_password_route_now(void) {
     lock(&pids_lock);
     bool running = pid_get_task(1) != NULL;
@@ -573,15 +595,23 @@ static void sync_password_route_now(void) {
         return;
     }
     struct task *task = current;
-    bool off = guest_policy_level_now(GUEST_CAP_ADMIN) == GUEST_LEVEL_OFF;
-    if (!guest_doas_rule_sync(off))
+    bool off = guest_policy_password_route_now();
+    bool synced = guest_doas_rule_sync(off);
+    // A rule that could not be removed: sudo refuses (and doas has lost
+    // its set-user-ID bit, guest_doas_rule_sync) until a sync succeeds.
+    atomic_store(&password_rule_stuck, !off && !synced);
+    if (!synced)
         NSLog(@"sudo: the doas rule could not be %s", off ? "written" : "removed");
     task_discard_unstarted(task);
     current = saved;
 }
 
-void guest_sudo_sync_password_route(void);
-void guest_sudo_sync_password_route(void) {
+void guest_sudo_sync_password_route(bool now);
+void guest_sudo_sync_password_route(bool now) {
+    if (now) {
+        sync_password_route_now();
+        return;
+    }
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -603,7 +633,7 @@ void guest_sudo_init(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil queue:nil
             usingBlock:^(NSNotification *note) {
         (void) note;
-        guest_sudo_sync_password_route();
+        guest_sudo_sync_password_route(false);
     }];
 }
 
