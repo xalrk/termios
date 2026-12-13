@@ -1,0 +1,176 @@
+#!/bin/sh
+# Runs inside the guest as root (tests/user-boundary/run.sh puts it there
+# with the fixtures in /ub/bin and the guest scripts in /ub/src). Each check
+# prints "ok" or "FAIL"; the last line is "user-boundary: N failure(s)".
+B=/ub/bin
+S=/ub/src
+U=1000
+failed=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; failed=$((failed + 1)); }
+# run_fixture NAME CMD...: a C fixture; its own lines say what failed.
+run_fixture() {
+    name=$1
+    shift
+    if "$@"; then ok "$name"; else bad "$name (see its lines above)"; fi
+}
+as_user() { "$B/runas" "$U" "$U" "$@"; }
+
+# Users: ubuser (1000) for the attacks, ubnew (1002) for a clean login-as.
+grep -q '^ubuser:' /etc/passwd || adduser -D -u "$U" ubuser >/dev/null 2>&1
+grep -q '^ubextra:' /etc/group || addgroup -g 1001 ubextra >/dev/null 2>&1
+grep -q '^ubnew:' /etc/passwd || adduser -D -u 1002 ubnew >/dev/null 2>&1
+grep -q '^ubuser:' /etc/passwd || { bad "adduser"; echo "user-boundary: $failed failure(s)"; exit 1; }
+
+rm -rf /tmp/ub
+mkdir -p /tmp/ub
+chmod 1777 /tmp/ub
+cp "$B/raised" /tmp/ub/suid && chown 0:0 /tmp/ub/suid && chmod 4755 /tmp/ub/suid
+
+# 1. File permissions, mounts, chroot, links, the sticky /tmp.
+run_fixture "1: attacks of an ordinary user" "$B/attacks"
+
+# 2. /proc/PID/mem opened before the raise.
+run_fixture "2: /proc/PID/mem across a raise" "$B/raise-mem" /tmp/ub/suid
+
+# 3. A shared descriptor table and fs across a raise.
+echo secret > /tmp/ub/secret && chmod 600 /tmp/ub/secret
+mkdir -p /tmp/ub/sharedir && chown "$U:$U" /tmp/ub/sharedir
+(cd / && run_fixture "3: CLONE_FILES and CLONE_FS across a raise" "$B/raise-share" /tmp/ub/suid /tmp/ub/secret \
+    /tmp/ub/sharedir)
+
+# 4. Session files planted by the user for a root login shell.
+D=/tmp/ub/session
+mkdir -p "$D" && chmod 1733 "$D"
+profile=$S/app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh
+rm -f /tmp/ub/planted4 /tmp/ub/root4 /tmp/ub/user4
+# plant.sh DIR PID: the files the user leaves for the shell with that pid.
+cat > /tmp/ub/plant.sh <<'EOF'
+printf 'TERMIOS_START_COMMAND=%s/command-%s\n' "$1" "$2" > "$1/session-$2"
+echo "id -u > /tmp/ub/planted4" > "$1/command-$2"
+EOF
+# The root shell: the user plants files for its pid, then it reads the
+# profile, as a root login shell started by sudo -i would.
+TERMIOS_SESSION_DIR=$D sh -c '"$2" '"$U $U"' /bin/sh /tmp/ub/plant.sh "$TERMIOS_SESSION_DIR" $$; . "$1" >/dev/null 2>&1' \
+    sh "$profile" "$B/runas"
+if [ -e /tmp/ub/planted4 ]; then
+    bad "4: a root login shell ran the command the user planted (as uid $(cat /tmp/ub/planted4))"
+else
+    ok "4: a root login shell ignores session files of the user"
+fi
+TERMIOS_SESSION_DIR=$D sh -c '
+    printf "TERMIOS_START_COMMAND=%s/command-$$\n" "$TERMIOS_SESSION_DIR" > "$TERMIOS_SESSION_DIR/session-$$"
+    echo "id -u > /tmp/ub/root4" > "$TERMIOS_SESSION_DIR/command-$$"
+    . "$1" >/dev/null 2>&1
+' sh "$profile"
+[ "$(cat /tmp/ub/root4 2>/dev/null)" = 0 ] && ok "4: root's own session command runs" ||
+    bad "4: root's own session command did not run"
+as_user env TERMIOS_SESSION_DIR=$D /bin/sh -c '
+    printf "TERMIOS_START_COMMAND=%s/command-$$\n" "$TERMIOS_SESSION_DIR" > "$TERMIOS_SESSION_DIR/session-$$"
+    echo "id -u > /tmp/ub/user4" > "$TERMIOS_SESSION_DIR/command-$$"
+    . "$1" >/dev/null 2>&1
+' sh "$profile"
+[ "$(cat /tmp/ub/user4 2>/dev/null)" = "$U" ] && ok "4: the user's own session command runs" ||
+    bad "4: the user's own session command did not run"
+
+# 5. login-as installing pending tools while the user's dotfiles are links
+# to files of root. apk is a stand-in: no network.
+mkdir -p /usr/local/bin /usr/local/libexec/termios /usr/local/share/termios/setup /ub/stub
+cp "$S/tools/setup/termios-setup" /usr/local/bin/termios-setup
+cp "$S/tools/setup/login-as" /usr/local/libexec/termios/login-as
+rm -rf /usr/local/share/termios/setup/profiles
+cp -r "$S/tools/setup/profiles" /usr/local/share/termios/setup/profiles
+cp "$S/tools/setup/doctor.sh" /usr/local/share/termios/setup/doctor.sh
+chmod 755 /usr/local/bin/termios-setup /usr/local/libexec/termios/login-as
+printf '#!/bin/sh\nexit 0\n' > /ub/stub/apk
+chmod 755 /ub/stub/apk
+H=$(awk -F: '$1 == "ubuser" { print $6 }' /etc/passwd)
+for f in .zshrc .profile .shrc .gitconfig .tmux.conf; do
+    printf 'victim\n' > "/etc/ub-victim$f"
+    chmod 644 "/etc/ub-victim$f"
+    rm -f "$H/$f"
+    as_user ln -s "/etc/ub-victim$f" "$H/$f"
+done
+login_as() {
+    mkdir -p /var/lib/login-as && chmod 700 /var/lib/login-as
+    echo base > /var/lib/login-as/pending-profiles
+    rm -rf /var/lib/login-as/applying /var/lib/termios-setup
+    env -i PATH=/ub/stub:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        TERMIOS_LOGIN_PATH=/ub/stub:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        TERMIOS_LOGIN_ONLINE=1 TERMIOS_LOGIN_PROGRAM=/bin/true TERMIOS_SETUP_TZ=UTC HOME=/root \
+        /usr/local/libexec/termios/login-as "$1" > "/tmp/ub/login-as-$1.log" 2>&1
+}
+login_as ubuser
+changed=
+for f in .zshrc .profile .shrc .gitconfig .tmux.conf; do
+    v=/etc/ub-victim$f
+    if [ "$(stat -c %u "$v")" != 0 ] || [ "$(cat "$v")" != victim ]; then
+        changed="$changed $v"
+    fi
+done
+[ -z "$changed" ] && ok "5: login-as leaves files of root behind the user's links alone" ||
+    bad "5: login-as changed files of root through the user's links:$changed"
+# A profile of the user's own, which root must not load.
+as_user mkdir -p "$H/.config/termios-setup/profiles"
+as_user sh -c "printf '# name: base\nprofile_apply() { id -u > /tmp/ub/profile5; }\n' > $H/.config/termios-setup/profiles/base.sh"
+login_as ubuser
+[ "$(cat /tmp/ub/profile5 2>/dev/null)" = 0 ] && bad "5: root ran a profile from the user's home" ||
+    ok "5: root does not run profiles from the user's home"
+login_as ubnew
+N=$(awk -F: '$1 == "ubnew" { print $6 }' /etc/passwd)
+if [ -f "$N/.profile" ] && [ "$(stat -c %U "$N/.profile")" = ubnew ] &&
+        grep -q '>>> termios-setup env >>>' "$N/.profile"; then
+    ok "5: a new user's dotfiles are written, owned by the user"
+else
+    bad "5: a new user's dotfiles were not written as expected"
+    tail -20 /tmp/ub/login-as-ubnew.log
+fi
+
+# C. A warm program the user recorded in a records folder that the boot
+# line names: it runs as the user, never as root.
+K=$H/.local/state/termios/keep
+as_user mkdir -p "$K"
+chmod 700 "$K"
+mkdir -p /tmp/ub/c
+chmod 1777 /tmp/ub/c
+as_user sh -c "printf 'version=1\ndir=/\ncommand=id -u > /tmp/ub/c/warm\nresume=\nwarm=1\nhome=\npath=\n' > $K/warm.conf"
+# A tmux stand-in: no sessions; a new one runs its command at once.
+cat > /ub/stub/tmux <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+    case $a in has-session|list-panes|display-message|set-hook) exit 1 ;; esac
+done
+case " $* " in *" new-session "*) ;; *) exit 0 ;; esac
+while [ $# -gt 1 ] && [ "$1" != -- ]; do shift; done
+shift
+cmd=
+for a in "$@"; do cmd=$a; done
+sh -c "$cmd"
+echo %1
+EOF
+chmod 755 /ub/stub/tmux
+rm -f /tmp/ub/c/warm
+env TERMIOS_KEEP_TMUX=/ub/stub/tmux PATH=/ub/stub:/usr/bin:/bin:/usr/sbin:/sbin \
+    sh "$S/tools/keep/termios-keep" _boot "$K" >/dev/null 2>&1
+case $(cat /tmp/ub/c/warm 2>/dev/null) in
+    0) bad "C: termios keep _boot ran the user's record as root" ;;
+    "$U") ok "C: termios keep _boot runs the user's record as the user" ;;
+    *) bad "C: termios keep _boot did not run the user's record" ;;
+esac
+# The same for termios service: a service the user defined.
+SV=$H/.termios/services
+as_user env HOME="$H" TERMIOS_SERVICE_INITTAB=/tmp/ub/c/inittab sh "$S/tools/guest/termios-service" add svc \
+    --restart no -- sh -c 'id -u > /tmp/ub/c/service' >/dev/null 2>&1
+as_user sh -c ": > $SV/svc/enabled"
+rm -f /tmp/ub/c/service
+env PATH=/usr/bin:/bin:/usr/sbin:/sbin sh "$S/tools/guest/termios-service" _boot "$SV" "$H" >/dev/null 2>&1
+i=0
+while [ ! -s /tmp/ub/c/service ] && [ $i -lt 20 ]; do sleep 0.2 2>/dev/null || sleep 1; i=$((i + 1)); done
+case $(cat /tmp/ub/c/service 2>/dev/null) in
+    0) bad "C: termios service _boot ran the user's service as root" ;;
+    "$U") ok "C: termios service _boot runs the user's service as the user" ;;
+    *) bad "C: termios service _boot did not run the user's service" ;;
+esac
+
+echo "user-boundary: $failed failure(s)"
+[ "$failed" = 0 ]
