@@ -51,6 +51,10 @@ int do_execve(const char *file, size_t argc, const char *argv, const char *envp)
 // Set around a do_execve that must start the program in secure mode
 // (AT_SECURE) even when its ids do not change: the native run-as step.
 extern __thread bool exec_force_secure;
+// Gives the current task a descriptor table of its own, and with fs_too a
+// root, working directory and umask of its own, when another process shares
+// them (CLONE_FILES, CLONE_FS). The other threads must have ended.
+int exec_unshare_files_fs(bool fs_too);
 dword_t sys_exit(dword_t status);
 noreturn void do_exit(int status);
 noreturn void do_exit_group(int status);

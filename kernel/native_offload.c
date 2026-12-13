@@ -1482,6 +1482,12 @@ static int handler_next_run(struct handler_next_exec *next) {
         // raising its ids keeps that promise.
         if (current->ptrace.traced || current->no_new_privs)
             return _EPERM;
+        // A process of the user that shares the descriptor table or the
+        // root, working directory and umask (CLONE_FILES, CLONE_FS) must not
+        // reach into the raised program: both become this task's own first.
+        int unshared = exec_unshare_files_fs(true);
+        if (unshared < 0)
+            return unshared;
         current->uid = current->euid = current->suid = current->fsuid = 0;
         current->gid = current->egid = current->sgid = current->fsgid = 0;
         current->ngroups = 0;

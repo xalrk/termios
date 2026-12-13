@@ -197,6 +197,42 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
     exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
 }
 
+int exec_unshare_files_fs(bool fs_too) {
+    struct fdtable *old_files = NULL, *new_files = NULL;
+    struct fs_info *old_fs = NULL, *new_fs = NULL;
+    // The count also takes in readers holding the table for a moment
+    // (/proc): a copy then is harmless.
+    if (current->files != NULL && current->files->refcount > 1) {
+        new_files = fdtable_copy(current->files);
+        if (IS_ERR(new_files))
+            return PTR_ERR(new_files);
+    }
+    if (fs_too && current->fs != NULL && current->fs->refcount > 1) {
+        new_fs = fs_info_copy(current->fs);
+        if (new_fs == NULL) {
+            if (new_files != NULL)
+                fdtable_release(new_files);
+            return _ENOMEM;
+        }
+    }
+    // Others read a task's tables under pids_lock (/proc).
+    lock(&pids_lock);
+    if (new_files != NULL) {
+        old_files = current->files;
+        current->files = new_files;
+    }
+    if (new_fs != NULL) {
+        old_fs = current->fs;
+        current->fs = new_fs;
+    }
+    unlock(&pids_lock);
+    if (old_files != NULL)
+        fdtable_release(old_files);
+    if (old_fs != NULL)
+        fs_info_release(old_fs);
+    return 0;
+}
+
 static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
     int err = 0;
 
@@ -260,6 +296,14 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     if ((err = exec_end_other_threads()) < 0)
         goto out_free_interp;
     if ((err = sighand_unshare()) < 0)
+        goto out_free_interp;
+    // As Linux does on every execve, the descriptor table becomes the
+    // program's own (CLONE_FILES); a program that raises its ids also gets
+    // its own root, working directory and umask (CLONE_FS), so a process of
+    // the user that shared them cannot swap a descriptor or move the
+    // working directory under it.
+    if ((err = exec_unshare_files_fs(exec_ids.secure || exec_ids.euid != current->euid ||
+                    exec_ids.egid != current->egid)) < 0)
         goto out_free_interp;
 
     // free the process's memory.
