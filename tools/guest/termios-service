@@ -797,6 +797,8 @@ boot_as_owner() {
     [ "$(id -u)" = 0 ] || exit 0
     who=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
     [ -n "$who" ] || exit 0
+    # The single quotes are meant: the inner shell expands "$0" and "$@".
+    # shellcheck disable=SC2016
     exec su -s /bin/sh -c 'exec "$0" "$@"' -- "$who" "$self" _boot "$1" "$2"
 }
 
@@ -808,7 +810,7 @@ cmd_autostart() {
     for d in "$base"/*/; do
         if [ ! -f "$d/argv" ] || [ ! -f "$d/enabled" ]; then continue; fi
         # Only services of this user.
-        [ ! -L "${d%/}" ] && [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue
+        if [ -L "${d%/}" ] || [ "$(stat -c %u "$d" 2>/dev/null)" != "$me" ]; then continue; fi
         n=${d%/}
         n=${n##*/}
         supervisor_pid "$n" && continue
