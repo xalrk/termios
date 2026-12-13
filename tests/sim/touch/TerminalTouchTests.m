@@ -389,6 +389,106 @@ static NSString *rectText(CGRect r) {
     [self shot:name];
 }
 
+#pragma mark Permission prompts
+
+// The buttons of the permission prompt (app/GuestConsent.m), by identifier.
+- (XCUIElement *)consentButton:(NSString *)name {
+    return self.app.buttons[[@"consent." stringByAppendingString:name]];
+}
+
+- (NSString *)consentButtonIds {
+    NSPredicate *ours = [NSPredicate predicateWithFormat:@"identifier BEGINSWITH 'consent.'"];
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    for (XCUIElement *button in [self.app.buttons matchingPredicate:ours].allElementsBoundByIndex)
+        [ids addObject:[button.identifier substringFromIndex:8]];
+    return [[ids sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "];
+}
+
+// Taps Deny once the buttons are live and waits for the prompt to close.
+- (BOOL)denyConsent {
+    XCUIElement *deny = [self consentButton:@"deny"];
+    [NSThread sleepForTimeInterval:1.5];
+    if (!deny.exists)
+        return NO;
+    [deny tap];
+    return [self waitUntil:^BOOL { return !deny.exists; } timeout:6];
+}
+
+// sh s (guest.sh) runs sudo twice as an ordinary user, then reads the
+// clipboard: three prompts. sudo's has only Deny and Confirm; no button takes
+// a tap in its first moments; a Deny of sudo leaves no cooldown, so the next
+// sudo asks at once; the clipboard prompt offers Always Allow, which Settings
+// allows for it.
+- (void)checkConsentPrompts {
+    [self showKeyboard];
+    [self type:@"clear; sh s\n"];
+
+    // The first prompt, watched as it appears: the snapshot that finds it
+    // shows whether the buttons are still inert, and a tap on Deny follows
+    // at once. A poll that did not find it started before it appeared, so a
+    // tap that ended within 0.6 s of that poll's start fell in the inert
+    // period and must be ignored; later than that, the result is only noted.
+    XCUIElement *deny = [self consentButton:@"deny"];
+    id<XCUIElementSnapshot> snapshot = nil;
+    CFAbsoluteTime missedAt = 0, start = CFAbsoluteTimeGetCurrent();
+    while (snapshot == nil && CFAbsoluteTimeGetCurrent() - start < 25) {
+        CFAbsoluteTime polled = CFAbsoluteTimeGetCurrent();
+        NSError *error = nil;
+        snapshot = [deny snapshotWithError:&error];
+        if (snapshot == nil)
+            missedAt = polled;
+    }
+    if (![self check:@"consent-sudo-shown" ok:snapshot != nil detail:@"the sudo prompt appeared"])
+        return;
+    BOOL inertAtFirst = !snapshot.enabled;
+    CGRect frame = snapshot.frame;
+    XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
+    [[origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(frame), CGRectGetMidY(frame))] tap];
+    double sinceMiss = missedAt > 0 ? CFAbsoluteTimeGetCurrent() - missedAt : INFINITY;
+    [NSThread sleepForTimeInterval:1.0];
+    [self shot:@"consent-sudo"];
+    BOOL survived = deny.exists;
+    NSString *timing = [NSString stringWithFormat:@"Deny %@ in the first snapshot; the tap ended %.2f s after the "
+            "start of the last poll that did not find the prompt", inertAtFirst ? @"inert" : @"live", sinceMiss];
+    if (survived || sinceMiss < 0.6)
+        [self check:@"consent-early-tap-ignored" ok:survived detail:timing];
+    else
+        [self info:@"consent-early-tap-ignored"
+            detail:[@"not measurable, the tap came too late: " stringByAppendingString:timing]];
+
+    if (survived) {
+        NSString *ids = self.consentButtonIds;
+        [self check:@"consent-sudo-only-deny-and-confirm" ok:[ids isEqualToString:@"confirm deny"] detail:ids];
+        [self check:@"consent-sudo-buttons-live" ok:deny.isEnabled && [self consentButton:@"confirm"].isEnabled
+             detail:@"Deny and Confirm take taps after the first moments"];
+        [self check:@"consent-sudo-denied" ok:[self denyConsent] detail:@"Deny closed the prompt"];
+    }
+
+    // The second sudo asks at once: no hold, no cooldown.
+    BOOL again = [deny waitForExistenceWithTimeout:10];
+    [self check:@"consent-sudo-asks-again" ok:again detail:@"a second sudo right after a Deny shows a prompt"];
+    if (again) {
+        [self shot:@"consent-sudo-again"];
+        NSString *ids = self.consentButtonIds;
+        [self check:@"consent-sudo-again-only-deny-and-confirm" ok:[ids isEqualToString:@"confirm deny"] detail:ids];
+        [self check:@"consent-sudo-again-denied" ok:[self denyConsent] detail:@"Deny closed the prompt"];
+    }
+
+    // Reading the clipboard, which Settings can set to Always.
+    BOOL clipboard = [[self consentButton:@"allow-once"] waitForExistenceWithTimeout:10];
+    if ([self check:@"consent-clipboard-shown" ok:clipboard detail:@"the clipboard prompt appeared"]) {
+        [self shot:@"consent-clipboard"];
+        NSString *ids = self.consentButtonIds;
+        [self check:@"consent-always-allow-offered" ok:[self consentButton:@"always-allow"].exists detail:ids];
+        [self check:@"consent-clipboard-denied" ok:[self denyConsent] detail:@"Deny closed the prompt"];
+    }
+    [NSThread sleepForTimeInterval:2];
+    [self showKeyboard];
+    [self type:@"clear; cat /root/touch-sudo.txt /root/touch-clipboard.txt\n"];
+    [NSThread sleepForTimeInterval:3];
+    [self shot:@"consent-messages"];
+}
+
 - (NSString *)layoutText {
     CGRect web = self.webView.frame;
     NSString *keyboard = self.keyboardShown ? rectText(self.app.keyboards.firstMatch.frame) : @"hidden";
@@ -571,6 +671,9 @@ static NSString *rectText(CGRect r) {
     [self shot:@"wrap-at-words"];
     [self check:@"wrap-at-words" ok:!CGRectIsNull(green)
          detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
+
+    // Permission prompts.
+    [self checkConsentPrompts];
 
     // The terminal diagnostic, for the record (absent before it existed).
     [self showKeyboard];
