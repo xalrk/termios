@@ -150,14 +150,14 @@ jobs:
           expect_fail offload.log 'FAIL unshared-before-ask'
           expect_fail offload.log 'FAIL peer-chdir'
           expect_fail offload.log 'FAIL native-as-user'
-          # The policy core: the admin grant for one terminal.
+          # The policy core: no lasting approval for sudo.
           mkdir -p "$RUNNER_TEMP/pc/app"
           cp "$B/app/GuestPolicyCore.c" "$B/app/GuestPolicyCore.h" "$RUNNER_TEMP/pc/app/"
           cc -std=c11 -D_DEFAULT_SOURCE -I"$RUNNER_TEMP/pc" tests/policy/policy-core.c \
             "$RUNNER_TEMP/pc/app/GuestPolicyCore.c" -o "$RUNNER_TEMP/policy-core" || true
-          "$RUNNER_TEMP/policy-core" > policy.log 2>&1 || true
+          "$RUNNER_TEMP/policy-core" admin-scope > policy.log 2>&1 || true
           cat policy.log
-          expect_fail policy.log 'check failed: d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session'
+          expect_fail policy.log 'check failed: !(guest_capability_get(GUEST_CAP_ADMIN)->levels & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION))'
           # Mount points below /root for a program of another user.
           cc -I"$B/app" tests/mounts/mount-point-policy.c -o "$RUNNER_TEMP/mount-point-policy"
           "$RUNNER_TEMP/mount-point-policy" > mounts.log 2>&1 || true
@@ -187,9 +187,11 @@ jobs:
           done
           cc -std=c11 -D_DEFAULT_SOURCE -I"$RUNNER_TEMP/p2" tests/policy/policy-core.c \
             "$RUNNER_TEMP/p2/app/GuestPolicyCore.c" -o "$RUNNER_TEMP/policy-core-2"
-          "$RUNNER_TEMP/policy-core-2" > policy2.log 2>&1 || true
+          "$RUNNER_TEMP/policy-core-2" password-route > policy2.log 2>&1 || true
+          "$RUNNER_TEMP/policy-core-2" admin-scope >> policy2.log 2>&1 || true
           cat policy2.log
           expect_fail policy2.log 'check failed: !guest_policy_password_route(&policy)'
+          expect_fail policy2.log 'check failed: !(guest_capability_get(GUEST_CAP_ADMIN)->levels'
           BD="$B/build-arm64-linux"
           defs=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
           if grep -q -- '-DISH_JIT=1' "$BD/compile_commands.json"; then defs+=(-DISH_JIT=1); fi

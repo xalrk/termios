@@ -237,15 +237,17 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
         .rate = 1.0 / 60.0, .burst = 3},
     // sudo: every command as root asks and needs authentication. No
-    // "always": root is never given without the owner. Off sends sudo to the
-    // Linux password (doas) instead. "Ask once per session" is the optional
-    // reuse window, off by default, and covers only the terminal and session
-    // that approved it (session_scoped).
+    // "always", and no "once per session": no tie to a tab or session keeps
+    // out a program of the same user (one started in that tab is its program
+    // in front, and any can write into the memory of the user's shells), so
+    // each command is approved on its own. A stored "session" reads as
+    // "ask" (guest_policy_set_level refuses it). Off sends sudo to the Linux
+    // password (doas) instead. session_scoped stays as a second lock: a
+    // grant would need a scope.
     [GUEST_CAP_ADMIN] = {"admin", "sudo", "Administrator commands (sudo)",
         "sudo runs one command as root after Face ID, Touch ID or the passcode; off: sudo asks for the Linux "
         "password instead.",
-        GUEST_LEVEL_ASK, OFF_ASK_SESSION, .offer_session = true, .session_scoped = true, .auth_every_use = true,
-        .flash = true},
+        GUEST_LEVEL_ASK, OFF_ASK, .session_scoped = true, .auth_every_use = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

@@ -76,7 +76,7 @@ static void test_table(void) {
         guest_policy_defaults(&admin);
         CHECK(!guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_ALWAYS));
         CHECK(guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_OFF));
-        CHECK(guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+        CHECK(!guest_policy_set_level(&admin, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
         CHECK(guest_capability_get(GUEST_CAP_ADMIN)->auth_every_use);
     }
     reset();
@@ -1151,9 +1151,6 @@ static void test_navigation(void) {
     expect(capability, key, 3, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
 }
 
-// "Ask once per session" for sudo covers only the terminal and session that
-// approved it: a request without one (a program in the background, another
-// program's terminal) is never covered and never offered the grant.
 #ifndef GUEST_POLICY_PASSWORD_ROUTE
 // Before guest_policy_password_route, sudo and the doas rule followed the
 // effective level of admin, which safe mode turns Off.
@@ -1175,38 +1172,26 @@ static void test_password_route(void) {
     CHECK(!guest_policy_password_route(&policy));
 }
 
+// sudo has no "once per session": each command is approved on its own, and a
+// stored "session" level reads as "ask". A session answer recorded anyway
+// covers nothing, with a scope or without.
 static void test_admin_scope(void) {
     reset();
-    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+    CHECK(!(guest_capability_get(GUEST_CAP_ADMIN)->levels & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION)));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
+    CHECK(policy.levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_ASK);
     struct guest_decision d = decide(GUEST_CAP_ADMIN, "", 1);
     CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session);
     guest_session_record(&session, GUEST_CAP_ADMIN, "", true, true, GUEST_ANSWER_SESSION, 1);
-    expect(GUEST_CAP_ADMIN, "", 2, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    d = decide(GUEST_CAP_ADMIN, "", 2);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session);
 #ifdef GUEST_SCOPE_MAX
-    const char *tab = "tty 136:0 sid 12", *other = "tty 136:4 sid 30";
+    const char *tab = "tty 136:0 sid 12";
     d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 3);
-    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.offer_session && d.needs_auth);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session);
     guest_session_record_scoped(&session, GUEST_CAP_ADMIN, "", "", tab, true, true, GUEST_ANSWER_SESSION, 3);
     d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 4);
-    CHECK(d.verdict == GUEST_VERDICT_ALLOW && d.reason == GUEST_REASON_SESSION);
-    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", other, 4);
-    CHECK(d.verdict == GUEST_VERDICT_PROMPT);
-    expect(GUEST_CAP_ADMIN, "", 4, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
-    // At "ask every time" the grant is not honoured.
-    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_ASK));
-    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 5);
-    CHECK(d.verdict == GUEST_VERDICT_PROMPT && !d.offer_session);
-    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
-    // Going to the background ends it.
-    guest_session_end_grants(&session);
-    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", tab, 6);
-    CHECK(d.verdict == GUEST_VERDICT_PROMPT);
-    // A scope too long is refused.
-    char long_scope[GUEST_SCOPE_MAX + 1];
-    memset(long_scope, 'x', GUEST_SCOPE_MAX);
-    long_scope[GUEST_SCOPE_MAX] = '\0';
-    d = guest_policy_decide_scoped(&policy, &session, GUEST_CAP_ADMIN, "", "", long_scope, 7);
-    CHECK(d.verdict == GUEST_VERDICT_DENY && d.reason == GUEST_REASON_INVALID);
+    CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth);
     // Other capabilities keep one grant for every program.
     CHECK(guest_policy_set_level(&policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_SESSION));
     guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 8);
@@ -1215,7 +1200,23 @@ static void test_admin_scope(void) {
 #endif
 }
 
-int main(void) {
+static void test_all(void);
+
+int main(int argc, char **argv) {
+    // One test alone ("policy-core admin-scope"), so that each check of a
+    // fix can be run against the code before it.
+    if (argc == 2 && strcmp(argv[1], "admin-scope") == 0) {
+        test_admin_scope();
+    } else if (argc == 2 && strcmp(argv[1], "password-route") == 0) {
+        test_password_route();
+    } else {
+        test_all();
+    }
+    printf("policy-core-ok %u checks\n", checks);
+    return 0;
+}
+
+static void test_all(void) {
     test_table();
     test_defaults();
     test_session_grants();
@@ -1232,6 +1233,4 @@ int main(void) {
     test_navigation();
     test_admin_scope();
     test_password_route();
-    printf("policy-core-ok %u checks\n", checks);
-    return 0;
 }

@@ -107,10 +107,13 @@ Permissions ([Permissions](permissions.md)):
 | Level | `sudo` |
 |---|---|
 | Ask every time (default) | Each command asks. |
-| Ask once per session | An approval given with "Allow for this session" covers later `sudo` commands typed in the same tab, in the same shell session, by the program in front there, until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it, and `sudo -k COMMAND` ends it and asks for the command. A `sudo` from another tab, from tmux or ssh, from a program in the background or from one with no terminal is asked every time. Off by default. |
 | Off | `sudo` asks for the user's password through `doas` instead. |
 
-There is no "Always": no program gets `root` without the device owner.
+There is no "Always" and no "Ask once per session": every command is
+approved on its own, since no tie to a tab or session keeps out a program of
+the same user (one started in that tab is its program in front). A level
+stored by an earlier version as "once per session" reads as "Ask every
+time". `sudo -k` is accepted and does nothing.
 "Use Face ID for sudo" on the setup screen sets this permission. When Face
 ID fails or is cancelled, the system's own sheet asks for the device
 passcode; cancelling that too refuses the command. The Linux password does

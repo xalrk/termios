@@ -62,7 +62,7 @@ static const char sudo_help[] =
     "  -s         root's shell in this folder (with COMMAND: run it there)\n"
     "  -n         fail instead of asking\n"
     "  -u root    accepted; other users are not supported\n"
-    "  -k         end an \"Ask once per session\" approval\n"
+    "  -k         accepted: there are no lasting approvals, each command asks\n"
     "  -l         say what this user may run\n"
     "  -E -H -P -S  accepted and ignored: the environment is always reset\n";
 
@@ -337,9 +337,10 @@ static NSString *sudo_typed_in(const struct sudo_terminal *t, bool stdin_tty, bo
     return where;
 }
 
-// The scope of an "Ask once per session" approval: one Termios tab and its
-// session, for its foreground program only. nil: no approval for the session
-// is offered or used.
+// The scope a lasting approval would have: one Termios tab and its session,
+// for its foreground program only; nil: none. The admin capability has no
+// "once per session" level (GuestPolicyCore.c), so no approval lasts; the
+// scope stays as a second lock.
 static NSString *sudo_scope(const struct sudo_terminal *t) {
     if (!t->app_tab || !t->foreground)
         return nil;
@@ -374,8 +375,8 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             guest_printf(stderr_fd, "sudo: %s\n%s", args.error, sudo_usage);
             return 1;
         case SUDO_NOTHING:
-            // -k ends an "Ask once per session" approval; -v has none to
-            // refresh: each command asks.
+            // -k and -v: there is no lasting approval to end or refresh;
+            // each command asks.
             guest_policy_end_session_grants();
             return 0;
         case SUDO_LIST:
@@ -445,8 +446,8 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                     args.mode == SUDO_LOGIN ? "root login shell" : "root shell");
         }
         NSString *displayed = @(display);
-        // sudo -k COMMAND: the approval for this session ends first, so the
-        // command is asked for again.
+        // sudo -k COMMAND: accepted; no approval lasts, so the command is
+        // asked for anyway.
         if (args.drop_grant)
             guest_policy_end_session_grants();
 
