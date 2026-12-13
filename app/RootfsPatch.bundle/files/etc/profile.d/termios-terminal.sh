@@ -26,9 +26,15 @@ fi
 # Values the app hands a new session's login shell, which login does not
 # pass on: TZ, the app version, the directory to start in and a command to
 # run first (from the Open Terminal with Command action in Shortcuts).
+# The folder is one all may write to (sticky, like /tmp): only a regular
+# file of this shell's own user, never a link, is honoured, so that a file
+# another user left for this pid (a root shell started by sudo -i keeps the
+# pid of the sudo that the user's program ran) does nothing.
 termios_session_dir=${TERMIOS_SESSION_DIR:-/run/termios-session}
 termios_session_file=$termios_session_dir/session-$$
-if [ -r "$termios_session_file" ]; then
+termios_session_own() { [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }
+termios_start_command=
+if termios_session_own "$termios_session_file" && [ -r "$termios_session_file" ]; then
 	while IFS='=' read -r termios_key termios_value; do
 		case "$termios_key" in
 		TZ) [ -z "$TZ" ] && export TZ="$termios_value" ;;
@@ -41,7 +47,7 @@ if [ -r "$termios_session_file" ]; then
 fi
 case "$termios_start_command" in
 "$termios_session_dir"/command-*)
-	if [ -f "$termios_start_command" ]; then
+	if termios_session_own "$termios_start_command"; then
 		termios_command_text=$(cat "$termios_start_command")
 		rm -f "$termios_start_command"
 		sh -c "$termios_command_text"
@@ -55,3 +61,4 @@ for termios_stale in "$termios_session_dir"/session-* "$termios_session_dir"/com
 done
 unset termios_session_dir termios_session_file termios_key termios_value termios_stale \
 	termios_start_command termios_command_text
+unset -f termios_session_own
