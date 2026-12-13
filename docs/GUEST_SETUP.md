@@ -249,7 +249,11 @@ looked up, first match first, in the directories listed in
 `TERMIOS_SETUP_PROFILES` (colon-separated), `~/.config/termios-setup/profiles`,
 `/etc/termios-setup/profiles` and the installed set, so a file in
 `~/.config/termios-setup/profiles` replaces a built-in profile of the same
-name.
+name. `root` working on another user's home (`login-as`, or `sudo termios
+setup apply`) skips that user's `~/.config/termios-setup/profiles`: a file
+there would run as `root`. The per-user files of a profile (`ts_block`,
+`git config`, keys, a Python environment) are then written as that user,
+and a start file that is a link is left alone.
 
 ```sh
 # termios setup profile

@@ -428,6 +428,11 @@ forget` on it, removes the line again, so with nothing warm the boot does no
 extra work. Changing `/etc/inittab` needs root, which is the default guest
 user. The setting takes effect at the next guest start.
 
+`init` runs the line as `root`. `_boot` starts the programs as the user who
+owns the records folder it names, and only from records of that user: a
+folder of a normal user never gets a program started as `root`, and a folder
+that is a link, or one others may write to, starts nothing.
+
 What warm start costs:
 
 - **Memory**, all the time the app runs: the program's own memory (for a

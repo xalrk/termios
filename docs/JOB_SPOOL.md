@@ -231,7 +231,11 @@ Termios. `termios service disable NAME` for the last enabled service removes
 the line again. Changing `/etc/inittab` needs root, the default guest user;
 for another user `enable` says that the service starts only with a session.
 The line takes effect at the next start of Linux; `termios service hook
-status` shows both. A daemon started at every launch costs its start-up
+status` shows both. `init` runs the line as `root`; `_boot` starts the
+services as the user who owns the services folder it names, and only the
+services of that user, so a folder of a normal user never starts one as
+`root`, and a folder that is a link or that others may write to starts
+nothing. A daemon started at every launch costs its start-up
 under the interpreter and the memory of one Python process at every launch,
 background launches included; idle, it costs almost no processor time (see
 [In the Termios guest](#in-the-termios-guest)).

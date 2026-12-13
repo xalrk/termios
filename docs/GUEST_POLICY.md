@@ -7,6 +7,10 @@ agent program steered by text in a web page, an issue or a tool result uses
 the commands exactly as documented, and a malicious package calls them
 directly. Termios therefore decides natively, outside the guest, which
 requests go ahead. The guest can neither read nor change that decision.
+The decision belongs to the Linux system as a whole: it does not depend on
+which Linux user a program runs as. Within the guest, the normal user is
+separated from `root` by the kernel's Linux permission checks and by `sudo`
+asking for each command ([What the normal user cannot do](manual/linux.md#what-the-normal-user-cannot-do)).
 
 The parts:
 
@@ -160,7 +164,7 @@ subcommand's review settles them:
 | `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
 | `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera`. Three at once, then one every 5 seconds |
 | `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts`. Three at once, then one a minute |
-| `admin` | `sudo` | ask | session, off | `sudo`: one command as `root`. Every prompt needs Face ID, Touch ID or the passcode; `always` does not exist. Off sends `sudo` to the password (`doas`). See [Users and administrator commands](manual/linux.md#users-and-administrator-commands) |
+| `admin` | `sudo` | ask | session, off | `sudo`: one command as `root`. Every prompt needs Face ID, Touch ID or the passcode; `always` does not exist. The prompt shows the whole command (one too long to show is refused) and the asking program's name, process id, parent and terminal; `sudo -k COMMAND` ends a session grant before asking. Off sends `sudo` to the password (`doas`). See [Users and administrator commands](manual/linux.md#users-and-administrator-commands) |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` (asked once its arguments are read; `--status` and `--stop` ask nothing), and the microphone for `termios listen` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |

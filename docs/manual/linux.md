@@ -51,10 +51,18 @@ sudo -i apk upgrade      # a command run by root's login shell
 sudo -n true             # fails instead of asking
 ```
 
-Each time, Termios shows the command, the folder and the user ("Run as
-administrator: apk add git") and asks for Face ID, Touch ID or the device
-passcode. Only after that does the command start, as `root`, in place of
-`sudo`. The command runs with a fresh environment: `PATH` is
+Each time, Termios shows the command, the folder, the user and the program
+that asks ("Run as administrator: apk add git", "Asked by: sh (pid 812,
+parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the device
+passcode. The command is always shown whole: one too long for the prompt
+(about 400 characters) is refused, and belongs in a script that is then run
+with `sudo`. The program names are the ones programs give themselves; the
+process id and the terminal are the kernel's. Only after the approval does
+the command start, as `root`, in place of `sudo`. It keeps standard input,
+output and error, and every other open file is closed; its umask has at least
+`022`; it gets a descriptor table, root, working folder and umask of its own,
+even when the program that ran `sudo` shared them with another process. The
+command runs with a fresh environment: `PATH` is
 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (a command
 name is looked up there, never in the caller's `PATH`), `HOME` is `/root`,
 `SUDO_USER`, `SUDO_UID`, `SUDO_GID` and `SUDO_COMMAND` say who asked for
@@ -68,7 +76,7 @@ Permissions ([Permissions](permissions.md)):
 | Level | `sudo` |
 |---|---|
 | Ask every time (default) | Each command asks. |
-| Ask once per session | One approval covers every `sudo` until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it. Off by default. |
+| Ask once per session | One approval covers every `sudo` until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it, and `sudo -k COMMAND` ends it and asks for the command. Off by default. |
 | Off | `sudo` asks for the user's password through `doas` instead. |
 
 There is no "Always": no program gets `root` without the device owner.
@@ -83,6 +91,57 @@ the approval on the device works. `doas` can also be used directly.
 tracer could change the command after the approval. A system that was not
 set up, or where Skip was chosen, logs in as `root`; `sudo` then runs the
 command without asking.
+
+### What the normal user cannot do
+
+The normal user is a security boundary inside the guest: a program running
+as that user, an agent program for example, cannot become `root` or act as
+`root` without the device owner approving the exact command. The emulated
+kernel applies the Linux permission rules for that:
+
+- Files: the owner, group and other permission bits, with the user's
+  supplementary groups. Only the owner or `root` changes a file's mode or
+  times (anyone allowed to write it may set its times to now); only `root`
+  changes its owner, and the owner may change its group only to one of their
+  own groups. Truncating needs write permission. Writing to, truncating or
+  changing the owner of a set-user-ID or set-group-ID program clears those
+  bits.
+- Shared folders such as `/tmp` (the sticky bit): only the owner of a file,
+  or of the folder, removes or renames it. A link in such a folder that
+  belongs to someone else is not followed, by `root` either, and a hard link
+  needs a file the user owns or may read and write, never a set-user-ID one.
+- Only `root` mounts or unmounts file systems (any kind, FUSE included),
+  changes the root folder (`chroot`), makes device files or sets the
+  supplementary groups.
+- Processes: another user's process, and one that raised its ids (a
+  set-user-ID program, or a command run by `sudo`), cannot be read or
+  changed through `/proc/PID/mem`, `maps`, `auxv` or `process_vm_readv`. A
+  `/proc/PID/mem` opened before a program raised its ids stops working at the
+  raise. A process that shares its descriptor table or folder state with the
+  user's program gets copies of its own at the raise.
+- What the system runs as `root` at start or on login does not take the
+  user's files: a new session's start command is honoured only from a file
+  of the session's own user; `termios keep` programs and `termios service`
+  services started at boot run as the user who owns their records; the
+  first-launch setup writes the user's own files as that user and never
+  follows links in their home.
+
+What it does not cover:
+
+- Defects of the emulated kernel or the app. The guest runs in one iOS
+  process, so a program that exploits such a defect is not held by Linux
+  users at all ([Security](../../SECURITY.md)).
+- Phone features. Permissions in Settings > Permissions belong to the whole
+  Linux system, not to a Linux user: a program of the normal user may ask
+  for what `root` may ask for, under the same settings.
+- What a `sudo` command does once approved. It runs as `root` with the
+  caller's terminal; approve only a command that was just typed for this
+  purpose.
+- The user's own files. Anything running as the user can change everything
+  of that user, the shell start files included.
+- Files outside the guest's permissions: folders mounted from the Files app
+  (`/mnt/NAME`) belong to `root` in the guest, and an exported system
+  holds every user's files.
 
 Further users are created with BusyBox `adduser`. To log in as another user
 in every new session, change **Launch cmd** in the advanced settings (see
