@@ -52,27 +52,39 @@ sudo -n true             # fails instead of asking
 ```
 
 Each time, Termios shows the command, the folder, the user, where it was
-typed and the program that asks ("Run as administrator: apk add git",
-"Typed in: tab 1 of 2 (/dev/pts/0), its foreground program", "Asked by: sh
-(pid 812, parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the
-device passcode. The command is always shown whole: one too long for the
+typed, whether that tab is the one on screen and the program that asks
+("Run as administrator: apk add git", "Typed in: tab 1 of 2 (/dev/pts/0),
+its foreground program", "Its tab on screen: yes", "Asked by: sh (pid 812,
+parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the device
+passcode. In safe mode `sudo` refuses. The command is always shown whole: one too long for the
 prompt (about 400 characters) is refused, and belongs in a script that is
 then run with `sudo`.
 
-"Typed in" comes from the kernel, which no program can change: whether the
-request comes from one of Termios's tabs, and from the program in front in
-that tab. Anything else is shown in capitals: "NOT a Termios tab" for a
-terminal of another program (tmux, `termios session`, `termios keep`, ssh,
+"Typed in" states facts of the kernel: whether the request comes from one
+of Termios's tabs, and whether from the program in front in that tab at that
+moment. It tells where a request was **not** typed: "NOT a Termios tab" for
+a terminal of another program (tmux, `termios session`, `termios keep`, ssh,
 `script`) or for a program with no terminal, and "BACKGROUND" for a program
-started in the background of a tab. Such a request was not necessarily typed
-by the device owner. The program names in "Asked by" are the ones programs
+in the background of a tab. It does not tell that the device owner typed
+it: a program running in that tab (an agent started there) is the program
+in front, a program in the background of the tab can bring itself to the
+front (as on Linux), and a program of the user can make the user's shell in
+any tab run a command. "Its tab on screen" comes from the app, and no guest
+program can change it: "yes" only when the request comes from the tab shown
+behind the prompt. Approve a command only when it is the one just typed in
+the tab on screen. The program names in "Asked by" are the ones programs
 give themselves; the process id and the terminal are the kernel's.
 
-When a program of the user could change what runs (the program file, or for
-`sudo sh x.sh` and `sudo python3 x.py` the first file named, is the user's or
-writable by them, or so is a folder on its path), the prompt adds a row
-"USER can change: FILE": approving it approves whatever that file holds
-when the command starts.
+When a program of the user could change what runs or what it reads, the
+prompt adds a row "USER can change: ...", naming each of: the folder the
+command runs in (`sudo make install`, `sudo git pull`, `sudo python3 -m
+pkg`, `sudo npm install -g .`, `sudo pip install .` run what is there), the
+program file, and every argument that names an existing file or folder
+(also the value in `NAME=VALUE` and `--option=VALUE`), when it is the
+user's, writable by them, a folder they can add files to, or on a path
+through a folder of theirs. Approving it approves whatever these hold when
+the command starts. Text that is not a file name, such as the script of
+`sh -c '...'`, is not checked.
 
 From the moment `sudo` starts, its working folder, root and umask, and its
 descriptor table, are its own, even when the program that ran `sudo` shared
@@ -102,11 +114,13 @@ There is no "Always": no program gets `root` without the device owner.
 "Use Face ID for sudo" on the setup screen sets this permission. When Face
 ID fails or is cancelled, the system's own sheet asks for the device
 passcode; cancelling that too refuses the command. The Linux password does
-not make the user `root` while approval is on: only with the level Off does
-`sudo` hand over to `doas`, and only then does the rule for it exist
-(`permit :wheel` in `/etc/doas.d/termios.conf`, asking every time). Termios
-writes that file when the level is set to Off and removes it when the level
-is on again, and checks it at each start. `doas` comes from the Alpine
+not make the user `root` while approval is on: only with the level Off, and
+not in safe mode, does `sudo` hand over to `doas`, and only then does the
+rule for it exist (`permit :wheel` in `/etc/doas.d/termios.conf`, asking
+every time). Termios writes that file when the level is set to Off and
+removes it when the level is on again or safe mode comes on, and checks it
+at each launch before any program starts. If it cannot be removed, `doas`
+loses its set-user-ID bit and `sudo` refuses until it is. `doas` comes from the Alpine
 `main` repository, so it is installed with the chosen tools once a network
 connection is there. The password has at least 8 characters; it also
 guards the login.
@@ -179,7 +193,12 @@ What it does not cover:
   for what `root` may ask for, under the same settings.
 - What a `sudo` command does once approved. It runs as `root` with the
   caller's terminal; approve only a command that was just typed for this
-  purpose, and check the "Typed in" row.
+  purpose, in the tab on screen ("Its tab on screen: yes").
+- Programs of the user acting in a tab. A program the user runs in a tab
+  (an agent, say) is that tab's program in front, and any program of the
+  user may change the memory of the user's other programs, the shells in
+  the tabs included (the Linux rule for one user). The prompt cannot tell
+  such a request from one the owner typed; only the command it shows can.
 - A `root` shell in a terminal the user's programs can type into. Inside
   tmux (`termios session`, `termios keep`) any program of the user can send
   keys to every pane with `tmux send-keys`, so never run `sudo -s`, `sudo -i`

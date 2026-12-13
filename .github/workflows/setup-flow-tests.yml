@@ -176,4 +176,29 @@ jobs:
           sh "$B/tests/setup-flow/scripts-login.sh" > login.log 2>&1 || true
           cat login.log
           expect_fail login.log 'login-as wrote a doas rule'
+          expect_fail before.log '^FAIL 5g:'
+          # Checks added after the second pass, against the app's files of
+          # its last commit (b11c0466): safe mode and the password route,
+          # a doas rule that cannot be removed, and the "can change" row.
+          P=b11c0466
+          mkdir -p "$RUNNER_TEMP/p2/app"
+          for f in GuestPolicyCore.c GuestPolicyCore.h GuestAppWrites.h GuestSudoChecks.h; do
+            git show "$P:app/$f" > "$RUNNER_TEMP/p2/app/$f"
+          done
+          cc -std=c11 -D_DEFAULT_SOURCE -I"$RUNNER_TEMP/p2" tests/policy/policy-core.c \
+            "$RUNNER_TEMP/p2/app/GuestPolicyCore.c" -o "$RUNNER_TEMP/policy-core-2"
+          "$RUNNER_TEMP/policy-core-2" > policy2.log 2>&1 || true
+          cat policy2.log
+          expect_fail policy2.log 'check failed: !guest_policy_password_route(&policy)'
+          BD="$B/build-arm64-linux"
+          defs=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
+          if grep -q -- '-DISH_JIT=1' "$BD/compile_commands.json"; then defs+=(-DISH_JIT=1); fi
+          clang -O2 -Wall "${defs[@]}" -I"$RUNNER_TEMP/p2" -I"$B" -I"$BD" -pthread tests/overlay/app-writes.c \
+            -Wl,--start-group "$BD/libish.a" "$BD/libish_emu.a" "$BD/libfakefs.a" \
+            -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$RUNNER_TEMP/app-writes-2"
+          timeout -k 5 60 "$RUNNER_TEMP/app-writes-2" > appwrites2.log 2>&1 || true
+          cat appwrites2.log
+          expect_fail appwrites2.log 'FAIL  a rule that cannot be removed'
+          expect_fail appwrites2.log 'FAIL  /tmp as the working folder'
+          expect_fail appwrites2.log 'FAIL  every argument that names a file or folder'
           exit "$missing"
