@@ -3,7 +3,9 @@
 # PREFIX/bin/termios-setup is the script; PREFIX/share/termios/setup holds
 # doctor.sh and the profiles. The default PREFIX, ~/.local, keeps this copy
 # apart from the one the app installs under /usr/local and replaces on
-# updates; ~/.local/bin comes first on PATH after termios setup base.
+# updates. termios setup base puts ~/.local/bin after the system's folders on
+# PATH (a program of the user's cannot stand in for sudo), so this copy runs
+# by its full path, ~/.local/bin/termios-setup, while the app's is installed.
 # Usage: sh install.sh [PREFIX]
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
