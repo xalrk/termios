@@ -109,3 +109,12 @@ jobs:
           cat before.log
           echo "Failed checks at $BASE:"
           grep '^FAIL' before.log
+
+      - name: The run-as step test fails there
+        run: |
+          if SRC="$RUNNER_TEMP/base" BUILD_DIR="$RUNNER_TEMP/base/build-arm64-linux" CC=clang \
+              bash tests/arm64/upstream/run-offload-then-exec.sh; then
+            echo "::error::the run-as step test passed at $BASE"
+            exit 1
+          fi
+          echo "The run-as step test failed at $BASE, as expected"

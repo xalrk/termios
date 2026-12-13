@@ -133,7 +133,7 @@ as_user mkdir -p "$K"
 chmod 700 "$K"
 mkdir -p /tmp/ub/c
 chmod 1777 /tmp/ub/c
-as_user sh -c "printf 'version=1\ndir=/\ncommand=id -u > /tmp/ub/c/warm\nresume=\nwarm=1\nhome=\npath=\n' > $K/warm.conf"
+as_user sh -c "printf 'version=1\ndir=/\ncommand=id -u > /tmp/ub/c/warm\nresume=\nwarm=1\nhome=\npath=\n' > $K/job.conf"
 # A tmux stand-in: no sessions; a new one runs its command at once.
 cat > /ub/stub/tmux <<'EOF'
 #!/bin/sh
