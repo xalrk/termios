@@ -51,18 +51,37 @@ sudo -i apk upgrade      # a command run by root's login shell
 sudo -n true             # fails instead of asking
 ```
 
-Each time, Termios shows the command, the folder, the user and the program
-that asks ("Run as administrator: apk add git", "Asked by: sh (pid 812,
-parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the device
-passcode. The command is always shown whole: one too long for the prompt
-(about 400 characters) is refused, and belongs in a script that is then run
-with `sudo`. The program names are the ones programs give themselves; the
-process id and the terminal are the kernel's. Only after the approval does
-the command start, as `root`, in place of `sudo`. It keeps standard input,
-output and error, and every other open file is closed; its umask has at least
-`022`; it gets a descriptor table, root, working folder and umask of its own,
-even when the program that ran `sudo` shared them with another process. The
-command runs with a fresh environment: `PATH` is
+Each time, Termios shows the command, the folder, the user, where it was
+typed and the program that asks ("Run as administrator: apk add git",
+"Typed in: tab 1 of 2 (/dev/pts/0), its foreground program", "Asked by: sh
+(pid 812, parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the
+device passcode. The command is always shown whole: one too long for the
+prompt (about 400 characters) is refused, and belongs in a script that is
+then run with `sudo`.
+
+"Typed in" comes from the kernel, which no program can change: whether the
+request comes from one of Termios's tabs, and from the program in front in
+that tab. Anything else is shown in capitals: "NOT a Termios tab" for a
+terminal of another program (tmux, `termios session`, `termios keep`, ssh,
+`script`) or for a program with no terminal, and "BACKGROUND" for a program
+started in the background of a tab. Such a request was not necessarily typed
+by the device owner. The program names in "Asked by" are the ones programs
+give themselves; the process id and the terminal are the kernel's.
+
+When a program of the user could change what runs (the program file, or for
+`sudo sh x.sh` and `sudo python3 x.py` the first file named, is the user's or
+writable by them, or so is a folder on its path), the prompt adds a row
+"USER can change: FILE": approving it approves whatever that file holds
+when the command starts.
+
+From the moment `sudo` starts, its working folder, root and umask, and its
+descriptor table, are its own, even when the program that ran `sudo` shared
+them with another process, so no other process can move the folder the
+prompt shows. If the folder is renamed, or the program file replaced, while
+the prompt is up, `sudo` refuses. Only after the approval does the command
+start, as `root`, in place of `sudo`. It keeps standard input, output and
+error, and every other open file is closed; its umask has at least `022`.
+The command runs with a fresh environment: `PATH` is
 `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (a command
 name is looked up there, never in the caller's `PATH`), `HOME` is `/root`,
 `SUDO_USER`, `SUDO_UID`, `SUDO_GID` and `SUDO_COMMAND` say who asked for
@@ -76,7 +95,7 @@ Permissions ([Permissions](permissions.md)):
 | Level | `sudo` |
 |---|---|
 | Ask every time (default) | Each command asks. |
-| Ask once per session | One approval covers every `sudo` until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it, and `sudo -k COMMAND` ends it and asks for the command. Off by default. |
+| Ask once per session | An approval given with "Allow for this session" covers later `sudo` commands typed in the same tab, in the same shell session, by the program in front there, until Termios goes to the background or 15 minutes pass without one; `sudo -k` ends it, and `sudo -k COMMAND` ends it and asks for the command. A `sudo` from another tab, from tmux or ssh, from a program in the background or from one with no terminal is asked every time. Off by default. |
 | Off | `sudo` asks for the user's password through `doas` instead. |
 
 There is no "Always": no program gets `root` without the device owner.
@@ -124,7 +143,20 @@ kernel applies the Linux permission rules for that:
   of the session's own user; `termios keep` programs and `termios service`
   services started at boot run as the user who owns their records; the
   first-launch setup writes the user's own files as that user and never
-  follows links in their home.
+  follows links in their home or walks the folders there as `root`, and
+  `termios sshd` changes a login user's `~/.ssh` as that user.
+- Files that come in from iOS (shared to Termios, opened in it, dropped on
+  it) are written to `~/Inbox` as the user the terminal logs in as, never
+  as `root`: a link at `~/Inbox` is refused.
+- Native programs (`rg`) open files without the guest's permission checks,
+  so they run only for `root`; for the user the guest's own program of the
+  same name runs instead (install it with `apk`), see
+  [Native programs](../NATIVE_PROGRAMS.md).
+- A folder picked with `termios pick -d --at PATH` by a program of the user
+  is mounted only below `/mnt`, `/media` or a folder that user owns, never
+  below `/root`.
+- `termios session send` refuses to type into a session whose program in
+  front runs as another user.
 
 What it does not cover:
 
@@ -136,7 +168,15 @@ What it does not cover:
   for what `root` may ask for, under the same settings.
 - What a `sudo` command does once approved. It runs as `root` with the
   caller's terminal; approve only a command that was just typed for this
-  purpose.
+  purpose, and check the "Typed in" row.
+- A `root` shell in a terminal the user's programs can type into. Inside
+  tmux (`termios session`, `termios keep`) any program of the user can send
+  keys to every pane with `tmux send-keys`, so never run `sudo -s`, `sudo -i`
+  or `su` there; use a Termios tab of its own.
+- Prompts drawn in the terminal. A program can print anything, a password
+  prompt that looks like `sudo`'s or `doas`'s included, and read what is
+  typed. The system sheet with Face ID, Touch ID or the passcode cannot be
+  drawn by a guest program.
 - The user's own files. Anything running as the user can change everything
   of that user, the shell start files included.
 - Files outside the guest's permissions: folders mounted from the Files app

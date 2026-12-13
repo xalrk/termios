@@ -357,7 +357,11 @@ a function pointer stored in initialised data, is not rewritten.
   by an absolute path argument.
 - Guest file ownership and permissions do not apply: the program opens host
   files in the guest's tree directly with the app's access (see
-  [Files outside the guest](#files-outside-the-guest) for the rest).
+  [Files outside the guest](#files-outside-the-guest) for the rest). So a
+  native program runs only for a process whose effective user is `root`;
+  for any other user the guest's own program of the same name runs instead
+  (for `rg`, Alpine's `ripgrep` once installed), and without one the
+  placeholder says the command is unavailable.
 - Static initialisers run during `dlopen`, before the imports are rebound.
 - The program image's imports are rebound, and in the dylibs the framework
   brings with it only `pthread_create`, `chdir`, `fchdir` and the `exit`
