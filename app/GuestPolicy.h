@@ -199,6 +199,8 @@ enum guest_level guest_policy_level_now(enum guest_capability capability);
 // Whether safe mode is on; for code that skips work in safe mode, such as
 // restoring Files folder mounts at launch.
 bool guest_policy_safe_mode(void);
+// guest_policy_password_route of the current policy (GuestPolicyCore.h).
+bool guest_policy_password_route_now(void);
 // Replaces the policy and saves it. The caller authenticates first when
 // guest_policy_change_needs_auth says so. Returns false when saving failed;
 // the change then applies until Termios quits.

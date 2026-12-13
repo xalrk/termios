@@ -1154,6 +1154,27 @@ static void test_navigation(void) {
 // "Ask once per session" for sudo covers only the terminal and session that
 // approved it: a request without one (a program in the background, another
 // program's terminal) is never covered and never offered the grant.
+#ifndef GUEST_POLICY_PASSWORD_ROUTE
+// Before guest_policy_password_route, sudo and the doas rule followed the
+// effective level of admin, which safe mode turns Off.
+#define guest_policy_password_route(p) (guest_policy_effective_level((p), GUEST_CAP_ADMIN) == GUEST_LEVEL_OFF)
+#endif
+
+// The Linux password makes a user root only with admin set to Off, never in
+// safe mode (which reads every capability as Off).
+static void test_password_route(void) {
+    reset();
+    CHECK(!guest_policy_password_route(&policy));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_OFF));
+    CHECK(guest_policy_password_route(&policy));
+    policy.safe_mode = true;
+    CHECK(!guest_policy_password_route(&policy));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_password_route(&policy));
+    policy.safe_mode = false;
+    CHECK(!guest_policy_password_route(&policy));
+}
+
 static void test_admin_scope(void) {
     reset();
     CHECK(guest_policy_set_level(&policy, GUEST_CAP_ADMIN, GUEST_LEVEL_SESSION));
@@ -1210,6 +1231,7 @@ int main(void) {
     test_review_findings();
     test_navigation();
     test_admin_scope();
+    test_password_route();
     printf("policy-core-ok %u checks\n", checks);
     return 0;
 }

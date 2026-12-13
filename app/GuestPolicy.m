@@ -1130,6 +1130,14 @@ bool guest_policy_safe_mode(void) {
     return result;
 }
 
+bool guest_policy_password_route_now(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    bool result = guest_policy_password_route(&policy);
+    pthread_mutex_unlock(&policy_lock);
+    return result;
+}
+
 bool guest_policy_apply(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
     pthread_mutex_lock(&policy_lock);

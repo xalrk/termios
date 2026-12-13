@@ -195,6 +195,13 @@ bool guest_policy_change_needs_auth(const struct guest_policy *from, const struc
 // (except info and haptic); for a list-only capability the most permissive
 // entry, or OFF when the list is empty; otherwise the capability's level.
 enum guest_level guest_policy_effective_level(const struct guest_policy *policy, enum guest_capability capability);
+
+// Whether the Linux password may make a user root (sudo hands over to doas,
+// and the doas rule exists): only when "Administrator commands" is set to
+// Off, and never in safe mode, which turns every capability off but must not
+// open this other way to root.
+#define GUEST_POLICY_PASSWORD_ROUTE 1
+bool guest_policy_password_route(const struct guest_policy *policy);
 // The level of a coarse group: the most restrictive effective level among its
 // capabilities that are not OFF, or OFF when all of them are. -1 when no
 // capability has that group.

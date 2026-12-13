@@ -505,6 +505,10 @@ bool guest_policy_change_needs_auth(const struct guest_policy *from, const struc
     return false;
 }
 
+bool guest_policy_password_route(const struct guest_policy *policy) {
+    return !policy->safe_mode && policy->levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_OFF;
+}
+
 enum guest_level guest_policy_effective_level(const struct guest_policy *policy, enum guest_capability capability) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     if (info == NULL || (policy->safe_mode && !info->safe_mode))
