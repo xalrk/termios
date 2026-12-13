@@ -66,7 +66,7 @@ env:
   # pinned minirootfs; apk checks the index signatures. Update together when
   # the branch publishes new builds.
   APK_PACKAGES: >-
-    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
+    nodejs=24.24.0-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
   BUNDLE_MIB: '20'
   OUT: ${{ github.workspace }}/profile-out
   # Paired A/B timing: base commit (A) against this commit (B), both plain

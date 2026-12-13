@@ -39,7 +39,7 @@ env:
   CC: clang
   # Same pins as linux-profile.yml (tests/profile/prepare-guest.sh).
   APK_PACKAGES: >-
-    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
+    nodejs=24.24.0-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
   BUNDLE_MIB: '2'
   OUT: ${{ github.workspace }}/sanitizer-out
 
