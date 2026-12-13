@@ -26,6 +26,12 @@
 #include "fs/stat.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#import "Terminal.h"
+#import "TerminalSessions.h"
+
+// The driver of Termios's own tabs (app/Terminal.m): a pseudo-terminal whose
+// other end is a tab on the screen, not a program.
+extern struct tty_driver ios_pty_driver;
 
 #define SUDO_DOAS "/usr/bin/doas"
 
@@ -230,6 +236,147 @@ static NSString *sudo_asked_by(void) {
             parentName.length > 0 ? parentName : @"none", terminal];
 }
 
+// The terminal a request comes from, as the kernel knows it: no program can
+// name itself into another one. A request typed in a Termios tab comes from
+// that tab's foreground process group; one from another pseudo-terminal
+// (tmux, ssh, script) or from the background was not necessarily typed by the
+// owner.
+struct sudo_terminal {
+    bool has_tty;      // the process has a controlling terminal
+    bool app_tab;      // and it is one of Termios's tabs
+    bool foreground;   // and the process is in its foreground group
+    int major, num;
+    pid_t_ sid;
+    __strong Terminal *terminal; // the tab's terminal, for app_tab
+};
+
+static struct sudo_terminal sudo_terminal_now(void) {
+    struct sudo_terminal t = {.major = -1, .num = -1};
+    lock(&pids_lock);
+    lock(&current->group->lock);
+    pid_t_ pgid = current->group->pgid;
+    t.sid = current->group->sid;
+    struct tty *tty = current->group->tty;
+    if (tty != NULL) {
+        lock(&ttys_lock);
+        lock(&tty->lock);
+        t.has_tty = true;
+        t.major = tty->driver->major;
+        t.num = tty->num;
+        t.foreground = tty->fg_group == pgid && tty->session == t.sid && !tty->hung_up;
+        t.app_tab = tty->driver == &ios_pty_driver && tty->data != NULL;
+        if (t.app_tab)
+            t.terminal = (__bridge Terminal *) tty->data;
+        unlock(&tty->lock);
+        unlock(&ttys_lock);
+    }
+    unlock(&current->group->lock);
+    unlock(&pids_lock);
+    return t;
+}
+
+// The tab's place in its window's strip ("tab 2 of 3"), or nil. Tab titles
+// are left out: a program can set them.
+static NSString *sudo_tab_place(Terminal *terminal) {
+    NSUUID *uuid = terminal.uuid;
+    if (uuid == nil)
+        return nil;
+    __block NSString *place = nil;
+    void (^find)(void) = ^{
+        NSArray<TerminalSession *> *group = [TerminalSessionRegistry groupContainingTerminalUUID:uuid];
+        for (NSUInteger i = 0; i < group.count; i++) {
+            if ([group[i].terminal.uuid isEqual:uuid])
+                place = [NSString stringWithFormat:@"tab %lu of %lu", (unsigned long) i + 1,
+                        (unsigned long) group.count];
+        }
+    };
+    if (NSThread.isMainThread)
+        find();
+    else
+        dispatch_sync(dispatch_get_main_queue(), find);
+    return place;
+}
+
+// The prompt's "Typed in" row.
+static NSString *sudo_typed_in(const struct sudo_terminal *t, bool stdin_tty) {
+    NSString *where;
+    NSString *device = t->major == TTY_PSEUDO_SLAVE_MAJOR ? [NSString stringWithFormat:@"/dev/pts/%d", t->num] :
+            [NSString stringWithFormat:@"tty %d:%d", t->major, t->num];
+    if (!t->has_tty) {
+        where = @"NOT a Termios tab: a program with no terminal";
+    } else if (!t->app_tab) {
+        where = [NSString stringWithFormat:@"NOT a Termios tab: %@ belongs to another program (tmux, ssh, script)",
+                device];
+    } else {
+        NSString *place = sudo_tab_place(t->terminal) ?: @"a Termios tab";
+        where = t->foreground ? [NSString stringWithFormat:@"%@ (%@), its foreground program", place, device] :
+                [NSString stringWithFormat:@"%@ (%@), but by a program in the BACKGROUND", place, device];
+    }
+    if (!stdin_tty)
+        where = [where stringByAppendingString:@"; its input is not the keyboard"];
+    return where;
+}
+
+// The scope of an "Ask once per session" approval: one Termios tab and its
+// session, for its foreground program only. nil: no approval for the session
+// is offered or used.
+static NSString *sudo_scope(const struct sudo_terminal *t) {
+    if (!t->app_tab || !t->foreground)
+        return nil;
+    return [NSString stringWithFormat:@"tab %d:%d sid %d", t->major, t->num, (int) t->sid];
+}
+
+// Whether a process of the caller could change what path names before it
+// runs: the file, a link on the way or a folder on the way is the caller's,
+// the file is writable by the caller, or a folder on the way is writable by
+// the caller (in a sticky folder only the caller's own entries count, and
+// those are the caller's anyway). The path as typed and as resolved.
+static bool sudo_walk_changeable(const char *path) {
+    if (path[0] != '/')
+        return true;
+    size_t length = strlen(path);
+    char prefix[MAX_PATH];
+    if (length >= sizeof(prefix))
+        return true;
+    for (size_t end = 1; end <= length; end++) {
+        if (end < length && path[end] != '/')
+            continue;
+        memcpy(prefix, path, end);
+        prefix[end] = '\0';
+        struct statbuf st;
+        if (generic_statat(AT_PWD, prefix, &st, false) < 0)
+            return false;
+        if (st.uid == current->euid)
+            return true;
+        bool last = end == length;
+        if (last)
+            return (st.mode & S_IFMT) == S_IFREG && access_check(&st, AC_W) == 0;
+        if ((st.mode & S_IFMT) == S_IFDIR && !(st.mode & S_ISVTX) && access_check(&st, AC_W) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool sudo_changeable(NSString *path) {
+    const char *typed = path.fileSystemRepresentation;
+    if (sudo_walk_changeable(typed))
+        return true;
+    char resolved[MAX_PATH];
+    return path_normalize(AT_PWD, typed, resolved, N_SYMLINK_FOLLOW) == 0 && resolved[0] == '/' &&
+            sudo_walk_changeable(resolved);
+}
+
+static NSString *sudo_absolute(NSString *name, NSString *cwd) {
+    return [name hasPrefix:@"/"] ? name : [NSString stringWithFormat:@"%@/%@",
+            [cwd isEqualToString:@"/"] ? @"" : cwd, name];
+}
+
+static bool sudo_same_file(NSString *path, const struct statbuf *before) {
+    struct statbuf now;
+    return generic_statat(AT_PWD, path.fileSystemRepresentation, &now, true) == 0 && now.dev == before->dev &&
+            now.inode == before->inode;
+}
+
 static int sudo_main(void *context, const char *guest_file, int argc, char **argv, int stdin_fd, int stdout_fd,
         int stderr_fd) {
     (void) context;
@@ -333,8 +480,12 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
         enum guest_level level = guest_policy_level_now(GUEST_CAP_ADMIN);
         bool asked = false;
         int status = GUEST_EXIT_DENIED;
+        struct sudo_terminal terminal = sudo_terminal_now();
         if (level != GUEST_LEVEL_OFF) {
-            if (args.non_interactive && !guest_policy_allowed_now(GUEST_CAP_ADMIN, "")) {
+            guest_policy_set_scope(sudo_scope(&terminal).UTF8String);
+            bool allowed_now = guest_policy_allowed_now(GUEST_CAP_ADMIN, "");
+            guest_policy_set_scope(NULL);
+            if (args.non_interactive && !allowed_now) {
                 guest_printf(stderr_fd, "sudo: a password is required\n");
                 return 1;
             }
@@ -347,15 +498,58 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                 return 1;
             }
             NSString *where = args.mode == SUDO_LOGIN ? @"/root" : cwd;
-            NSString *rows = [NSString stringWithFormat:@"Run as administrator: %@" GUEST_POLICY_ROW
-                    "In folder: %@" GUEST_POLICY_ROW "As user: %@" GUEST_POLICY_ROW "Asked by: %@",
+            // The program, and for "sudo sh x.sh" or "sudo python3 x.py" the
+            // first operand when it is a file: if a process of the caller
+            // can change what runs, the prompt says so, and the owner
+            // approves whatever it will contain.
+            NSMutableArray<NSString *> *changeable = [NSMutableArray array];
+            if (sudo_changeable(path))
+                [changeable addObject:path];
+            if (args.mode == SUDO_COMMAND) {
+                for (int i = args.command + 1; i < argc; i++) {
+                    if (argv[i][0] == '-')
+                        continue;
+                    NSString *operand = sudo_absolute(@(argv[i]), cwd);
+                    struct statbuf info;
+                    if (generic_statat(AT_PWD, operand.fileSystemRepresentation, &info, true) == 0 &&
+                            (info.mode & S_IFMT) == S_IFREG && sudo_changeable(operand))
+                        [changeable addObject:@(argv[i])];
+                    break;
+                }
+            }
+            NSMutableString *rows = [NSMutableString stringWithFormat:@"Run as administrator: %@" GUEST_POLICY_ROW
+                    "In folder: %@" GUEST_POLICY_ROW "As user: %@" GUEST_POLICY_ROW "Typed in: %@" GUEST_POLICY_ROW
+                    "Asked by: %@",
                     guest_clean_line(displayed, 0), guest_clean_line(where, 200), guest_clean_line(user, 64),
+                    guest_clean_line(sudo_typed_in(&terminal, native_offload_handler_isatty(0)), 200),
                     guest_clean_line(sudo_asked_by(), 160)];
+            if (changeable.count > 0)
+                [rows appendFormat:GUEST_POLICY_ROW "%@ can change: %@", guest_clean_line(user, 64),
+                        guest_clean_line([changeable componentsJoinedByString:@", "], 200)];
+            struct statbuf program;
+            if (generic_statat(AT_PWD, path.fileSystemRepresentation, &program, true) < 0) {
+                guest_printf(stderr_fd, "sudo: %s: command not found\n", path.UTF8String);
+                return 1;
+            }
+            guest_policy_set_scope(sudo_scope(&terminal).UTF8String);
             status = guest_policy_check_rows(-1, "sudo", GUEST_CAP_ADMIN, "", rows.UTF8String);
+            guest_policy_set_scope(NULL);
             asked = true;
-            if (status == 0)
+            if (status == 0) {
+                // What runs is what was shown: the working folder (this
+                // task's own since the handler started, so only a rename
+                // can move it) and the program file.
+                if (args.mode != SUDO_LOGIN && ![guest_cwd() isEqualToString:cwd]) {
+                    guest_printf(stderr_fd, "sudo: refused: the folder was moved while asking\n");
+                    return 1;
+                }
+                if (!sudo_same_file(path, &program)) {
+                    guest_printf(stderr_fd, "sudo: refused: %s was replaced while asking\n", path.UTF8String);
+                    return 1;
+                }
                 return then_exec(path, command, root_environment(shell, user, uid, gid, displayed), true,
                         stderr_fd);
+            }
             switch (status) {
             case GUEST_EXIT_BACKGROUND:
                 guest_printf(stderr_fd, "sudo: Termios is not in front, so it cannot ask\n");
