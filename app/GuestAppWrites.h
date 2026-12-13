@@ -114,9 +114,12 @@ static inline bool guest_doas_rule_sync(bool password_route) {
         return false;
     }
     bool done = guest_doas_remove(GUEST_DOAS_OLD_RULE);
+    // Whatever is at the rule's name goes first (a link is removed, never
+    // followed), then the rule is made new.
+    bool removed = guest_doas_remove(GUEST_DOAS_RULE);
     if (!password_route)
-        return guest_doas_remove(GUEST_DOAS_RULE) && done;
-    return guest_write_root_file(GUEST_DOAS_RULE, GUEST_DOAS_RULE_TEXT, strlen(GUEST_DOAS_RULE_TEXT), 0600) &&
+        return removed && done;
+    return removed && guest_write_root_file(GUEST_DOAS_RULE, GUEST_DOAS_RULE_TEXT, strlen(GUEST_DOAS_RULE_TEXT), 0600) &&
             done;
 }
 
