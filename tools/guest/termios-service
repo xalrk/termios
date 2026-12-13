@@ -714,7 +714,8 @@ boot_edit() {
     [ -f "$inittab" ] && grep -Fqx -- "$2" "$inittab" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
-    tmp=$inittab.termios-service.$$
+    # A new file of its own beside the inittab, never a name made before.
+    tmp=$(mktemp "$inittab.termios-service.XXXXXX" 2>/dev/null) || return 1
     if [ "$1" = on ]; then
         # A copy that fails must not replace the file.
         if [ -f "$inittab" ]; then cat "$inittab" >"$tmp"; else : >"$tmp"; fi 2>/dev/null &&
@@ -769,6 +770,7 @@ cmd_disable() {
 # here as a login session has them.
 cmd_boot() {
     [ $# -eq 2 ] || die 2 "usage: termios service _boot DIR HOME"
+    boot_as_owner "$@"
     base=$1
     HOME=$2
     TERMIOS_SERVICE_DIR=$base
@@ -782,12 +784,31 @@ cmd_boot() {
     cmd_autostart
 }
 
+# boot_as_owner DIR HOME: init runs _boot as root. The services in DIR run
+# as the user who owns it (this command runs again as that user), never as
+# root for a folder of a user; a folder that is a link, or one others may
+# write to, starts nothing.
+boot_as_owner() {
+    [ -d "$1" ] && [ ! -L "$1" ] || exit 0
+    uid=$(stat -c %u "$1" 2>/dev/null) && mode=$(stat -c %a "$1" 2>/dev/null) || exit 0
+    case $uid$mode in '' | *[!0-9]*) exit 0 ;; esac
+    [ $((0$mode & 022)) = 0 ] || exit 0
+    [ "$uid" = "$(id -u)" ] && return 0
+    [ "$(id -u)" = 0 ] || exit 0
+    who=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
+    [ -n "$who" ] || exit 0
+    exec su -s /bin/sh "$who" -c 'exec "$0" "$@"' "$self" _boot "$1" "$2"
+}
+
 cmd_autostart() {
     [ -d "$base" ] || return 0
     save_tz
     rc=0
+    me=$(id -u)
     for d in "$base"/*/; do
         if [ ! -f "$d/argv" ] || [ ! -f "$d/enabled" ]; then continue; fi
+        # Only services of this user.
+        [ ! -L "${d%/}" ] && [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue
         n=${d%/}
         n=${n##*/}
         supervisor_pid "$n" && continue

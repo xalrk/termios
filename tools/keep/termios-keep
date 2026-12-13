@@ -1157,11 +1157,13 @@ boot_line() {
 }
 
 boot_edit() {
-    local have=0 tmp="$INITTAB.termios-keep.$$"
+    local have=0 tmp
     local comment='# termios keep: start the programs set to warm (termios keep warm NAME off removes it)'
     [ -f "$INITTAB" ] && grep -Fqx -- "$2" "$INITTAB" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    # A new file of its own beside the inittab, never a name made before.
+    tmp=$(mktemp "$INITTAB.termios-keep.XXXXXX" 2>/dev/null) || return 1
     if [ "$1" = on ]; then
         # A copy that fails must not replace the file.
         if [ -f "$INITTAB" ]; then cat "$INITTAB" > "$tmp"; else : > "$tmp"; fi 2>/dev/null &&
@@ -1262,14 +1264,37 @@ cmd_login() {
     cmd_keep "$n"
 }
 
+# boot_as_owner DIR ARG...: init runs _boot as root. The programs kept in
+# DIR run as the user who owns it (the command runs again as that user:
+# $SELF ARG...), never as root for a folder of a user; a folder that is a
+# link, or one others may write to, starts nothing.
+boot_as_owner() {
+    local dir=$1 uid mode who
+    shift
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 0
+    uid=$(stat -c %u "$dir" 2>/dev/null) && mode=$(stat -c %a "$dir" 2>/dev/null) || exit 0
+    case $uid$mode in '' | *[!0-9]*) exit 0 ;; esac
+    [ $((0$mode & 022)) = 0 ] || exit 0
+    [ "$uid" = "$(id -u)" ] && return 0
+    [ "$(id -u)" = 0 ] || exit 0
+    who=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
+    [ -n "$who" ] || exit 0
+    exec su -s /bin/sh "$who" -c 'exec "$0" "$@"' "$SELF" "$@"
+}
+
 # _boot: from /etc/inittab at guest start. Starts each warm program that is
-# not running, detached, as termios keep NAME would.
+# not running, detached, as termios keep NAME would, as the user whose
+# records they are.
 cmd_boot() {
     [ -n "${1:-}" ] && STATE=$1
+    boot_as_owner "$STATE" _boot "$STATE"
     command -v "$TMUX_BIN" >/dev/null 2>&1 || exit 0
-    local f n
+    local f n me
+    me=$(id -u)
     for f in "$STATE"/*.conf; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        # Only records of this user (the folder's owner).
+        [ "$(stat -c %u "$f" 2>/dev/null)" = "$me" ] || continue
         n=${f##*/}
         n=${n%.conf}
         valid_name "$n" && read_record "$n" && [ "$r_warm" = 1 ] || continue
