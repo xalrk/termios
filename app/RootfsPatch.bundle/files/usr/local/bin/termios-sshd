@@ -200,18 +200,30 @@ valid_key_line() {
     return $rc
 }
 
-ensure_ssh_dir() {
-    mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR" || die "cannot create $SSH_DIR"
-    [ -f "$AUTH_KEYS" ] || : > "$AUTH_KEYS" || die "cannot create $AUTH_KEYS"
-    chmod 600 "$AUTH_KEYS"
-    if [ "$LOGIN" != root ]; then
-        chown "$LOGIN" "$SSH_DIR" "$AUTH_KEYS" || die "cannot give $SSH_DIR to $LOGIN"
+# as_login CMD...: run CMD as the login user when root runs this for another
+# user. Root never reads or changes that user's ~/.ssh by path: a link there
+# could point at /etc. The user's own permissions apply instead.
+as_login() {
+    if [ "$LOGIN" = root ] || [ "$(id -u)" != 0 ]; then
+        "$@"
+    else
+        su -s /bin/sh -c '"$0" "$@"' -- "$LOGIN" "$@"
     fi
 }
 
+# The login user's authorized_keys, read as that user ("" when missing).
+read_keys() {
+    as_login sh -c '[ ! -f "$1" ] || cat -- "$1"' sh "$AUTH_KEYS" 2>/dev/null
+}
+
+ensure_ssh_dir() {
+    as_login sh -c 'umask 077 && mkdir -p -- "$1" && chmod 700 -- "$1" &&
+        { [ -f "$2" ] || : > "$2"; } && chmod 600 -- "$2"' sh "$SSH_DIR" "$AUTH_KEYS" ||
+        die "cannot create $SSH_DIR as $LOGIN"
+}
+
 key_count() {
-    [ -f "$AUTH_KEYS" ] || { echo 0; return; }
-    grep -Ec "(^|[[:space:]])($KEY_TYPES)[[:space:]]" "$AUTH_KEYS"
+    read_keys | grep -Ec "(^|[[:space:]])($KEY_TYPES)[[:space:]]"
 }
 
 # confirm QUESTION: yes with -y, otherwise ask on the terminal.
@@ -606,7 +618,7 @@ cmd_add_key() {
             continue
         fi
         blob=$(key_blob "$line")
-        if [ -f "$AUTH_KEYS" ] && grep -Fq " $blob" "$AUTH_KEYS"; then
+        if read_keys | grep -Fq " $blob"; then
             dup=$((dup + 1))
             continue
         fi
@@ -624,14 +636,13 @@ cmd_add_key() {
     fingerprints "$tmp.new" | sed 's/^/  /'
     confirm "Let the holder of each key log in as $LOGIN?" || die "nothing added"
     ensure_ssh_dir
-    cat "$tmp.new" >> "$AUTH_KEYS" || die "cannot write $AUTH_KEYS"
+    as_login sh -c 'cat >> "$1"' sh "$AUTH_KEYS" < "$tmp.new" || die "cannot write $AUTH_KEYS"
     say "Added $count key(s)."
 }
 
 # Numbered key lines: "N<TAB>line" for every key in authorized_keys.
 numbered_keys() {
-    [ -f "$AUTH_KEYS" ] || return 0
-    awk -v types="(^|[[:space:]])($KEY_TYPES)[[:space:]]" '$0 ~ types {print NR "\t" $0}' "$AUTH_KEYS"
+    read_keys | awk -v types="(^|[[:space:]])($KEY_TYPES)[[:space:]]" '$0 ~ types {print NR "\t" $0}'
 }
 
 cmd_list_keys() {
@@ -686,8 +697,8 @@ EOF
     confirm "Remove the key(s) above?" || die "nothing removed"
     local keep
     keep=$(mktemp) || die "cannot create a temporary file"
-    awk -v drop="$matches" 'BEGIN {n = split(drop, d, " "); for (i = 1; i <= n; i++) skip[d[i]] = 1} !(NR in skip)' "$AUTH_KEYS" > "$keep" &&
-        cat "$keep" > "$AUTH_KEYS"
+    read_keys | awk -v drop="$matches" 'BEGIN {n = split(drop, d, " "); for (i = 1; i <= n; i++) skip[d[i]] = 1} !(NR in skip)' > "$keep" &&
+        as_login sh -c 'cat > "$1"' sh "$AUTH_KEYS" < "$keep"
     rm -f "$keep"
     say "Removed $(printf '%s' "$matches" | wc -w | tr -d ' ') key(s)."
 }
