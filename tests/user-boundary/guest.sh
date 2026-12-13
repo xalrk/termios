@@ -169,6 +169,22 @@ else
 fi
 rm -rf "$H/.shrc" /etc/ub-race
 
+# 5g. The git-ssh profile, run as root at session start, reads the user's
+# key files as the user: a public key the user linked to a file of root's
+# is not printed into the session.
+rm -rf "$H/.ssh"
+printf 'ub-git-secret-line\n' > /etc/ub-gitsecret
+chmod 600 /etc/ub-gitsecret
+as_user sh -c 'mkdir -p "$1/.ssh" && chmod 700 "$1/.ssh" && printf "k\n" > "$1/.ssh/id_ed25519" &&
+    ln -s /etc/ub-gitsecret "$1/.ssh/id_ed25519.pub"' sh "$H"
+login_as ubuser git-ssh
+if grep -q ub-git-secret-line /tmp/ub/login-as-ubuser.log; then
+    bad "5g: the git-ssh profile printed a file of root's through the user's link"
+else
+    ok "5g: the git-ssh profile reads the user's key files as the user"
+fi
+rm -rf "$H/.ssh" /etc/ub-gitsecret
+
 # 6. termios sshd for a login user whose ~/.ssh is a link to a folder of
 # root's: root changes nothing there. Without the link the folder and the
 # key file are made, owned by the user.

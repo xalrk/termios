@@ -67,7 +67,9 @@ gitssh_key() {
 
 gitssh_known_host() {
     _kh=$TS_HOME/.ssh/known_hosts
-    if [ -f "$_kh" ] && ssh-keygen -F "$TS_GIT_HOST" -f "$_kh" >/dev/null 2>&1; then
+    # Files in the home are read as their user (ts_as_owner), never by root
+    # through a link the user put there.
+    if [ -f "$_kh" ] && ts_as_owner "$_kh" ssh-keygen -F "$TS_GIT_HOST" -f "$_kh" >/dev/null 2>&1; then
         ts_info "$TS_GIT_HOST is already in $_kh"
         return 0
     fi
@@ -141,7 +143,7 @@ gitssh_test_connection() {
     _opts="-o ConnectTimeout=20 -o StrictHostKeyChecking=yes -i $TS_SSH_KEY"
     [ "$TS_SSH_PASSPHRASE" = none ] && _opts="$_opts -o BatchMode=yes"
     # shellcheck disable=SC2086
-    _out=$(env HOME="$TS_HOME" ssh -T $_opts "git@$TS_GIT_HOST" 2>&1)
+    _out=$(ts_as_owner "$TS_SSH_KEY" env HOME="$TS_HOME" ssh -T $_opts "git@$TS_GIT_HOST" 2>&1)
     case $_out in
         *"successfully authenticated"*|*"Welcome to"*|*"Hi "*)
             ts_info "connected to $TS_GIT_HOST: $(printf '%s' "$_out" | head -n 1)" ;;
@@ -163,7 +165,13 @@ profile_apply() {
     if [ "$TS_DRY" = 0 ]; then
         ts_say ""
         ts_say "Public key ($TS_SSH_KEY.pub):"
-        cat "$TS_SSH_KEY.pub"
+        # As the key's user, and only a regular file (a FIFO there would
+        # hold up the session start).
+        if [ -f "$TS_SSH_KEY.pub" ] && [ ! -L "$TS_SSH_KEY.pub" ]; then
+            ts_as_owner "$TS_SSH_KEY.pub" cat "$TS_SSH_KEY.pub"
+        else
+            ts_warn "$TS_SSH_KEY.pub is not a regular file"
+        fi
     fi
     return 0
 }
