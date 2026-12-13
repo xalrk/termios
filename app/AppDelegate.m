@@ -35,7 +35,7 @@
 #include "fs/devices.h"
 #include "fs/path.h"
 #include "GuestAppWrites.h"
-void guest_sudo_sync_password_route(void);
+void guest_sudo_sync_password_route(bool now);
 #if !ISH_LINUX && defined(GUEST_ARM64)
 #include "DebugServer.h"
 #endif
@@ -250,7 +250,7 @@ static int bootError;
 
     [self configureDns];
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-    guest_sudo_sync_password_route(); // the doas rule follows "Administrator commands" (GuestSudo.m)
+    guest_sudo_sync_password_route(true); // the doas rule follows "Administrator commands" (GuestSudo.m)
 #endif
     
     exit_hook = ios_handle_exit;

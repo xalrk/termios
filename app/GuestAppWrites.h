@@ -89,6 +89,24 @@ static inline bool guest_write_resolv_conf(const char *text, size_t length) {
     "# (sudo hands over to doas). Termios removes it when the setting is on.\n" \
     "permit :wheel\n"
 
+#define GUEST_DOAS_PROGRAM "/usr/bin/doas"
+
+// Sets (on) or clears the set-user-ID bit of doas, when it is a regular file
+// of root's: without the bit it cannot make anyone root, whatever its rules
+// say. True when doas is missing or now has the bit as asked.
+static inline bool guest_doas_setuid(bool on) {
+    struct statbuf info;
+    int err = generic_statat(AT_PWD, GUEST_DOAS_PROGRAM, &info, false);
+    if (err == _ENOENT)
+        return true;
+    if (err < 0 || (info.mode & S_IFMT) != S_IFREG || info.uid != 0)
+        return !on && err == 0 && (info.mode & 06000) == 0;
+    int mode = (int) (info.mode & 07777);
+    int wanted = on ? (mode | 04000) : (mode & ~06000);
+    return wanted == mode ||
+            generic_setattrat(AT_PWD, GUEST_DOAS_PROGRAM, make_attr(mode, (mode_t_) wanted), false) == 0;
+}
+
 // Removes an entry of /etc/doas.d (never what a link points to). True when
 // it is gone.
 static inline bool guest_doas_remove(const char *path) {
@@ -97,10 +115,12 @@ static inline bool guest_doas_remove(const char *path) {
 }
 
 // Makes the doas rules match the setting, for a current task acting as
-// root: password_route is true when "Administrator commands" is Off. Run at
-// each session start and whenever the setting changes. True when the rules
-// match.
-static inline bool guest_doas_rule_sync(bool password_route) {
+// root: password_route is guest_policy_password_route ("Administrator
+// commands" Off, not in safe mode). Run at each launch and whenever the
+// setting changes. True when the rules match. When the route is closed and
+// a rule cannot be removed, doas loses its set-user-ID bit instead (fail
+// closed); opening the route gives it back.
+static inline bool guest_doas_rule_sync_rules(bool password_route) {
     struct statbuf dir;
     int err = generic_statat(AT_PWD, GUEST_DOAS_DIR, &dir, false);
     if (err == 0 && ((dir.mode & S_IFMT) != S_IFDIR || dir.uid != 0))
@@ -121,6 +141,15 @@ static inline bool guest_doas_rule_sync(bool password_route) {
         return removed && done;
     return removed && guest_write_root_file(GUEST_DOAS_RULE, GUEST_DOAS_RULE_TEXT, strlen(GUEST_DOAS_RULE_TEXT), 0600) &&
             done;
+}
+
+static inline bool guest_doas_rule_sync(bool password_route) {
+    bool synced = guest_doas_rule_sync_rules(password_route);
+    if (password_route)
+        return synced && guest_doas_setuid(true);
+    if (!synced)
+        guest_doas_setuid(false);
+    return synced;
 }
 
 #endif
