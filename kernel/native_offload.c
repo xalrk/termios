@@ -1558,6 +1558,13 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     bool guest_args = entry && (entry->flags & NATIVE_HANDLER_GUEST_ARGS);
     if (!entry || !(handler || entry->context_handler) || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
             argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
+    // A handler without NATIVE_HANDLER_GUEST_ARGS reads and writes host files
+    // with no guest permission check (a native program recursing through a
+    // folder): only root, which those checks would not stop, may run one.
+    // Anyone else gets the guest file (for a placeholder, the guest's own
+    // program of the same name).
+    if (!guest_args && current->euid != 0)
+        return _ENOEXEC;
     const char *root_source = get_root_source();
     bool host_paths = !guest_args && root_source;
     bool grammar = host_paths && entry->path_args && entry->operands != 0;
@@ -1659,6 +1666,14 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     err = prepare_offload_pipe(&output[1], stdio[2], true);
     if (err < 0) goto rollback;
     err = begin_exec_semantics();
+    if (err < 0) goto rollback;
+    // As Linux does at every execve, the descriptor table becomes the
+    // program's own; so do the root, working directory and umask, as for a
+    // program that raises its ids. A handler may ask before it raises (sudo):
+    // what it showed (the working folder) must be what the raised program
+    // gets, so no process sharing them (CLONE_FILES, CLONE_FS) may change
+    // them while it asks.
+    err = exec_unshare_files_fs(true);
     if (err < 0) goto rollback;
     if (cwd_fd >= 0) {
         if (thread_cwd_enter(cwd_fd, &saved_cwd) < 0) { err = errno_map(); goto rollback; }
@@ -1792,6 +1807,9 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
                             size_t argc, const char *argv, const char *envp) {
     if (!native_path || !guest_file || !argv || !envp || argc == 0 ||
             argc > INT_MAX || argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
+    // A host program has no guest permission checks: root only (exec_handler).
+    if (current->euid != 0)
+        return _ENOEXEC;
     char **native_argv = build_native_argv(native_path, argc, argv);
     if (!native_argv) return _ENOMEM;
     char **native_envp = build_native_envp(envp);

@@ -4,7 +4,10 @@
 // exec fails, so the program that ran the handler never continues raised.
 // Raised, it starts with a descriptor table and fs state of its own (none
 // shared with a process of the user), descriptors 3 and up marked to close
-// at the exec, and a umask with 022 set.
+// at the exec, and a umask with 022 set. Those become the handler's own
+// before it runs, so a process sharing them cannot move the working folder
+// while the handler asks (sudo's prompt). A handler that works on host files
+// (no NATIVE_HANDLER_GUEST_ARGS) runs for root only.
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -17,6 +20,16 @@
 #include "fs/path.h"
 #include "fs/fd.h"
 #include "kernel/fs.h"
+
+// Checks that print FAIL and let the test go on, so a run against an older
+// dispatcher shows every one that fails.
+static int soft_failures;
+static void soft(bool ok, const char *what) {
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        soft_failures++;
+    }
+}
 
 static jmp_buf exited;
 static int exit_status = -1;
@@ -33,6 +46,7 @@ static struct fdtable *seen_files;
 static struct fs_info *seen_fs;
 static mode_t_ seen_umask;
 static bool seen_close[4];
+static char seen_cwd[MAX_PATH];
 static void join(char *out, size_t size, const char *packed, size_t count) {
     out[0] = '\0';
     for (size_t i = 0; count == (size_t) -1 ? *packed != '\0' : i < count; i++) {
@@ -56,6 +70,9 @@ int __wrap_do_execve(const char *file, size_t argc, const char *argv, const char
     seen_files = current->files;
     seen_fs = current->fs;
     seen_umask = current->fs->umask;
+    seen_cwd[0] = '\0';
+    if (current->fs->pwd != NULL && generic_getpath(current->fs->pwd, seen_cwd) < 0)
+        seen_cwd[0] = '\0';
     for (int f = 0; f < 4; f++)
         seen_close[f] = (unsigned) f < current->files->size && current->files->files[f] != NULL &&
                 bit_test(f, current->files->cloexec);
@@ -63,8 +80,22 @@ int __wrap_do_execve(const char *file, size_t argc, const char *argv, const char
 }
 
 static bool as_root, ask;
+// A process of the user sharing the handler's fs state and descriptor table
+// (CLONE_FS, CLONE_FILES), which acts while the handler asks.
+static struct fs_info *peer_fs;
+static struct fdtable *peer_files;
+static struct fs_info *handler_fs;
+static struct fdtable *handler_files;
 static int handler(void *context, const char *file, int argc, char **argv, int in, int out, int err) {
     (void) context; (void) file; (void) argc; (void) argv; (void) in; (void) out; (void) err;
+    handler_fs = current->fs;
+    handler_files = current->files;
+    if (peer_fs != NULL) {
+        struct fd *elsewhere = generic_open("/elsewhere", O_RDONLY_ | O_DIRECTORY_, 0);
+        assert(!IS_ERR(elsewhere));
+        fs_chdir(peer_fs, elsewhere);
+        peer_fs->umask = 0;
+    }
     if (!ask)
         return 3;
     const char *args[] = {"prog", "one two", NULL};
@@ -79,6 +110,14 @@ static int handler(void *context, const char *file, int argc, char **argv, int i
 }
 
 static const char packed[] = "/bin/probe\0arg\0";
+
+static int host_calls;
+static int host_handler(void *context, const char *file, int argc, char **argv, int in, int out, int err) {
+    (void) context; (void) file; (void) argc; (void) argv; (void) in; (void) out; (void) err;
+    host_calls++;
+    return 0;
+}
+static const char host_packed[] = "/bin/hostprog\0/\0";
 
 static void user_ids(void) {
     current->uid = current->euid = current->suid = current->fsuid = 1000;
@@ -101,10 +140,13 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     assert(native_offload_add_context_handler("probe", handler, NULL,
             NATIVE_HANDLER_GUEST_ARGS | NATIVE_HANDLER_EXACT_OUTPUT) == 0);
+    // A native program: host paths, no guest permission checks.
+    assert(native_offload_add_context_handler("hostprog", host_handler, NULL, NATIVE_HANDLER_EXACT_OUTPUT) == 0);
     const char *none[] = {"x", NULL};
     // Outside a handler there is nothing to hand over.
     assert(native_offload_handler_then_exec("/bin/x", none, none, true) == -1);
     assert(mount_root(&realfs, argv[1]) == 0 && become_first_process() == 0);
+    assert(generic_mkdirat(AT_PWD, "/elsewhere", 0755) == 0);
 
     // A handler that names no program: the task ends with its status.
     user_ids();
@@ -147,6 +189,27 @@ int main(int argc, char **argv) {
     assert(!seen_close[0] && !seen_close[1] && !seen_close[2] && seen_close[3]);
     assert(seen_umask == 022 && shared_fs->umask == 0);
     assert(!bit_test(3, shared_files->cloexec));
+    // The handler itself already ran with its own: they were unshared
+    // before it could ask, not only once it was approved.
+    soft(handler_fs != shared_fs && handler_files != shared_files,
+            "unshared-before-ask: the handler ran with the fs state and descriptors it shares");
+    // The peer moves the shared working directory and clears the umask
+    // while the handler asks: the raised program still runs where the
+    // handler was started, with 022 in its umask.
+    user_ids();
+    struct fd *top = generic_open("/", O_RDONLY_ | O_DIRECTORY_, 0);
+    assert(!IS_ERR(top));
+    fs_chdir(current->fs, top);
+    peer_fs = current->fs;
+    peer_files = current->files;
+    peer_fs->refcount++;
+    peer_files->refcount++;
+    current->fs->umask = 022;
+    assert(run() == 0 && exec_calls == 1 && seen_euid == 0);
+    soft(strcmp(seen_cwd, "") == 0 || strcmp(seen_cwd, "/") == 0,
+            "peer-chdir: a peer's chdir during the prompt moved the raised program");
+    soft(seen_umask == 022, "peer-umask: the raised program lost 022 from its umask");
+    peer_fs = NULL;
     // Without as_root nothing of this changes.
     user_ids();
     as_root = false;
@@ -171,6 +234,27 @@ int main(int argc, char **argv) {
     exec_result = _ENOENT;
     assert(run() == -1000 && exit_status == (127 << 8) && exec_calls == 1 && !exec_force_secure);
 
+    // A native program (host paths) as the user: declined before it runs,
+    // so the guest's own program of that name runs instead.
+    user_ids();
+    host_calls = 0;
+    int declined = -1;
+    if (setjmp(exited) == 0)
+        declined = native_offload_exec("[builtin]", "/bin/hostprog", 2, host_packed, "");
+    soft(declined == _ENOEXEC && host_calls == 0, "native-as-user: a native program ran for a user that is not root");
+    // A program of the user that is set-user-ID root runs it.
+    user_ids();
+    host_calls = 0;
+    current->euid = 0;
+    if (setjmp(exited) == 0)
+        native_offload_exec("[builtin]", "/bin/hostprog", 2, host_packed, "");
+    assert(host_calls == 1 && exit_status == 0);
+    current->euid = 1000;
+
+    if (soft_failures > 0) {
+        printf("offload-then-exec: %d failure(s)\n", soft_failures);
+        return 1;
+    }
     printf("offload-then-exec-ok\n");
     return 0;
 }
