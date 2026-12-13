@@ -708,10 +708,10 @@ static void offer_shared_link(void) {
     NSString *link = [home stringByAppendingPathComponent:SHARED_MOUNT_NAME];
     if (generic_statat(AT_PWD, link.fileSystemRepresentation, &info, false) == 0)
         return; // never replace what is there
-    if (generic_symlinkat(SHARED_MOUNT_POINT.fileSystemRepresentation, AT_PWD, link.fileSystemRepresentation) == 0) {
-        generic_setattrat(AT_PWD, link.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
-        generic_setattrat(AT_PWD, link.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
-    }
+    // The link stays root's: giving it to the user by path afterwards could
+    // give them whatever a program of theirs put at the name meanwhile. In
+    // their own home the user can remove it all the same.
+    generic_symlinkat(SHARED_MOUNT_POINT.fileSystemRepresentation, AT_PWD, link.fileSystemRepresentation);
 #endif
 }
 

@@ -1,0 +1,133 @@
+// Host-linked: writes the app makes into the guest from its own threads
+// (app/GuestAppWrites.h), on the fakefs root the app uses. /etc/resolv.conf
+// is root's and 0644, never written through a link. A file shared into
+// Termios is written by a task acting as the receiving user: a link the user
+// put at ~/Inbox is refused, and a link the user swaps in below it leads
+// nowhere root's.
+#define ISH_INTERNAL // fs/fake.h
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <sqlite3.h>
+#include "kernel/calls.h"
+#include "kernel/fs.h"
+#include "kernel/init.h"
+#include "fs/fake.h"
+#include "fs/fake-db.h"
+#include "fs/fd.h"
+#include "fs/path.h"
+#include "app/GuestAppWrites.h"
+
+static int failures;
+static void check(int ok, const char *what) {
+    printf("  %s  %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok)
+        failures++;
+}
+
+static void make_fs(const char *dir) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/data", dir);
+    assert(mkdir(path, 0777) == 0);
+    snprintf(path, sizeof(path), "%s/meta.db", dir);
+    sqlite3 *db;
+    assert(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) == SQLITE_OK);
+    const char *schema =
+        "pragma journal_mode=wal;"
+        "create table meta (id integer unique default 0, db_inode integer);"
+        "insert into meta (db_inode) values (0);"
+        "create table stats (inode integer primary key, stat blob);"
+        "create table paths (path blob primary key, inode integer references stats(inode));"
+        "create index inode_to_path on paths (inode, path);"
+        "pragma user_version=3;";
+    assert(sqlite3_exec(db, schema, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+}
+
+static bool stat_of(const char *path, struct statbuf *info) {
+    return generic_statat(AT_PWD, path, info, false) == 0;
+}
+
+static int create(const char *path) {
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0644);
+    if (IS_ERR(fd))
+        return (int) PTR_ERR(fd);
+    fd_close(fd);
+    return 0;
+}
+
+static void as_root(void) {
+    guest_task_act_as(current, 0, 0);
+}
+
+int main(void) {
+    alarm(30);
+    char dir[] = "/tmp/overlay-app-writes-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    make_fs(dir);
+    char data[600];
+    snprintf(data, sizeof(data), "%s/data", dir);
+    assert(mount_root(&fakefs, data) == 0);
+    char root_path[] = "";
+    struct mount *root = mount_find(root_path);
+    struct ish_stat dir_stat = {.mode = S_IFDIR | 0755};
+    db_begin_write(&root->fakefs);
+    path_create(&root->fakefs, "", &dir_stat);
+    db_commit(&root->fakefs);
+    mount_release(root);
+    assert(become_first_process() == 0);
+    as_root();
+    struct statbuf info;
+    assert(generic_mkdirat(AT_PWD, "/etc", 0755) == 0);
+    assert(generic_mkdirat(AT_PWD, "/etc/profile.d", 0755) == 0);
+    assert(generic_mkdirat(AT_PWD, "/home", 0755) == 0);
+    assert(generic_mkdirat(AT_PWD, "/home/u", 0755) == 0);
+    assert(generic_setattrat(AT_PWD, "/home/u", make_attr(uid, 1000), false) == 0);
+    assert(generic_setattrat(AT_PWD, "/home/u", make_attr(gid, 1000), false) == 0);
+
+    printf("resolv.conf:\n");
+    // An earlier launch's file, writable by everyone.
+    struct fd *old = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_EXCL_, 0666);
+    assert(!IS_ERR(old));
+    fd_close(old);
+    check(guest_write_resolv_conf("nameserver 192.0.2.1\n", 21), "written");
+    check(stat_of("/etc/resolv.conf", &info) && info.uid == 0 && (info.mode & 07777) == 0644,
+            "root's, 0644: other users cannot redirect root's lookups");
+    assert(generic_unlinkat(AT_PWD, "/etc/resolv.conf") == 0);
+    assert(generic_symlinkat("/etc/profile.d/x", AT_PWD, "/etc/resolv.conf") == 0);
+    check(!guest_write_resolv_conf("x\n", 2) && !stat_of("/etc/profile.d/x", &info), "a link is not written through");
+
+    printf("inbox:\n");
+    // The user made ~/Inbox a link to a folder of root's.
+    guest_task_act_as(current, 1000, 1000);
+    assert(generic_symlinkat("/etc/profile.d", AT_PWD, "/home/u/Inbox") == 0);
+    check(guest_inbox_ready("/home/u/Inbox") == _ELOOP, "a linked ~/Inbox is refused");
+    assert(generic_unlinkat(AT_PWD, "/home/u/Inbox") == 0);
+    check(guest_inbox_ready("/home/u/Inbox") == 0 && stat_of("/home/u/Inbox", &info) && info.uid == 1000 &&
+            (info.mode & S_IFMT) == S_IFDIR, "a missing ~/Inbox is made, the user's");
+    check(create("/home/u/Inbox/shared.txt") == 0 && stat_of("/home/u/Inbox/shared.txt", &info) &&
+            info.uid == 1000 && info.gid == 1000, "a shared file is the user's as made");
+    // A folder in the import swapped for a link to root's folder: the
+    // write is the user's, so it is refused there.
+    assert(generic_symlinkat("/etc/profile.d", AT_PWD, "/home/u/Inbox/dir") == 0);
+    check(create("/home/u/Inbox/dir/evil.sh") == _EACCES && !stat_of("/etc/profile.d/evil.sh", &info),
+            "a swapped-in link leads nowhere root's");
+    // What the same write did as root, as imports did before.
+    as_root();
+    check(create("/home/u/Inbox/dir/evil.sh") == 0 && stat_of("/etc/profile.d/evil.sh", &info),
+            "as root the same write lands in /etc/profile.d");
+
+    char command[700];
+    snprintf(command, sizeof(command), "rm -rf '%s'", dir);
+    if (system(command) != 0)
+        fprintf(stderr, "could not remove %s\n", dir);
+    if (failures > 0) {
+        printf("app-writes: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("app-writes: ok\n");
+    return 0;
+}

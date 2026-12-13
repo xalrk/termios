@@ -23,6 +23,7 @@
 #import "GuestConsent.h"
 #import "GuestActivity.h"
 #import "InboxHook.h"
+#include "GuestAppWrites.h"
 #import "GuestBanner.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
@@ -85,20 +86,16 @@ static NSString *numbered_name(NSString *name, NSUInteger number) {
 }
 
 struct copy_context {
-    int uid;
-    int gid;
     // Retained by the caller for the whole copy.
     __unsafe_unretained bool (^cancelled)(void);
 };
 
-static void apply_owner_and_times(NSString *guest, const struct stat *st, const struct copy_context *context) {
-    const char *path = guest.UTF8String;
-    if (context->uid >= 0)
-        generic_setattrat(AT_PWD, path, make_attr(uid, (uid_t_) context->uid), false);
-    if (context->gid >= 0)
-        generic_setattrat(AT_PWD, path, make_attr(gid, (uid_t_) context->gid), false);
+// Owners are never changed: what is made belongs to the current task's
+// user, who is the receiving user (a path is never given to anyone after
+// root made it, as a link could have redirected it). Only the times are set.
+static void apply_times(NSString *guest, const struct stat *st) {
     if (!S_ISLNK(st->st_mode))
-        generic_utime(AT_PWD, path, st->st_atimespec, st->st_mtimespec, true);
+        generic_utime(AT_PWD, guest.UTF8String, st->st_atimespec, st->st_mtimespec, true);
 }
 
 static int copy_file(const char *host, NSString *guest, const struct stat *st, const struct copy_context *context) {
@@ -197,7 +194,7 @@ static int copy_tree(NSString *host, NSString *guest, int depth, const struct co
                 return err;
         }
     }
-    apply_owner_and_times(guest, &st, context);
+    apply_times(guest, &st);
     return 0;
 }
 
@@ -221,8 +218,8 @@ static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *n
 }
 
 NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
-        int uid, int gid, bool (^cancelled)(void), NSString **error) {
-    struct copy_context context = {.uid = uid, .gid = gid, .cancelled = cancelled};
+        bool (^cancelled)(void), NSString **error) {
+    struct copy_context context = {.cancelled = cancelled};
     if (!coordinate)
         return copy_into_guest(source, guest_dir, name, &context, error);
     // Reading under coordination waits for other writers and makes file
@@ -320,22 +317,11 @@ void inbound_default_user(int *uid, int *gid, NSString **home, NSString **name) 
         *name = user;
 }
 
-// Makes the inbox directory, owned by the user, if it is missing.
-static int ensure_inbox(NSString *inbox, int uid, int gid) {
-    struct statbuf info;
-    if (generic_statat(AT_PWD, inbox.UTF8String, &info, true) == 0)
-        return (info.mode & S_IFMT) == S_IFDIR ? 0 : _ENOTDIR;
-    int err = generic_mkdirat(AT_PWD, inbox.UTF8String, 0755);
-    if (err < 0)
-        return err;
-    generic_setattrat(AT_PWD, inbox.UTF8String, make_attr(uid, (uid_t_) uid), false);
-    generic_setattrat(AT_PWD, inbox.UTF8String, make_attr(gid, (uid_t_) gid), false);
-    return 0;
-}
-
 // Imports run on their own serial queue, with a task of their own as the
-// current task: its root directory and credentials (root's) are the guest
-// filesystem context. Files are then given to the default user.
+// current task: its root directory is the guest filesystem context, and it
+// acts as the default user (guest_task_act_as), so everything it makes is
+// that user's and it reaches only what that user may: a link the user put
+// in their home leads nowhere root's.
 static dispatch_queue_t inbound_queue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
@@ -492,8 +478,9 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
             int uid, gid;
             NSString *home;
             find_default_user(user, &uid, &gid, &home);
+            guest_task_act_as(importer, uid, gid);
             NSString *inbox = join_guest_path(home, @"Inbox");
-            int err = ensure_inbox(inbox, uid, gid);
+            int err = guest_inbox_ready(inbox.UTF8String);
             if (err < 0) {
                 [failures addObject:guest_errno_text(inbox, err)];
                 for (TermiosInboundItem *item in items) {
@@ -517,9 +504,8 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                     NSString *name = item.name.length > 0 ? item.name : item.url.lastPathComponent;
                     NSURL *photo = shared_media_copy(item.url, name, &problem);
                     NSString *path = photo != nil ?
-                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, uid, gid, nil, &error) :
-                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, uid, gid, nil,
-                                    &error);
+                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, nil, &error) :
+                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, nil, &error);
                     if (photo != nil)
                         [NSFileManager.defaultManager removeItemAtURL:photo.URLByDeletingLastPathComponent error:nil];
                     if (problem != nil)

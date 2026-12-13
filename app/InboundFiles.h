@@ -16,12 +16,13 @@
 // absolute guest path) through the guest filesystem as the current task, under
 // a name not yet used there, derived from name or else from the source's own
 // name. Folders are copied recursively and symbolic links are recreated.
-// coordinate reads the source under file coordination. When uid and gid are
-// not negative they become the owner of everything created. cancelled, if not
-// nil, is polled between chunks. Returns the new guest path, or nil and sets
-// *error. Call on a thread whose current task may use the guest filesystem.
+// coordinate reads the source under file coordination. Everything created
+// belongs to the current task's user; no owner is changed afterwards.
+// cancelled, if not nil, is polled between chunks. Returns the new guest
+// path, or nil and sets *error. Call on a thread whose current task may use
+// the guest filesystem.
 NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
-        int uid, int gid, bool (^cancelled)(void), NSString **error);
+        bool (^cancelled)(void), NSString **error);
 
 // The user the terminal logs in as ("login -f USER" in the launch command,
 // or root), with uid, gid and home from the guest's /etc/passwd. Call with a
