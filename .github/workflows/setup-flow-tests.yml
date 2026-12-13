@@ -2,14 +2,23 @@ name: Setup flow tests
 
 # The first-launch setup and sudo: the C core (user names, the password
 # hash, sudo's arguments), login-as with stand-in system commands, the
-# guest policy tests (the admin capability), and the kernel's run-as step
-# (native_offload_handler_then_exec) built against the command-line runtime.
+# guest policy tests (the admin capability), the kernel's run-as step
+# (native_offload_handler_then_exec) built against the command-line runtime,
+# and the ordinary user as a security boundary (tests/user-boundary). With
+# the base input, the user-boundary checks also run against the runtime and
+# guest scripts of that commit, where they are expected to fail.
 
 on:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Also run the user-boundary checks against this commit (expected to fail there)
+        required: false
+        default: ''
   push:
     branches:
       - work/first-launch-setup
+      - work/setup-security
 
 permissions:
   contents: read
@@ -36,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            clang gcc make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
+            clang gcc make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3 musl-tools curl
 
       - name: Setup core and login-as
         run: CC=gcc bash tests/setup-flow/run.sh
@@ -55,3 +64,48 @@ jobs:
 
       - name: Overlay files at launch
         run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/overlay/run.sh
+
+      - name: The ordinary user as a boundary
+        run: ISH_BIN="$PWD/build-arm64-linux/ish" NATIVE=1 CC=gcc bash tests/user-boundary/run.sh
+
+  before:
+    name: User-boundary checks against ${{ inputs.base }}
+    if: ${{ inputs.base != '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      BASE: ${{ inputs.base }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3 musl-tools curl
+
+      - name: Build the runtime at the base commit
+        run: |
+          case "$BASE" in *[!0-9a-f]*) echo "base must be a commit id" >&2; exit 2 ;; esac
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          git -C "$RUNNER_TEMP/base" submodule update --init --recursive
+          make -C "$RUNNER_TEMP/base" build-arm64-linux CC=clang
+
+      - name: The checks fail there
+        run: |
+          if ISH_BIN="$RUNNER_TEMP/base/build-arm64-linux/ish" SRC="$RUNNER_TEMP/base" \
+              bash tests/user-boundary/run.sh > before.log 2>&1; then
+            cat before.log
+            echo "::error::the user-boundary checks passed at $BASE"
+            exit 1
+          fi
+          cat before.log
+          echo "Failed checks at $BASE:"
+          grep '^FAIL' before.log
