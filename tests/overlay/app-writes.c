@@ -64,12 +64,14 @@ static int create(const char *path) {
     return 0;
 }
 
+// The owner first, then the mode: a change of owner clears the set-user-ID
+// bit, as on Linux.
 static int make_file(const char *path, int mode, int uid) {
     int err = create(path);
     if (err == 0)
-        err = generic_setattrat(AT_PWD, path, make_attr(mode, mode), false);
-    if (err == 0)
         err = generic_setattrat(AT_PWD, path, make_attr(uid, uid), false);
+    if (err == 0)
+        err = generic_setattrat(AT_PWD, path, make_attr(mode, mode), false);
     return err;
 }
 
@@ -217,7 +219,7 @@ int main(void) {
     // name) while approval is on: doas loses its set-user-ID bit, so the
     // password makes nobody root.
     make_dir("/usr/bin", 0755);
-    assert(make_file("/usr/bin/doas", 04755, 0) == 0);
+    assert(make_file("/usr/bin/doas", 04755, 0) == 0 && stat_of("/usr/bin/doas", &info) && (info.mode & 07777) == 04755);
     make_dir("/etc/doas.d/termios.conf", 0755);
     assert(make_file("/etc/doas.d/termios.conf/x.conf", 0600, 0) == 0);
     bool synced = guest_doas_rule_sync(false);
