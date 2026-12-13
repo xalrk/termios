@@ -166,6 +166,8 @@ struct guest_prompt {
     const char *process;     // command and parent as the guest names them
     bool offer_session;
     bool offer_hold;         // offers "Deny for Now" (GUEST_ANSWER_HOLD)
+    bool offer_always;       // offers "Always Allow" (GUEST_ANSWER_ALWAYS; guest_policy_always_change)
+    bool always_needs_auth;  // that change needs device owner authentication, as in Settings
     bool needs_auth;         // allowing needs device owner authentication
     bool idn;                // the host is an international domain name
     bool insecure;           // plain http

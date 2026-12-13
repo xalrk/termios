@@ -585,6 +585,8 @@ static bool wait_cancellable(double seconds) {
     return true;
 }
 
+static bool apply_always(enum guest_capability capability, const char *key, bool authenticated);
+
 static int request(enum guest_capability capability, const char *target, const char *detail, bool test,
         bool *prompted) {
     const struct guest_capability_info *info = guest_capability_get(capability);
@@ -656,6 +658,16 @@ static int request(enum guest_capability capability, const char *target, const c
                     answer = GUEST_ANSWER_CANCELLED;
                 } else if (decision.verdict == GUEST_VERDICT_PROMPT) {
                     NSString *processText = process;
+                    // Whether the change "Always Allow" makes needs
+                    // authentication, decided as in Settings.
+                    bool always_needs_auth = true;
+                    if (decision.offer_always && !test) {
+                        pthread_mutex_lock(&policy_lock);
+                        struct guest_policy changed = policy;
+                        if (guest_policy_set_always(&changed, capability, key))
+                            always_needs_auth = guest_policy_change_needs_auth(&policy, &changed);
+                        pthread_mutex_unlock(&policy_lock);
+                    }
                     struct guest_prompt prompt = {
                         .capability = capability,
                         .target = key,
@@ -663,6 +675,8 @@ static int request(enum guest_capability capability, const char *target, const c
                         .process = processText.UTF8String,
                         .offer_session = decision.offer_session && !test,
                         .offer_hold = decision.offer_hold && !test,
+                        .offer_always = decision.offer_always && !test,
+                        .always_needs_auth = always_needs_auth,
                         .needs_auth = decision.needs_auth,
                         .idn = url_context.idn,
                         .insecure = url_context.insecure,
@@ -671,8 +685,15 @@ static int request(enum guest_capability capability, const char *target, const c
                         .saved_signins = url_context.saved_signins,
                     };
                     answer = prompt_handler(&prompt);
+                    // Only a prompt that offered it can answer Always Allow.
+                    if (answer == GUEST_ANSWER_ALWAYS && !prompt.offer_always)
+                        answer = GUEST_ANSWER_ONCE;
+                    else if (answer == GUEST_ANSWER_ALWAYS &&
+                            !apply_always(capability, key, prompt.always_needs_auth))
+                        answer = GUEST_ANSWER_ONCE;
                     bool shown = answer != GUEST_ANSWER_UNAVAILABLE;
-                    bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION;
+                    bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION ||
+                            answer == GUEST_ANSWER_ALWAYS;
                     // Recorded before the next prompt may start. A test
                     // takes a prompt token and starts a cooldown like a real
                     // request, but is never granted anything.
@@ -725,7 +746,7 @@ static int request(enum guest_capability capability, const char *target, const c
 
         if (prompted != NULL)
             *prompted = answer != GUEST_ANSWER_UNAVAILABLE && answer != GUEST_ANSWER_CANCELLED;
-        bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION;
+        bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION || answer == GUEST_ANSWER_ALWAYS;
         record_activity(info, key, detail, queue_full ? @"another permission prompt stayed open" :
                 @(guest_answer_text(answer)), process, allowed, test);
         if (allowed)
@@ -1138,9 +1159,9 @@ bool guest_policy_password_route_now(void) {
     return result;
 }
 
-bool guest_policy_apply(const struct guest_policy *value) {
+// Under policy_lock.
+static bool apply_locked(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
-    pthread_mutex_lock(&policy_lock);
     policy = *value;
     loaded = true;
     apply_switches_locked();
@@ -1150,9 +1171,34 @@ bool guest_policy_apply(const struct guest_policy *value) {
     if (status == errSecSuccess)
         store_mark_saved();
     describe_storage_locked();
+    return status == errSecSuccess;
+}
+
+bool guest_policy_apply(const struct guest_policy *value) {
+    pthread_mutex_lock(&policy_lock);
+    bool saved = apply_locked(value);
     pthread_mutex_unlock(&policy_lock);
     post_changed();
-    return status == errSecSuccess;
+    return saved;
+}
+
+// "Always Allow" on a prompt, after the authentication the prompt asked for:
+// the change Settings offers (guest_policy_set_always), made to the policy in
+// force now. False when it could not be made (safe mode came on, the list is
+// full, or it needs authentication now and the prompt did not ask for it);
+// the request is then allowed once.
+static bool apply_always(enum guest_capability capability, const char *key, bool authenticated) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    struct guest_policy changed = policy;
+    bool made = guest_policy_set_always(&changed, capability, key) &&
+            (authenticated || !guest_policy_change_needs_auth(&policy, &changed));
+    if (made && !apply_locked(&changed))
+        NSLog(@"guest policy: Always Allow applies until Termios quits: %s", storage_text);
+    pthread_mutex_unlock(&policy_lock);
+    if (made)
+        post_changed();
+    return made;
 }
 
 enum guest_policy_storage guest_policy_storage_state(void) {

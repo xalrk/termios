@@ -3,9 +3,15 @@
 // Grants come only from the button handlers below. The prompt has its own
 // opaque window above the app's windows, shows only text the app renders
 // itself (guest-supplied parts are escaped and labelled), makes Deny the
-// default for Return and Escape, keeps the Allow buttons inert for 600 ms after
-// any touch, move, focus change or activation, and is withdrawn when the app
-// leaves the foreground.
+// default for Return and Escape, keeps every button inert for 600 ms after it
+// appears and the Allow buttons also after any touch, move, focus change or
+// activation, ignores touches that began before it appeared, and is withdrawn
+// when the app leaves the foreground. An Allow button that needs device owner
+// authentication goes straight to it: the inert period, not a second alert,
+// keeps a tap meant for the terminal from reaching it.
+//
+// sudo (a capability marked confirm_only) gets its own layout: "Run as
+// administrator", the command's rows, and only Deny and Confirm.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -40,7 +46,8 @@ static NSString *escaped(const char *text, size_t limit) {
 @interface GuestConsentRequest : NSObject
 @property (nonatomic) enum guest_capability capability;
 @property (nonatomic) NSString *target, *detail, *process;
-@property (nonatomic) BOOL offerSession, offerHold, needsAuth, idn, insecure, test, savedSignins;
+@property (nonatomic) BOOL offerSession, offerHold, offerAlways, alwaysNeedsAuth, needsAuth, idn, insecure, test,
+        savedSignins, confirmOnly;
 // Set while the user authenticates after Allow, so the timeout waits.
 @property (atomic) BOOL authenticating;
 @end
@@ -56,6 +63,8 @@ static NSString *escaped(const char *text, size_t limit) {
 // Restarts the inert period of the Allow buttons.
 - (void)arm;
 - (BOOL)isAllowButton:(UIView *)view;
+// A touch that began before the prompt appeared: it never counts.
+- (void)noteTouchBegan:(UITouch *)touch;
 @end
 
 // Every touch that begins anywhere but on an Allow button that is already
@@ -72,6 +81,7 @@ static NSString *escaped(const char *text, size_t limit) {
         for (UITouch *touch in [event touchesForWindow:self]) {
             if (touch.phase != UITouchPhaseBegan)
                 continue;
+            [controller noteTouchBegan:touch];
             UIView *view = touch.view;
             while (view != nil && ![view isKindOfClass:UIButton.class])
                 view = view.superview;
@@ -90,6 +100,8 @@ static NSString *escaped(const char *text, size_t limit) {
     NSArray<UIButton *> *_allowButtons;
     UIButton *_denyButton;
     UIButton *_holdButton; // "Deny for Now", or nil
+    NSHashTable<UITouch *> *_staleTouches;
+    BOOL _appeared;
     UIView *_card;
     UIScrollView *_scroll;
     UIStackView *_buttons;
@@ -139,9 +151,12 @@ static NSString *target_kind(enum guest_capability capability) {
     return @"";
 }
 
-- (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action bold:(BOOL)bold {
+// action takes the button and the event, so touches that began before the
+// prompt appeared can be told apart. The identifier is for UI tests.
+- (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action bold:(BOOL)bold identifier:(NSString *)identifier {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
+    button.accessibilityIdentifier = [@"consent." stringByAppendingString:identifier];
     button.titleLabel.font = bold ? bold_font(UIFontTextStyleBody) : [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     button.titleLabel.adjustsFontForContentSizeCategory = YES;
     button.titleLabel.numberOfLines = 0;
@@ -155,6 +170,21 @@ static NSString *target_kind(enum guest_capability capability) {
     return view != nil && [_allowButtons containsObject:(UIButton *) view];
 }
 
+- (void)noteTouchBegan:(UITouch *)touch {
+    if (!_appeared)
+        [_staleTouches addObject:touch];
+}
+
+// Whether the tap that sent an action is one to act on: none of its touches
+// began before the prompt appeared.
+- (BOOL)freshEvent:(UIEvent *)event {
+    for (UITouch *touch in event.allTouches) {
+        if ([_staleTouches containsObject:touch])
+            return NO;
+    }
+    return YES;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     const struct guest_capability_info *info = guest_capability_get(_request.capability);
@@ -162,6 +192,7 @@ static NSString *target_kind(enum guest_capability capability) {
     // so nothing can be read as part of it.
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityViewIsModal = YES;
+    _staleTouches = [NSHashTable weakObjectsHashTable];
 
     UIView *card = [UIView new];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -178,8 +209,9 @@ static NSString *target_kind(enum guest_capability capability) {
     if (_request.test)
         [content addArrangedSubview:make_label(@"TEST REQUEST: allowing grants nothing",
                 bold_font(UIFontTextStyleHeadline), UIColor.systemRedColor)];
-    [content addArrangedSubview:make_label([@"A Linux program asks to use: " stringByAppendingString:@(info->title)],
-            bold_font(UIFontTextStyleTitle3), UIColor.labelColor)];
+    NSString *title = _request.confirmOnly ? @"Run as administrator" :
+            [@"A Linux program asks to use: " stringByAppendingString:@(info->title)];
+    [content addArrangedSubview:make_label(title, bold_font(UIFontTextStyleTitle3), UIColor.labelColor)];
     // The target first, whole: the end of a host decides who it is.
     if (_request.target.length > 0) {
         [content addArrangedSubview:make_label(target_kind(_request.capability),
@@ -198,7 +230,15 @@ static NSString *target_kind(enum guest_capability capability) {
     if (_request.insecure)
         [notes addObject:@"Not encrypted (http)."];
     if (_request.needsAuth)
-        [notes addObject:@"Allowing asks you to confirm, then for Face ID, Touch ID or the device passcode."];
+        [notes addObject:_request.confirmOnly ? @"Confirm runs this one command as root after Face ID, Touch ID or "
+                "the device passcode. Deny refuses it; the next sudo asks again." :
+                @"Allowing asks for Face ID, Touch ID or the device passcode."];
+    if (_request.offerAlways)
+        [notes addObject:[NSString stringWithFormat:@"\u201CAlways Allow\u201D lets every Linux program do this %@"
+                "without asking from now on%@. Settings > Permissions shows the change and can undo it.",
+                _request.target.length > 0 ? [NSString stringWithFormat:@"for this %@ ",
+                        target_kind(_request.capability).lowercaseString] : @"",
+                _request.alwaysNeedsAuth ? @", after Face ID, Touch ID or the device passcode" : @""]];
     if (_request.offerSession)
         [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
                 "program do this without asking, not only this one, until Termios goes to the background or "
@@ -235,15 +275,26 @@ static NSString *target_kind(enum guest_capability capability) {
     [card addSubview:scroll];
     _scroll = scroll;
 
-    _denyButton = [self buttonWithTitle:@"Deny" action:@selector(denyTapped) bold:YES];
+    _denyButton = [self buttonWithTitle:@"Deny" action:@selector(denyTapped:event:) bold:YES identifier:@"deny"];
     NSMutableArray<UIButton *> *allow = [NSMutableArray array];
-    [allow addObject:[self buttonWithTitle:@"Allow Once" action:@selector(allowOnceTapped) bold:NO]];
-    if (_request.offerSession)
-        [allow addObject:[self buttonWithTitle:@"Allow All Programs for Now" action:@selector(allowSessionTapped) bold:NO]];
+    if (_request.confirmOnly) {
+        [allow addObject:[self buttonWithTitle:@"Confirm" action:@selector(allowOnceTapped:event:) bold:NO
+                identifier:@"confirm"]];
+    } else {
+        [allow addObject:[self buttonWithTitle:@"Allow Once" action:@selector(allowOnceTapped:event:) bold:NO
+                identifier:@"allow-once"]];
+        if (_request.offerSession)
+            [allow addObject:[self buttonWithTitle:@"Allow All Programs for Now"
+                    action:@selector(allowSessionTapped:event:) bold:NO identifier:@"allow-session"]];
+        if (_request.offerAlways)
+            [allow addObject:[self buttonWithTitle:@"Always Allow" action:@selector(allowAlwaysTapped:event:) bold:NO
+                    identifier:@"always-allow"]];
+    }
     _allowButtons = allow;
     NSMutableArray<UIButton *> *all = [NSMutableArray arrayWithObject:_denyButton];
-    if (_request.offerHold) {
-        _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped) bold:NO];
+    if (_request.offerHold && !_request.confirmOnly) {
+        _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped:event:) bold:NO
+                identifier:@"deny-for-now"];
         [all addObject:_holdButton];
     }
     [all addObjectsFromArray:allow];
@@ -292,6 +343,8 @@ static NSString *target_kind(enum guest_capability capability) {
     [center addObserver:self selector:@selector(arm) name:UIKeyboardWillChangeFrameNotification object:nil];
     [center addObserver:self selector:@selector(windowResignedKey:) name:UIWindowDidResignKeyNotification object:nil];
     [self setAllowEnabled:NO];
+    _denyButton.enabled = NO;
+    _holdButton.enabled = NO;
 }
 
 // Side by side when the screen is short (landscape phones), stacked otherwise.
@@ -311,8 +364,17 @@ static NSString *target_kind(enum guest_capability capability) {
     [self becomeFirstResponder];
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _denyButton);
     [_scroll flashScrollIndicators];
-    // Someone typing when the prompt appears must not deny by accident.
+    // Someone typing or tapping when the prompt appears must not deny by
+    // accident: keys and the Deny buttons wait as the Allow buttons do.
+    _appeared = YES;
     _keysLiveAt = NSProcessInfo.processInfo.systemUptime + CONSENT_INERT;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_INERT * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        if (!self->_done && !self->_request.authenticating) {
+            self->_denyButton.enabled = YES;
+            self->_holdButton.enabled = YES;
+        }
+    });
     [self arm];
 }
 
@@ -410,57 +472,69 @@ static NSString *target_kind(enum guest_capability capability) {
         [self finish:GUEST_ANSWER_DENY];
 }
 
-- (void)holdTapped {
-    if (!_request.authenticating)
+- (void)denyTapped:(UIButton *)sender event:(UIEvent *)event {
+    if ([self freshEvent:event])
+        [self denyTapped];
+}
+
+- (void)holdTapped:(UIButton *)sender event:(UIEvent *)event {
+    if ([self freshEvent:event] && !_request.authenticating)
         [self finish:GUEST_ANSWER_HOLD];
 }
 
-- (void)allow:(enum guest_answer)answer {
-    if (_done || _request.authenticating)
+// The reason Touch ID and the passcode screen show: what is allowed.
+- (NSString *)authReason:(enum guest_answer)answer {
+    if (_request.confirmOnly) {
+        // The first row names the command ("Run as administrator: ...").
+        NSString *row = [_request.detail componentsSeparatedByString:@"\n"].firstObject;
+        if (row.length > 160)
+            row = [[row substringWithRange:[row rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 159)]]
+                    stringByAppendingString:@"\u2026"];
+        return row.length > 0 ? row : @"Run a command as administrator";
+    }
+    NSString *what = @(guest_capability_get(_request.capability)->title);
+    if (_request.target.length > 0)
+        what = [what stringByAppendingFormat:@": %@", _request.target];
+    NSString *reason = [(answer == GUEST_ANSWER_ALWAYS ? @"Always allow Linux programs to use " :
+            @"Allow a Linux program to use ") stringByAppendingString:what];
+    if (_request.savedSignins)
+        reason = [reason stringByAppendingString:@", with your saved sign-ins"];
+    return reason;
+}
+
+// Allow buttons go straight to device owner authentication where it is
+// needed: Face ID, falling back to the passcode. A cancelled or failed
+// authentication refuses the request. The timeout waits while it goes on.
+- (void)allow:(enum guest_answer)answer event:(UIEvent *)event {
+    if (_done || _request.authenticating || ![self freshEvent:event])
         return;
-    if (!_request.needsAuth) {
+    BOOL needsAuth = answer == GUEST_ANSWER_ALWAYS ? (_request.needsAuth || _request.alwaysNeedsAuth) :
+            _request.needsAuth;
+    if (!needsAuth) {
         [self finish:answer];
         return;
     }
-    // Face ID is passive, so a second deliberate tap in another place comes
-    // before it; the timeout waits while this goes on.
     _request.authenticating = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
     _holdButton.enabled = NO;
-    NSString *what = @(guest_capability_get(_request.capability)->title);
-    if (_request.target.length > 0)
-        what = [what stringByAppendingFormat:@": %@", _request.target];
-    NSString *message = [@"Allow a Linux program to use " stringByAppendingString:what];
-    if (_request.savedSignins)
-        message = [message stringByAppendingString:@", with your saved sign-ins"];
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"Confirm"
-            message:message
-            preferredStyle:UIAlertControllerStyleAlert];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
-            handler:^(UIAlertAction *action) {
+    guest_consent_authenticate([self authReason:answer], ^(BOOL success, NSString *error) {
         self->_request.authenticating = NO;
-        [self finish:GUEST_ANSWER_DENY];
-    }]];
-    [confirm addAction:[UIAlertAction actionWithTitle:@"Confirm" style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction *action) {
-        // The reason names the capability and target for Touch ID and the
-        // passcode screen.
-        guest_consent_authenticate([@"Allow a Linux program to use " stringByAppendingString:what],
-                ^(BOOL success, NSString *error) {
-            self->_request.authenticating = NO;
-            [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
-        });
-    }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+        [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
+    });
 }
 
-- (void)allowOnceTapped {
-    [self allow:GUEST_ANSWER_ONCE];
+- (void)allowOnceTapped:(UIButton *)sender event:(UIEvent *)event {
+    [self allow:GUEST_ANSWER_ONCE event:event];
 }
 
-- (void)allowSessionTapped {
-    [self allow:GUEST_ANSWER_SESSION];
+- (void)allowSessionTapped:(UIButton *)sender event:(UIEvent *)event {
+    [self allow:GUEST_ANSWER_SESSION event:event];
+}
+
+- (void)allowAlwaysTapped:(UIButton *)sender event:(UIEvent *)event {
+    if (_request.offerAlways)
+        [self allow:GUEST_ANSWER_ALWAYS event:event];
 }
 
 @end
@@ -564,6 +638,9 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     request.process = escaped(prompt->process, CONSENT_PROCESS_CHARS);
     request.offerSession = prompt->offer_session;
     request.offerHold = prompt->offer_hold;
+    request.offerAlways = prompt->offer_always;
+    request.alwaysNeedsAuth = prompt->always_needs_auth;
+    request.confirmOnly = guest_capability_get(prompt->capability)->confirm_only;
     request.needsAuth = prompt->needs_auth;
     request.idn = prompt->idn;
     request.insecure = prompt->insecure;
@@ -612,7 +689,7 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     dispatch_async(dispatch_get_main_queue(), attempt);
     double waited = 0, total = 0;
     while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_POLL * NSEC_PER_SEC))) != 0) {
-        // Confirming and authenticating after Allow do not count against the
+        // Authenticating after Allow does not count against the
         // timeout, up to a hard limit for the whole prompt.
         total += CONSENT_POLL;
         if (!request.authenticating)

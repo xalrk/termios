@@ -134,6 +134,21 @@ static NSString *key_prompt(enum guest_capability capability) {
     return self;
 }
 
+// "Always Allow" on a permission prompt changes the level while this shows.
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(policyChanged)
+            name:GuestPolicyChangedNotification object:nil];
+}
+
+- (void)policyChanged {
+    [self.tableView reloadData];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return (NSInteger) _levels.count;
 }
@@ -210,7 +225,14 @@ static NSString *key_prompt(enum guest_capability capability) {
     [super viewDidLoad];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
             initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addEntry)];
+    // "Always Allow" on a permission prompt adds entries while this shows.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload)
+            name:GuestPolicyChangedNotification object:nil];
     [self reload];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)reload {
