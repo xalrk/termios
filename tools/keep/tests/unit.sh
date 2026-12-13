@@ -88,7 +88,7 @@ esac
 EOF
 chmod +x "$TMP/bin/tmux"
 mkdir -p "$TMP/tools"
-for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date touch sleep env setsid pwd wc stat; do
+for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date touch sleep env setsid pwd wc stat mktemp id; do
     p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/tools/$c" ;; esac
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
