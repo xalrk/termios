@@ -3,7 +3,9 @@
 // is root's and 0644, never written through a link. A file shared into
 // Termios is written by a task acting as the receiving user: a link the user
 // put at ~/Inbox is refused, and a link the user swaps in below it leads
-// nowhere root's.
+// nowhere root's. The sudo prompt's "can change" row
+// (app/GuestSudoChecks.h) names a program the user could change before it
+// runs as root, and only such a program.
 #define ISH_INTERNAL // fs/fake.h
 #include <assert.h>
 #include <stdio.h>
@@ -20,6 +22,7 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "app/GuestAppWrites.h"
+#include "app/GuestSudoChecks.h"
 
 static int failures;
 static void check(int ok, const char *what) {
@@ -57,6 +60,20 @@ static int create(const char *path) {
         return (int) PTR_ERR(fd);
     fd_close(fd);
     return 0;
+}
+
+static int make_file(const char *path, int mode, int uid) {
+    int err = create(path);
+    if (err == 0)
+        err = generic_setattrat(AT_PWD, path, make_attr(mode, mode), false);
+    if (err == 0)
+        err = generic_setattrat(AT_PWD, path, make_attr(uid, uid), false);
+    return err;
+}
+
+static void make_dir(const char *path, int mode) {
+    assert(generic_mkdirat(AT_PWD, path, 0755) == 0);
+    assert(generic_setattrat(AT_PWD, path, make_attr(mode, mode), false) == 0);
 }
 
 static void as_root(void) {
@@ -119,6 +136,31 @@ int main(void) {
     as_root();
     check(create("/home/u/Inbox/dir/evil.sh") == 0 && stat_of("/etc/profile.d/evil.sh", &info),
             "as root the same write lands in /etc/profile.d");
+
+    printf("sudo prompt:\n");
+    make_dir("/usr", 0755);
+    make_dir("/usr/local", 0755);
+    make_dir("/usr/local/bin", 0755);
+    make_dir("/opt", 0777);
+    make_dir("/tmp", 01777);
+    make_dir("/home/u/bin", 0755);
+    assert(generic_setattrat(AT_PWD, "/home/u/bin", make_attr(uid, 1000), false) == 0);
+    assert(make_file("/usr/local/bin/tool", 0755, 0) == 0);
+    assert(make_file("/home/u/bin/tool", 0755, 1000) == 0);
+    assert(make_file("/opt/tool", 0755, 0) == 0);
+    assert(make_file("/tmp/tool", 0755, 0) == 0);
+    assert(make_file("/etc/open-tool", 0777, 0) == 0);
+    assert(generic_symlinkat("/home/u/bin/tool", AT_PWD, "/usr/local/bin/linked") == 0);
+    guest_task_act_as(current, 1000, 1000);
+    check(!guest_sudo_path_changeable("/usr/local/bin/tool"), "a program of root's in root's folders: no row");
+    check(guest_sudo_path_changeable("/home/u/bin/tool"), "a program in the user's home: named");
+    check(guest_sudo_path_changeable("/opt/tool"), "a program in a folder everyone can write: named");
+    check(!guest_sudo_path_changeable("/tmp/tool"), "root's program in a sticky folder: no row");
+    check(guest_sudo_path_changeable("/etc/open-tool"), "a program everyone can write: named");
+    check(guest_sudo_path_changeable("/usr/local/bin/linked"), "root's link to the user's program: named");
+    check(guest_sudo_path_changeable("tool"), "a relative path: named");
+    check(!guest_sudo_path_changeable("/usr/local/bin/missing"), "a missing program: no row");
+    as_root();
 
     char command[700];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
