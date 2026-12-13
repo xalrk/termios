@@ -1279,7 +1279,7 @@ boot_as_owner() {
     [ "$(id -u)" = 0 ] || exit 0
     who=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
     [ -n "$who" ] || exit 0
-    exec su -s /bin/sh "$who" -c 'exec "$0" "$@"' "$SELF" "$@"
+    exec su -s /bin/sh -c 'exec "$0" "$@"' -- "$who" "$SELF" "$@"
 }
 
 # _boot: from /etc/inittab at guest start. Starts each warm program that is

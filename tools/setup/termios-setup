@@ -70,7 +70,7 @@ ts_as_owner() {
         "$@"
         return
     fi
-    su -s /bin/sh "$_ao_who" -c '"$0" "$@"' "$@"
+    su -s /bin/sh -c '"$0" "$@"' -- "$_ao_who" "$@"
 }
 
 # ts_user_do PATH CMD...: ts_do, as the user whose home holds PATH.
