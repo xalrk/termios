@@ -107,15 +107,37 @@ A request at level `ask`, or `session` without
 an earlier answer, opens the consent prompt: a Termios window above
 everything else in the app, naming the capability, the target (such as the
 web host) and the program that asked. Its buttons are **Deny**, **Deny for
-Now**, **Allow Once** and, where offered, **Allow All Programs for Now**.
+Now**, **Allow Once** and, where offered, **Allow All Programs for Now** and
+**Always Allow**.
 **Deny for Now** refuses the same request from every program without asking
 until Termios goes to the background or 15 minutes pass with no such request;
 the settings stay as they are, and the activity list shows one entry for the
-refusals instead of one per request. The Allow buttons
-ignore taps for the first 600 milliseconds, Return and Escape mean Deny, and
+refusals instead of one per request.
+
+**Always Allow** makes the change Settings > Permissions would make, and
+allows the request: the capability's level becomes `always`, or, for a
+capability with an allow-list (web hosts, link types, Shortcuts, preview,
+web automation and download hosts), this one target is added to the list as
+`always`. Like that change in Settings, it asks for Face ID, Touch ID or the
+passcode first. Settings > Permissions then shows the new level or entry,
+where it can be set back. It appears only where Settings allows `always`:
+never for `sudo`, for a capability whose every use needs authentication, or
+for a test request.
+
+Where allowing needs Face ID, Touch ID or the passcode, the Allow button goes
+straight to it. Every button ignores taps for the first 600 milliseconds after
+the prompt appears, the Allow buttons also for 600 milliseconds after any
+other touch, and a touch that began before the prompt appeared never counts.
+Return and Escape mean Deny, and
 the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
 terminal, and never in an alert titled by a Linux program.
+
+`sudo` has a prompt of its own, titled "Run as administrator", with only
+**Deny** and **Confirm**: Confirm goes straight to Face ID, Touch ID or the
+passcode, and Deny, or a cancelled authentication, refuses that one command;
+the next `sudo` asks again
+([Users and administrator commands](linux.md#users-and-administrator-commands)).
 
 A prompt appears only at the levels `ask` and `session`. Both offer **Deny
 for Now**; **Allow All Programs for Now** appears only at `session`, so at
@@ -123,7 +145,8 @@ for Now**; **Allow All Programs for Now** appears only at `session`, so at
 background (the phone locking included), after 15 minutes without such a
 request, or with **Forget Session Permissions**. A prompt that keeps coming
 back is therefore expected after each return to Termios; a level of `always`
-in Settings > Permissions stops it for good, and `off` refuses without asking.
+in Settings > Permissions, or **Always Allow** on the prompt, stops it for
+good, and `off` refuses without asking.
 A request refused this way, or by a level of `off`, ends with exit status 5
 (opening `/dev/clipboard` or `/dev/location` fails with "Permission denied").
 

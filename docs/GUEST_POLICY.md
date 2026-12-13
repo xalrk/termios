@@ -121,7 +121,26 @@ example), and ends with **Forget Session Permissions**. No guest command sets
 or clears it. Plain "Deny" keeps the 30-second cooldown described below. Host
 bus requests, the SSH agent's signing prompt included, get the same choice,
 and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
-`app/GuestPolicyCore.h`).
+`app/GuestPolicyCore.h`). `sudo` (`admin`) has neither: its prompt offers
+only Deny and Confirm, and a refusal of any kind refuses that one command and
+leaves no hold and no cooldown (`confirm_only` in `app/GuestPolicyCore.h`);
+the prompt limit below still applies.
+
+"Always Allow" on the prompt makes the change Settings offers and allows the
+request (`guest_policy_always_change` and `guest_policy_set_always`): the
+level `always` for a capability without an allow-list whose levels include
+`always`; for a capability with an allow-list, an `always` entry for the
+request's target, since Settings offers `always` there per target only (the
+capability's own level stays). It is never offered for a capability marked
+`confirm_only` (`admin`), `auth_every_use` or `session_scoped`, for a target
+no setting can allow, or for a test request. The change needs device owner
+authentication exactly when the same change in Settings does
+(`guest_policy_change_needs_auth`), which is always the case for a raise, so
+the button goes to Face ID, Touch ID or the passcode first. The broker then
+applies the change to the policy in force, under its lock, and saves it; if
+safe mode came on meanwhile or the list is full, the request is allowed once
+and nothing is stored. The activity list shows "always allowed by the user",
+and Settings shows the new level or entry.
 
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
 |---|---|---|---|---|---|
@@ -144,8 +163,9 @@ and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
 | `install.link` | `install-ipa` | ask | off | | Every install needs Face ID, Touch ID or the passcode; `always` does not exist. |
 | `automation` | `automation` | off | session | | Each session needs authentication. |
 
-Any settings change that allows more than before needs a confirmation and
-then Face ID, Touch ID or the device passcode: a level raised (back from `off`
+Any settings change that allows more than before needs a confirmation in
+Settings (on a consent prompt, the tap on "Always Allow") and then Face ID,
+Touch ID or the device passcode: a level raised (back from `off`
 included), an allow-list entry added or raised, a blocked entry removed, safe
 mode turned off, Test Requests turned on. Lowering or blocking needs neither.
 The prompt offers "Allow All Programs for Now" only where the level is `session`,
@@ -164,7 +184,7 @@ subcommand's review settles them:
 | `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
 | `camera.capture` | `camera` | off | session, always | `termios camera --capture` (and `termux-camera-photo` with it on): a photo with no camera view and no shutter, while Termios is in front, with a banner naming the program. Also needs `camera`. Three at once, then one every 5 seconds |
 | `contacts.list` | `contacts` | off | session, always | `termios contacts --all` (`termux-contact-list`): the name and first number of every contact, without a picker. Also needs `contacts`. Three at once, then one a minute |
-| `admin` | `sudo` | ask | off | `sudo`: one command as `root`. Every prompt needs Face ID, Touch ID or the passcode; neither `session` nor `always` exists (a stored `session` reads as `ask`). The prompt shows the whole command (one too long to show is refused) and the asking program's name, process id, parent and terminal. In safe mode `sudo` refuses. Off sends `sudo` to the password (`doas`); only then does the `doas` rule exist, which the app writes and removes with the level. See [Users and administrator commands](manual/linux.md#users-and-administrator-commands) |
+| `admin` | `sudo` | ask | off | `sudo`: one command as `root`. The prompt, titled "Run as administrator", has only Deny and Confirm, and Confirm needs Face ID, Touch ID or the passcode; neither `session` nor `always` exists (a stored `session` reads as `ask`). The prompt shows the whole command (one too long to show is refused) and the asking program's name, process id, parent and terminal. In safe mode `sudo` refuses. Off sends `sudo` to the password (`doas`); only then does the `doas` rule exist, which the app writes and removes with the level. See [Users and administrator commands](manual/linux.md#users-and-administrator-commands) |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` (asked once its arguments are read; `--status` and `--stop` ask nothing), and the microphone for `termios listen` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |
@@ -273,7 +293,7 @@ act as that account. Both need `web.persistent`, a switch that is off until
 the owner turns it on (with authentication, like every raise) and that safe
 mode turns off. It never prompts by itself; while it is on, the host prompt
 of such a session adds "Uses your saved sign-ins" in the app's own text, and
-the confirmation before authentication says so too. Every action of a
+the reason shown for authentication says so too. Every action of a
 persistent `termios web` session checks the switch again, so turning it off
 stops the sessions already open.
 
@@ -350,20 +370,25 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
 - **Opaque.** The backdrop hides the terminal, so nothing a program prints can
   sit next to the card and read as part of it.
 - **Buttons.** Deny, Deny for Now (below `always`), Allow Once and, where
-  offered, Allow All Programs for Now (each "for Now" button with a note that
-  it covers every program and how long it lasts);
+  offered, Allow All Programs for Now and Always Allow (each with a note that
+  it covers every program, and for the "for Now" buttons how long it lasts);
   side by side in compact height, so they never push the target out of view.
+  `sudo` gets its own layout: the title "Run as administrator", the rows of
+  the command, and only Deny and Confirm.
   Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
   that was under way does not deny by accident; Return never means Allow.
-- **Inert Allow.** The Allow buttons accept taps only after 600 ms in which
-  the prompt was visible, the app active, the card unmoved and no other touch
-  began. Every touch that begins anywhere but on a live Allow button, any
-  change of the card's frame or size class, a keyboard frame change, the
-  prompt losing key status and the app becoming active restart the 600 ms.
+- **Inert buttons.** No button accepts a tap in the first 600 ms after the
+  prompt appears, and a touch that began before it appeared never counts. The
+  Allow buttons (Confirm for `sudo`, Always Allow included) accept taps only
+  after 600 ms in which the prompt was visible, the app active, the card
+  unmoved and no other touch began. Every touch that begins anywhere but on a
+  live Allow button, any change of the card's frame or size class, a keyboard
+  frame change, the prompt losing key status and the app becoming active
+  restart the 600 ms.
 - **Foreground only.** No prompt is shown while Termios is not active in the
   foreground, and a prompt is withdrawn (status 3) when the app moves to the
   background. A prompt waits at most 60 seconds, not counting the time spent
-  confirming and authenticating after Allow (up to 3 minutes in all); Ctrl-C
+  authenticating after Allow (up to 3 minutes in all); Ctrl-C
   on the requesting command withdraws it, and so does a fatal signal (INT,
   TERM, HUP, QUIT, KILL) to a program whose request came from opening a
   device node.
@@ -393,15 +418,18 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   waits for its turn up to 10 seconds, then gets status 7. Test requests take
   part in this limit. After the user denies a target, or does not answer, the
   same target is denied without a prompt for 30 seconds; a denied test request
-  starts the same cooldown.
+  starts the same cooldown. `sudo` has no cooldown: each command asks.
 - **Authentication.** Changes in settings that allow more, every install,
   every automation session, `auth` and `secret` reads need device owner
   authentication (`LAPolicyDeviceOwnerAuthentication`). A device without a
   passcode cannot make them. Face ID shows no text and needs no deliberate
-  act, so two deliberate taps in different places always come first: Allow in
-  this prompt (or the switch or row in settings), then Confirm in a
-  confirmation alert. The reason names the capability and target for Touch ID
-  and the passcode screen.
+  act, so a deliberate tap always comes first. In settings that is the switch
+  or row, then Confirm in a confirmation alert. On this prompt it is Allow,
+  Confirm or Always Allow, which go straight to authentication: the inert
+  period above, and the rule that a touch from before the prompt never
+  counts, keep a tap meant for the terminal from reaching them. The reason
+  names the capability and target (for `sudo`, the command) for Touch ID and
+  the passcode screen.
 
 Guest UI is shown one sheet or alert at a time (exit status 6 for a second
 one, and while a consent prompt is open). A consent prompt does not take part
