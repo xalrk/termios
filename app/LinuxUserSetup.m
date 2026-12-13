@@ -68,8 +68,47 @@ static BOOL default_launch_command(void) {
 static NSString *pending_user, *pending_hash, *pending_profiles;
 static NSString *pending_root;
 
+#if LINUX_SETUP_GUEST
+// A file of the Linux system, read from the app's side, or nil.
+static NSString *system_file(NSString *root, NSString *path) {
+    NSURL *data = [[Roots.instance rootUrl:root] URLByAppendingPathComponent:@"data"];
+    return [NSString stringWithContentsOfURL:[data URLByAppendingPathComponent:path] encoding:NSUTF8StringEncoding
+            error:nil];
+}
+
+// After a session took the request: whether login-as made the user. It
+// writes /var/lib/login-as/user once the user exists, and
+// /var/lib/login-as/failed with the reason when it could not. Setup counts
+// as done only with the user in /etc/passwd; otherwise the screen comes back,
+// with the reason when there is one.
+static void check_setup_result(NSString *root) {
+    NSDictionary *state = setup_state(root);
+    if (![state[@"state"] isEqualToString:@"requested"] || ![state[@"user"] isKindOfClass:NSString.class])
+        return;
+    NSString *user = state[@"user"];
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *made = [system_file(root, @"var/lib/login-as/user") stringByTrimmingCharactersInSet:space];
+    BOOL listed = NO;
+    for (NSString *line in [system_file(root, @"etc/passwd") componentsSeparatedByString:@"\n"])
+        listed = listed || [line hasPrefix:[user stringByAppendingString:@":"]];
+    if ([made isEqualToString:user] && listed) {
+        set_setup_state(root, @{@"state": @"done", @"user": user});
+        return;
+    }
+    NSString *reason = [system_file(root, @"var/lib/login-as/failed") stringByTrimmingCharactersInSet:space];
+    NSString *problem = reason.length > 0 ?
+            [NSString stringWithFormat:@"The user was not made (%@). Set it up again.",
+                    reason.length > 200 ? [reason substringToIndex:200] : reason] :
+            @"The user was not made. Set it up again.";
+    NSLog(@"linux setup: user %@ was not made", user);
+    set_setup_state(root, @{@"state": @"pending", @"problem": problem});
+}
+#endif
+
 BOOL linux_setup_needed(void) {
 #if LINUX_SETUP_GUEST
+    if (pending_user == nil)
+        check_setup_result(Roots.instance.defaultRoot);
     // A launch command changed in Settings (or for one launch, as the
     // simulator checks do) is the user's choice of session: no screen.
     return pending_user == nil && default_launch_command() &&
@@ -87,7 +126,10 @@ NSArray<NSString *> *linux_setup_launch_command(void) {
     NSString *root = Roots.instance.defaultRoot;
     NSString *user = [pending_root isEqualToString:root] ? pending_user : nil;
     NSDictionary *state = setup_state(root);
-    if (user == nil && [state[@"state"] isEqualToString:@"done"] && [state[@"user"] isKindOfClass:NSString.class])
+    // "requested": the session that took the request makes the user;
+    // later sessions until the next check log in as that user too.
+    if (user == nil && ([state[@"state"] isEqualToString:@"done"] || [state[@"state"] isEqualToString:@"requested"]) &&
+            [state[@"user"] isKindOfClass:NSString.class])
         user = state[@"user"];
     if (user != nil && linux_user_name_problem(user.UTF8String, NULL) == NULL)
         return @[kLoginProgram, user];
@@ -134,7 +176,8 @@ int linux_setup_write_request(void) {
     }
     void (^finish)(void) = ^{
         pending_user = pending_hash = pending_profiles = pending_root = nil;
-        set_setup_state(root, err == 0 ? @{@"state": @"done", @"user": user} : @{@"state": @"pending"});
+        // Done only once login-as has made the user: check_setup_result.
+        set_setup_state(root, err == 0 ? @{@"state": @"requested", @"user": user} : @{@"state": @"pending"});
     };
     if (NSThread.isMainThread)
         finish();
@@ -327,6 +370,12 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
     self.problemLabel.hidden = YES;
     self.problemLabel.accessibilityIdentifier = @"setup.problem";
     [self.stack addArrangedSubview:self.problemLabel];
+    // Why the screen is back: an earlier setup did not make its user.
+    NSString *earlier = setup_state(Roots.instance.defaultRoot)[@"problem"];
+    if ([earlier isKindOfClass:NSString.class] && earlier.length > 0) {
+        self.problemLabel.text = earlier;
+        self.problemLabel.hidden = NO;
+    }
 
     LAContext *context = [LAContext new];
     if ([context canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil]) {
