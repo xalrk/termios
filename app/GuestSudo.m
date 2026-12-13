@@ -217,7 +217,7 @@ static bool sudo_shown_whole(NSString *row) {
 }
 
 // Which program asks: its name, process id, its parent's name and its
-// terminal, as "claude (pid 812, parent bash, /dev/pts/1)". The names are
+// terminal, as "node (pid 812, parent bash, /dev/pts/1)". The names are
 // what the programs call themselves (a program may set its own).
 static NSString *sudo_asked_by(void) {
     char comm[17] = "", parent[17] = "";
