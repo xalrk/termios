@@ -31,7 +31,7 @@ jobs:
   linux:
     name: Core, scripts and run-as step (Linux)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +66,7 @@ jobs:
         run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/overlay/run.sh
 
       - name: The ordinary user as a boundary
-        run: ISH_BIN="$PWD/build-arm64-linux/ish" NATIVE=1 CC=gcc bash tests/user-boundary/run.sh
+        run: ISH_BIN="$PWD/build-arm64-linux/ish" NATIVE=1 WORK=1 CC=gcc bash tests/user-boundary/run.sh
 
   before:
     name: User-boundary checks against ${{ inputs.base }}

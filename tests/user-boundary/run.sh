@@ -10,7 +10,8 @@
 # SRC is the tree whose guest scripts are tested (default: this one), so the
 # same checks can run against an older runtime and scripts. NATIVE=1 also
 # runs attacks.c natively as root (sudo): the host kernel as the oracle for
-# the expected answers. Exits non-zero when any check fails.
+# the expected answers. WORK=1 then runs work.sh (needs the network):
+# ordinary work as root and as the user. Exits non-zero when any check fails.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=$(cd "$HERE/../.." && pwd)
@@ -41,7 +42,7 @@ mkdir -p "$stage/ub/bin" "$stage/ub/src/tools" "$stage/ub/src/app/RootfsPatch.bu
 for f in attacks raised raise-mem raise-share runas; do
     "$GUEST_CC" -O1 -static -Wall -Wextra -Werror -Wno-unused-function "$HERE/$f.c" -o "$stage/ub/bin/$f"
 done
-cp "$HERE/guest.sh" "$stage/ub/guest.sh"
+cp "$HERE/guest.sh" "$HERE/work.sh" "$stage/ub/"
 cp -R "$SRC/tools/setup" "$SRC/tools/keep" "$SRC/tools/guest" "$stage/ub/src/tools/"
 cp "$SRC/app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh" \
     "$stage/ub/src/app/RootfsPatch.bundle/files/etc/profile.d/"
@@ -52,6 +53,13 @@ tar -C "$stage" -cf - ub | guest /bin/sh -c 'tar -xf - -C /'
 status=0
 guest /bin/sh /ub/guest.sh < /dev/null 2>&1 | tee "$TMP/guest.log" || true
 grep -Fxq 'user-boundary: 0 failure(s)' "$TMP/guest.log" || status=1
+
+if [ "${WORK:-0}" = 1 ]; then
+    echo '--- ordinary work as root and as the user'
+    timeout -k 10 "${WORK_TIMEOUT_S:-2400}" "$ISH_BIN" -f "$TMP/rootfs" /bin/sh /ub/work.sh < /dev/null 2>&1 |
+        tee "$TMP/work.log" || true
+    grep -Fxq 'work: 0 failure(s)' "$TMP/work.log" || status=1
+fi
 
 if [ "${NATIVE:-0}" = 1 ]; then
     echo '--- attacks.c natively (the host kernel as the oracle)'
