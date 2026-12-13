@@ -95,11 +95,16 @@ static void test_sudo_args(void) {
     a = parse("sudo -E -H env");
     CHECK(a.mode == SUDO_COMMAND && a.command == 3);
     a = parse("sudo -k");
-    CHECK(a.mode == SUDO_NOTHING);
+    CHECK(a.mode == SUDO_NOTHING && a.drop_grant);
     a = parse("sudo -v");
-    CHECK(a.mode == SUDO_NOTHING);
+    CHECK(a.mode == SUDO_NOTHING && !a.drop_grant);
+    // -k before a command ends the session's approval, then asks.
     a = parse("sudo -k id");
-    CHECK(a.mode == SUDO_COMMAND && a.command == 2);
+    CHECK(a.mode == SUDO_COMMAND && a.command == 2 && a.drop_grant);
+    a = parse("sudo -nK id");
+    CHECK(a.mode == SUDO_COMMAND && a.command == 2 && a.drop_grant && a.non_interactive);
+    a = parse("sudo id");
+    CHECK(!a.drop_grant);
     a = parse("sudo");
     CHECK(a.mode == SUDO_USAGE);
     a = parse("sudo -h");
@@ -149,6 +154,12 @@ static void test_display(void) {
     char *argv5[] = {"abcdefghijklmnop", NULL};
     sudo_display_command(1, argv5, small, sizeof(small));
     CHECK(strlen(small) == sizeof(small) - 1 && strcmp(small + strlen(small) - 3, "...") == 0);
+    // For approval: whole or nothing, never a part.
+    CHECK(!sudo_display_command_whole(1, argv5, small, sizeof(small)) && small[0] == '\0');
+    char exact[17];
+    CHECK(sudo_display_command_whole(1, argv5, exact, sizeof(exact)) && strcmp(exact, "abcdefghijklmnop") == 0);
+    CHECK(!sudo_display_command_whole(1, argv5, exact, sizeof(exact) - 1));
+    CHECK(sudo_display_command_whole(3, argv1, out, sizeof(out)) && strcmp(out, "apk add git") == 0);
 }
 
 int main(void) {

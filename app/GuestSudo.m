@@ -24,6 +24,8 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "fs/stat.h"
+#include "fs/devices.h"
+#include "fs/tty.h"
 
 #define SUDO_DOAS "/usr/bin/doas"
 
@@ -180,6 +182,54 @@ static int then_exec(NSString *path, NSArray<NSString *> *argv, NSArray<NSString
     return 0;
 }
 
+// The longest row a prompt shows whole (CONSENT_DETAIL_CHARS in
+// GuestConsent.m), in characters once escaped.
+enum { kSudoShownMax = 400 };
+
+// Whether the prompt shows this row whole: rows longer than the prompt's
+// limit once escaped lose their middle there.
+static bool sudo_shown_whole(NSString *row) {
+    char *cut = guest_display_escape(row.UTF8String, kSudoShownMax);
+    char *whole = guest_display_escape(row.UTF8String, SIZE_MAX / 2);
+    bool same = cut != NULL && whole != NULL && strcmp(cut, whole) == 0;
+    free(cut);
+    free(whole);
+    return same;
+}
+
+// Which program asks: its name, process id, its parent's name and its
+// terminal, as "claude (pid 812, parent bash, /dev/pts/1)". The names are
+// what the programs call themselves (a program may set its own).
+static NSString *sudo_asked_by(void) {
+    char comm[17] = "", parent[17] = "";
+    pid_t_ pid;
+    int major = -1, num = -1;
+    lock(&pids_lock);
+    pid = current->tgid;
+    memcpy(comm, current->comm, 16);
+    struct task *leader = current->group->leader;
+    if (leader != NULL && leader->parent != NULL)
+        memcpy(parent, leader->parent->comm, 16);
+    lock(&current->group->lock);
+    if (current->group->tty != NULL) {
+        major = current->group->tty->driver->major;
+        num = current->group->tty->num;
+    }
+    unlock(&current->group->lock);
+    unlock(&pids_lock);
+    comm[16] = parent[16] = '\0';
+    NSString *terminal = @"no terminal";
+    if (major == TTY_PSEUDO_SLAVE_MAJOR)
+        terminal = [NSString stringWithFormat:@"/dev/pts/%d", num];
+    else if (major >= 0)
+        terminal = [NSString stringWithFormat:@"tty %d:%d", major, num];
+    NSString *name = [[NSString alloc] initWithBytes:comm length:strlen(comm) encoding:NSUTF8StringEncoding] ?: @"?";
+    NSString *parentName = [[NSString alloc] initWithBytes:parent length:strlen(parent)
+            encoding:NSUTF8StringEncoding] ?: @"?";
+    return [NSString stringWithFormat:@"%@ (pid %d, parent %@, %@)", name, (int) pid,
+            parentName.length > 0 ? parentName : @"none", terminal];
+}
+
 static int sudo_main(void *context, const char *guest_file, int argc, char **argv, int stdin_fd, int stdout_fd,
         int stderr_fd) {
     (void) context;
@@ -253,16 +303,24 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             }
         }
         // What the prompt shows: the command as typed for a program, the
-        // shell and its command otherwise.
-        char display[512];
+        // shell and its command otherwise. The prompt shows it whole or not
+        // at all (whole says which).
+        char display[4096];
+        bool whole = true;
         int shown_count = (int) (args.mode == SUDO_COMMAND ? argc - args.command : extra.count);
         if (args.mode == SUDO_COMMAND || shown_count > 0) {
-            sudo_display_command(shown_count, argv + args.command, display, sizeof(display));
+            whole = sudo_display_command_whole(shown_count, argv + args.command, display, kSudoShownMax + 1);
+            if (!whole)
+                sudo_display_command(shown_count, argv + args.command, display, sizeof(display));
         } else {
             snprintf(display, sizeof(display), "%s (%s)", shell.UTF8String,
                     args.mode == SUDO_LOGIN ? "root login shell" : "root shell");
         }
         NSString *displayed = @(display);
+        // sudo -k COMMAND: the approval for this session ends first, so the
+        // command is asked for again.
+        if (args.drop_grant)
+            guest_policy_end_session_grants();
 
         // Root already: nothing to approve.
         if (current->euid == 0)
@@ -280,10 +338,19 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
                 guest_printf(stderr_fd, "sudo: a password is required\n");
                 return 1;
             }
+            // Approval is for the command shown: one too long to show in
+            // full is refused, never shown in part.
+            NSString *first = [@"Run as administrator: " stringByAppendingString:guest_clean_line(displayed, 0)];
+            if (!whole || !sudo_shown_whole(first)) {
+                guest_printf(stderr_fd, "sudo: the command is too long to show for approval (the limit is about "
+                        "%d characters); put it in a script and run that\n", kSudoShownMax);
+                return 1;
+            }
             NSString *where = args.mode == SUDO_LOGIN ? @"/root" : cwd;
             NSString *rows = [NSString stringWithFormat:@"Run as administrator: %@" GUEST_POLICY_ROW
-                    "In folder: %@" GUEST_POLICY_ROW "As user: %@", guest_clean_line(displayed, 400),
-                    guest_clean_line(where, 200), guest_clean_line(user, 64)];
+                    "In folder: %@" GUEST_POLICY_ROW "As user: %@" GUEST_POLICY_ROW "Asked by: %@",
+                    guest_clean_line(displayed, 0), guest_clean_line(where, 200), guest_clean_line(user, 64),
+                    guest_clean_line(sudo_asked_by(), 160)];
             status = guest_policy_check_rows(-1, "sudo", GUEST_CAP_ADMIN, "", rows.UTF8String);
             asked = true;
             if (status == 0)

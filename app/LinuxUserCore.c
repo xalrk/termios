@@ -326,6 +326,8 @@ struct sudo_args sudo_parse(int argc, char *const *argv) {
             case 'n': args.non_interactive = true; break;
             case 'l': args.mode = SUDO_LIST; break;
             case 'k': case 'K': case 'v':
+                if (*o != 'v')
+                    args.drop_grant = true;
                 if (args.mode == SUDO_COMMAND)
                     args.mode = SUDO_NOTHING;
                 break;
@@ -379,9 +381,7 @@ bool sudo_env_kept(const char *variable) {
             strspn(variable + 3, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == (size_t) (strchr(variable, '=') - variable - 3);
 }
 
-char *sudo_display_command(int argc, char *const *argv, char *out, size_t size) {
-    if (out == NULL || size == 0)
-        return out;
+static bool display_command(int argc, char *const *argv, char *out, size_t size) {
     size_t used = 0;
     bool cut = false;
 #define PUT(c) do { if (used + 1 < size) out[used++] = (c); else cut = true; } while (0)
@@ -414,5 +414,20 @@ char *sudo_display_command(int argc, char *const *argv, char *out, size_t size) 
         used += 3;
     }
     out[used] = '\0';
+    return !cut;
+}
+
+char *sudo_display_command(int argc, char *const *argv, char *out, size_t size) {
+    if (out != NULL && size > 0)
+        display_command(argc, argv, out, size);
     return out;
+}
+
+bool sudo_display_command_whole(int argc, char *const *argv, char *out, size_t size) {
+    if (out == NULL || size == 0)
+        return false;
+    if (display_command(argc, argv, out, size))
+        return true;
+    out[0] = '\0';
+    return false;
 }

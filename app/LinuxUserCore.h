@@ -51,6 +51,7 @@ struct sudo_args {
     enum sudo_mode mode;
     int command;          // index of the command in argv, or argc when none
     bool non_interactive; // -n: fail instead of asking
+    bool drop_grant;      // -k or -K: end the stored approval first, also before a command
     const char *error;    // for SUDO_USAGE
 };
 
@@ -69,5 +70,9 @@ bool sudo_env_kept(const char *variable);
 // each quoted when it holds a space, a quote or a shell character, control
 // characters as \xNN. Cut to size with "..." at the end. Returns out.
 char *sudo_display_command(int argc, char *const *argv, char *out, size_t size);
+
+// The same, but false (and out empty) when the command does not fit in
+// size: a prompt never shows part of a command for approval.
+bool sudo_display_command_whole(int argc, char *const *argv, char *out, size_t size);
 
 #endif
