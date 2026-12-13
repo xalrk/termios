@@ -555,9 +555,24 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             case GUEST_EXIT_LATER:
                 guest_printf(stderr_fd, "sudo: asked too often; try again shortly\n");
                 return 1;
-            default:
-                guest_printf(stderr_fd, "sudo: not approved\n");
+            default: {
+                // Say why, so a refusal without a prompt is not a mystery.
+                // The texts are the reason texts of GuestPolicyCore.c.
+                const char *why = guest_policy_last_denial();
+                if (strstr(why, "denied for now") != NULL)
+                    guest_printf(stderr_fd, "sudo: not approved: \"Deny for Now\" was chosen, so sudo is refused "
+                            "without asking until Termios leaves the screen (switch to another app and back) or "
+                            "15 minutes pass with no sudo\n");
+                else if (strstr(why, "denied moments ago") != NULL)
+                    guest_printf(stderr_fd, "sudo: not approved: refused moments ago; it asks again 30 seconds "
+                            "after the last refusal\n");
+                else if (strstr(why, "too many dialogs") != NULL || strstr(why, "too many permission prompts") != NULL)
+                    guest_printf(stderr_fd, "sudo: not approved: too many prompts were refused or cancelled; "
+                            "try again in a minute\n");
+                else
+                    guest_printf(stderr_fd, "sudo: not approved\n");
                 return 1;
+            }
             }
         }
 
