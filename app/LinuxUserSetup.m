@@ -432,8 +432,10 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
     if (self.moreStack.arrangedSubviews.count > 0)
         [self.stack addArrangedSubview:self.moreButton];
     [self.stack addArrangedSubview:self.moreStack];
-    [self.stack addArrangedSubview:make_label(@"Without a network connection the user is made now and the tools "
-            "install at the next session start with network. More tools later: termios setup list.",
+    [self.stack addArrangedSubview:make_label(@"Nothing here is final: install any of these later with "
+            "sudo termios setup apply NAME (termios setup list shows them all), or remove one with sudo apk del. "
+            "Without a network connection the user is made now and the tools install at the next session start "
+            "with network.",
             UIFontTextStyleFootnote)];
 
     UIButtonConfiguration *setUp = [UIButtonConfiguration filledButtonConfiguration];

@@ -55,7 +55,7 @@ first terminal session:
 | User name | The user every new session logs in as. Prefilled with `mobile`. Lower-case letters, digits, `-` and `_`, at most 32 characters, starting with a letter or `_`; `root` and the names the system keeps for itself are refused. |
 | Password, twice | The user's Linux password. Termios turns it into a SHA-512 hash on the device and passes only the hash to the Linux system. |
 | Use Face ID for sudo | On: `sudo` asks for Face ID, Touch ID or the device passcode. Off: `sudo` asks for the password. Shown only on a device with Face ID or Touch ID. |
-| Install | Essentials (the `base` profile, always), Coding agents (`agent-cli` and `node`), Python, Node.js, and the other profiles under **More Tools**. |
+| Install | Essentials (the `base` profile, always), Coding agents (`agent-cli` and `node`), Python, Node.js, and the other profiles under **More Tools**. Nothing here is final: any profile can be installed later with `sudo termios setup apply NAME` (`termios setup list` shows them all), and packages can be removed with `sudo apk del`. |
 
 **Set Up** creates the user as a member of the `wheel` group, with
 `/home/USER` as its home and BusyBox `ash` as its shell, and opens the first
