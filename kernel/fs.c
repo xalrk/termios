@@ -31,19 +31,72 @@ static void apply_umask(mode_t_ *mode) {
     unlock(&fs->lock);
 }
 
+bool current_in_group(uid_t_ gid) {
+    if (current->egid == gid)
+        return true;
+    unsigned n = current->ngroups < MAX_GROUPS ? current->ngroups : MAX_GROUPS;
+    for (unsigned i = 0; i < n; i++)
+        if (current->groups[i] == gid)
+            return true;
+    return false;
+}
+
 int access_check(struct statbuf *stat, int check) {
     if (superuser()) return 0;
     if (check == 0) return 0;
-    // Align check with the correct bits in mode
+    // Align check with the correct bits in mode: the owner's bits for the
+    // owner, the group's for a member of the group (supplementary groups
+    // included), the others' for everyone else.
     if (current->euid == stat->uid) {
         check <<= 6;
-    } else if (current->egid == stat->gid) {
+    } else if (current_in_group(stat->gid)) {
         check <<= 3;
     }
     // Every bit asked for must be granted: O_RDWR needs read and write.
     if ((stat->mode & check) != (dword_t) check)
         return _EACCES;
     return 0;
+}
+
+// Who may change the owner, group or mode of a file, as on Linux: root
+// anything; the owner the mode, and the group to one of the owner's own
+// groups; nobody else anything. A mode from someone outside the file's
+// group loses S_ISGID (attr->mode is changed). Sizes are checked elsewhere.
+int setattr_check(uid_t_ uid, uid_t_ gid, struct attr *attr) {
+    if (current == NULL || superuser() || attr->forced)
+        return 0;
+    switch (attr->type) {
+    case attr_uid:
+        // Only a chown to the owner it already has, by that owner.
+        if (current->euid != uid || attr->uid != uid)
+            return _EPERM;
+        return 0;
+    case attr_gid:
+        if (current->euid != uid || (attr->gid != gid && !current_in_group(attr->gid)))
+            return _EPERM;
+        return 0;
+    case attr_mode:
+        if (current->euid != uid)
+            return _EPERM;
+        if (!current_in_group(gid))
+            attr->mode &= ~S_ISGID;
+        return 0;
+    case attr_size:
+        return 0;
+    }
+    return 0;
+}
+
+// What a change of owner or group leaves of a mode, as on Linux (for root
+// too): a file that is not a directory loses S_ISUID, and S_ISGID when its
+// group may run it (without that bit S_ISGID marks mandatory locking).
+mode_t_ setattr_chown_mode(mode_t_ mode) {
+    if (S_ISDIR(mode))
+        return mode;
+    mode &= ~S_ISUID;
+    if (mode & S_IXGRP)
+        mode &= ~S_ISGID;
+    return mode;
 }
 
 // TODO ENAMETOOLONG
@@ -719,13 +772,16 @@ static ssize_t process_vm_copy(pid_t_ pid, addr_t local_iov_addr, dword_t local_
 
     lock(&pids_lock);
     struct task *task = pid_get_task(pid);
+    bool allowed = task != NULL && task_may_access(task);
     unlock(&pids_lock);
     if (task == NULL) {
         free(local);
         free(remote);
         return _ESRCH;
     }
-    if (!superuser() && current->euid != task->uid && current->uid != task->uid) {
+    // A process that raised its ids (a set-user-ID program started by this
+    // user) is not this user's to read or change.
+    if (!allowed) {
         free(local);
         free(remote);
         return _EPERM;
@@ -952,6 +1008,10 @@ dword_t sys_chroot(addr_t path_addr) {
     if (path_err < 0)
         return path_err;
     STRACE("chroot(\"%s\")", path);
+    // Root only, as on Linux: a chroot changes what absolute paths name for
+    // set-user-ID programs and the administrator command.
+    if (!superuser())
+        return _EPERM;
 
     struct fd *dir = open_dir(path);
     if (IS_ERR(dir))
@@ -1145,7 +1205,11 @@ dword_t sys_flock(fd_t f, dword_t operation) {
     return fd->mount->fs->flock(fd, operation);
 }
 
-static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime, dword_t flags) {
+#define UTIME_NOW_ ((1l << 30) - 1l)
+#define UTIME_OMIT_ ((1l << 30) - 2l)
+
+static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime,
+        dword_t flags, bool now) {
     char path[MAX_PATH];
     if (path_addr != 0) {
         int path_err = user_read_path(path_addr, path, sizeof(path));
@@ -1160,7 +1224,24 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
         return _EBADF;
 
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
-    return generic_utime(at, path_addr != 0 ? path : ".", atime, mtime, follow_links);
+    const char *target = path_addr != 0 ? path : ".";
+    // As on Linux: the owner (or root) may set any times; anyone with write
+    // permission may set them to the current time.
+    if (!superuser()) {
+        now = now || ((atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
+                (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_));
+        struct statbuf stat;
+        int err = generic_statat(at, target, &stat, follow_links);
+        if (err < 0)
+            return err;
+        if (current->euid != stat.uid) {
+            if (!now)
+                return _EPERM;
+            if (access_check(&stat, AC_W) < 0)
+                return _EACCES;
+        }
+    }
+    return generic_utime(at, target, atime, mtime, follow_links);
 }
 
 dword_t sys_utimensat(fd_t at_f, addr_t path_addr, addr_t times_addr, dword_t flags) {
@@ -1175,7 +1256,7 @@ dword_t sys_utimensat(fd_t at_f, addr_t path_addr, addr_t times_addr, dword_t fl
         atime = convert_timespec(times[0]);
         mtime = convert_timespec(times[1]);
     }
-    return sys_utime_common(at_f, path_addr, atime, mtime, flags);
+    return sys_utime_common(at_f, path_addr, atime, mtime, flags, times_addr == 0);
 }
 
 dword_t sys_utimes(addr_t path_addr, addr_t times_addr) {
@@ -1190,7 +1271,7 @@ dword_t sys_utimes(addr_t path_addr, addr_t times_addr) {
         atime = convert_timeval(times[0]);
         mtime = convert_timeval(times[1]);
     }
-    return sys_utime_common(AT_FDCWD_, path_addr, atime, mtime, 0);
+    return sys_utime_common(AT_FDCWD_, path_addr, atime, mtime, 0, times_addr == 0);
 }
 
 dword_t sys_utime(addr_t path_addr, addr_t times_addr) {
@@ -1210,12 +1291,21 @@ dword_t sys_utime(addr_t path_addr, addr_t times_addr) {
         mtime.tv_sec = times.modtime;
         mtime.tv_nsec = 0;
     }
-    return sys_utime_common(AT_FDCWD_, path_addr, atime, mtime, 0);
+    return sys_utime_common(AT_FDCWD_, path_addr, atime, mtime, 0, times_addr == 0);
 }
 
 static int generic_fsetattr(struct fd *fd, struct attr attr) {
-    if (fd->mount->fs->fsetattr == NULL)
+    if (fd->mount == NULL || fd->mount->fs->fsetattr == NULL)
         return _EPERM;
+    // Linux's permission rules, as in generic_setattrat; a size needs a
+    // descriptor open for writing, checked by the callers.
+    struct statbuf existing;
+    bool have = fd->mount->fs->fstat != NULL && fd->mount->fs->fstat(fd, &existing) == 0;
+    if (have && attr.type != attr_size) {
+        int denied = setattr_check(existing.uid, existing.gid, &attr);
+        if (denied < 0)
+            return denied;
+    }
     int err = fd->mount->fs->fsetattr(fd, attr);
     if (err >= 0 && fsnotify_active())
         fsnotify_fd_event(fd, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
@@ -1344,6 +1434,9 @@ dword_t sys_ftruncate64(fd_t f, off_t_ size) {
         return _EBADF;
     if (fd->flags & O_PATH_)
         return _EBADF;
+    // Only through a descriptor open for writing, as on Linux.
+    if (!(fd->flags & (O_WRONLY_ | O_RDWR_)) || !S_ISREG(fd->type))
+        return _EINVAL;
     return generic_fsetattr(fd, make_attr(size, size));
 }
 
@@ -1351,6 +1444,10 @@ dword_t sys_fallocate(fd_t f, dword_t UNUSED(mode), off_t_ offset, off_t_ len) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if ((fd->flags & O_PATH_) || !(fd->flags & (O_WRONLY_ | O_RDWR_)))
+        return _EBADF;
+    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
+        return _ENODEV;
     struct statbuf statbuf;
     int err = fd->mount->fs->fstat(fd, &statbuf);
     if (err < 0)

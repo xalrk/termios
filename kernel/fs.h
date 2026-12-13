@@ -40,9 +40,14 @@ struct attr {
         mode_t_ mode;
         off_t_ size;
     };
+    // Made by the kernel itself (clearing set-user-ID on a write by another
+    // user): the file system skips its permission check.
+    bool forced;
 };
 #define make_attr(_type, thing) \
     ((struct attr) {.type = attr_##_type, ._type = thing})
+#define make_forced_attr(_type, thing) \
+    ((struct attr) {.type = attr_##_type, ._type = thing, .forced = true})
 
 #define AT_SYMLINK_NOFOLLOW_ 0x100
 #define AT_EMPTY_PATH_ 0x1000
@@ -89,6 +94,14 @@ ssize_t generic_readlinkat(struct fd *at, const char *path, char *buf, size_t bu
 int generic_mkdirat(struct fd *at, const char *path, mode_t_ mode);
 
 int access_check(struct statbuf *stat, int check);
+// Whether the current task is in the group: its effective group or one of
+// its supplementary groups.
+bool current_in_group(uid_t_ gid);
+// Linux's rules for chown, chgrp and chmod by the current task on a file with
+// this owner and group: 0, or _EPERM. May clear S_ISGID in attr->mode.
+int setattr_check(uid_t_ uid, uid_t_ gid, struct attr *attr);
+// The mode a change of owner or group leaves (S_ISUID and S_ISGID cleared).
+mode_t_ setattr_chown_mode(mode_t_ mode);
 
 struct mount {
     const char *point;

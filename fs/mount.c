@@ -267,6 +267,10 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     if (user_read_string(type_addr, type, sizeof(type)))
         return _EFAULT;
     STRACE("mount(\"%s\", \"%s\", \"%s\", %#x, \"%s\")", source, point_raw, type, flags, data_addr != 0 ? data : NULL);
+    // Root only, every file system type (FUSE too), as on Linux without
+    // a set-user-ID helper: a mount can replace what any path names.
+    if (!superuser())
+        return _EPERM;
     if (strncmp(type, "fuse.", 5) == 0)
         type[4] = '\0'; // libfuse passes "fuse.<subtype>"
 
@@ -358,6 +362,8 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     if (path_err < 0)
         return path_err;
     STRACE("umount2(\"%s\", %#x)", target_raw, flags);
+    if (!superuser())
+        return _EPERM;
     // MNT_EXPIRE (unmount only after two calls with no use between) is not
     // supported.
     if (flags & ~(MNT_FORCE_ | MNT_DETACH_ | UMOUNT_NOFOLLOW_))

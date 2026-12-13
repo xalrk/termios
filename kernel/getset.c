@@ -1,3 +1,4 @@
+#include <string.h>
 #include "kernel/calls.h"
 #include "kernel/task.h"
 #include "kernel/personality.h"
@@ -189,12 +190,17 @@ int_t sys_getgroups(dword_t size, addr_t list) {
 
 int_t sys_setgroups(dword_t size, addr_t list) {
     STRACE("setgroups(%d, %#x)", size, list);
+    // Root only, as on Linux: a group is a permission.
+    if (!superuser())
+        return _EPERM;
     if (size > MAX_GROUPS)
         return _EINVAL;
-    if (user_read(list, current->groups, size * sizeof(uid_t_)))
+    uid_t_ groups[MAX_GROUPS];
+    if (size != 0 && user_read(list, groups, size * sizeof(uid_t_)))
         return _EFAULT;
     for (unsigned i = 0; i < size; i++)
-        STRACE(" %d", current->groups[i]);
+        STRACE(" %d", groups[i]);
+    memcpy(current->groups, groups, size * sizeof(uid_t_));
     current->ngroups = size;
     return 0;
 }

@@ -33,6 +33,17 @@ bool contains_mount_point(const char *path) {
     return false;
 }
 
+// Root, or the app's own code running with no guest task.
+static bool fs_privileged(void) {
+    return current == NULL || superuser();
+}
+
+// A set-user-ID or set-group-ID program loses those bits when someone other
+// than root may change its contents, as on Linux.
+static bool mode_has_priv(mode_t_ mode) {
+    return S_ISREG(mode) && ((mode & S_ISUID) || (mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP));
+}
+
 static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         const char *path_raw, int flags, int mode) {
     if (flags & O_RDWR_ && flags & O_WRONLY_)
@@ -81,10 +92,17 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     }
     // A file this open creates is opened with the access asked for, whatever
     // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
+    // O_TRUNC needs write permission whatever the access mode, and it is
+    // checked before the open, which truncates.
     bool creates = false;
-    if ((flags & O_CREAT_) && !superuser() && mount->fs->stat != NULL) {
+    bool truncates = (flags & O_TRUNC_) && !(flags & O_PATH_);
+    if (((flags & O_CREAT_) || truncates) && !fs_privileged() && mount->fs->stat != NULL) {
         struct statbuf existing;
         creates = mount->fs->stat(mount, path, &existing) < 0;
+        if (!creates && truncates && S_ISREG(existing.mode) && access_check(&existing, AC_W) < 0) {
+            mount_release(mount);
+            return ERR_PTR(_EACCES);
+        }
     }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
@@ -122,6 +140,8 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (flags & O_RDWR_) accmode = AC_R | AC_W;
     else if (flags & O_WRONLY_) accmode = AC_W;
     else accmode = AC_R;
+    if (truncates && S_ISREG(stat.mode))
+        accmode |= AC_W;
     // O_PATH names a file without opening it: no permission is needed, and
     // a link (left unresolved by O_NOFOLLOW), a device or a socket is the
     // object itself.
@@ -161,6 +181,15 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = _ETXTBSY;
     if (for_writing && S_ISREG(fd->type) && inode_is_executing(mount, stat.inode))
         goto error;
+    // Opened for writing by someone other than root: a set-user-ID or
+    // set-group-ID program loses those bits now, before any write, mapping
+    // or copy into it (Linux clears them at the first write).
+    if (for_writing && !creates && !fs_privileged() && mode_has_priv(stat.mode) &&
+            mount->fs->fsetattr != NULL) {
+        err = mount->fs->fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777));
+        if (err < 0)
+            goto error;
+    }
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
@@ -286,7 +315,18 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
     bool notify = fsnotify_active();
     if (notify)
         fsnotify_lookup(mount, src, &before);
-    if (mount != dst_mount)
+    // Linux's protected hard links (fs.protected_hardlinks = 1): a file of
+    // someone else is linked only when it is a regular file that is not
+    // set-user-ID or set-group-ID and the caller may read and write it. A
+    // link to a set-user-ID program would outlive its update or removal.
+    struct statbuf src_stat;
+    if (!fs_privileged() && mount->fs->stat != NULL && mount->fs->stat(mount, src, &src_stat) == 0 &&
+            current->euid != src_stat.uid &&
+            (!S_ISREG(src_stat.mode) || (src_stat.mode & S_ISUID) ||
+             (src_stat.mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) ||
+             access_check(&src_stat, AC_R | AC_W) < 0))
+        err = _EPERM;
+    else if (mount != dst_mount)
         err = _EXDEV;
     else if (mount->fs->link == NULL)
         err = _EPERM;
@@ -346,6 +386,20 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
         return _EBUSY;
     struct mount *mount = find_mount_and_trim_path(src);
     struct mount *dst_mount = find_mount_and_trim_path(dst);
+    // Moving a directory to another directory rewrites its "..": that
+    // needs write permission on the directory itself, as on Linux.
+    struct statbuf src_stat;
+    if (!fs_privileged() && mount == dst_mount && mount->fs->stat != NULL &&
+            mount->fs->stat(mount, src, &src_stat) == 0 && S_ISDIR(src_stat.mode)) {
+        const char *src_slash = strrchr(src, '/'), *dst_slash = strrchr(dst, '/');
+        size_t src_dir = src_slash ? (size_t) (src_slash - src) : 0;
+        size_t dst_dir = dst_slash ? (size_t) (dst_slash - dst) : 0;
+        if ((src_dir != dst_dir || strncmp(src, dst, src_dir) != 0) && access_check(&src_stat, AC_W) < 0) {
+            mount_release(mount);
+            mount_release(dst_mount);
+            return _EACCES;
+        }
+    }
     struct fsnotify_obj before_src, before_dst;
     bool notify = fsnotify_active() && mount == dst_mount;
     if (notify) {
@@ -438,12 +492,29 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
     struct mount *mount = find_mount_and_trim_path(path);
     err = _EPERM;
     struct statbuf existing;
-    if (attr.type == attr_size && mount->fs->stat != NULL &&
-            mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
+    bool have = mount->fs->stat != NULL && mount->fs->stat(mount, path, &existing) == 0;
+    // Linux's permission rules (the file systems that keep owners check
+    // again where the change is made, against a file swapped in meanwhile).
+    int denied = 0;
+    if (have && attr.type == attr_size) {
+        if (S_ISDIR(existing.mode))
+            denied = _EISDIR;
+        else if (!fs_privileged() && access_check(&existing, AC_W) < 0)
+            denied = _EACCES;
+    } else if (have) {
+        denied = setattr_check(existing.uid, existing.gid, &attr);
+    }
+    if (denied < 0)
+        err = denied;
+    else if (attr.type == attr_size && have && S_ISREG(existing.mode) &&
             inode_is_executing(mount, existing.inode))
         err = _ETXTBSY; // truncate() of a running program's file
     else if (mount->fs->setattr)
         err = mount->fs->setattr(mount, path, attr);
+    // truncate() by someone other than root clears set-user-ID and
+    // set-group-ID, as a write does.
+    if (err >= 0 && attr.type == attr_size && have && !fs_privileged() && mode_has_priv(existing.mode))
+        mount->fs->setattr(mount, path, make_forced_attr(mode, setattr_chown_mode(existing.mode) & 07777));
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
     mount_release(mount);

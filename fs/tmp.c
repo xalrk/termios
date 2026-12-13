@@ -1651,15 +1651,12 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
     case attr_gid: {
         uid_t_ *field = attr.type == attr_uid ? &inode->stat.uid : &inode->stat.gid;
         uid_t_ value = attr.type == attr_uid ? attr.uid : attr.gid;
-        if (*field == value) {
-            inode_touch_locked(inode, TOUCH_C);
-            break;
-        }
         // The owner may give the file to one of its groups; only root may
         // do anything else.
-        if (!superuser() && !(attr.type == attr_gid && current->euid == inode->stat.uid &&
-                    (current->egid == value || current->gid == value))) {
-            err = _EPERM;
+        if ((err = setattr_check(inode->stat.uid, inode->stat.gid, &attr)) < 0)
+            break;
+        if (*field == value) {
+            inode_touch_locked(inode, TOUCH_C);
             break;
         }
         *field = value;
@@ -1672,10 +1669,8 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
         break;
     }
     case attr_mode:
-        if (!superuser() && current->euid != inode->stat.uid) {
-            err = _EPERM;
+        if ((err = setattr_check(inode->stat.uid, inode->stat.gid, &attr)) < 0)
             break;
-        }
         inode->stat.mode = (inode->stat.mode & S_IFMT) | (attr.mode & 07777);
         inode_touch_locked(inode, TOUCH_C);
         break;

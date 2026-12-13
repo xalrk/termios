@@ -1103,9 +1103,11 @@ static void fake_stat_setattr(struct ish_stat *ishstat, struct attr attr) {
     switch (attr.type) {
         case attr_uid:
             ishstat->uid = attr.uid;
+            ishstat->mode = setattr_chown_mode(ishstat->mode);
             break;
         case attr_gid:
             ishstat->gid = attr.gid;
+            ishstat->mode = setattr_chown_mode(ishstat->mode);
             break;
         case attr_mode:
             ishstat->mode = (ishstat->mode & S_IFMT) | (attr.mode & ~S_IFMT);
@@ -1132,6 +1134,11 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
             if (inode != 0) {
                 db_begin_read(fs);
                 path_read_stat(fs, path, &ishstat, &inode);
+                int denied = setattr_check(ishstat.uid, ishstat.gid, &attr);
+                if (denied < 0) {
+                    db_rollback(fs);
+                    return denied;
+                }
                 fake_stat_setattr(&ishstat, attr);
                 inode_write_stat(fs, inode, &ishstat);
                 db_commit(fs);
@@ -1139,6 +1146,12 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
             }
         }
         return _ENOENT;
+    }
+    // Checked again here, against the entry the change is made to.
+    int denied = setattr_check(ishstat.uid, ishstat.gid, &attr);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
     }
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, inode, &ishstat);
@@ -1161,6 +1174,11 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     if (!inode_read_stat_if_exist(fs, fd->fake_inode, &ishstat)) {
         db_rollback(fs);
         return _ENOENT;
+    }
+    int denied = setattr_check(ishstat.uid, ishstat.gid, &attr);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
     }
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, fd->fake_inode, &ishstat);
