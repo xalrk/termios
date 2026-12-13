@@ -3,6 +3,7 @@
 #include "fs/stat.h"
 #include "fs/proc.h"
 #include "kernel/task.h"
+#include "kernel/mm.h"
 
 mode_t_ proc_entry_mode(struct proc_entry *entry) {
     mode_t_ mode = entry->meta->mode;
@@ -71,6 +72,8 @@ void free_string_array(char **array) {
 }
 
 void proc_entry_cleanup(struct proc_entry *entry) {
+    if (entry->mm != NULL)
+        mm_release(entry->mm);
     if (entry->name != NULL)
         free(entry->name);
     if (entry->child_names != NULL)

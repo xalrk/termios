@@ -284,3 +284,15 @@ dword_t sys_ptrace(dword_t request, dword_t pid, addr_t addr, addr_t data) {
             return _EPERM;
     }
 }
+
+bool task_may_access(struct task *task) {
+    if (current == NULL || superuser())
+        return true;
+    if (task == current || (task->group != NULL && task->group == current->group))
+        return true;
+    if (task->uid != current->euid || task->euid != current->euid || task->suid != current->euid)
+        return false;
+    if (task->gid != current->egid || task->egid != current->egid || task->sgid != current->egid)
+        return false;
+    return task->group != NULL && !task->group->not_dumpable;
+}

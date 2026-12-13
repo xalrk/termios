@@ -59,6 +59,10 @@ static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int U
     int err = proc_lookup(path, &entry);
     if (err < 0)
         return ERR_PTR(err);
+    if (entry.meta->open != NULL && (err = entry.meta->open(&entry)) < 0) {
+        proc_entry_cleanup(&entry);
+        return ERR_PTR(err);
+    }
     struct fd *fd = fd_create(&procfs_fdops);
     fd->proc.entry = entry;
     fd->proc.data.data = NULL;

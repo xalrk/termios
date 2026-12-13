@@ -11,6 +11,10 @@ struct proc_entry {
     char *name;
     pid_t_ pid;
     sdword_t fd; // typedef might not have been read yet
+    // The address space an open /proc/PID/mem is bound to (retained), as on
+    // Linux: after the process runs a new program the descriptor no longer
+    // reaches it.
+    struct mm *mm;
 };
 
 struct proc_data {
@@ -32,6 +36,9 @@ struct proc_dir_entry {
     // file with a custom write function
     int (*update)(struct proc_entry *entry, struct proc_data *data);
     
+    // called when the file is opened; may refuse it or fill in the entry
+    int (*open)(struct proc_entry *entry);
+
     // file with custom pread functionality
     ssize_t (*pread)(struct proc_entry *entry, struct proc_data *data, off_t off);
     

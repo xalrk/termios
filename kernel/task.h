@@ -379,6 +379,13 @@ extern void (*exit_hook)(struct task *task, int code);
 
 #define superuser() (current != NULL && current->euid == 0)
 
+// Linux's ptrace_may_access without capabilities: whether the current task
+// may read or change task's memory. Root may; otherwise the task must belong
+// to the caller (its real, effective and saved ids all the caller's
+// effective ones) and must not have raised its ids (not_dumpable: a
+// set-user-ID program or the administrator command). pids_lock held.
+bool task_may_access(struct task *task);
+
 // Update the thread name to match the current task, in the format "comm-pid".
 // Will ensure that the -pid part always fits, then will fit as much of comm as possible.
 void update_thread_name(void);

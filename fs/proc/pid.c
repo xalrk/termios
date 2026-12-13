@@ -664,25 +664,84 @@ static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
     return 0;
 }
 
-static ssize_t proc_pid_mem_pread(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
+// /proc/PID/mem is bound to the address space it was opened on, and the
+// opener must be allowed to trace the process, as on Linux: the check at
+// open, and again at each access, refuses a process that raised its ids
+// since (sudo's command, a set-user-ID program); a new program (execve)
+// has a new address space, which the descriptor never reaches.
+static int proc_pid_mem_open(struct proc_entry *entry) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
+    int err = 0;
+    if (!task_may_access(task)) {
+        err = _EACCES;
+    } else {
+        lock(&task->general_lock);
+        if (task->mm != NULL && task->mem != NULL) {
+            entry->mm = task->mm;
+            mm_retain(entry->mm);
+        } else {
+            err = _ESRCH;
+        }
+        unlock(&task->general_lock);
+    }
+    proc_put_task(task);
+    return err;
+}
+
+// maps and auxv show the layout of the address space: like Linux, only to
+// those who may trace the process.
+static int proc_pid_access_open(struct proc_entry *entry) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    int err = task_may_access(task) ? 0 : _EACCES;
+    proc_put_task(task);
+    return err;
+}
+
+// The task of an open /proc/PID/mem, with pids_lock and its general_lock
+// held, or NULL with an error: gone, running another program, or no longer
+// the opener's to reach.
+static struct task *proc_mem_task(struct proc_entry *entry, int *err) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL) {
+        *err = _ESRCH;
+        return NULL;
+    }
+    if (!task_may_access(task)) {
+        proc_put_task(task);
+        *err = _EACCES;
+        return NULL;
+    }
     lock(&task->general_lock);
-    int result = task->mem == NULL ? -1 :
-        user_read_task_ptrace(task, (addr_t)offset, buf->data, buf->size);
+    if (entry->mm == NULL || task->mm != entry->mm || task->mem == NULL) {
+        unlock(&task->general_lock);
+        proc_put_task(task);
+        *err = _EIO;
+        return NULL;
+    }
+    return task;
+}
+
+static ssize_t proc_pid_mem_pread(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
+    int err;
+    struct task *task = proc_mem_task(entry, &err);
+    if (task == NULL)
+        return err;
+    int result = user_read_task_ptrace(task, (addr_t)offset, buf->data, buf->size);
     unlock(&task->general_lock);
     proc_put_task(task);
     return result ? -1 : buf->size;
 }
 
 static ssize_t proc_pid_mem_pwrite(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
-    struct task *task = proc_get_task(entry);
+    int err;
+    struct task *task = proc_mem_task(entry, &err);
     if (task == NULL)
-        return _ESRCH;
-    lock(&task->general_lock);
-    int result = task->mem == NULL ? -1 :
-        user_write_task_ptrace(task, (addr_t)offset, buf->data, buf->size);
+        return err;
+    int result = user_write_task_ptrace(task, (addr_t)offset, buf->data, buf->size);
     unlock(&task->general_lock);
     proc_put_task(task);
     return result ? -1 : buf->size;
@@ -818,14 +877,14 @@ static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
 
 
 struct proc_children proc_pid_children = PROC_CHILDREN({
-    {"auxv", .show = proc_pid_auxv_show},
+    {"auxv", .open = proc_pid_access_open, .show = proc_pid_auxv_show},
     {"cmdline", .show = proc_pid_cmdline_show},
     {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
-    {"maps", .show = proc_pid_maps_show},
-    {"mem", S_IFREG | 0600, .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite,
-        .seek = proc_pid_mem_seek},
+    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
+    {"mem", S_IFREG | 0600, .open = proc_pid_mem_open, .pread = proc_pid_mem_pread,
+        .pwrite = proc_pid_mem_pwrite, .seek = proc_pid_mem_seek},
     {"mountinfo", .show = proc_pid_mountinfo_show},
     {"mounts", .show = proc_pid_mounts_show},
     {"stat", .show = proc_pid_stat_show},
@@ -843,7 +902,7 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
     {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
-    {"maps", .show = proc_pid_maps_show},
+    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"stat", .show = proc_tid_stat_show},
     {"statm", .show = proc_pid_statm_show},
     {"status", .show = proc_pid_status_show},
