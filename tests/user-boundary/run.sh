@@ -39,11 +39,11 @@ fi
 
 stage=$TMP/stage
 mkdir -p "$stage/ub/bin" "$stage/ub/src/tools" "$stage/ub/src/app/RootfsPatch.bundle/files/etc/profile.d"
-for f in attacks raised raise-mem raise-share runas; do
+for f in attacks raised raise-mem raise-share runas race; do
     "$GUEST_CC" -O1 -static -Wall -Wextra -Werror -Wno-unused-function "$HERE/$f.c" -o "$stage/ub/bin/$f"
 done
 cp "$HERE/guest.sh" "$HERE/work.sh" "$stage/ub/"
-cp -R "$SRC/tools/setup" "$SRC/tools/keep" "$SRC/tools/guest" "$stage/ub/src/tools/"
+cp -R "$SRC/tools/setup" "$SRC/tools/keep" "$SRC/tools/guest" "$SRC/tools/inbound" "$stage/ub/src/tools/"
 cp "$SRC/app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh" \
     "$stage/ub/src/app/RootfsPatch.bundle/files/etc/profile.d/"
 

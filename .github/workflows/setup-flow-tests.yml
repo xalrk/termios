@@ -2,11 +2,14 @@ name: Setup flow tests
 
 # The first-launch setup and sudo: the C core (user names, the password
 # hash, sudo's arguments), login-as with stand-in system commands, the
-# guest policy tests (the admin capability), the kernel's run-as step
+# guest policy tests (the admin capability and its grant for one terminal),
+# the mount points of picked folders, termios sshd and termios session, the
+# kernel's run-as step
 # (native_offload_handler_then_exec) built against the command-line runtime,
 # and the ordinary user as a security boundary (tests/user-boundary). With
-# the base input, the user-boundary checks also run against the runtime and
-# guest scripts of that commit, where they are expected to fail.
+# the base input, the user-boundary checks, the run-as step test and the
+# checks added since also run against the runtime, scripts and sources of
+# that commit, where each is expected to fail.
 
 on:
   workflow_dispatch:
@@ -52,6 +55,17 @@ jobs:
 
       - name: Policy core and command coverage
         run: CC=gcc bash tests/policy/run.sh
+
+      - name: Mount points of picked folders
+        run: |
+          gcc -Wall -Wextra -Werror -I app tests/mounts/mount-point-policy.c -o "$RUNNER_TEMP/mount-point-policy"
+          "$RUNNER_TEMP/mount-point-policy"
+
+      - name: termios sshd and termios session
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends dash busybox openssh-client
+          sh tools/inbound/tests/unit.sh dash
+          sh tools/inbound/tests/unit.sh 'busybox sh'
 
       - name: Overlay bundle matches its sources
         run: python3 tools/setup/sync-overlay.py --check
@@ -113,8 +127,46 @@ jobs:
       - name: The run-as step test fails there
         run: |
           if SRC="$RUNNER_TEMP/base" BUILD_DIR="$RUNNER_TEMP/base/build-arm64-linux" CC=clang \
-              bash tests/arm64/upstream/run-offload-then-exec.sh; then
+              bash tests/arm64/upstream/run-offload-then-exec.sh > offload.log 2>&1; then
+            cat offload.log
             echo "::error::the run-as step test passed at $BASE"
             exit 1
           fi
+          cat offload.log
           echo "The run-as step test failed at $BASE, as expected"
+
+      - name: Each new check fails there
+        run: |
+          set -u
+          B="$RUNNER_TEMP/base"
+          missing=0
+          expect_fail() {
+            if grep -q "$2" "$1"; then echo "fails at $BASE as expected: $2"; else
+              echo "::error::did not fail at $BASE: $2"; missing=1; fi
+          }
+          expect_fail before.log '^FAIL 5p:'
+          expect_fail before.log '^FAIL 5r:'
+          expect_fail before.log '^FAIL 6: termios sshd changed'
+          expect_fail offload.log 'FAIL unshared-before-ask'
+          expect_fail offload.log 'FAIL peer-chdir'
+          expect_fail offload.log 'FAIL native-as-user'
+          # The policy core: the admin grant for one terminal.
+          mkdir -p "$RUNNER_TEMP/pc/app"
+          cp "$B/app/GuestPolicyCore.c" "$B/app/GuestPolicyCore.h" "$RUNNER_TEMP/pc/app/"
+          cc -std=c11 -D_DEFAULT_SOURCE -I"$RUNNER_TEMP/pc" tests/policy/policy-core.c \
+            "$RUNNER_TEMP/pc/app/GuestPolicyCore.c" -o "$RUNNER_TEMP/policy-core" || true
+          "$RUNNER_TEMP/policy-core" > policy.log 2>&1 || true
+          cat policy.log
+          expect_fail policy.log 'check failed: d.verdict == GUEST_VERDICT_PROMPT && d.needs_auth && !d.offer_session'
+          # Mount points below /root for a program of another user.
+          cc -I"$B/app" tests/mounts/mount-point-policy.c -o "$RUNNER_TEMP/mount-point-policy"
+          "$RUNNER_TEMP/mount-point-policy" > mounts.log 2>&1 || true
+          cat mounts.log
+          expect_fail mounts.log 'FAIL /root/.ssh (home /home/me)'
+          # termios session send into a program of another user.
+          sudo apt-get install -y -qq --no-install-recommends dash
+          cp tools/inbound/tests/unit.sh "$B/tools/inbound/tests/unit.sh"
+          sh "$B/tools/inbound/tests/unit.sh" dash > session.log 2>&1 || true
+          cat session.log
+          expect_fail session.log 'FAIL: session: send refuses a pane whose program runs as another user'
+          exit "$missing"

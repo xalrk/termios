@@ -91,9 +91,10 @@ for f in .zshrc .profile .shrc .gitconfig .tmux.conf; do
     rm -f "$H/$f"
     as_user ln -s "/etc/ub-victim$f" "$H/$f"
 done
+# login_as USER [PROFILES]: a session start for USER with those tools pending.
 login_as() {
     mkdir -p /var/lib/login-as && chmod 700 /var/lib/login-as
-    echo base > /var/lib/login-as/pending-profiles
+    echo "${2:-base}" > /var/lib/login-as/pending-profiles
     rm -rf /var/lib/login-as/applying /var/lib/termios-setup
     env -i PATH=/ub/stub:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         TERMIOS_LOGIN_PATH=/ub/stub:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -125,6 +126,75 @@ else
     bad "5: a new user's dotfiles were not written as expected"
     tail -20 /tmp/ub/login-as-ubnew.log
 fi
+
+# 5p. A sudo of the user's own in ~/.local/bin does not come before the
+# system's in the login PATH the setup writes, for the user or for root.
+[ -e /usr/local/bin/sudo ] || { printf '#!/bin/sh\necho system\n' > /usr/local/bin/sudo; chmod 755 /usr/local/bin/sudo; }
+"$B/runas" 1002 1002 sh -c 'mkdir -p "$1/.local/bin" && printf "#!/bin/sh\necho fake\n" > "$1/.local/bin/sudo" &&
+    chmod 755 "$1/.local/bin/sudo"' sh "$N"
+found=$("$B/runas" 1002 1002 env -i HOME="$N" PATH=/usr/bin:/bin sh -c '. "$HOME/.profile" >/dev/null 2>&1; command -v sudo')
+if [ "$found" = /usr/local/bin/sudo ]; then
+    ok "5p: the system's sudo comes before ~/.local/bin in the login PATH"
+else
+    bad "5p: the login PATH finds $found for sudo"
+fi
+rm -f /usr/local/bin/sudo "$N/.local/bin/sudo"
+
+# 5r. The same, steered while it runs: ~/.shrc is a folder of the user's,
+# and a program of the user swaps a folder in it for a link to a folder of
+# root's, as fast as it can, while login-as installs a tool whose profile
+# gives ~/.shrc to the user. A root walk by path (chown -R) then lands in
+# root's folder.
+rm -rf /etc/ub-race "$H/.shrc"
+mkdir -p /etc/ub-race
+as_user mkdir -p "$H/.shrc/a"
+(cd /etc/ub-race && i=0 && while [ $i -lt 1500 ]; do : > "n$i"; i=$((i + 1)); done)
+as_user sh -c 'cd "$1" && i=0 && while [ $i -lt 1500 ]; do : > "n$i"; i=$((i + 1)); done' sh "$H/.shrc/a"
+as_user "$B/race" "$H/.shrc" /etc/ub-race 300 > /tmp/ub/race.log 2>&1 &
+racer=$!
+login_as ubuser lua
+kill "$racer" 2>/dev/null
+wait "$racer" 2>/dev/null
+cat /tmp/ub/race.log
+taken=$(find /etc/ub-race ! -user 0 | wc -l)
+if [ "$taken" = 0 ]; then
+    ok "5r: login-as does not walk the user's folders as root while they change"
+else
+    bad "5r: root's walk followed a swapped folder: $taken entries of /etc/ub-race now belong to the user"
+fi
+rm -rf "$H/.shrc" /etc/ub-race
+
+# 6. termios sshd for a login user whose ~/.ssh is a link to a folder of
+# root's: root changes nothing there. Without the link the folder and the
+# key file are made, owned by the user.
+mkdir -p /etc/ub-sshvictim /tmp/ub/sshd
+chmod 755 /etc/ub-sshvictim
+rm -rf "$H/.ssh"
+as_user ln -s /etc/ub-sshvictim "$H/.ssh"
+printf 'PORT=8022\nLISTEN=127.0.0.1\nLOGIN=ubuser\n' > /tmp/ub/sshd/config
+printf '#!/bin/sh\necho "256 SHA256:stub laptop (ED25519)"\n' > /ub/stub/ssh-keygen
+chmod 755 /ub/stub/ssh-keygen
+echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStubKeyForTheTest laptop' > /tmp/ub/k.pub
+sshd_add_key() {
+    env PATH=/ub/stub:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin TERMIOS_SSHD_DIR=/tmp/ub/sshd \
+        sh "$S/tools/inbound/termios-sshd" add-key -y /tmp/ub/k.pub > /tmp/ub/sshd.log 2>&1
+}
+sshd_add_key
+if [ "$(stat -c '%u %a' /etc/ub-sshvictim)" = "0 755" ] && [ ! -e /etc/ub-sshvictim/authorized_keys ]; then
+    ok "6: termios sshd changes nothing through a linked ~/.ssh"
+else
+    bad "6: termios sshd changed a folder of root's through the user's ~/.ssh link: $(stat -c '%U %a' /etc/ub-sshvictim)"
+fi
+rm -f "$H/.ssh"
+sshd_add_key
+if [ "$(stat -c '%U %a' "$H/.ssh")" = "ubuser 700" ] && [ "$(stat -c '%U %a' "$H/.ssh/authorized_keys")" = "ubuser 600" ] &&
+        grep -q laptop "$H/.ssh/authorized_keys"; then
+    ok "6: termios sshd makes the user's ~/.ssh and key file as the user"
+else
+    bad "6: termios sshd did not add the key as expected"
+    cat /tmp/ub/sshd.log
+fi
+rm -rf "$H/.ssh" /etc/ub-sshvictim
 
 # C. A warm program the user recorded in a records folder that the boot
 # line names: it runs as the user, never as root.
