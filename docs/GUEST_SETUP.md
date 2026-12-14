@@ -129,9 +129,9 @@ markers is left alone:
   `COLORTERM`, `LANG=C.UTF-8`, `EDITOR`, `PAGER=less`, `~/.local/bin` and
   `/usr/local/bin` on `PATH`, and `ENV=~/.shrc` so `ash` reads interactive
   settings;
-- `~/.shrc`: aliases (`ll`, `la`, `gs`, `gl`, `gd`) and a two-line prompt that
-  puts the working directory on its own line, leaving the full width for the
-  command;
+- `~/.shrc`: aliases (`ll`, `la`, `gs`, `gl`, `gd`) and a bare `$` prompt
+  (`#` for `root`), leaving the whole screen for commands and output; `pwd`
+  shows the working directory;
 - `~/.bashrc` or `~/.zshrc` and `~/.zprofile` when that shell is chosen.
 
 The runtime does not set `NO_COLOR`, so programs print in colour.
