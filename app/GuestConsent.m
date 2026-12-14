@@ -4,9 +4,11 @@
 // opaque window above the app's windows, shows only text the app renders
 // itself (guest-supplied parts are escaped and labelled), makes Deny the
 // default for Return and Escape, keeps every button inert for 600 ms after it
-// appears and the Allow buttons also after any touch, move, focus change or
-// activation, ignores touches that began before it appeared, and is withdrawn
-// when the app leaves the foreground. An Allow button that needs device owner
+// appears (2 s when it comes within 3 s of the last prompt, which it says)
+// and the Allow buttons also after any touch, move, focus change or
+// activation (Always Allow for 1.5 s), ignores touches that began before it
+// appeared, keeps every button in a fixed slot whatever the text, and is
+// withdrawn when the app leaves the foreground. An Allow button that needs device owner
 // authentication goes straight to it: the inert period, not a second alert,
 // keeps a tap meant for the terminal from reaching it.
 //
@@ -30,6 +32,16 @@
 #define CONSENT_POLL 0.1
 #define CONSENT_DISMISS_LIMIT 5.0
 #define CONSENT_INERT 0.6
+// A prompt shown within CONSENT_BACK_TO_BACK seconds of the last one closing
+// (for any reason) keeps every button inert for CONSENT_INERT_AFTER seconds
+// and says so: a program cannot slip a request under a tap meant for the last.
+#define CONSENT_BACK_TO_BACK 3.0
+#define CONSENT_INERT_AFTER 2.0
+// Always Allow makes a lasting change: it waits longer than the other buttons.
+#define CONSENT_INERT_ALWAYS 1.5
+// Button slots: a fixed height each, the same in every prompt.
+#define CONSENT_SLOT_HEIGHT 48.0
+#define CONSENT_SLOT_SPACING 4.0
 #define CONSENT_TARGET_CHARS 120
 #define CONSENT_DETAIL_CHARS 400
 #define CONSENT_PROCESS_CHARS 160
@@ -47,7 +59,7 @@ static NSString *escaped(const char *text, size_t limit) {
 @property (nonatomic) enum guest_capability capability;
 @property (nonatomic) NSString *target, *detail, *process;
 @property (nonatomic) BOOL offerSession, offerHold, offerAlways, alwaysNeedsAuth, needsAuth, idn, insecure, test,
-        savedSignins, confirmOnly;
+        savedSignins, confirmOnly, backToBack;
 // Set while the user authenticates after Allow, so the timeout waits.
 @property (atomic) BOOL authenticating;
 @end
@@ -100,6 +112,9 @@ static NSString *escaped(const char *text, size_t limit) {
     NSArray<UIButton *> *_allowButtons;
     UIButton *_denyButton;
     UIButton *_holdButton; // "Deny for Now", or nil
+    UIButton *_alwaysButton; // "Always Allow", or nil
+    NSArray<UIView *> *_slots; // Deny, Deny for Now, Allow Once, Allow All, Always: a button or a blank
+    NSTimeInterval _liveAt; // no button takes a tap before this (systemUptime)
     NSHashTable<UITouch *> *_staleTouches;
     BOOL _appeared;
     UIView *_card;
@@ -108,6 +123,7 @@ static NSString *escaped(const char *text, size_t limit) {
     CGRect _cardFrame;
     NSUInteger _armGeneration;
     NSTimeInterval _keysLiveAt;
+    NSLayoutConstraint *_buttonsHeight;
     NSUInteger _keyRetakes;
     BOOL _done;
 }
@@ -159,9 +175,11 @@ static NSString *target_kind(enum guest_capability capability) {
     button.accessibilityIdentifier = [@"consent." stringByAppendingString:identifier];
     button.titleLabel.font = bold ? bold_font(UIFontTextStyleBody) : [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     button.titleLabel.adjustsFontForContentSizeCategory = YES;
-    button.titleLabel.numberOfLines = 0;
+    // A fixed height whatever the title: the slot decides the position.
+    button.titleLabel.numberOfLines = 2;
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.6;
     button.titleLabel.textAlignment = NSTextAlignmentCenter;
-    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
@@ -206,6 +224,9 @@ static NSString *target_kind(enum guest_capability capability) {
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 8;
     content.translatesAutoresizingMaskIntoConstraints = NO;
+    if (_request.backToBack)
+        [content addArrangedSubview:make_label(@"A new request, right after the last one: read it again.",
+                bold_font(UIFontTextStyleHeadline), UIColor.systemOrangeColor)];
     if (_request.test)
         [content addArrangedSubview:make_label(@"TEST REQUEST: allowing grants nothing",
                 bold_font(UIFontTextStyleHeadline), UIColor.systemRedColor)];
@@ -286,28 +307,39 @@ static NSString *target_kind(enum guest_capability capability) {
         if (_request.offerSession)
             [allow addObject:[self buttonWithTitle:@"Allow All Programs for Now"
                     action:@selector(allowSessionTapped:event:) bold:NO identifier:@"allow-session"]];
-        if (_request.offerAlways)
-            [allow addObject:[self buttonWithTitle:@"Always Allow" action:@selector(allowAlwaysTapped:event:) bold:NO
-                    identifier:@"always-allow"]];
+        if (_request.offerAlways) {
+            _alwaysButton = [self buttonWithTitle:@"Always Allow" action:@selector(allowAlwaysTapped:event:) bold:NO
+                    identifier:@"always-allow"];
+            [allow addObject:_alwaysButton];
+        }
     }
     _allowButtons = allow;
-    NSMutableArray<UIButton *> *all = [NSMutableArray arrayWithObject:_denyButton];
-    if (_request.offerHold && !_request.confirmOnly) {
+    if (_request.offerHold && !_request.confirmOnly)
         _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped:event:) bold:NO
                 identifier:@"deny-for-now"];
-        [all addObject:_holdButton];
-    }
-    [all addObjectsFromArray:allow];
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:all];
-    buttons.spacing = 4;
+    // Fixed slots, the same in every prompt whatever its text: Deny, Deny for
+    // Now, Allow Once (Confirm for sudo), Allow All Programs for Now, Always
+    // Allow. A button that is not offered leaves its slot blank, so no Allow
+    // button ever takes the place of Deny, and Always Allow never takes the
+    // place of Deny or Allow Once.
+    NSArray *offered = @[_denyButton, _holdButton ?: NSNull.null, allow[0],
+            _request.offerSession ? allow[1] : NSNull.null, _alwaysButton ?: NSNull.null];
+    NSMutableArray<UIView *> *slots = [NSMutableArray array];
+    for (id item in offered)
+        [slots addObject:item != NSNull.null ? item : [UIView new]];
+    _slots = slots;
+    UIStackView *buttons = [UIStackView new];
+    buttons.spacing = CONSENT_SLOT_SPACING;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:buttons];
     _buttons = buttons;
     [self layoutButtons];
 
-    // Pinned to the safe area only: the keyboard, which programs can raise
-    // and lower, never moves the card (the prompt takes the keyboard away).
+    // Pinned to the bottom of the safe area, with the buttons at the bottom
+    // of the card: their places do not depend on the text above them, which
+    // scrolls. The keyboard, which programs can raise and lower, never moves
+    // the card (the prompt takes the keyboard away).
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:420];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
@@ -315,12 +347,11 @@ static NSString *target_kind(enum guest_capability capability) {
     contentHeight.priority = UILayoutPriorityDefaultLow;
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         preferredWidth,
         [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
         [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
         [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],
-        [card.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-12],
+        [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
         [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
         [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
@@ -347,10 +378,28 @@ static NSString *target_kind(enum guest_capability capability) {
     _holdButton.enabled = NO;
 }
 
-// Side by side when the screen is short (landscape phones), stacked otherwise.
+// Side by side when the screen is short (landscape phones), Deny at the left
+// and all five slots always there; stacked otherwise, Deny at the bottom and
+// the slots above the highest button left out (the stack grows upwards from
+// the bottom, so that moves nothing).
 - (void)layoutButtons {
-    _buttons.axis = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ?
-            UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    BOOL across = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact;
+    for (UIView *view in _buttons.arrangedSubviews)
+        [view removeFromSuperview];
+    NSUInteger count = _slots.count;
+    if (!across) {
+        while (count > 1 && ![_slots[count - 1] isKindOfClass:UIButton.class])
+            count--;
+    }
+    for (NSUInteger i = 0; i < count; i++)
+        [_buttons addArrangedSubview:_slots[across ? i : count - 1 - i]];
+    _buttons.axis = across ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    CGFloat slot = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledValueForValue:CONSENT_SLOT_HEIGHT];
+    NSUInteger rows = across ? 1 : count;
+    [_buttonsHeight setActive:NO];
+    _buttonsHeight = [_buttons.heightAnchor constraintEqualToConstant:rows * slot +
+            (rows - 1) * CONSENT_SLOT_SPACING];
+    _buttonsHeight.active = YES;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -365,10 +414,13 @@ static NSString *target_kind(enum guest_capability capability) {
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _denyButton);
     [_scroll flashScrollIndicators];
     // Someone typing or tapping when the prompt appears must not deny by
-    // accident: keys and the Deny buttons wait as the Allow buttons do.
+    // accident: keys and the Deny buttons wait as the Allow buttons do, and
+    // longer for a prompt right after another.
     _appeared = YES;
-    _keysLiveAt = NSProcessInfo.processInfo.systemUptime + CONSENT_INERT;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_INERT * NSEC_PER_SEC)),
+    double inert = _request.backToBack ? CONSENT_INERT_AFTER : CONSENT_INERT;
+    _liveAt = NSProcessInfo.processInfo.systemUptime + inert;
+    _keysLiveAt = _liveAt;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (inert * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
         if (!self->_done && !self->_request.authenticating) {
             self->_denyButton.enabled = YES;
@@ -423,17 +475,22 @@ static NSString *target_kind(enum guest_capability capability) {
         button.enabled = enabled;
 }
 
-// The Allow buttons take taps only after CONSENT_INERT seconds in which the
-// prompt was visible, the app active, the card still and no other touch began.
+// The Allow buttons take taps only after CONSENT_INERT seconds (Always Allow
+// CONSENT_INERT_ALWAYS) in which the prompt was visible, the app active, the
+// card still and no other touch began, and never before _liveAt.
 - (void)arm {
     NSUInteger generation = ++_armGeneration;
     [self setAllowEnabled:NO];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_INERT * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{
-        if (generation == self->_armGeneration && !self->_request.authenticating && !self->_done &&
-                UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
-            [self setAllowEnabled:YES];
-    });
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    for (UIButton *button in _allowButtons) {
+        double wait = MAX(button == _alwaysButton ? CONSENT_INERT_ALWAYS : CONSENT_INERT, _liveAt - now);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (wait * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            if (generation == self->_armGeneration && !self->_request.authenticating && !self->_done &&
+                    UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+                button.enabled = YES;
+        });
+    }
 }
 
 - (void)willResignActive {
@@ -543,6 +600,8 @@ static NSString *target_kind(enum guest_capability capability) {
 
 static UIWindow *consent_window;
 static __weak UIWindow *previous_key_window;
+// When the last prompt closed (systemUptime), for CONSENT_BACK_TO_BACK.
+static NSTimeInterval consent_closed_at;
 
 static UIWindowScene *active_scene(void) {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
@@ -567,6 +626,7 @@ static void show_window(UIViewController *controller, UIWindowScene *scene) {
 }
 
 static void hide_window(void) {
+    consent_closed_at = NSProcessInfo.processInfo.systemUptime;
     consent_window.hidden = YES;
     consent_window = nil;
     UIWindow *previous = previous_key_window;
@@ -671,6 +731,8 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
             return;
         UIWindowScene *scene = active_scene();
         if (scene != nil && consent_window == nil) {
+            request.backToBack = consent_closed_at > 0 &&
+                    NSProcessInfo.processInfo.systemUptime - consent_closed_at < CONSENT_BACK_TO_BACK;
             GuestConsentViewController *controller = [[GuestConsentViewController alloc] initWithRequest:request
                     completion:finish];
             show_window(controller, scene);
