@@ -8,8 +8,8 @@
 #          what a swipe there turns into
 #   sh w   long lines of words, then a green block if termios doctor terminal
 #          counts lines wrapped at words
-#   sh s   sudo twice as an ordinary user, then a read of the clipboard: three
-#          permission prompts in a row; what sudo said goes to
+#   sh s   sudo id -u, 5 s later sudo id -g, both as an ordinary user, then a
+#          read of the clipboard: three permission prompts; what sudo said goes to
 #          /root/touch-sudo.txt
 # The input the program received goes to /root/touch-alt-input.txt.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
@@ -47,9 +47,10 @@ else
 fi
 EOF
 cat > /root/s <<'EOF'
-for i in 1 2; do
-    su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id' >> /root/touch-sudo.txt 2>&1
-done
+su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -u' >> /root/touch-sudo.txt 2>&1
+sleep 5
+su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -g' >> /root/touch-sudo.txt 2>&1
+sleep 2
 head -c 1 /dev/clipboard > /dev/null 2> /root/touch-clipboard.txt
 EOF
 PS1="$(printf '\033[48;2;220;0;220m')>>>>$(printf '\033[0m') "
