@@ -139,8 +139,15 @@ authentication exactly when the same change in Settings does
 the button goes to Face ID, Touch ID or the passcode first. The broker then
 applies the change to the policy in force, under its lock, and saves it; if
 safe mode came on meanwhile or the list is full, the request is allowed once
-and nothing is stored. The activity list shows "always allowed by the user",
-and Settings shows the new level or entry.
+and nothing is stored, and the activity entry says so (and says when the
+change could not be saved and lasts until Termios quits). Otherwise the
+activity list shows "always allowed by the user", and Settings shows the new
+level or entry. The button takes taps only after 1.5 s and has a slot of its
+own (see the prompt below). A request for a page with the saved sign-ins
+(`termios web open --persistent`, `termios preview -p`) treats an `always`
+host entry as `ask` and offers no Always Allow
+(`guest_policy_decide_signed_in`): an entry made for a page without sign-ins
+never covers one with them.
 
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
 |---|---|---|---|---|---|
@@ -371,8 +378,14 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   sit next to the card and read as part of it.
 - **Buttons.** Deny, Deny for Now (below `always`), Allow Once and, where
   offered, Allow All Programs for Now and Always Allow (each with a note that
-  it covers every program, and for the "for Now" buttons how long it lasts);
-  side by side in compact height, so they never push the target out of view.
+  it covers every program, and for the "for Now" buttons how long it lasts).
+  Each has a fixed slot of fixed height at the bottom of the card, which is
+  pinned to the bottom of the safe area; the text above scrolls. From the
+  bottom (from the left in compact height): Deny, Deny for Now, Allow Once
+  (Confirm for `sudo`), Allow All Programs for Now, Always Allow. A button
+  not offered leaves its slot empty, so no text a program supplies can move
+  an Allow button onto the place of Deny, and Always Allow is never where
+  Deny or Allow Once is in another prompt.
   `sudo` gets its own layout: the title "Run as administrator", the rows of
   the command, and only Deny and Confirm.
   Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
@@ -384,7 +397,13 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   unmoved and no other touch began. Every touch that begins anywhere but on a
   live Allow button, any change of the card's frame or size class, a keyboard
   frame change, the prompt losing key status and the app becoming active
-  restart the 600 ms.
+  restart the 600 ms. Always Allow waits 1.5 s instead.
+- **Back to back.** A prompt that appears within 3 s of the last one closing
+  (denied, allowed, withdrawn by its program or timed out) shows "A new
+  request, right after the last one: read it again." and no button or key
+  takes effect for its first 2 s. This covers a program that answers a Deny
+  with a new request at once, and one that withdraws the request on screen
+  and puts another in its place.
 - **Foreground only.** No prompt is shown while Termios is not active in the
   foreground, and a prompt is withdrawn (status 3) when the app moves to the
   background. A prompt waits at most 60 seconds, not counting the time spent

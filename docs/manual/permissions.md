@@ -122,12 +122,25 @@ web automation and download hosts), this one target is added to the list as
 passcode first. Settings > Permissions then shows the new level or entry,
 where it can be set back. It appears only where Settings allows `always`:
 never for `sudo`, for a capability whose every use needs authentication, or
-for a test request.
+for a test request. It takes taps only 1.5 seconds after the prompt appears
+or after any other touch, and it has a place of its own, never that of Deny
+or Allow Once. An `always` entry for a web automation or preview host does
+not cover a page with the saved sign-ins: such a request still asks, and
+offers no Always Allow. When Always Allow could not change the setting (the
+list is full, or safe mode came on) the request is allowed once, and the
+activity list says so.
 
 Where allowing needs Face ID, Touch ID or the passcode, the Allow button goes
 straight to it. Every button ignores taps for the first 600 milliseconds after
 the prompt appears, the Allow buttons also for 600 milliseconds after any
 other touch, and a touch that began before the prompt appeared never counts.
+A prompt that appears within 3 seconds of the last one closing, for whatever
+reason, says "A new request, right after the last one" and ignores taps for
+its first 2 seconds. The buttons sit at the bottom of the screen, each in a
+place of its own that is the same in every prompt: Deny at the bottom (at the
+left in landscape), then Deny for Now, Allow Once or Confirm, Allow All
+Programs for Now and Always Allow; a button a prompt does not offer leaves
+its place empty.
 Return and Escape mean Deny, and
 the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
