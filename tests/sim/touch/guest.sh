@@ -8,10 +8,7 @@
 #          what a swipe there turns into
 #   sh w   long lines of words, then a green block if termios doctor terminal
 #          counts lines wrapped at words
-#   sh s   as an ordinary user: sudo id -u, at once sudo echo with a long
-#          text, 5 s later sudo id -g; then a read of the clipboard: four
-#          permission prompts; what sudo said goes to
-#          /root/touch-sudo.txt
+#   sh s   four permission prompts: sudo (short, long, short) and the clipboard
 # The input the program received goes to /root/touch-alt-input.txt.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
 cd /root || exit 1
@@ -49,9 +46,8 @@ fi
 EOF
 cat > /root/s <<'EOF'
 su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -u' >> /root/touch-sudo.txt 2>&1
-su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /bin/echo the quick brown fox jumps over the lazy dog \
-    while the five boxing wizards jump quickly and a wizard quickly jinxes the gnomes before they vaporize \
-    and pack my box with five dozen liquor jugs' >> /root/touch-sudo.txt 2>&1
+w='the quick brown fox jumps over the lazy dog'
+su -s /bin/sh nobody -c "cd /tmp && /usr/local/bin/sudo /bin/echo $w $w $w $w" >> /root/touch-sudo.txt 2>&1
 sleep 5
 su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -g' >> /root/touch-sudo.txt 2>&1
 sleep 2
