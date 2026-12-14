@@ -67,6 +67,9 @@ bool guest_policy_requester_gone(void);
 void guest_policy_set_scope(const char *scope);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
+// What the last request of this thread that was not allowed and not denied by
+// policy said ("too many permission prompts; try again in 12 s"), or "".
+const char *guest_policy_last_status(void);
 
 // The command dispatcher's backstop (app/GuestCommandPolicy.c). gate runs
 // before a command's handler: a command without a rule is denied, and a
