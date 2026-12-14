@@ -39,7 +39,7 @@ the guest.
 | Exit status 4 | Nobody answered within the time limit (600 seconds by default; `-T` changes it). |
 | "the command provided by the app is unavailable", or status 127 | The app did not handle the command. `NO_OFFLOAD=1` in the environment turns the commands off; otherwise run `termios selftest` and report the `commands.*` and `policy.*` results. |
 | A different program runs | Only `/usr/local/bin/termios` (and the other names in `/usr/local/bin`) reach the app. Check `command -v termios`. |
-| Exit status 5, "denied by policy" | The permission policy refused: the capability is `off`, safe mode is on, or someone tapped **Deny** or **Deny for Now** at the prompt. Settings > Permissions > Activity shows which; see [Permissions and safe mode](permissions.md). |
+| Exit status 5, "denied by policy" | The permission policy refused: the capability is `off`, safe mode is on, or someone tapped **Deny** or **Deny for Now** at the prompt. (`sudo` prints its own reason and exits 1.) Settings > Permissions > Activity shows which; see [Permissions and safe mode](permissions.md). |
 | `cat /dev/location` says "Permission denied" | Set Settings > Permissions > **Location data** above Off, then run `termios keepalive location-data on` and confirm in Termios; that switch is off again at every launch. |
 | A Shortcut returns nothing | The shortcut has to end with an action that outputs text, such as **Stop and Output**. |
 | `termios web` steps time out | The page runs only while Termios is on screen. |
@@ -48,8 +48,8 @@ the guest.
 
 | Symptom | Cause and fix |
 |---|---|
-| The same prompt keeps coming back | **Allow All Programs for Now** lasts until Termios goes to the background, the phone locks, or 15 minutes pass without such a request. To stop the prompts for good, set the capability to **Always** in Settings > Permissions; to stop them for a while, tap **Deny for Now**. At the level `ask` every request asks. |
-| A command exits 5 at once without asking | **Deny for Now** was tapped earlier and still holds. Go to the background and back, or tap **Forget Session Permissions** in Settings > Permissions. |
+| The same prompt keeps coming back | **Allow All Programs for Now** lasts until Termios goes to the background, the phone locks, or 15 minutes pass without such a request. To stop the prompts for good, tap **Always Allow** on the prompt, where it is offered, or set the capability to **Always** in Settings > Permissions; to stop them for a while, tap **Deny for Now**. `sudo` has no such option: it asks for every command. At the level `ask` every request asks. |
+| A command exits 5 at once without asking | **Deny for Now** was tapped earlier and still holds. Go to the background and back, or tap **Forget Session Permissions** in Settings > Permissions. `sudo` never holds a refusal; when it refuses without asking, it prints why (safe mode, or too many prompts in a short time). |
 | A command started by a Shortcut or a job exits 3 | No prompt can be shown while Termios is in the background. Set that capability to **Always**, or run the command with Termios open. |
 
 ### Native programs
