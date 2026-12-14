@@ -192,13 +192,13 @@ EOF
 case $- in *i*) ;; *) return 0 ;; esac
 alias ll='ls -lh' la='ls -lAh' l='ls -CF' ..='cd ..'
 alias gs='git status -sb' gl='git log --oneline --graph -20' gd='git diff'
-# Two-line prompt: the directory gets its own line, so commands keep the
-# whole width of a narrow screen.
-# The directory in blue, as in other terminals.
+# Two-line prompt: user@host and the directory get their own line, so
+# commands keep the whole width of a narrow screen. user@host in green and
+# the directory in blue, as in other terminals; $ for a user, # for root.
 if [ -n "$ZSH_VERSION" ]; then
-    PROMPT=$'%B%F{blue}%~%f%b\n%# '
+    PROMPT=$'%B%F{green}%n@%m%f%b %B%F{blue}%~%f%b\n%# '
 else
-    PS1='\[\033[1;34m\]\w\[\033[0m\]
+    PS1='\[\033[1;32m\]\u@\h\[\033[0m\] \[\033[1;34m\]\w\[\033[0m\]
 \$ '
 fi
 EOF
