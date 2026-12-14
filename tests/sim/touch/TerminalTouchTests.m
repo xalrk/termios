@@ -405,7 +405,7 @@ static NSString *rectText(CGRect r) {
 }
 
 // A text of the prompt on screen that contains text (the command sudo shows,
-// which tells the two sudo prompts apart).
+// which tells the sudo prompts apart).
 - (XCUIElement *)consentText:(NSString *)text {
     return [self.app.staticTexts matchingPredicate:[NSPredicate predicateWithFormat:@"label CONTAINS %@", text]]
             .firstMatch;
@@ -416,19 +416,31 @@ static NSString *rectText(CGRect r) {
 - (BOOL)denyConsentShowing:(NSString *)text {
     XCUIElement *deny = [self consentButton:@"deny"];
     XCUIElement *shown = [self consentText:text];
-    [NSThread sleepForTimeInterval:1.5];
+    [NSThread sleepForTimeInterval:2.5];
     if (!deny.exists || !shown.exists)
         return NO;
     [deny tap];
     return [self waitUntil:^BOOL { return !shown.exists; } timeout:6];
 }
 
-// sh s (guest.sh) runs sudo id -u, then 5 s later sudo id -g, both as an
-// ordinary user, then reads the clipboard: three prompts. sudo's has only
-// Deny and Confirm and its buttons are inert at first; a Deny of sudo leaves
-// no cooldown, so the next sudo asks; a touch that began before a prompt
-// appeared does not count when it ends on Deny; the clipboard prompt offers
-// Always Allow, which Settings allows for it.
+// The first snapshot of element within timeout seconds, or nil.
+- (id<XCUIElementSnapshot>)firstSnapshot:(XCUIElement *)element timeout:(double)timeout {
+    id<XCUIElementSnapshot> snapshot = nil;
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+    while (snapshot == nil && CFAbsoluteTimeGetCurrent() - start < timeout) {
+        NSError *error = nil;
+        snapshot = [element snapshotWithError:&error];
+    }
+    return snapshot;
+}
+
+// sh s (guest.sh) runs, as an ordinary user, sudo id -u, at once sudo echo
+// with a long text, 5 s later sudo id -g, then reads the clipboard: four
+// prompts. sudo's has only Deny and Confirm; every prompt's buttons sit in
+// the same slots whatever the text; a prompt right after another says so and
+// takes no tap for 2 s; a Deny of sudo leaves no cooldown; a touch that began
+// before a prompt appeared does not count; the clipboard prompt offers Always
+// Allow in a slot of its own.
 - (void)checkConsentPrompts {
     [self showKeyboard];
     [self type:@"clear; sh s\n"];
@@ -436,12 +448,8 @@ static NSString *rectText(CGRect r) {
     // The first prompt. The snapshot that finds it shows whether Deny is
     // still inert; one that comes after the first 600 ms only sees it live.
     XCUIElement *deny = [self consentButton:@"deny"];
-    id<XCUIElementSnapshot> snapshot = nil;
-    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
-    while (snapshot == nil && CFAbsoluteTimeGetCurrent() - start < 25) {
-        NSError *error = nil;
-        snapshot = [deny snapshotWithError:&error];
-    }
+    XCUIElement *confirm = [self consentButton:@"confirm"];
+    id<XCUIElementSnapshot> snapshot = [self firstSnapshot:deny timeout:25];
     if (![self check:@"consent-sudo-shown" ok:snapshot != nil detail:@"the sudo prompt appeared"])
         return;
     if (!snapshot.enabled)
@@ -450,30 +458,74 @@ static NSString *rectText(CGRect r) {
         [self info:@"consent-buttons-inert-at-first" detail:@"the prompt was first seen after its inert period"];
     [NSThread sleepForTimeInterval:1.0];
     [self shot:@"consent-sudo"];
-    XCUIElement *first = [self consentText:@"id -u"];
-    [self check:@"consent-sudo-first-command" ok:first.exists detail:@"the prompt names sudo /usr/bin/id -u"];
+    [self check:@"consent-sudo-first-command" ok:[self consentText:@"id -u"].exists
+         detail:@"the prompt names sudo /usr/bin/id -u"];
     NSString *ids = self.consentButtonIds;
     [self check:@"consent-sudo-only-deny-and-confirm" ok:[ids isEqualToString:@"confirm deny"] detail:ids];
-    [self check:@"consent-sudo-buttons-live" ok:deny.isEnabled && [self consentButton:@"confirm"].isEnabled
+    [self check:@"consent-sudo-buttons-live" ok:deny.isEnabled && confirm.isEnabled
          detail:@"Deny and Confirm take taps after the first moments"];
-    CGRect denyFrame = deny.frame;
-    [self check:@"consent-sudo-denied" ok:[self denyConsentShowing:@"id -u"] detail:@"Deny closed the prompt"];
+    CGRect denyFrame = deny.frame, confirmFrame = confirm.frame;
 
-    // A press on the place of Deny that begins before the second prompt
+    // The second prompt follows at once, with a much longer command. Every
+    // time below is counted from before the tap that closed the first, so
+    // before the second appeared: within 2 s its buttons must take no tap.
+    [NSThread sleepForTimeInterval:1.0];
+    CFAbsoluteTime closing = CFAbsoluteTimeGetCurrent();
+    [deny tap];
+    id<XCUIElementSnapshot> notice = [self firstSnapshot:[self consentText:@"right after the last one"] timeout:10];
+    [self check:@"consent-back-to-back-said" ok:notice != nil
+         detail:@"the prompt that followed at once says it came right after the last one"];
+    if (notice != nil) {
+        id<XCUIElementSnapshot> second = [self firstSnapshot:deny timeout:2];
+        double seen = CFAbsoluteTimeGetCurrent() - closing;
+        id<XCUIElementSnapshot> secondConfirm = [self firstSnapshot:confirm timeout:2];
+        if (second != nil && seen < 2.0)
+            [self check:@"consent-back-to-back-inert" ok:!second.enabled
+                 detail:[NSString stringWithFormat:@"Deny %@ %.2f s after the last prompt closed",
+                         second.enabled ? @"live" : @"inert", seen]];
+        else
+            [self info:@"consent-back-to-back-inert" detail:[NSString stringWithFormat:@"seen too late (%.2f s)", seen]];
+        if (second != nil && secondConfirm != nil)
+            [self check:@"consent-slots-fixed" ok:CGRectEqualToRect(second.frame, denyFrame) &&
+                    CGRectEqualToRect(secondConfirm.frame, confirmFrame)
+                 detail:[NSString stringWithFormat:@"short command: Deny %@, Confirm %@; long: Deny %@, Confirm %@",
+                         rectText(denyFrame), rectText(confirmFrame), rectText(second.frame),
+                         rectText(secondConfirm.frame)]];
+        if (second != nil) {
+            CGRect frame = second.frame;
+            XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
+            [[origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(frame), CGRectGetMidY(frame))] tap];
+            double tapped = CFAbsoluteTimeGetCurrent() - closing;
+            [NSThread sleepForTimeInterval:0.5];
+            BOOL survived = [self consentText:@"right after the last one"].exists;
+            NSString *detail = [NSString stringWithFormat:@"a tap on Deny %.2f s after the last prompt closed %@",
+                    tapped, survived ? @"was ignored" : @"denied"];
+            if (tapped < 2.0)
+                [self check:@"consent-back-to-back-tap-ignored" ok:survived detail:detail];
+            else
+                [self info:@"consent-back-to-back-tap-ignored" detail:[@"not measurable: " stringByAppendingString:detail]];
+        }
+    }
+    if ([self consentText:@"jumps over"].exists) {
+        [self shot:@"consent-sudo-long"];
+        [self check:@"consent-sudo-long-denied" ok:[self denyConsentShowing:@"jumps over"] detail:@"Deny closed it"];
+    }
+
+    // A press on the place of Deny that begins before the next prompt
     // appears (sh s waits 5 s) and ends after its buttons are live: it must
     // not deny.
     XCUICoordinate *origin = [self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
-    XCUIElement *second = [self consentText:@"id -g"];
-    BOOL before = !second.exists;
+    XCUIElement *third = [self consentText:@"id -g"];
+    BOOL before = !third.exists;
     [[origin coordinateWithOffset:CGVectorMake(CGRectGetMidX(denyFrame), CGRectGetMidY(denyFrame))]
             pressForDuration:9.0];
-    BOOL again = [second waitForExistenceWithTimeout:10];
-    [self check:@"consent-sudo-asks-again" ok:again detail:@"a second sudo seconds after a Deny shows a prompt"];
+    BOOL again = [third waitForExistenceWithTimeout:10];
+    [self check:@"consent-sudo-asks-again" ok:again detail:@"another sudo seconds after a Deny shows a prompt"];
     if (before)
         [self check:@"consent-touch-from-before-ignored" ok:again
              detail:@"a press that began before the prompt and ended on Deny did not deny"];
     else
-        [self info:@"consent-touch-from-before-ignored" detail:@"the second prompt was up before the press began"];
+        [self info:@"consent-touch-from-before-ignored" detail:@"the prompt was up before the press began"];
     if (again) {
         [self shot:@"consent-sudo-again"];
         ids = self.consentButtonIds;
@@ -481,12 +533,21 @@ static NSString *rectText(CGRect r) {
         [self check:@"consent-sudo-again-denied" ok:[self denyConsentShowing:@"id -g"] detail:@"Deny closed the prompt"];
     }
 
-    // Reading the clipboard, which Settings can set to Always.
-    BOOL clipboard = [[self consentButton:@"allow-once"] waitForExistenceWithTimeout:15];
+    // Reading the clipboard, which Settings can set to Always: Deny in the
+    // same slot as for sudo, Allow Once in Confirm's, Always Allow in neither.
+    BOOL clipboard = [[self consentButton:@"allow-once"] waitForExistenceWithTimeout:25];
     if ([self check:@"consent-clipboard-shown" ok:clipboard detail:@"the clipboard prompt appeared"]) {
         [self shot:@"consent-clipboard"];
         ids = self.consentButtonIds;
-        [self check:@"consent-always-allow-offered" ok:[self consentButton:@"always-allow"].exists detail:ids];
+        XCUIElement *always = [self consentButton:@"always-allow"];
+        [self check:@"consent-always-allow-offered" ok:always.exists detail:ids];
+        CGRect alwaysFrame = always.exists ? always.frame : CGRectNull;
+        CGRect onceFrame = [self consentButton:@"allow-once"].frame;
+        [self check:@"consent-slots-shared" ok:CGRectEqualToRect(deny.frame, denyFrame) &&
+                CGRectEqualToRect(onceFrame, confirmFrame) && !CGRectIntersectsRect(alwaysFrame, denyFrame) &&
+                !CGRectIntersectsRect(alwaysFrame, confirmFrame)
+             detail:[NSString stringWithFormat:@"Deny %@, Allow Once %@, Always Allow %@", rectText(deny.frame),
+                     rectText(onceFrame), rectText(alwaysFrame)]];
         [self check:@"consent-clipboard-denied" ok:[self denyConsentShowing:@"clipboard"]
              detail:@"Deny closed the prompt"];
     }
