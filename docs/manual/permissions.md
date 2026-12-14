@@ -149,9 +149,9 @@ passcode, and Deny, or a cancelled authentication, refuses that one command;
 the next `sudo` asks again
 ([Users and administrator commands](linux.md#users-and-administrator-commands)).
 
-A prompt appears only at the levels `ask` and `session`. Both offer **Deny
-for Now**; **Allow All Programs for Now** appears only at `session`, so at
-`ask` the only way to allow is **Allow Once**. Both "for Now" answers end together: when Termios goes to the
+A prompt appears only at the levels `ask` and `session`. **Allow All Programs
+for Now** appears only at `session`, so at `ask` the only way to allow is
+**Allow Once**. That answer ends when Termios goes to the
 background (the phone locking included), after 15 minutes without such a
 request, or with **Forget Session Permissions**. A prompt that keeps coming
 back is therefore expected after each return to Termios; a level of `always`
