@@ -465,6 +465,12 @@ static NSString *rectText(CGRect r) {
     [self check:@"consent-sudo-buttons-live" ok:deny.isEnabled && confirm.isEnabled
          detail:@"Deny and Confirm take taps after the first moments"];
     CGRect denyFrame = deny.frame, confirmFrame = confirm.frame;
+    // sudo's two buttons sit next to each other: Confirm in the slot right
+    // above Deny (right of it in landscape), with no blank slot between.
+    [self check:@"consent-sudo-adjacent" ok:!CGRectIsEmpty(denyFrame) && !CGRectIsEmpty(confirmFrame) &&
+            (fabs(CGRectGetMinY(denyFrame) - CGRectGetMaxY(confirmFrame)) <= 12 ||
+             fabs(CGRectGetMinX(confirmFrame) - CGRectGetMaxX(denyFrame)) <= 12)
+         detail:[NSString stringWithFormat:@"Deny %@, Confirm %@", rectText(denyFrame), rectText(confirmFrame)]];
 
     // The second prompt follows at once, with a much longer command. Every
     // time below is counted from before the tap that closed the first, so

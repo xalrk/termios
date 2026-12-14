@@ -138,7 +138,7 @@ A prompt that appears within 3 seconds of the last one closing, for whatever
 reason, says "A new request, right after the last one" and ignores taps for
 its first 2 seconds. The buttons sit at the bottom of the screen, each in a
 place of its own that is the same in every prompt: Deny at the bottom (at the
-left in landscape), then Deny for Now, Allow Once or Confirm, Allow All
+left in landscape), then Allow Once or Confirm, Deny for Now, Allow All
 Programs for Now and Always Allow; a button a prompt does not offer leaves
 its place empty.
 Return and Escape mean Deny, and

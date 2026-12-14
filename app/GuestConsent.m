@@ -113,7 +113,7 @@ static NSString *escaped(const char *text, size_t limit) {
     UIButton *_denyButton;
     UIButton *_holdButton; // "Deny for Now", or nil
     UIButton *_alwaysButton; // "Always Allow", or nil
-    NSArray<UIView *> *_slots; // Deny, Deny for Now, Allow Once, Allow All, Always: a button or a blank
+    NSArray<UIView *> *_slots; // Deny, Allow Once, Deny for Now, Allow All, Always: a button or a blank
     NSTimeInterval _liveAt; // no button takes a tap before this (systemUptime)
     NSHashTable<UITouch *> *_staleTouches;
     BOOL _appeared;
@@ -317,12 +317,13 @@ static NSString *target_kind(enum guest_capability capability) {
     if (_request.offerHold && !_request.confirmOnly)
         _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped:event:) bold:NO
                 identifier:@"deny-for-now"];
-    // Fixed slots, the same in every prompt whatever its text: Deny, Deny for
-    // Now, Allow Once (Confirm for sudo), Allow All Programs for Now, Always
-    // Allow. A button that is not offered leaves its slot blank, so no Allow
-    // button ever takes the place of Deny, and Always Allow never takes the
-    // place of Deny or Allow Once.
-    NSArray *offered = @[_denyButton, _holdButton ?: NSNull.null, allow[0],
+    // Fixed slots, the same in every prompt whatever its text: Deny, Allow
+    // Once (Confirm for sudo), Deny for Now, Allow All Programs for Now,
+    // Always Allow. A button that is not offered leaves its slot blank, so no
+    // Allow button ever takes the place of Deny, and Always Allow never takes
+    // the place of Deny or Allow Once. Allow Once next to Deny keeps sudo's
+    // two buttons together.
+    NSArray *offered = @[_denyButton, allow[0], _holdButton ?: NSNull.null,
             _request.offerSession ? allow[1] : NSNull.null, _alwaysButton ?: NSNull.null];
     NSMutableArray<UIView *> *slots = [NSMutableArray array];
     for (id item in offered)
