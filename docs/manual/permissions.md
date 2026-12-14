@@ -106,13 +106,10 @@ setting's footnote says.
 A request at level `ask`, or `session` without
 an earlier answer, opens the consent prompt: a Termios window above
 everything else in the app, naming the capability, the target (such as the
-web host) and the program that asked. Its buttons are **Deny**, **Deny for
-Now**, **Allow Once** and, where offered, **Allow All Programs for Now** and
-**Always Allow**.
-**Deny for Now** refuses the same request from every program without asking
-until Termios goes to the background or 15 minutes pass with no such request;
-the settings stay as they are, and the activity list shows one entry for the
-refusals instead of one per request.
+web host) and the program that asked. Its buttons are **Deny**, **Allow Once** and, where
+offered, **Allow All Programs for Now** and **Always Allow**. A program that
+keeps asking after a Deny is held back by the prompt limit: three prompts at
+once, then one every 10 seconds.
 
 **Always Allow** makes the change Settings > Permissions would make, and
 allows the request: the capability's level becomes `always`, or, for a
@@ -138,8 +135,8 @@ A prompt that appears within 3 seconds of the last one closing, for whatever
 reason, says "A new request, right after the last one" and ignores taps for
 its first 2 seconds. The buttons sit at the bottom of the screen, each in a
 place of its own that is the same in every prompt: Deny at the bottom (at the
-left in landscape), then Allow Once or Confirm, Deny for Now, Allow All
-Programs for Now and Always Allow; a button a prompt does not offer leaves
+left in landscape), then Allow Once or Confirm, Allow All Programs for Now
+and Always Allow; a button a prompt does not offer leaves
 its place empty.
 Return and Escape mean Deny, and
 the prompt is withdrawn if Termios leaves the screen or nobody answers within
@@ -182,7 +179,7 @@ termios permissions test open.web example.com
 Settings > Permissions > Activity lists the latest 200 requests the policy
 decided since Termios started, with the time, capability, target, decision
 and the program's name as the program gives it. **Forget Session Permissions** withdraws every
-"Allow All Programs for Now" and "Deny for Now" answer.
+"Allow All Programs for Now" answer.
 
 ## Safe mode
 

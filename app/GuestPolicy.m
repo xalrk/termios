@@ -679,7 +679,8 @@ static int request(enum guest_capability capability, const char *target, const c
                         .detail = detail,
                         .process = processText.UTF8String,
                         .offer_session = decision.offer_session && !test,
-                        .offer_hold = decision.offer_hold && !test,
+                        // The prompt has one refusal, Deny: no "Deny for Now".
+                        .offer_hold = false,
                         .offer_always = decision.offer_always && !test,
                         .always_needs_auth = always_needs_auth,
                         .needs_auth = decision.needs_auth,

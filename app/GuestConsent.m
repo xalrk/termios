@@ -111,9 +111,8 @@ static NSString *escaped(const char *text, size_t limit) {
     void (^_completion)(enum guest_answer);
     NSArray<UIButton *> *_allowButtons;
     UIButton *_denyButton;
-    UIButton *_holdButton; // "Deny for Now", or nil
     UIButton *_alwaysButton; // "Always Allow", or nil
-    NSArray<UIView *> *_slots; // Deny, Allow Once, Deny for Now, Allow All, Always: a button or a blank
+    NSArray<UIView *> *_slots; // Deny, Allow Once, Allow All, Always: a button or a blank
     NSTimeInterval _liveAt; // no button takes a tap before this (systemUptime)
     NSHashTable<UITouch *> *_staleTouches;
     BOOL _appeared;
@@ -264,10 +263,6 @@ static NSString *target_kind(enum guest_capability capability) {
         [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
                 "program do this without asking, not only this one, until Termios goes to the background or "
                 "%d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
-    if (_request.offerHold)
-        [notes addObject:[NSString stringWithFormat:@"\u201CDeny for Now\u201D refuses this for every Linux "
-                "program without asking until Termios goes to the background or %d minutes pass without a "
-                "request for it. Settings stay as they are.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
     for (NSString *note in notes)
         [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:note],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
@@ -314,16 +309,13 @@ static NSString *target_kind(enum guest_capability capability) {
         }
     }
     _allowButtons = allow;
-    if (_request.offerHold && !_request.confirmOnly)
-        _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped:event:) bold:NO
-                identifier:@"deny-for-now"];
     // Fixed slots, the same in every prompt whatever its text: Deny, Allow
-    // Once (Confirm for sudo), Deny for Now, Allow All Programs for Now,
-    // Always Allow. A button that is not offered leaves its slot blank, so no
-    // Allow button ever takes the place of Deny, and Always Allow never takes
-    // the place of Deny or Allow Once. Allow Once next to Deny keeps sudo's
-    // two buttons together.
-    NSArray *offered = @[_denyButton, allow[0], _holdButton ?: NSNull.null,
+    // Once (Confirm for sudo), Allow All Programs for Now, Always Allow. A
+    // button that is not offered leaves its slot blank, so no Allow button
+    // ever takes the place of Deny, and Always Allow never takes the place of
+    // Deny or Allow Once. There is one refusal, Deny: a program that keeps
+    // asking is held back by the prompt rate limit.
+    NSArray *offered = @[_denyButton, allow[0],
             _request.offerSession ? allow[1] : NSNull.null, _alwaysButton ?: NSNull.null];
     NSMutableArray<UIView *> *slots = [NSMutableArray array];
     for (id item in offered)
@@ -376,11 +368,10 @@ static NSString *target_kind(enum guest_capability capability) {
     [center addObserver:self selector:@selector(windowResignedKey:) name:UIWindowDidResignKeyNotification object:nil];
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
-    _holdButton.enabled = NO;
 }
 
 // Side by side when the screen is short (landscape phones), Deny at the left
-// and all five slots always there; stacked otherwise, Deny at the bottom and
+// and all four slots always there; stacked otherwise, Deny at the bottom and
 // the slots above the highest button left out (the stack grows upwards from
 // the bottom, so that moves nothing).
 - (void)layoutButtons {
@@ -425,7 +416,6 @@ static NSString *target_kind(enum guest_capability capability) {
             dispatch_get_main_queue(), ^{
         if (!self->_done && !self->_request.authenticating) {
             self->_denyButton.enabled = YES;
-            self->_holdButton.enabled = YES;
         }
     });
     [self arm];
@@ -512,7 +502,6 @@ static NSString *target_kind(enum guest_capability capability) {
     _done = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
-    _holdButton.enabled = NO;
     void (^completion)(enum guest_answer) = _completion;
     _completion = nil;
     if (completion != nil)
@@ -533,11 +522,6 @@ static NSString *target_kind(enum guest_capability capability) {
 - (void)denyTapped:(UIButton *)sender event:(UIEvent *)event {
     if ([self freshEvent:event])
         [self denyTapped];
-}
-
-- (void)holdTapped:(UIButton *)sender event:(UIEvent *)event {
-    if ([self freshEvent:event] && !_request.authenticating)
-        [self finish:GUEST_ANSWER_HOLD];
 }
 
 // The reason Touch ID and the passcode screen show: what is allowed.
@@ -575,7 +559,6 @@ static NSString *target_kind(enum guest_capability capability) {
     _request.authenticating = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
-    _holdButton.enabled = NO;
     guest_consent_authenticate([self authReason:answer], ^(BOOL success, NSString *error) {
         self->_request.authenticating = NO;
         [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
