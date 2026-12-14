@@ -67,6 +67,9 @@ bool guest_policy_requester_gone(void);
 void guest_policy_set_scope(const char *scope);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
+// What the last request of this thread that was not allowed and not denied by
+// policy said ("too many permission prompts; try again in 12 s"), or "".
+const char *guest_policy_last_status(void);
 
 // The command dispatcher's backstop (app/GuestCommandPolicy.c). gate runs
 // before a command's handler: a command without a rule is denied, and a
@@ -166,6 +169,8 @@ struct guest_prompt {
     const char *process;     // command and parent as the guest names them
     bool offer_session;
     bool offer_hold;         // offers "Deny for Now" (GUEST_ANSWER_HOLD)
+    bool offer_always;       // offers "Always Allow" (GUEST_ANSWER_ALWAYS; guest_policy_always_change)
+    bool always_needs_auth;  // that change needs device owner authentication, as in Settings
     bool needs_auth;         // allowing needs device owner authentication
     bool idn;                // the host is an international domain name
     bool insecure;           // plain http

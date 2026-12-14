@@ -119,7 +119,7 @@ Status:
 | Restrictions on which host folders and settings Linux programs can change | Built; tested in CI | [Guest permission policy](../GUEST_POLICY.md#host-folders-and-preferences) |
 | `termios selftest` and `termios facts` | Built; the script tested in CI with stand-in commands, and run in the simulator | [Self-test](../SELFTEST.md) |
 | Host bus, with an SSH key agent for keys in the Secure Enclave | Built in the app and the Linux command-line runtime; the bus tested on Linux | [Host bus](../HOST_BUS.md) |
-| **Deny for Now**, and answers "for now" ending at the background or after 15 idle minutes | Built; tested with the policy core in CI | [Permissions and safe mode](permissions.md#the-consent-prompt) |
+| **Deny for Now**, answers "for now" ending at the background or after 15 idle minutes, and **Always Allow** on the prompt | Built; tested with the policy core in CI | [Permissions and safe mode](permissions.md#the-consent-prompt) |
 | **Allow servers on the local network** (`net.listen`): servers on the phone only, by default | Built; tested in CI on Linux and in the simulator self-test | [Permissions and safe mode](permissions.md#servers-reachable-from-other-devices) |
 | Developer mode: keeping edits to the app's guest scripts, `termios dev`, a terminal page from the guest | Built; its decisions tested on Linux, and checked to be off in the simulator self-test | [Developer mode](../DEVELOPER_MODE.md) |
 | A **Last Fault** row in Settings after the app ended on an error in its own code | Built | [Self-test and troubleshooting](troubleshooting.md#the-app) |

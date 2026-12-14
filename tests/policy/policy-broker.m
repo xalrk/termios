@@ -33,7 +33,8 @@ static enum guest_answer next_answer = GUEST_ANSWER_DENY;
 static bool end_grants_in_prompt;
 static struct {
     char target[512], detail[1024], process[256];
-    bool offer_session, needs_auth, idn, insecure, test, rows, saved_signins;
+    bool offer_session, offer_hold, offer_always, always_needs_auth, needs_auth, idn, insecure, test, rows,
+            saved_signins;
 } seen;
 
 static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
@@ -45,6 +46,9 @@ static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
     snprintf(seen.target, sizeof(seen.target), "%s", prompt->target);
     snprintf(seen.detail, sizeof(seen.detail), "%s", prompt->detail != NULL ? prompt->detail : "");
     seen.offer_session = prompt->offer_session;
+    seen.offer_hold = prompt->offer_hold;
+    seen.offer_always = prompt->offer_always;
+    seen.always_needs_auth = prompt->always_needs_auth;
     seen.needs_auth = prompt->needs_auth;
     seen.idn = prompt->idn;
     seen.insecure = prompt->insecure;
@@ -287,6 +291,49 @@ static void test_requests(void) {
     CHECK(on_thread(^int { return guest_policy_dialog_begin(null_fd, "t"); }) == 0);
     guest_policy_dialog_end(true);
     close(null_fd);
+}
+
+// "Always Allow" on a prompt changes the stored policy as Settings would, and
+// never for sudo, whose refusals leave no cooldown and no hold.
+static void test_always_allow(void) {
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    struct guest_policy *fresh = new_policy();
+    CHECK(guest_policy_apply(fresh));
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_ALWAYS;
+    CHECK(ask(GUEST_CAP_MIDI, "") == 0 && prompts == 1 && seen.offer_always && seen.always_needs_auth);
+    struct guest_policy now;
+    guest_policy_copy(&now);
+    CHECK(now.levels[GUEST_CAP_MIDI] == GUEST_LEVEL_ALWAYS);
+    CHECK(ask(GUEST_CAP_MIDI, "") == 0 && prompts == 1);
+    // An allow-list gets an entry for this host only.
+    CHECK(ask(GUEST_CAP_OPEN_WEB, "example.com") == 0 && prompts == 2 && seen.offer_always);
+    guest_policy_copy(&now);
+    CHECK(guest_policy_entry_level(&now, GUEST_CAP_OPEN_WEB, "example.com") == GUEST_LEVEL_ALWAYS);
+    CHECK(now.levels[GUEST_CAP_OPEN_WEB] == fresh->levels[GUEST_CAP_OPEN_WEB]);
+    // sudo: not offered; such an answer allows this one command only.
+    CHECK(ask(GUEST_CAP_ADMIN, "") == 0 && prompts == 3 && !seen.offer_always && !seen.offer_hold &&
+            seen.needs_auth);
+    guest_policy_copy(&now);
+    CHECK(now.levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_ASK);
+    // sudo again at once after Deny, and after a hold answer.
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_DENY;
+    CHECK(ask(GUEST_CAP_ADMIN, "") == GUEST_EXIT_DENIED && prompts == 1);
+    next_answer = GUEST_ANSWER_HOLD;
+    CHECK(ask(GUEST_CAP_ADMIN, "") == GUEST_EXIT_DENIED && prompts == 2);
+    next_answer = GUEST_ANSWER_AUTH_FAILED;
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_ADMIN, "", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("authentication failed") ? 0 : 1;
+    }) == 0);
+    CHECK(prompts == 3);
+    // Back to the defaults for the tests that follow.
+    CHECK(guest_policy_apply(fresh));
+    free(fresh);
+    guest_policy_clear_session();
 }
 
 // Two requests for one target: the second waits for the first prompt and is
@@ -1174,6 +1221,7 @@ int main(void) {
         test_storage();
         test_requests();
         test_race();
+        test_always_allow();
         test_urls();
         test_test_requests();
         test_self_test_grants();

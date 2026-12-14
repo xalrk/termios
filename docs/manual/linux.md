@@ -55,8 +55,19 @@ Each time, Termios shows the command, the folder, the user, where it was
 typed, whether that tab is the one on screen and the program that asks
 ("Run as administrator: apk add git", "Typed in: tab 1 of 2 (/dev/pts/0),
 its foreground program", "Its tab on screen: yes", "Asked by: sh (pid 812,
-parent login, /dev/pts/0)") and asks for Face ID, Touch ID or the device
-passcode. In safe mode `sudo` refuses. The command is always shown whole: one too long for the
+parent login, /dev/pts/0)") in a prompt titled "Run as administrator" with
+two buttons. **Confirm** goes straight to Face ID, Touch ID or the device
+passcode, and the command runs once that succeeds. **Deny**, or a cancelled
+or failed Face ID or passcode, refuses that one command and nothing more: the
+next `sudo` asks again at once. Only the limit on prompts applies: three at
+once, then one every 10 seconds, shared by every request made from the
+terminal, so a program that keeps running `sudo` can still bring up a prompt
+every 10 seconds; safe mode in Settings > Permissions stops that. `sudo` says
+when the limit refused it, and how long to wait. A prompt that appears
+within 3 seconds of the last one closing says "A new request, right after the
+last one" and takes no tap for its first 2 seconds, and Deny and Confirm are
+always in the same places on the screen, whatever the command, so a tap meant
+for one prompt cannot approve the next. In safe mode `sudo` refuses. The command is always shown whole: one too long for the
 prompt (about 400 characters) is refused, and belongs in a script that is
 then run with `sudo`.
 
