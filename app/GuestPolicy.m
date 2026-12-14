@@ -615,8 +615,8 @@ static int request(enum guest_capability capability, const char *target, const c
         for (;;) {
             pthread_mutex_lock(&policy_lock);
             ensure_loaded_locked();
-            decision = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(), request_scope,
-                    now());
+            decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(), request_scope,
+                    url_context.saved_signins, now());
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
                 guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
                         GUEST_ANSWER_ONCE, now());
@@ -644,8 +644,8 @@ static int request(enum guest_capability capability, const char *target, const c
                 pthread_mutex_lock(&policy_lock);
                 ensure_loaded_locked();
                 unsigned long epoch = grant_epoch;
-                decision = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(),
-                        request_scope, now());
+                decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(),
+                        request_scope, url_context.saved_signins, now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
                     guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
                         GUEST_ANSWER_ONCE, now());

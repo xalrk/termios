@@ -389,6 +389,13 @@ struct guest_decision guest_policy_decide_for(const struct guest_policy *policy,
 struct guest_decision guest_policy_decide_scoped(const struct guest_policy *policy,
         const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
         const char *scope, double now);
+// The same for a page that uses the saved sign-ins (termios web open
+// --persistent, termios preview -p): an ALWAYS allow-list entry counts as
+// ASK, so such a request asks, and Always Allow is not offered. An entry made
+// for a page without sign-ins never covers one with them.
+struct guest_decision guest_policy_decide_signed_in(const struct guest_policy *policy,
+        const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
+        const char *scope, bool saved_signins, double now);
 
 enum guest_answer {
     GUEST_ANSWER_DENY,

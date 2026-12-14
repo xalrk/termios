@@ -785,6 +785,12 @@ struct guest_decision guest_policy_decide_for(const struct guest_policy *policy,
 struct guest_decision guest_policy_decide_scoped(const struct guest_policy *policy,
         const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
         const char *scope, double now) {
+    return guest_policy_decide_signed_in(policy, session, capability, key, requester, scope, false, now);
+}
+
+struct guest_decision guest_policy_decide_signed_in(const struct guest_policy *policy,
+        const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
+        const char *scope, bool saved_signins, double now) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     if (requester == NULL)
         requester = "";
@@ -801,6 +807,8 @@ struct guest_decision guest_policy_decide_scoped(const struct guest_policy *poli
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
 
     int entry = guest_policy_entry_level(policy, capability, key);
+    if (saved_signins && entry == GUEST_LEVEL_ALWAYS)
+        entry = GUEST_LEVEL_ASK;
     int level;
     if (info->list_only) {
         if (entry < 0)
@@ -863,7 +871,7 @@ struct guest_decision guest_policy_decide_scoped(const struct guest_policy *poli
     // is it offered.
     decision.offer_session = info->offer_session && level == GUEST_LEVEL_SESSION && scope_usable(info, scope);
     decision.offer_hold = !info->confirm_only && level != GUEST_LEVEL_ALWAYS;
-    decision.offer_always = level != GUEST_LEVEL_ALWAYS &&
+    decision.offer_always = !saved_signins && level != GUEST_LEVEL_ALWAYS &&
             guest_policy_always_change(capability, key) != GUEST_ALWAYS_NONE;
     return decision;
 }

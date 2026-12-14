@@ -1343,6 +1343,23 @@ static void test_always_allow(void) {
         CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, host, GUEST_LEVEL_OFF));
     }
     CHECK(!guest_policy_set_always(&policy, GUEST_CAP_OPEN_WEB, "example.com"));
+
+    // An ALWAYS host entry does not cover a page with the saved sign-ins:
+    // that request asks, with no Always Allow; without them it is allowed.
+    const enum guest_capability signed_in[] = {GUEST_CAP_WEB_REMOTE, GUEST_CAP_PREVIEW_REMOTE};
+    for (size_t i = 0; i < sizeof(signed_in) / sizeof(signed_in[0]); i++) {
+        reset();
+        CHECK(guest_policy_set_always(&policy, signed_in[i], "github.com"));
+        struct guest_decision d = guest_policy_decide_signed_in(&policy, &session, signed_in[i], "github.com", "", "",
+                false, 1);
+        CHECK(d.verdict == GUEST_VERDICT_ALLOW && d.reason == GUEST_REASON_ALWAYS);
+        d = guest_policy_decide_signed_in(&policy, &session, signed_in[i], "github.com", "", "", true, 1);
+        CHECK(d.verdict == GUEST_VERDICT_PROMPT && d.reason == GUEST_REASON_ASK && !d.offer_always);
+        // Other hosts are offered no Always Allow either.
+        d = guest_policy_decide_signed_in(&policy, &session, signed_in[i], "example.org", "", "", true, 1);
+        CHECK(d.verdict == GUEST_VERDICT_PROMPT && !d.offer_always);
+        CHECK(decide(signed_in[i], "example.org", 1).offer_always);
+    }
 }
 
 static void test_all(void);
