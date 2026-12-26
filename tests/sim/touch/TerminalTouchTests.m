@@ -472,33 +472,54 @@ static NSString *rectText(CGRect r) {
     [self check:@"key-bar-order" ok:ordered detail:[places componentsJoinedByString:@", "]];
 }
 
+// Holding Delete gets faster, not slower: guest.sh counts the Backspaces of a
+// short and a long hold.
+- (void)holdDelete:(double)seconds {
+    [self type:[NSString stringWithFormat:@"clear; sh d %.0f\n", seconds + 6]];
+    [NSThread sleepForTimeInterval:2];
+    XCUIElement *key = [[self.app.keyboards descendantsMatchingType:XCUIElementTypeAny]
+            matchingPredicate:[NSPredicate predicateWithFormat:@"label ==[c] 'delete'"]].firstMatch;
+    [key pressForDuration:seconds];
+    [NSThread sleepForTimeInterval:6];
+}
+
+- (void)checkHeldDelete {
+    [self showKeyboard];
+    [self holdDelete:2.5];
+    [self holdDelete:7];
+    __block CGRect green = CGRectNull;
+    [self waitUntil:^BOOL {
+        green = [self find:isGreen in:[self shot:nil] rect:self.webView.frame];
+        return !CGRectIsNull(green);
+    } timeout:5];
+    [self shot:@"held-delete"];
+    [self check:@"held-delete-gets-faster" ok:!CGRectIsNull(green)
+         detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
+}
+
 - (void)checkSessionSwipes {
     [self showKeyboard];
     [self type:@"clear; sh t\n"];
     [NSThread sleepForTimeInterval:3];
-    // One session: a sideways swipe does nothing.
+    // One session: a swipe to the right does nothing, one to the left opens
+    // a second.
     TouchShot *one = [self shot:nil];
-    [self swipeSideways:-220];
+    [self swipeSideways:220];
     double changed = [self changedRowsFrom:one to:[self shot:nil] rect:self.webView.frame];
     [self check:@"swipe-with-one-session" ok:changed < 0.1 detail:[NSString stringWithFormat:@"%.0f%% of the pixel rows changed", changed * 100]];
-    [self.app.buttons[@"Sessions"].firstMatch tap];
-    XCUIElement *add = self.app.navigationBars.buttons[@"Add"];
-    if (![self waitUntil:^BOOL { return add.exists; } timeout:6]) {
-        [self check:@"swipe-between-sessions" ok:NO detail:@"no session list to add a session with"];
+    [self swipeSideways:-220];
+    BOOL opened = [self waitUntil:^BOOL { return self.activeTab > 40; } timeout:10];
+    [self check:@"swipe-past-last-opens-session" ok:opened detail:[NSString stringWithFormat:@"active tab at x %.0f", self.activeTab]];
+    if (!opened)
         return;
-    }
-    [add tap];
-    [self waitUntil:^BOOL { return self.activeTab > 40; } timeout:10];
     [NSThread sleepForTimeInterval:3];
     [self shot:@"second-session"];
     CGFloat second = self.activeTab;
-    [self swipeSideways:-220];
-    CGFloat still = self.activeTab;
     [self swipeSideways:220];
     CGFloat first = self.activeTab;
     [self shot:@"swiped-to-first"];
-    [self check:@"swipe-between-sessions" ok:second > 0 && still == second && first >= 0 && first < second
-         detail:[NSString stringWithFormat:@"active tab at x %.0f; %.0f after a swipe past the last; %.0f after a swipe back", second, still, first]];
+    [self check:@"swipe-between-sessions" ok:second > 0 && first >= 0 && first < second
+         detail:[NSString stringWithFormat:@"active tab at x %.0f; %.0f after a swipe back", second, first]];
     [self check:@"session-swipe-keeps-keyboard" ok:self.keyboardShown detail:self.layoutText];
     [self hideKeyboardWithButton];
     TouchShot *before = [self shot:nil];
@@ -949,6 +970,7 @@ static NSString *rectText(CGRect r) {
     [self checkTextUnderDraggedKeyboard];
     [self checkKeyBarOrder];
     [self checkCopy];
+    [self checkHeldDelete];
     [self checkSessionSwipes];
 
     // Permission prompts.

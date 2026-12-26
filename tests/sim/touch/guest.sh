@@ -9,6 +9,8 @@
 #   sh w   long lines of words, then a green block if termios doctor terminal
 #          counts lines wrapped at words
 #   sh c   a green block if its argument is a number (what the test copied)
+#   sh d N counts the Backspaces that arrive in N seconds; the second time, a
+#          green block if the longer hold deleted faster at its end
 #   sh s   four permission prompts: sudo (short, long, short) and the clipboard
 # The input the program received goes to /root/touch-alt-input.txt.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
@@ -50,6 +52,16 @@ case $1 in
 '' | *[!0-9]*) echo "not a number: $1" ;;
 *) printf '\033[48;2;0;200;80m        \033[0m copied %s\n' "$1" ;;
 esac
+EOF
+cat > /root/d <<'EOF'
+old=$(stty -g)
+stty raw -echo
+n=$(timeout "$1" dd bs=1 2>/dev/null | tr -cd '\177' | wc -c)
+stty "$old"
+before=$(cat /root/touch-delete.txt 2>/dev/null)
+echo $n >> /root/touch-delete.txt
+echo "$n deleted"
+[ -n "$before" ] && [ $((n - before)) -gt 60 ] && printf '\033[48;2;0;200;80m        \033[0m faster\n'
 EOF
 cat > /root/s <<'EOF'
 su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -u' >> /root/touch-sudo.txt 2>&1

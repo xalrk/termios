@@ -877,7 +877,7 @@ static BOOL permissionPromptShowing(void) {
     if (gestureRecognizer != self.sessionSwipeRecognizer)
         return YES;
     CGPoint moved = [self.sessionSwipeRecognizer translationInView:self.termView];
-    return self.sessions.count > 1 && !permissionPromptShowing() && fabs(moved.x) > 1.5 * fabs(moved.y);
+    return (self.sessions.count > 1 || moved.x < 0) && !permissionPromptShowing() && fabs(moved.x) > 1.5 * fabs(moved.y);
 }
 
 // Scrolling waits the few points it takes to tell the two apart.
@@ -894,18 +894,22 @@ static BOOL permissionPromptShowing(void) {
     // Moving left brings in the session to the right.
     NSInteger offset = moved < 0 ? 1 : -1;
     TerminalSession *beside = [self sessionBesideActive:offset];
+    // Past the last session is a new one.
+    BOOL opens = beside == nil && offset > 0 && self.sessions.count < kMaximumSessions;
     BOOL slides = !UIAccessibilityIsReduceMotionEnabled();
     switch (swipe.state) {
         case UIGestureRecognizerStateBegan:
             [view.layer removeAllAnimations];
         case UIGestureRecognizerStateChanged:
             if (slides)
-                view.transform = CGAffineTransformMakeTranslation(beside != nil ? moved : moved / 4, 0);
+                view.transform = CGAffineTransformMakeTranslation(beside != nil || opens ? moved : moved / 4, 0);
             return;
         case UIGestureRecognizerStateEnded: {
             CGFloat velocity = [swipe velocityInView:self.view].x;
             BOOL onward = velocity * moved >= 0;
-            if (beside != nil && !permissionPromptShowing() && ((fabs(velocity) > 400 && onward) || (fabs(moved) > width * 0.35 && (onward || fabs(velocity) < 400))))
+            // A new session takes more than a flick.
+            BOOL far = !opens || fabs(moved) > width * 0.2;
+            if ((beside != nil || opens) && far && !permissionPromptShowing() && ((fabs(velocity) > 400 && onward) || (fabs(moved) > width * 0.35 && (onward || fabs(velocity) < 400))))
                 break;
         }
         default:
@@ -924,7 +928,15 @@ static BOOL permissionPromptShowing(void) {
         leaving.userInteractionEnabled = NO;
         [self.view insertSubview:leaving aboveSubview:view];
     }
-    [self showSession:beside];
+    if (opens)
+        beside = [self openSessionPreparing:nil];
+    else
+        [self showSession:beside];
+    if (beside == nil) {
+        [leaving removeFromSuperview];
+        view.transform = CGAffineTransformIdentity;
+        return;
+    }
     if (!slides)
         return;
     CGFloat side = offset > 0 ? width : -width;

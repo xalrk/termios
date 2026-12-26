@@ -219,7 +219,8 @@ Each session is a separate shell. Start one with ⌘T, the **+** in the tab
 strip, or the sessions key ⧉; touch and hold **+**, or press ⌘⇧T, for **New
 Session Here**, which starts in the directory the current shell last
 reported. The tab strip appears once there are two sessions; tap a tab to
-switch, or swipe sideways on the terminal for the next or previous one, and touch and hold it to rename or close it. The ⧉ key opens a list
+switch, or swipe sideways on the terminal for the next or previous one, and touch and hold it to rename or close it.
+Swiping left past the last session starts a new one. The ⧉ key opens a list
 of all sessions with the last line of each and its state, such as "waiting
 at the prompt", "running a command" or "output 2 min ago"; swipe a row to
 close or rename it. A bell badge marks a session that rang the bell or posted

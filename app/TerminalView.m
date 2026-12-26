@@ -167,6 +167,8 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
 }
 @end
 
+@class TerminalTextRange;
+
 @interface TerminalView () <UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
@@ -203,6 +205,11 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
 @property (nullable) NSString *selectedText;
 @property UITextRange *markedRange;
 @property UITextRange *selectedRange;
+// A row of deletes without other typing: how many, when the last one came,
+// and the part of the stand-in text the keyboard has selected.
+@property NSUInteger deletesInRow;
+@property NSTimeInterval lastDelete;
+@property (nullable) TerminalTextRange *heldDeleteRange;
 
 @property struct rowcol floatingCursor;
 @property CGSize floatingCursorSensitivity;
@@ -213,6 +220,100 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
 // Closes on Escape and moves between matches with Command+G.
 @interface TerminalFindBar : UIView
 @end
+
+// --- Holding Delete ---
+//
+// The keyboard repeats a held Delete by characters at first and by words
+// after a while, more slowly: it asks for the word before the caret, selects
+// it and deletes the selection. The view does not know the text the program
+// edits, so while Delete repeats it answers with a stand-in text, words of
+// one length with the caret always at the end, and sends one Backspace for
+// each character of the word selected. Without an answer the keyboard
+// deletes one character for each of its slow steps.
+
+#define HELD_DELETE_WORD 8      // characters, with the space before the word
+#define HELD_DELETE_LENGTH (8 * HELD_DELETE_WORD)
+#define HELD_DELETE_MINIMUM 6   // deletes in a row before the text is there
+#define HELD_DELETE_GAP 0.8     // seconds without a delete that end the row
+
+@interface TerminalTextPosition : UITextPosition
+@property (nonatomic) NSInteger offset;
+@end
+@implementation TerminalTextPosition
++ (instancetype)at:(NSInteger)offset {
+    if (offset < 0 || offset > HELD_DELETE_LENGTH)
+        return nil;
+    TerminalTextPosition *position = [self new];
+    position.offset = offset;
+    return position;
+}
+- (BOOL)isEqual:(id)other {
+    return [other isKindOfClass:TerminalTextPosition.class] && ((TerminalTextPosition *) other).offset == self.offset;
+}
+- (NSUInteger)hash {
+    return (NSUInteger) self.offset;
+}
+@end
+
+@interface TerminalTextRange : UITextRange
+@property (nonatomic) NSRange range;
+@end
+@implementation TerminalTextRange
++ (instancetype)from:(NSInteger)a to:(NSInteger)b {
+    TerminalTextRange *range = [self new];
+    range.range = NSMakeRange((NSUInteger) MIN(a, b), (NSUInteger) labs(b - a));
+    return range;
+}
+- (UITextPosition *)start {
+    return [TerminalTextPosition at:(NSInteger) self.range.location];
+}
+- (UITextPosition *)end {
+    return [TerminalTextPosition at:(NSInteger) NSMaxRange(self.range)];
+}
+- (BOOL)isEmpty {
+    return self.range.length == 0;
+}
+@end
+
+static BOOL textOffset(UITextPosition *position, NSInteger *offset) {
+    if (![position isKindOfClass:TerminalTextPosition.class])
+        return NO;
+    *offset = ((TerminalTextPosition *) position).offset;
+    return YES;
+}
+
+static BOOL towardsStart(NSInteger direction) {
+    return direction == UITextStorageDirectionBackward || direction == UITextLayoutDirectionLeft ||
+        direction == UITextLayoutDirectionUp;
+}
+
+// The words of the stand-in text; nothing for any other position.
+@interface TerminalTokenizer : UITextInputStringTokenizer
+@end
+@implementation TerminalTokenizer
+- (BOOL)isPosition:(UITextPosition *)position atBoundary:(UITextGranularity)granularity inDirection:(UITextDirection)direction {
+    NSInteger offset;
+    return textOffset(position, &offset) && (granularity == UITextGranularityCharacter || offset % HELD_DELETE_WORD == 0);
+}
+- (BOOL)isPosition:(UITextPosition *)position withinTextUnit:(UITextGranularity)granularity inDirection:(UITextDirection)direction {
+    NSInteger offset;
+    return textOffset(position, &offset) && (towardsStart(direction) ? offset > 0 : offset < HELD_DELETE_LENGTH);
+}
+- (UITextPosition *)positionFromPosition:(UITextPosition *)position toBoundary:(UITextGranularity)granularity inDirection:(UITextDirection)direction {
+    NSInteger offset, unit = granularity == UITextGranularityCharacter ? 1 : HELD_DELETE_WORD;
+    if (!textOffset(position, &offset))
+        return nil;
+    return [TerminalTextPosition at:towardsStart(direction) ? (offset + unit - 1) / unit * unit - unit : (offset / unit + 1) * unit];
+}
+- (UITextRange *)rangeEnclosingPosition:(UITextPosition *)position withGranularity:(UITextGranularity)granularity inDirection:(UITextDirection)direction {
+    NSInteger offset, unit = granularity == UITextGranularityCharacter ? 1 : HELD_DELETE_WORD;
+    if (![self isPosition:position withinTextUnit:granularity inDirection:direction] || !textOffset(position, &offset))
+        return nil;
+    NSInteger start = (towardsStart(direction) ? offset - 1 : offset) / unit * unit;
+    return [TerminalTextRange from:start to:start + unit];
+}
+@end
+
 @implementation TerminalFindBar
 - (NSArray<UIKeyCommand *> *)keyCommands {
     UIKeyCommand *close = [UIKeyCommand commandWithTitle:@"Close Find" image:nil action:@selector(closeFind:)
@@ -231,9 +332,10 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
 }
 @end
 
-@implementation TerminalView
+@implementation TerminalView {
+    TerminalTokenizer *_heldDeleteTokenizer;
+}
 @synthesize inputDelegate;
-@synthesize tokenizer;
 @synthesize canBecomeFirstResponder;
 
 - (void)awakeFromNib {
@@ -1022,6 +1124,8 @@ static BOOL consumeStickyKey(UIButton *key) {
 
 - (void)insertText:(NSString *)text {
     self.markedText = nil;
+    self.deletesInRow = 0;
+    self.heldDeleteRange = nil;
     if (text.length == 0)
         return;
 
@@ -1085,7 +1189,26 @@ static BOOL consumeStickyKey(UIButton *key) {
 }
 
 - (void)deleteBackward {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSUInteger count = self.deleteIsHeld ? self.heldDeleteRange.range.length : 0;
+    NSUInteger row = now - self.lastDelete < HELD_DELETE_GAP ? self.deletesInRow + 1 : 1;
     [self insertText:@"\x7f"];
+    if (count > 1)
+        [self sendUserInput:[[@"" stringByPaddingToLength:count - 1 withString:@"\x7f" startingAtIndex:0]
+                dataUsingEncoding:NSUTF8StringEncoding]];
+    self.deletesInRow = row;
+    self.lastDelete = now;
+}
+
+- (BOOL)deleteIsHeld {
+    return self.deletesInRow >= HELD_DELETE_MINIMUM &&
+        NSProcessInfo.processInfo.systemUptime - self.lastDelete < HELD_DELETE_GAP;
+}
+
+- (id<UITextInputTokenizer>)tokenizer {
+    if (_heldDeleteTokenizer == nil)
+        _heldDeleteTokenizer = [[TerminalTokenizer alloc] initWithTextInput:self];
+    return _heldDeleteTokenizer;
 }
 
 - (BOOL)hasText {
@@ -1111,6 +1234,8 @@ static BOOL consumeStickyKey(UIButton *key) {
 // The only reason to have this selected range is to prevent the "speak selection" context action from failing to get the current selection and falling back on calling copy:. It doesn't even have to work, it seems...
 
 - (UITextRange *)selectedTextRange {
+    if (self.deleteIsHeld)
+        return self.heldDeleteRange ?: [TerminalTextRange from:HELD_DELETE_LENGTH to:HELD_DELETE_LENGTH];
     return self.selectedRange;
 }
 
@@ -1119,6 +1244,10 @@ static BOOL consumeStickyKey(UIButton *key) {
         return self.markedText;
     if (range == self.selectedRange)
         return @"";
+    if ([range isKindOfClass:TerminalTextRange.class]) {
+        NSString *text = [@"" stringByPaddingToLength:HELD_DELETE_LENGTH withString:@" wwwwwww" startingAtIndex:0];
+        return [text substringWithRange:((TerminalTextRange *) range).range];
+    }
     return nil;
 }
 
@@ -1990,25 +2119,56 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSWritingDirection)baseWritingDirectionForPosition:(nonnull UITextPosition *)position inDirection:(UITextStorageDirection)direction { LogStub(); return NSWritingDirectionLeftToRight; }
 - (void)setBaseWritingDirection:(NSWritingDirection)writingDirection forRange:(nonnull UITextRange *)range { LogStub(); }
-- (UITextPosition *)beginningOfDocument { LogStub(); return nil; }
+- (UITextPosition *)beginningOfDocument { LogStub(); return self.deleteIsHeld ? [TerminalTextPosition at:0] : nil; }
 - (CGRect)caretRectForPosition:(nonnull UITextPosition *)position { LogStub(); return CGRectZero; }
 - (nullable UITextRange *)characterRangeAtPoint:(CGPoint)point { LogStub(); return nil; }
 - (nullable UITextRange *)characterRangeByExtendingPosition:(nonnull UITextPosition *)position inDirection:(UITextLayoutDirection)direction { LogStub(); return nil; }
 - (nullable UITextPosition *)closestPositionToPoint:(CGPoint)point { LogStub(); return nil; }
 - (nullable UITextPosition *)closestPositionToPoint:(CGPoint)point withinRange:(nonnull UITextRange *)range { LogStub(); return nil; }
-- (NSComparisonResult)comparePosition:(nonnull UITextPosition *)position toPosition:(nonnull UITextPosition *)other { LogStub(); return NSOrderedSame; }
-- (UITextPosition *)endOfDocument { LogStub(); return nil; }
+- (NSComparisonResult)comparePosition:(nonnull UITextPosition *)position toPosition:(nonnull UITextPosition *)other {
+    LogStub();
+    NSInteger a, b;
+    if (!textOffset(position, &a) || !textOffset(other, &b) || a == b)
+        return NSOrderedSame;
+    return a < b ? NSOrderedAscending : NSOrderedDescending;
+}
+- (UITextPosition *)endOfDocument { LogStub(); return self.deleteIsHeld ? [TerminalTextPosition at:HELD_DELETE_LENGTH] : nil; }
 - (CGRect)firstRectForRange:(nonnull UITextRange *)range { LogStub(); return CGRectZero; }
 - (NSDictionary<NSAttributedStringKey,id> *)markedTextStyle { LogStub(); return nil; }
 - (void)setMarkedTextStyle:(NSDictionary<NSAttributedStringKey,id> *)markedTextStyle { LogStub(); }
-- (NSInteger)offsetFromPosition:(nonnull UITextPosition *)from toPosition:(nonnull UITextPosition *)toPosition { LogStub(); return 0; }
-- (nullable UITextPosition *)positionFromPosition:(nonnull UITextPosition *)position inDirection:(UITextLayoutDirection)direction offset:(NSInteger)offset { LogStub(); return nil; }
-- (nullable UITextPosition *)positionFromPosition:(nonnull UITextPosition *)position offset:(NSInteger)offset { LogStub(); return nil; }
+- (NSInteger)offsetFromPosition:(nonnull UITextPosition *)from toPosition:(nonnull UITextPosition *)toPosition {
+    LogStub();
+    NSInteger a, b;
+    return textOffset(from, &a) && textOffset(toPosition, &b) ? b - a : 0;
+}
+- (nullable UITextPosition *)positionFromPosition:(nonnull UITextPosition *)position inDirection:(UITextLayoutDirection)direction offset:(NSInteger)offset {
+    LogStub();
+    return [self positionFromPosition:position offset:towardsStart(direction) ? -offset : offset];
+}
+- (nullable UITextPosition *)positionFromPosition:(nonnull UITextPosition *)position offset:(NSInteger)offset {
+    LogStub();
+    NSInteger from;
+    return textOffset(position, &from) ? [TerminalTextPosition at:from + offset] : nil;
+}
 - (nullable UITextPosition *)positionWithinRange:(nonnull UITextRange *)range farthestInDirection:(UITextLayoutDirection)direction { LogStub(); return nil; }
-- (void)replaceRange:(nonnull UITextRange *)range withText:(nonnull NSString *)text { LogStub(); }
-- (void)setSelectedTextRange:(UITextRange *)selectedTextRange { LogStub(); }
+- (void)replaceRange:(nonnull UITextRange *)range withText:(nonnull NSString *)text {
+    LogStub();
+    if (text.length > 0 || !self.deleteIsHeld || ![range isKindOfClass:TerminalTextRange.class] || range.empty)
+        return;
+    self.heldDeleteRange = (TerminalTextRange *) range;
+    [self deleteBackward];
+}
+- (void)setSelectedTextRange:(UITextRange *)selectedTextRange {
+    LogStub();
+    self.heldDeleteRange = self.deleteIsHeld && [selectedTextRange isKindOfClass:TerminalTextRange.class] ?
+        (TerminalTextRange *) selectedTextRange : nil;
+}
 - (nonnull NSArray<UITextSelectionRect *> *)selectionRectsForRange:(nonnull UITextRange *)range { LogStub(); return @[]; }
-- (nullable UITextRange *)textRangeFromPosition:(nonnull UITextPosition *)fromPosition toPosition:(nonnull UITextPosition *)toPosition { LogStub(); return nil; }
+- (nullable UITextRange *)textRangeFromPosition:(nonnull UITextPosition *)fromPosition toPosition:(nonnull UITextPosition *)toPosition {
+    LogStub();
+    NSInteger a, b;
+    return textOffset(fromPosition, &a) && textOffset(toPosition, &b) ? [TerminalTextRange from:a to:b] : nil;
+}
 
 // conforming to UITextInput makes this view default to being an accessibility element, which blocks selecting anything in it
 - (BOOL)isAccessibilityElement { return NO; }
