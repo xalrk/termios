@@ -320,15 +320,14 @@ static NSString *target_kind(enum guest_capability capability) {
                 "the device passcode. Deny refuses it; the next sudo asks again." :
                 @"Allowing asks for Face ID, Touch ID or the device passcode."];
     if (_request.offerAlways)
-        [notes addObject:[NSString stringWithFormat:@"\u201CAlways Allow\u201D lets every Linux program do this %@"
-                "without asking from now on%@. Settings > Permissions shows the change and can undo it.",
-                _request.target.length > 0 ? [NSString stringWithFormat:@"for this %@ ",
+        [notes addObject:[NSString stringWithFormat:@"\u201CAlways Allow\u201D: every Linux program, %@from now on%@. "
+                "Undo it in Settings > Permissions.",
+                _request.target.length > 0 ? [NSString stringWithFormat:@"for this %@, ",
                         target_kind(_request.capability).lowercaseString] : @"",
-                _request.alwaysNeedsAuth ? @", after Face ID, Touch ID or the device passcode" : @""]];
+                _request.alwaysNeedsAuth ? @", after Face ID, Touch ID or the passcode" : @""]];
     if (_request.offerSession)
-        [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
-                "program do this without asking, not only this one, until Termios goes to the background or "
-                "%d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
+        [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D: every Linux program, until "
+                "Termios goes to the background or %d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
     for (NSString *warning in warnings)
         [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:warning],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
@@ -404,9 +403,7 @@ static NSString *target_kind(enum guest_capability capability) {
     // upwards and then scrolls. The keyboard, which programs can raise and lower, never moves
     // the card (the prompt takes the keyboard away).
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    UILayoutGuide *lift = [UILayoutGuide new];
-    [self.view addLayoutGuide:lift];
-    _lifted = [card.bottomAnchor constraintEqualToAnchor:lift.topAnchor];
+    _lifted = [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
     _lowered = [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12];
     [self layoutButtons];
     NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:420];
@@ -419,8 +416,6 @@ static NSString *target_kind(enum guest_capability capability) {
         [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
         [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
         [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],
-        [lift.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
-        [lift.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:CONSENT_LIFT],
         [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
         [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
@@ -477,10 +472,20 @@ static NSString *target_kind(enum guest_capability capability) {
     BOOL low = self.view.bounds.size.height < CONSENT_LIFT_MIN_HEIGHT ||
             UIContentSizeCategoryCompareToCategory(self.traitCollection.preferredContentSizeCategory,
                     UIContentSizeCategoryExtraLarge) == NSOrderedDescending;
+    // Whole points, so the buttons land on the same pixels in every prompt.
+    UIEdgeInsets insets = self.view.safeAreaInsets;
+    CGFloat lift = round((self.view.bounds.size.height - insets.top - insets.bottom) * CONSENT_LIFT);
+    if (_lifted.constant != -lift)
+        _lifted.constant = -lift;
     if ((low ? _lowered : _lifted).active)
         return;
     (low ? _lifted : _lowered).active = NO;
     (low ? _lowered : _lifted).active = YES;
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    [self placeCard];
 }
 
 - (void)viewWillLayoutSubviews {
