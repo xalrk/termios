@@ -115,6 +115,8 @@ static void scheduleSigningExpiryNotification(void);
 // Full screen (Settings > Terminal): no key bar and no status bar.
 @property (nonatomic) BOOL fullScreen;
 @property UITapGestureRecognizer *fullScreenRecognizer;
+// A sideways swipe on the terminal: the next or previous session.
+@property UIPanGestureRecognizer *sessionSwipeRecognizer;
 @property UILabel *fullScreenHint;
 @property BOOL fullScreenHintShownAtStart;
 
@@ -132,6 +134,9 @@ static void scheduleSigningExpiryNotification(void);
         __weak typeof(self) weakSelf = self;
         self.termView.dragChanged = ^(BOOL dragging) {
             [weakSelf terminalDragChanged:dragging];
+        };
+        self.termView.dragMoved = ^(CGPoint location) {
+            [weakSelf terminalDragMovedTo:location];
         };
     }
 
@@ -161,8 +166,10 @@ static void scheduleSigningExpiryNotification(void);
                selector:@selector(keyboardDidSomething:)
                    name:UIKeyboardDidChangeFrameNotification
                  object:nil];
+    [self orderBar];
     [self installExtraKeys];
     [self installSessionStrip];
+    [self installSessionSwipe];
     [self installFullScreen];
     kept_widgets_start();
     scheduleSigningExpiryNotification();
@@ -581,13 +588,17 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 }
 
 - (void)selectSession:(TerminalSession *)session {
+    [self showSession:session];
+    [self.termView becomeFirstResponder];
+}
+
+- (void)showSession:(TerminalSession *)session {
     if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
         return;
     _activeSession = nil; // show it even if a console terminal was on screen
     session.attentionReason = nil;
     self.terminal = session.terminal;
     [self activateSession:session];
-    [self.termView becomeFirstResponder];
 }
 
 - (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory {
@@ -823,6 +834,94 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (count < 2 || index == NSNotFound)
         return;
     [self selectSession:self.sessions[(NSUInteger) (((index + offset) % count + count) % count)]];
+}
+
+#pragma mark Swiping between sessions
+
+- (void)installSessionSwipe {
+    UIPanGestureRecognizer *swipe = self.sessionSwipeRecognizer =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(sessionSwiped:)];
+    swipe.maximumNumberOfTouches = 1;
+    swipe.delegate = self;
+    [self.termView addGestureRecognizer:swipe];
+}
+
+// The session beside the active one, in the order of the tabs; nil at the
+// ends of the strip.
+- (TerminalSession *)sessionBesideActive:(NSInteger)offset {
+    NSUInteger index = [self.sessions indexOfObjectIdenticalTo:self.activeSession];
+    if (index == NSNotFound)
+        return nil;
+    NSInteger beside = (NSInteger) index + offset;
+    return beside >= 0 && beside < (NSInteger) self.sessions.count ? self.sessions[(NSUInteger) beside] : nil;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    return gestureRecognizer != self.sessionSwipeRecognizer || [self.termView touchIsOnTerminal:touch];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer != self.sessionSwipeRecognizer)
+        return YES;
+    CGPoint moved = [self.sessionSwipeRecognizer translationInView:self.termView];
+    return self.sessions.count > 1 && fabs(moved.x) > 1.5 * fabs(moved.y);
+}
+
+// Scrolling waits the few points it takes to tell the two apart.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+        shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    return gestureRecognizer == self.sessionSwipeRecognizer && [other isKindOfClass:UIPanGestureRecognizer.class] &&
+        [other.view isDescendantOfView:self.termView];
+}
+
+- (void)sessionSwiped:(UIPanGestureRecognizer *)swipe {
+    TerminalView *view = self.termView;
+    CGFloat width = view.bounds.size.width;
+    CGFloat moved = [swipe translationInView:self.view].x;
+    // Moving left brings in the session to the right.
+    NSInteger offset = moved < 0 ? 1 : -1;
+    TerminalSession *beside = [self sessionBesideActive:offset];
+    BOOL slides = !UIAccessibilityIsReduceMotionEnabled();
+    switch (swipe.state) {
+        case UIGestureRecognizerStateBegan:
+            [view.layer removeAllAnimations];
+        case UIGestureRecognizerStateChanged:
+            if (slides)
+                view.transform = CGAffineTransformMakeTranslation(beside != nil ? moved : moved / 4, 0);
+            return;
+        case UIGestureRecognizerStateEnded: {
+            CGFloat velocity = [swipe velocityInView:self.view].x;
+            BOOL onward = velocity * moved >= 0;
+            if (beside != nil && ((fabs(velocity) > 400 && onward) || (fabs(moved) > width * 0.35 && (onward || fabs(velocity) < 400))))
+                break;
+        }
+        default:
+            [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+                view.transform = CGAffineTransformIdentity;
+            } completion:nil];
+            return;
+    }
+
+    // Swiping with the keyboard hidden leaves it hidden.
+    UIView *leaving = slides ? [view snapshotViewAfterScreenUpdates:NO] : nil;
+    if (leaving != nil) {
+        leaving.bounds = view.bounds;
+        leaving.center = view.center;
+        leaving.transform = view.transform;
+        leaving.userInteractionEnabled = NO;
+        [self.view insertSubview:leaving aboveSubview:view];
+    }
+    [self showSession:beside];
+    if (!slides)
+        return;
+    CGFloat side = offset > 0 ? width : -width;
+    view.transform = CGAffineTransformMakeTranslation(moved + side, 0);
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+        view.transform = CGAffineTransformIdentity;
+        leaving.transform = CGAffineTransformMakeTranslation(-side, 0);
+    } completion:^(BOOL finished) {
+        [leaving removeFromSuperview];
+    }];
 }
 
 #pragma mark Screen restore
@@ -1542,7 +1641,9 @@ static void scheduleSigningExpiryNotification(void) {
 // position, and the key bar check would animate, all inside the gesture;
 // a slow drag could then leave the keyboard stopped partway down. So the
 // terminal keeps its size until the finger lifts and the keyboard has
-// settled, and follows the guide again from there.
+// settled, and follows the guide again from there. Its page alone grows, once,
+// when the finger gets to the key bar (terminalDragMovedTo:), so there is text
+// where the keyboard was.
 - (void)terminalDragChanged:(BOOL)dragging API_AVAILABLE(ios(15.0)) {
     self.terminalDragging = dragging;
     NSUInteger generation = ++self.dragGeneration;
@@ -1560,6 +1661,7 @@ static void scheduleSigningExpiryNotification(void) {
     }
     if (self.frozenTerminalBottom == nil)
         return;
+    BOOL extended = self.termView.extensionBelow > 0;
     // The keyboard finishes its own animation (down, or back up) first.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.terminalDragging || self.dragGeneration != generation || self.frozenTerminalBottom == nil)
@@ -1568,12 +1670,28 @@ static void scheduleSigningExpiryNotification(void) {
         self.frozenTerminalBottom = nil;
         if (self.composeView.superview == nil)
             self.terminalAboveKeyboard.active = YES;
-        [UIView animateWithDuration:0.2 animations:^{
+        // An extended page already has the text; only the view around it
+        // changes, at once, or it would be uncovered a second time.
+        [UIView animateWithDuration:extended ? 0 : 0.2 animations:^{
             [self.view layoutIfNeeded];
         }];
+        self.termView.extensionBelow = 0;
         [self updateKeyBarOverlap];
         [self scheduleKeyboardRepairCheck];
     });
+}
+
+- (void)terminalDragMovedTo:(CGPoint)location API_AVAILABLE(ios(15.0)) {
+    if (self.frozenTerminalBottom == nil || !self.terminalDragging || self.termView.extensionBelow > 0)
+        return;
+    // A little early: the page takes a frame or two to draw its new rows.
+    static const CGFloat kLead = 30;
+    CGFloat bottom = self.frozenTerminalBottom.constant;
+    if ([self.view convertPoint:location fromView:nil].y < bottom - kLead)
+        return;
+    CGFloat below = CGRectGetMaxY(self.view.bounds) - self.view.safeAreaInsets.bottom - bottom;
+    if (below > 1)
+        self.termView.extensionBelow = below;
 }
 
 // Sometimes iOS shows the key bar alone at the bottom, without the
@@ -1736,6 +1854,23 @@ static void scheduleSigningExpiryNotification(void) {
 
 // The user's keys (TerminalKeyBar) in a strip that scrolls sideways in the
 // bar's flexible space; long-press the strip to edit them.
+// The keys that are sent, then the user's own, then the buttons for the app:
+// Escape, Tab, Control, arrows, the strip, paste, settings, hide keyboard.
+- (void)orderBar {
+    UIStackView *bar = self.bar;
+    NSArray<UIView *> *arranged = bar.arrangedSubviews;
+    if ([arranged containsObject:self.escapeKey])
+        [bar insertArrangedSubview:self.escapeKey atIndex:0];
+    // Settings sits in a view of its own in the bar.
+    for (UIView *view in arranged) {
+        if ([self.infoButton isDescendantOfView:view] && [arranged containsObject:self.pasteButton]) {
+            [bar removeArrangedSubview:self.pasteButton];
+            [bar insertArrangedSubview:self.pasteButton atIndex:[bar.arrangedSubviews indexOfObject:view]];
+            break;
+        }
+    }
+}
+
 - (void)installExtraKeys {
     ArrowBarButton *arrows = nil;
     for (id button in self.barButtons) {

@@ -8,6 +8,7 @@
 #          what a swipe there turns into
 #   sh w   long lines of words, then a green block if termios doctor terminal
 #          counts lines wrapped at words
+#   sh c   a green block if its argument is a number (what the test copied)
 #   sh s   four permission prompts: sudo (short, long, short) and the clipboard
 # The input the program received goes to /root/touch-alt-input.txt.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=xterm-256color
@@ -43,6 +44,12 @@ if [ "${count:-0}" -gt 0 ]; then
 else
     echo "no lines wrapped at words: ${count:-no report}"
 fi
+EOF
+cat > /root/c <<'EOF'
+case $1 in
+'' | *[!0-9]*) echo "not a number: $1" ;;
+*) printf '\033[48;2;0;200;80m        \033[0m copied %s\n' "$1" ;;
+esac
 EOF
 cat > /root/s <<'EOF'
 su -s /bin/sh nobody -c 'cd /tmp && /usr/local/bin/sudo /usr/bin/id -u' >> /root/touch-sudo.txt 2>&1

@@ -124,8 +124,17 @@ OSC 133 shell integration and the kitty keyboard protocol. Scrollback holds
 
 A swipe scrolls the scrollback; in a full-screen program (one on the
 alternate screen or with mouse reporting on) it goes to the program as arrow
-keys or wheel reports. A tap brings up the keyboard; the end of a swipe does
-not.
+keys or wheel reports. A sideways swipe goes to the session on that side
+([Sessions and tabs](#sessions-and-tabs)). A tap brings up the keyboard; the
+end of a swipe does not.
+
+To copy text, touch and hold a word until it is selected. Keep the finger
+down and move it to select more, or lift it and drag the handle at either end.
+**Copy** in the menu puts the text on the clipboard and ends the selection;
+**Select All** takes the whole scrollback. Scrolling keeps the selection, so
+one can be longer than the screen: scroll, then drag the handle on. A tap
+ends the selection. This works in full-screen programs too, on what the screen
+shows.
 
 ### The key bar
 
@@ -134,13 +143,13 @@ right:
 
 | Key | Effect |
 |---|---|
+| ⎋ | Escape. |
 | ⇥ | Tab. |
 | ⌃ | Control, applied to the next key. Hold it while typing to apply it to several keys. |
-| ⎋ | Escape. |
-| Arrow pad | Swipe in a direction to send arrow keys; holding the swipe repeats after half a second. |
+| Arrow pad | Swipe in a direction to send arrow keys, with a light tap for each one; holding the swipe repeats after half a second. A swipe stays on its axis: one that goes up or down sends no Left or Right, however far it drifts, until the finger comes back to the middle or lifts. |
 | Your keys | A strip of keys that scrolls sideways. |
-| Settings | Opens Settings. |
 | Paste | Pastes the clipboard. |
+| Settings | Opens Settings. |
 | Hide keyboard | iPhone only. Dragging down from the terminal onto the keyboard also hides it, with the key bar, as in Messages. |
 
 The strip of your own keys starts with the **Agents** preset: compose ✎,
@@ -210,7 +219,7 @@ Each session is a separate shell. Start one with ⌘T, the **+** in the tab
 strip, or the sessions key ⧉; touch and hold **+**, or press ⌘⇧T, for **New
 Session Here**, which starts in the directory the current shell last
 reported. The tab strip appears once there are two sessions; tap a tab to
-switch, and touch and hold it to rename or close it. The ⧉ key opens a list
+switch, or swipe sideways on the terminal for the next or previous one, and touch and hold it to rename or close it. The ⧉ key opens a list
 of all sessions with the last line of each and its state, such as "waiting
 at the prompt", "running a command" or "output 2 min ago"; swipe a row to
 close or rename it. A bell badge marks a session that rang the bell or posted

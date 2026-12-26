@@ -61,6 +61,17 @@ enum OverrideAppearance {
 // when it lifts (or the drag is cancelled).
 @property (nonatomic, copy) void (^dragChanged)(BOOL dragging);
 
+// Called as that finger moves, with its place in the window.
+@property (nonatomic, copy) void (^dragMoved)(CGPoint location);
+// Draws the terminal this much further down than the view ends, so that its
+// text is there as the keyboard is dragged off it; 0 ends that. The view
+// keeps its size, since the drag scrolls it.
+@property (nonatomic) CGFloat extensionBelow;
+
+// Whether a touch began on the terminal itself, not on the find bar or on a
+// handle of the selection.
+- (BOOL)touchIsOnTerminal:(UITouch *)touch;
+
 @end
 
 // Lets a terminal web view load the fonts imported in the font picker from

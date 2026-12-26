@@ -127,7 +127,7 @@ cat > "$work/touch.xctestrun" <<EOF
 EOF
 plutil -lint "$work/touch.xctestrun"
 
-rm -f "$out/results.txt" "$out/app-hang-sample.txt"
+rm -f "$out"/during-*.png "$out/capture" "$out/results.txt" "$out/app-hang-sample.txt"
 # If the app stops answering (XCUITest gives up waiting for it to go idle),
 # a stack sample of it, taken on the host, for the record.
 (
@@ -141,10 +141,22 @@ rm -f "$out/results.txt" "$out/app-hang-sample.txt"
     done
 ) &
 watcher=$!
+# Pictures from the middle of a gesture, which XCUITest cannot take: while the
+# test keeps the file "capture" there, during-NN.png are taken from the host.
+(
+    n=0
+    while sleep 0.2; do
+        [ -f "$out/capture" ] || continue
+        n=$((n + 1))
+        xcrun simctl io "$udid" screenshot "$out/$(printf 'during-%02d' "$n").png" > /dev/null 2>&1 || true
+    done
+) &
+camera=$!
 status=0
 xcodebuild test-without-building -xctestrun "$work/touch.xctestrun" -destination "id=$udid" \
     -resultBundlePath "$out/touch.xcresult" > "$out/xcodebuild-test.log" 2>&1 || status=$?
-kill "$watcher" 2>/dev/null || true
+kill "$watcher" "$camera" 2>/dev/null || true
+rm -f "$out/capture"
 [ -f "$out/app-hang-sample.txt" ] && { echo "the app stopped answering; its main thread:"; grep -A40 'Thread_[0-9]*.*DispatchQueue_1\|com.apple.main-thread' "$out/app-hang-sample.txt" | head -n 60; }
 grep -E '^(CHECK|SUMMARY)|Test Case|error|failed|passed|Executed' "$out/xcodebuild-test.log" | head -n 120 || true
 [ -f "$out/results.txt" ] || { echo "no results.txt: last lines of the test log"; tail -n 60 "$out/xcodebuild-test.log"; }

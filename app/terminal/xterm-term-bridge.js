@@ -199,6 +199,29 @@ const TerminalBridgeHelpers = (() => {
         };
     }
 
+    // The word around a cell for selecting: {start, end} as inclusive cell
+    // indexes. charAt(index) is the text in a cell ('' for the second half of
+    // a wide character), or null where the line starts or ends. A blank or
+    // separator is selected alone.
+    function wordAround(index, charAt, limit = 4096) {
+        const inWord = (i) => {
+            const text = charAt(i);
+            return text !== null && !/^[\s()[\]{}<>'"`,;|│]/.test(text);
+        };
+        let start = index, end = index;
+        if (!inWord(index))
+            return {start, end};
+        while (index - start < limit && inWord(start - 1))
+            start--;
+        while (end - index < limit && inWord(end + 1))
+            end++;
+        // Cells that only fill a row whose last word moved on (Wrap at
+        // Words) look like second halves too; a word starts after them.
+        while (start < index && charAt(start) === '')
+            start++;
+        return {start, end};
+    }
+
     // Text from a program for the app's own UI: control and bidirectional
     // override characters removed, trimmed, capped.
     function cleanText(text, limit = 200) {
@@ -1015,7 +1038,7 @@ const TerminalBridgeHelpers = (() => {
 
     return {
         announcement, modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
-        isTap, cellAtPoint,
+        isTap, cellAtPoint, wordAround,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
         installWordWrap,
@@ -1138,12 +1161,22 @@ if (typeof module === 'object' && module.exports)
 
     let resizeFrame = null;
     let pendingScrollSync = false;
+    // The scroll position to keep through a resize, while a finger drags the
+    // keyboard away (holdTop); null otherwise.
+    let heldTop = null;
+    let heldTopTimer = null;
     let lastNativeScrollHeight;
     let lastNativeScrollTop;
     let nativeScrollRequest = null;
     let oldProps = {};
     let xtermAppActive = null;
+    // The cells a finger's selection always keeps ({start, end}, inclusive
+    // indexes counted from the top of the scrollback): the word it began on,
+    // or the end opposite the handle being dragged.
     let selectionAnchor = null;
+    // Selected by touch: the app draws handles at both ends.
+    let touchSelection = false;
+    let reportedSelectionEnds = 'null';
     // The settings preview shows a selection and a solid cursor.
     let previewSelection = null;
     let replaying = 0;
@@ -1231,7 +1264,14 @@ if (typeof module === 'object' && module.exports)
     term.buffer.onBufferChange(syncModes);
     // The app needs only whether something is selected and a short sample;
     // copying reads the whole selection when asked.
-    term.onSelectionChange(() => native.selectionChanged(term.getSelection().slice(0, 4096)));
+    term.onSelectionChange(() => {
+        if (!term.hasSelection())
+            touchSelection = false;
+        native.selectionChanged(term.getSelection().slice(0, 4096));
+        reportSelectionEnds();
+    });
+    // Scrolling, resizing and new output all move the selection on screen.
+    term.onRender(reportSelectionEnds);
     for (const prefix of ['>', '<', '=', '?']) {
         term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
             const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
@@ -1351,12 +1391,37 @@ if (typeof module === 'object' && module.exports)
         useInlineImages(true);
 
     // ── Resize handling ──────────────────────────────────────────────────────
+    // xterm.js drops the selection on every resize. The keyboard coming or
+    // going changes only the number of rows, and the scrollback's lines stay
+    // where they are, so a selection made by touch is put back. With another
+    // width the lines wrap anew, and a full-screen program draws anew.
+    function fitKeepingSelection() {
+        const range = touchSelection && term.buffer.active.type === 'normal' ? term.getSelectionPosition() : undefined;
+        const text = range && term.getSelection();
+        const cols = term.cols;
+        fitAddon.fit();
+        if (heldTop !== null && term.buffer.active.type === 'normal' && getCellSize().height) {
+            const buffer = term.buffer.active;
+            const line = Math.min(Math.round(heldTop / getCellSize().height), buffer.baseY);
+            // Not term.scrollLines: it counts from the scroll bar, which
+            // learns of the resize only in the next frame.
+            (term._core?._bufferService ?? term).scrollLines(line - buffer.viewportY);
+        }
+        if (!range || term.hasSelection() || term.cols !== cols)
+            return;
+        selectCells(range.start.y * cols + range.start.x, range.end.y * cols + range.end.x - 1);
+        touchSelection = term.getSelection() === text;
+        if (!touchSelection)
+            term.clearSelection();
+        reportSelectionEnds();
+    }
+
     function fitTerminal() {
         if (resizeFrame !== null)
             return;
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = null;
-            fitAddon.fit();
+            fitKeepingSelection();
             renderNow();
             native.resize();
             scheduleScrollSync();
@@ -1441,21 +1506,39 @@ if (typeof module === 'object' && module.exports)
         copy() {
             return term.getSelection();
         },
+        // Selects the word at a point.
         beginSelection(x, y) {
-            selectionAnchor = selectionCell(x, y);
-            if (selectionAnchor)
-                term.select(selectionAnchor.col, selectionAnchor.row, 1);
-        },
-        extendSelection(x, y) {
-            const end = selectionCell(x, y);
-            if (!selectionAnchor || !end)
+            const cell = selectionCell(x, y);
+            if (!cell)
                 return;
-            const a = selectionAnchor.row * term.cols + selectionAnchor.col;
-            const b = end.row * term.cols + end.col;
-            const start = Math.min(a, b);
-            term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(a - b) + 1);
+            selectionAnchor = TerminalBridgeHelpers.wordAround(cell.row * term.cols + cell.col, cellTextIn(cell.row));
+            touchSelection = true;
+            selectCells(selectionAnchor.start, selectionAnchor.end);
         },
-        selectAll() { term.selectAll(); },
+        // Extends the selection from what it began with to a point.
+        extendSelection(x, y) {
+            const cell = selectionCell(x, y);
+            if (!selectionAnchor || !cell)
+                return;
+            const index = cell.row * term.cols + cell.col;
+            selectCells(Math.min(selectionAnchor.start, index), Math.max(selectionAnchor.end, index));
+        },
+        // Takes hold of the selection's start or end: extendSelection then
+        // moves that end and keeps the other.
+        grabSelection(start) {
+            const range = term.getSelectionPosition();
+            if (!range)
+                return false;
+            const kept = start ? range.end.y * term.cols + range.end.x - 1 : range.start.y * term.cols + range.start.x;
+            selectionAnchor = {start: kept, end: kept};
+            touchSelection = true;
+            return true;
+        },
+        selectAll() {
+            touchSelection = true;
+            term.selectAll();
+            reportSelectionEnds();
+        },
         showPreviewMarks(col, row, length) {
             previewSelection = {col, row, length};
             term.options.cursorInactiveStyle = 'block';
@@ -1484,7 +1567,12 @@ if (typeof module === 'object' && module.exports)
             const link = TerminalBridgeHelpers.linkContaining(links, cell.col + 1, line);
             return link ? String(link.text) : null;
         },
-        clearSelection() { selectionAnchor = null; term.clearSelection(); },
+        clearSelection() {
+            selectionAnchor = null;
+            touchSelection = false;
+            term.clearSelection();
+            reportSelectionEnds();
+        },
         setFocused(focused) {
             terminalElement.classList.toggle('terminal-focused', !!focused);
             setXtermAppActive(!!focused);
@@ -1494,9 +1582,24 @@ if (typeof module === 'object' && module.exports)
             term.scrollToBottom();
             scheduleScrollSync();
         },
+        // While the keyboard is dragged away the terminal gets its rows
+        // below it at once. xterm.js would take them from the scrollback
+        // above and move everything down; the row at the top stays instead,
+        // as far as there are rows below.
+        holdTop(top) {
+            clearTimeout(heldTopTimer);
+            heldTop = Number.isFinite(top) ? top : null;
+        },
+        // After the resize that may still be on its way.
+        releaseTop() {
+            clearTimeout(heldTopTimer);
+            heldTopTimer = setTimeout(() => { heldTop = null; }, 400);
+        },
         newScrollTop(top) {
             if (!Number.isFinite(top))
                 return;
+            if (heldTop !== null)
+                heldTop = top;
             const cellHeight = getCellSize().height;
             if (!cellHeight)
                 return;
@@ -1693,6 +1796,52 @@ if (typeof module === 'object' && module.exports)
         };
     }
 
+    // The text in a cell for wordAround, counted from the top of the
+    // scrollback; null outside the wrapped line that row is part of.
+    function cellTextIn(ofRow) {
+        const buffer = term.buffer.active;
+        let first = ofRow, last = ofRow;
+        while (first > 0 && buffer.getLine(first)?.isWrapped)
+            first--;
+        while (buffer.getLine(last + 1)?.isWrapped)
+            last++;
+        return (index) => {
+            const row = Math.floor(index / term.cols);
+            const cell = row < first || row > last ? undefined : buffer.getLine(row)?.getCell(index - row * term.cols);
+            if (!cell)
+                return null;
+            return cell.getChars() || (cell.getWidth() === 0 ? '' : ' ');
+        };
+    }
+
+    function selectCells(start, end) {
+        term.select(start % term.cols, Math.floor(start / term.cols), end - start + 1);
+    }
+
+    // Where the ends of a selection made by touch are on screen, for the
+    // app's handles: [start x, start y, end x, end y, cell width, cell
+    // height], y at the top of the row; null without one. A scrolled-off end
+    // has a y outside the page.
+    function reportSelectionEnds() {
+        let ends = null;
+        const range = touchSelection ? term.getSelectionPosition() : undefined;
+        const rect = range && terminalElement.querySelector('.xterm-screen')?.getBoundingClientRect();
+        const cell = getCellSize();
+        if (rect && cell.width && cell.height) {
+            const top = term.buffer.active.viewportY;
+            ends = [
+                rect.left + range.start.x * cell.width, rect.top + (range.start.y - top) * cell.height,
+                rect.left + range.end.x * cell.width, rect.top + (range.end.y - top) * cell.height,
+                cell.width, cell.height,
+            ];
+        }
+        const report = JSON.stringify(ends);
+        if (report === reportedSelectionEnds)
+            return;
+        reportedSelectionEnds = report;
+        native.selectionEnds(ends);
+    }
+
     function installFocusBridge() {
         let touchStart = null;
         // The app's own gestures (scrolling, selection, pinch, the two-finger
@@ -1702,23 +1851,24 @@ if (typeof module === 'object' && module.exports)
         // The synthetic click is still prevented at touchend.
         terminalElement.addEventListener('touchstart', (event) => {
             const touch = event.touches.length === 1 ? event.touches[0] : null;
-            touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
-            if (!term.hasSelection())
-                event.stopPropagation();
+            touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now(), selection: term.hasSelection()} : null;
+            event.stopPropagation();
         }, {capture: true});
-        terminalElement.addEventListener('touchmove', (event) => {
-            if (!term.hasSelection())
-                event.stopPropagation();
-        }, {capture: true});
+        terminalElement.addEventListener('touchmove', (event) => event.stopPropagation(), {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
             const touch = event.changedTouches[0];
             const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
-            const tap = TerminalBridgeHelpers.isTap(touchStart, end);
+            // The touch that made a selection ends here too, and a scroll
+            // keeps one: only a later tap clears it, and one made by touch
+            // is then cleared without bringing up the keyboard.
+            const selected = term.hasSelection();
+            let tap = TerminalBridgeHelpers.isTap(touchStart, end) && (!selected || touchStart.selection);
             touchStart = null;
             let link = null;
-            if (term.hasSelection())
-                term.clearSelection();
-            else if (tap && !clickAt(end.x, end.y))
+            if (tap && selected) {
+                tap = !touchSelection;
+                window.exports.clearSelection();
+            } else if (tap && !clickAt(end.x, end.y))
                 link = window.exports.linkAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();

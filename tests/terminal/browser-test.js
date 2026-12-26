@@ -320,6 +320,128 @@ async function main() {
             expectEqual((await named('newScrollTop')).length, 0, 'scroll positions the page moved to itself');
         });
 
+        await check('a selection made by touch outlives the touch, and copies', async () => {
+            const touch = (type, ...points) => devtools.send('Input.dispatchTouchEvent',
+                {type, touchPoints: points.map(([x, y]) => ({x, y}))});
+            const copied = () => devtools.evaluate('exports.copy()');
+            const ends = async () => (await named('selectionEnds')).pop();
+            await write(`${ESC}c${ESC}[?25hfirst line here\r\nsecond /usr/bin/env line\r\nthird line`);
+            await settle();
+            await clear();
+            const [x, y] = await cellPoint(10, 1);
+            const [x2, y2] = await cellPoint(4, 2);
+            const [cellWidth, cellHeight] = await devtools.evaluate('exports.getCharacterSize()');
+            // The app's long press selects while the page still has the touch.
+            await touch('touchStart', [x, y]);
+            await devtools.evaluate(`exports.beginSelection(${x}, ${y})`);
+            await touch('touchEnd');
+            await settle();
+            expectEqual(await copied(), '/usr/bin/env', 'the word under the finger, after it lifts');
+            expectEqual((await named('focus')).length, 0, 'keyboard requests');
+            const [startX, startY, endX, endY, w, h] = await ends();
+            expectEqual([Math.round((endX - startX) / cellWidth), Math.round(endY - startY), w, h],
+                [12, 0, cellWidth, cellHeight], 'the ends on screen');
+            // Drag on to the next row, then move the start back.
+            await devtools.evaluate(`exports.extendSelection(${x2}, ${y2})`);
+            expectEqual(await copied(), '/usr/bin/env line\nthird', 'extended');
+            await settle();
+            expectEqual(Math.round(((await ends())[3] - startY) / cellHeight), 1, 'rows between the ends');
+            const [x3, y3] = await cellPoint(6, 0);
+            await devtools.evaluate(`exports.grabSelection(true), exports.extendSelection(${x3}, ${y3})`);
+            expectEqual(await copied(), 'line here\nsecond /usr/bin/env line\nthird', 'start moved');
+            await devtools.evaluate(`exports.grabSelection(false), exports.extendSelection(${x}, ${y})`);
+            expectEqual(await copied(), 'line here\nsecond /usr', 'end moved');
+            // Output, a resize and a swipe leave it alone.
+            const before = await copied();
+            await write('\r\nmore output');
+            await settle();
+            expectEqual(await copied(), before, 'after output');
+            await touch('touchStart', [x, y]);
+            await touch('touchMove', [x, y + 60]);
+            await touch('touchEnd');
+            await settle();
+            expectEqual(await copied(), before, 'after a swipe');
+            await devtools.send('Emulation.setDeviceMetricsOverride', {width: 800, height: 400, deviceScaleFactor: 1, mobile: false});
+            await sleep(400);
+            expectEqual(await copied(), before, 'after the keyboard took half the height');
+            await devtools.send('Emulation.clearDeviceMetricsOverride');
+            await sleep(400);
+            // A tap clears it, without the keyboard; the next one brings it.
+            await clear();
+            await touch('touchStart', [x, y]);
+            await touch('touchEnd');
+            await settle();
+            expectEqual([await copied(), (await named('focus')).length, await ends()], ['', 0, null], 'after a tap');
+            await touch('touchStart', [x, y]);
+            await touch('touchEnd');
+            await settle();
+            expectEqual((await named('focus')).length, 1, 'keyboard after the next tap');
+        });
+
+        await check('rows under a dragged keyboard appear without moving the text', async () => {
+            const setHeight = async (height) => {
+                await devtools.send('Emulation.setDeviceMetricsOverride', {width: 800, height, deviceScaleFactor: 1, mobile: false});
+                await sleep(300);
+            };
+            const topRow = async () => {
+                const [x, y] = await cellPoint(0, 0);
+                return devtools.evaluate(`exports.beginSelection(${x}, ${y}), exports.copy()`);
+            };
+            await setHeight(300);
+            await write(`${ESC}c` + Array.from({length: 200}, (_, i) => `row${i}`).join('\r\n'));
+            await settle();
+            const [, height] = await devtools.evaluate('exports.getCharacterSize()');
+            const [, rows] = await devtools.evaluate('exports.getSize()');
+            const base = 200 - rows;
+            const extra = Math.floor(600 / height) - rows; // at least the rows the larger page adds
+            // Scrolled up by more than the keyboard's height: nothing moves.
+            const far = base - extra - 5;
+            await devtools.evaluate(`exports.newScrollTop(${far * height}), exports.holdTop(${far * height})`);
+            await settle();
+            expectEqual(await topRow(), `row${far}`, 'top row before');
+            await setHeight(600);
+            expectEqual(await topRow(), `row${far}`, 'top row with the rows below');
+            await setHeight(300);
+            expectEqual(await topRow(), `row${far}`, 'top row with the keyboard back');
+            // Near the end: as far as there are rows, and exactly back again.
+            const near = base - 2;
+            await devtools.evaluate(`exports.newScrollTop(${near * height})`);
+            await settle();
+            await clear();
+            await setHeight(600);
+            const [, tall] = await devtools.evaluate('exports.getSize()');
+            expectEqual(await topRow(), `row${200 - tall}`, 'top row at the end of the text');
+            expectEqual(Math.round((await named('newScrollTop')).pop() / height), 200 - tall, 'the position the app is told');
+            await setHeight(300);
+            expectEqual(await topRow(), `row${near}`, 'top row after dragging back');
+            await devtools.evaluate('exports.holdTop(null), exports.clearSelection()');
+            await devtools.send('Emulation.clearDeviceMetricsOverride');
+            await sleep(300);
+        });
+
+        await check('selecting works in a full-screen program with mouse reporting', async () => {
+            await write(`${ESC}[?1049h${ESC}[?1003h${ESC}[?1006h${ESC}[2J${ESC}[Hhello brave world`);
+            await settle();
+            const [x, y] = await cellPoint(8, 0);
+            await devtools.evaluate(`exports.beginSelection(${x}, ${y})`);
+            await write(`${ESC}[5;1Hspinner`);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.copy()'), 'brave', 'the selected word');
+            expectEqual(((await named('selectionEnds')).pop() || []).length, 6, 'ends reported');
+            await devtools.evaluate('exports.clearSelection()');
+            await write(`${ESC}[?1003l${ESC}[?1006l${ESC}[?1049l`);
+            await settle();
+        });
+
+        await check('a long selection is copied whole', async () => {
+            await write(`${ESC}c` + Array.from({length: 500}, (_, i) => `row number ${i}`).join('\r\n'));
+            await settle();
+            await devtools.evaluate('exports.selectAll()');
+            const text = await devtools.evaluate('exports.copy()');
+            expectEqual([text.length > 4096, text.includes('row number 0\n'), text.includes('row number 499')], [true, true, true], 'copied text');
+            await devtools.evaluate('exports.clearSelection()');
+        });
+
         await check('the screen serializes and restores with a marker line', async () => {
             await write(`${ESC}[2J${ESC}[H${ESC}[31mred line${ESC}[0m\r\nplain line\r\n`);
             await settle();

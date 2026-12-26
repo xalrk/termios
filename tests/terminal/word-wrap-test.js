@@ -62,7 +62,11 @@ async function main() {
             const out = [];
             for (let r = 0; r < rows; r++) {
                 const y = rect.top + (r + 0.5) * h;
+                // Selecting begins with a word; its two ends are then moved.
                 exports.beginSelection(rect.left + 0.5 * w, y);
+                exports.grabSelection(true);
+                exports.extendSelection(rect.left + 0.5 * w, y);
+                exports.grabSelection(false);
                 exports.extendSelection(rect.left + (cols - 0.5) * w, y);
                 out.push(exports.copy().replace(/\\s+$/, ''));
             }

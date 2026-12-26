@@ -14,7 +14,7 @@
 #define TERMINAL_BAR_PHONE_PADDING 6.0
 #define TERMINAL_BAR_PHONE_KEY_WIDTH 32.0
 #define TERMINAL_BAR_SPACING 6.0
-// Tab, Control, Escape, arrows, settings, paste, hide keyboard.
+// Escape, Tab, Control, arrows, paste, settings, hide keyboard.
 #define TERMINAL_BAR_PHONE_FIXED_KEYS 7
 
 // Session tab strip (TerminalSessionStrip).

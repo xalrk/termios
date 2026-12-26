@@ -6,16 +6,18 @@
 //
 
 #import "ArrowBarButton.h"
-
+#import "ArrowPad.h"
 
 @interface ArrowBarButton () <CALayerDelegate> {
     CALayer *arrowLayers[5];
+    int axis;
 }
 
 @property CGPoint startPoint;
 @property (nonatomic) ArrowDirection direction;
 @property BOOL accessibilityUpDown;
 @property NSTimer *timer;
+@property UIImpactFeedbackGenerator *feedback;
 
 @end
 
@@ -118,6 +120,10 @@ static CGPoint anchors[] = {
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     [super beginTrackingWithTouch:touch withEvent:event];
     self.startPoint = [touch locationInView:self];
+    axis = ArrowPadAxisFree;
+    if (self.feedback == nil)
+        self.feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [self.feedback prepare];
     self.selected = YES;
     return YES;
 }
@@ -126,21 +132,7 @@ static CGPoint anchors[] = {
     [super continueTrackingWithTouch:touch withEvent:event];
     CGPoint currentPoint = [touch locationInView:self];
     CGPoint diff = CGPointMake(currentPoint.x - self.startPoint.x, currentPoint.y - self.startPoint.y);
-    if (hypot(diff.x, diff.y) < 20) {
-        self.direction = ArrowNone;
-    } else if (fabs(diff.x) > fabs(diff.y)) {
-        // more to the side
-        if (diff.x > 0)
-            self.direction = ArrowRight;
-        else
-            self.direction = ArrowLeft;
-    } else {
-        // more up and down
-        if (diff.y > 0)
-            self.direction = ArrowDown;
-        else
-            self.direction = ArrowUp;
-    }
+    self.direction = (ArrowDirection) arrow_pad_direction((int) self.direction, &axis, diff.x, diff.y);
     return YES;
 }
 
@@ -175,6 +167,8 @@ static CGPoint anchors[] = {
         [self animateLayerUpdates];
         [self.timer invalidate];
         if (direction != ArrowNone) {
+            // One tap for each arrow pressed, none for its repeats.
+            [self.feedback impactOccurred];
             [self sendActionsForControlEvents:UIControlEventValueChanged];
             self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:NO block:^(NSTimer *timer) {
                 [self sendActionsForControlEvents:UIControlEventValueChanged];

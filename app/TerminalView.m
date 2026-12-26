@@ -115,7 +115,57 @@ struct rowcol {
 }
 @end
 
-@interface TerminalView () <UIEditMenuInteractionDelegate>
+// The line and dot at one end of a selection, in a view large enough for a
+// finger. It covers only the outer side of its end, so that both handles of
+// a short word can be taken.
+@interface TerminalSelectionHandle : UIView
+@property (nonatomic, readonly) BOOL start;
+@end
+@implementation TerminalSelectionHandle {
+    CALayer *_line;
+    CALayer *_dot;
+}
+
+static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
+
+- (instancetype)initWithStart:(BOOL)start {
+    if (self = [super initWithFrame:CGRectZero]) {
+        _start = start;
+        _line = [CALayer layer];
+        _dot = [CALayer layer];
+        _dot.cornerRadius = kHandleDot / 2;
+        [self.layer addSublayer:_line];
+        [self.layer addSublayer:_dot];
+        self.hidden = YES;
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = start ? @"Selection Start" : @"Selection End";
+    }
+    return self;
+}
+
+// The end is a cell edge at x, on the row between top and bottom. The dot is
+// above the start and below the end, or on the other side at the edge of
+// the terminal.
+- (void)placeAtX:(CGFloat)x top:(CGFloat)top bottom:(CGFloat)bottom within:(CGRect)bounds {
+    BOOL above = self.start ? top - kHandleDot >= CGRectGetMinY(bounds) : bottom + kHandleDot > CGRectGetMaxY(bounds);
+    CGFloat middle = (top + bottom) / 2;
+    CGFloat y = above ? top - kHandleReach : middle;
+    CGFloat height = above ? middle - y : bottom + kHandleReach - y;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.frame = CGRectMake(self.start ? x - kHandleReach : x - kHandleOverlap, y, kHandleReach + kHandleOverlap, height);
+    CGPoint origin = self.frame.origin;
+    _line.frame = CGRectMake(x - 1 - origin.x, top - origin.y, 2, bottom - top);
+    _dot.frame = CGRectMake(x - kHandleDot / 2 - origin.x, (above ? top - kHandleDot : bottom) - origin.y, kHandleDot, kHandleDot);
+    [CATransaction commit];
+}
+
+- (void)setColor:(UIColor *)color {
+    _line.backgroundColor = _dot.backgroundColor = color.CGColor;
+}
+@end
+
+@interface TerminalView () <UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
@@ -126,6 +176,14 @@ struct rowcol {
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
+@property UILongPressGestureRecognizer *selectionRecognizer;
+@property TerminalSelectionHandle *startHandle;
+@property TerminalSelectionHandle *endHandle;
+// Where the page says the selection is ("selectionEnds"), in its own
+// coordinates; nil without a selection made by touch.
+@property (nullable) NSArray<NSNumber *> *selectionEnds;
+// From the finger to the middle of the cell it moves, while on a handle.
+@property CGPoint handleOffset;
 @property (nullable) NSString *linkAtPress;
 @property NSUInteger linkLookup;
 @property BOOL capsLockHeld;
@@ -204,8 +262,12 @@ struct rowcol {
     applicationScrollRecognizer.enabled = NO;
     [scrollbarView addGestureRecognizer:applicationScrollRecognizer];
 #if USE_XTERM_RENDERER
-    UILongPressGestureRecognizer *selectionGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
+    UILongPressGestureRecognizer *selectionGesture = self.selectionRecognizer =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
+    selectionGesture.delegate = self;
     [self addGestureRecognizer:selectionGesture];
+    self.startHandle = [self addSelectionHandle:YES];
+    self.endHandle = [self addSelectionHandle:NO];
     UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinchFontSize:)];
     [self addGestureRecognizer:pinch];
     if (@available(iOS 16.0, *)) {
@@ -276,14 +338,14 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"searchResults", @"terminalReport"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"selectionEnds", @"searchResults", @"terminalReport"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         // The session left behind loses focus (a focus-out report, an
         // unfocused cursor).
         if (_terminal != terminal && _terminal.loaded)
-            [_terminal.webView evaluateJavaScript:@"exports.setFocused(false)" completionHandler:nil];
+            [_terminal.webView evaluateJavaScript:@"exports.setFocused(false); exports.clearSelection?.()" completionHandler:nil];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
@@ -291,6 +353,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     _terminal = terminal;
     self.selectedText = nil;
+    self.selectionEnds = nil;
+    [self placeSelectionHandles];
     if (_terminal == nil) {
         [self updateApplicationScroll];
         return;
@@ -609,6 +673,12 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         CGFloat newOffset = [message.body doubleValue];
         if (!isfinite(newOffset) || newOffset < 0)
             return;
+        if (self.extensionBelow > 0) {
+            // With its extra rows the page ends sooner than the drag's
+            // scroll position; it stays there until the drag gets to it.
+            self.scrollbarView.contentMaximumTop = newOffset;
+            return;
+        }
         newOffset = MIN(newOffset, MAX(0, self.scrollbarView.contentSize.height - self.scrollbarView.bounds.size.height));
         if (self.scrollbarView.contentOffset.y == newOffset)
             return;
@@ -622,6 +692,18 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
+    } else if ([message.name isEqualToString:@"selectionEnds"]) {
+        NSArray *ends = [message.body isKindOfClass:NSArray.class] && [message.body count] == 6 ? message.body : nil;
+        for (id value in ends) {
+            if (![value isKindOfClass:NSNumber.class] || !isfinite([value doubleValue]))
+                return;
+        }
+        self.selectionEnds = ends;
+        [self placeSelectionHandles];
+        if (@available(iOS 16.0, *)) {
+            if (ends != nil)
+                [self.terminalEditMenu updateVisibleMenuPositionAnimated:NO];
+        }
     }
     if ([message.name isEqualToString:@"terminalReport"]) {
         if ([message.body isKindOfClass:NSDictionary.class])
@@ -649,6 +731,10 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
             if (self.dragChanged)
                 self.dragChanged(YES);
             break;
+        case UIGestureRecognizerStateChanged:
+            if (self.dragMoved)
+                self.dragMoved([recognizer locationInView:nil]);
+            break;
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled:
         case UIGestureRecognizerStateFailed:
@@ -658,6 +744,31 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         default:
             break;
     }
+}
+
+- (void)setExtensionBelow:(CGFloat)extension {
+    if (extension == _extensionBelow)
+        return;
+    BOOL starts = _extensionBelow == 0;
+    _extensionBelow = extension;
+    // The page keeps the row at the top through both resizes.
+    if (starts)
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.holdTop?.(%f)", MAX(0, self.scrollbarView.contentOffset.y)]
+                                completionHandler:nil];
+    else if (extension == 0)
+        [self.terminal.webView evaluateJavaScript:@"exports.releaseTop?.()" completionHandler:nil];
+    // Open at the bottom only: the page can stick out at the top as well.
+    self.clipsToBounds = extension == 0;
+    if (extension > 0) {
+        CALayer *mask = [CALayer layer];
+        mask.backgroundColor = UIColor.blackColor.CGColor;
+        mask.frame = CGRectMake(0, 0, self.bounds.size.width, self.bounds.size.height + extension);
+        self.layer.mask = mask;
+    } else {
+        self.layer.mask = nil;
+    }
+    self.scrollbarView.contentExtension = extension;
+    [self.scrollbarView layoutIfNeeded];
 }
 
 // Since iOS 16 the plain interactive mode hides only the keyboard: the key
@@ -1073,9 +1184,16 @@ static BOOL consumeStickyKey(UIButton *key) {
 }
 
 - (void)copy:(id)sender {
+    [self copySelectionThen:nil];
+}
+
+- (void)copySelectionThen:(void (^)(void))copied {
     [self.terminal.webView evaluateJavaScript:@"exports.copy()" completionHandler:^(id result, NSError *error) {
-        if (error == nil && [result isKindOfClass:NSString.class] && [result length] > 0)
-            UIPasteboard.generalPasteboard.string = result;
+        if (error != nil || ![result isKindOfClass:NSString.class] || [result length] == 0)
+            return;
+        UIPasteboard.generalPasteboard.string = result;
+        if (copied)
+            copied();
     }];
 }
 
@@ -1108,16 +1226,107 @@ static BOOL consumeStickyKey(UIButton *key) {
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else if (gesture.state == UIGestureRecognizerStateEnded) {
         [self updateApplicationScroll];
-        [self becomeFirstResponder];
-        CGPoint anchor = [gesture locationInView:self];
-        if (@available(iOS 16.0, *)) {
-            [self.terminalEditMenu presentEditMenuWithConfiguration:[UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:anchor]];
-        } else {
-            [UIMenuController.sharedMenuController showMenuFromView:self rect:CGRectMake(anchor.x, anchor.y, 1, 1)];
-        }
+        [self showEditMenuAtPoint:[gesture locationInView:self]];
     } else if (gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed) {
         [self updateApplicationScroll];
     }
+}
+
+- (void)showEditMenuAtPoint:(CGPoint)point {
+    if (@available(iOS 16.0, *)) {
+        // This menu needs no keyboard focus, so selecting with the keyboard
+        // hidden leaves it hidden.
+        [self.terminalEditMenu presentEditMenuWithConfiguration:[UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:point]];
+    } else {
+        [self becomeFirstResponder];
+        [UIMenuController.sharedMenuController showMenuFromView:self rect:CGRectMake(point.x, point.y, 1, 1)];
+    }
+}
+
+- (BOOL)touchIsOnTerminal:(UITouch *)touch {
+    return [touch.view isDescendantOfView:self.scrollbarView];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    return gestureRecognizer != self.selectionRecognizer || [self touchIsOnTerminal:touch];
+}
+
+#pragma mark Selection handles
+
+- (TerminalSelectionHandle *)addSelectionHandle:(BOOL)start {
+    TerminalSelectionHandle *handle = [[TerminalSelectionHandle alloc] initWithStart:start];
+    [self addSubview:handle];
+    // Takes hold at once, so that no other gesture gets the touch first.
+    UILongPressGestureRecognizer *drag = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(dragSelectionHandle:)];
+    drag.minimumPressDuration = 0;
+    [handle addGestureRecognizer:drag];
+    return handle;
+}
+
+- (void)placeSelectionHandles {
+    NSArray<NSNumber *> *ends = self.selectionEnds;
+    WKWebView *webView = self.terminal.webView;
+    CGRect bounds = self.bounds;
+    CGFloat height = ends != nil ? ends[5].doubleValue : 0;
+    UIColor *color = [UserPreferences.shared accentColorOnDarkBackground:UserPreferences.shared.keyboardAppearance != UIKeyboardAppearanceLight] ?: UIColor.systemBlueColor;
+    for (TerminalSelectionHandle *handle in @[self.startHandle, self.endHandle]) {
+        // A hidden view would end the drag that moves it; an end that has
+        // scrolled away stays where it was while a finger holds it.
+        BOOL held = handle.gestureRecognizers.firstObject.state == UIGestureRecognizerStateChanged;
+        if (ends == nil || webView.superview == nil) {
+            handle.hidden = YES;
+            continue;
+        }
+        NSUInteger at = handle.start ? 0 : 2;
+        CGPoint top = [self convertPoint:CGPointMake(ends[at].doubleValue, ends[at + 1].doubleValue) fromView:webView];
+        BOOL visible = top.y + height / 2 > CGRectGetMinY(bounds) && top.y + height / 2 < CGRectGetMaxY(bounds);
+        handle.hidden = !visible && !held;
+        if (!visible)
+            continue;
+        [handle setColor:color];
+        [handle placeAtX:top.x top:top.y bottom:top.y + height within:bounds];
+    }
+}
+
+- (void)dragSelectionHandle:(UILongPressGestureRecognizer *)gesture {
+    TerminalSelectionHandle *handle = (TerminalSelectionHandle *) gesture.view;
+    WKWebView *webView = self.terminal.webView;
+    CGPoint point = [gesture locationInView:webView];
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        NSArray<NSNumber *> *ends = self.selectionEnds;
+        if (ends == nil)
+            return;
+        [self stopMomentum];
+        if (@available(iOS 16.0, *))
+            [self.terminalEditMenu dismissMenu];
+        double halfCell = ends[4].doubleValue / 2;
+        CGPoint cell = handle.start ? CGPointMake(ends[0].doubleValue + halfCell, ends[1].doubleValue)
+                                    : CGPointMake(ends[2].doubleValue - halfCell, ends[3].doubleValue);
+        self.handleOffset = CGPointMake(cell.x - point.x, cell.y + ends[5].doubleValue / 2 - point.y);
+        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.grabSelection?.(%@)", handle.start ? @"true" : @"false"]
+                  completionHandler:nil];
+    } else if (gesture.state == UIGestureRecognizerStateChanged) {
+        [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.extendSelection(%f,%f)",
+                                     point.x + self.handleOffset.x, point.y + self.handleOffset.y]
+                  completionHandler:nil];
+    } else if (gesture.state == UIGestureRecognizerStateEnded && self.selectionEnds != nil) {
+        [self showEditMenuAtPoint:[gesture locationInView:self]];
+    }
+}
+
+// The menu keeps clear of the selected text.
+- (CGRect)editMenuInteraction:(UIEditMenuInteraction *)interaction targetRectForConfiguration:(UIEditMenuConfiguration *)configuration API_AVAILABLE(ios(16.0)) {
+    NSArray<NSNumber *> *ends = self.selectionEnds;
+    CGRect fallback = {configuration.sourcePoint, CGSizeZero};
+    if (ends == nil)
+        return fallback;
+    CGFloat startX = ends[0].doubleValue, startY = ends[1].doubleValue, endX = ends[2].doubleValue;
+    CGFloat bottom = ends[3].doubleValue + ends[5].doubleValue;
+    BOOL oneRow = ends[1].doubleValue == ends[3].doubleValue;
+    CGRect rect = [self convertRect:CGRectMake(oneRow ? startX : 0, startY, oneRow ? endX - startX : self.bounds.size.width, bottom - startY)
+                           fromView:self.terminal.webView];
+    rect = CGRectIntersection(CGRectInset(rect, 0, -kHandleDot), self.bounds);
+    return CGRectIsEmpty(rect) ? fallback : rect;
 }
 
 // Whether a link from terminal output may be opened; nil if so, otherwise
@@ -1153,8 +1362,18 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction menuForConfiguration:(UIEditMenuConfiguration *)configuration suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0)) {
     __weak TerminalView *view = self;
-    UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
-    UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
+    UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) {
+        // Letting go of the selection shows that the text was taken.
+        [view copySelectionThen:^{ [view clearTerminalSelection]; }];
+    }];
+    UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) {
+        [view selectAll:nil];
+        // The menu closes on its own; back again with Copy for the whole text.
+        CGPoint middle = CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [view showEditMenuAtPoint:middle];
+        });
+    }];
     UIAction *find = [UIAction actionWithTitle:@"Find" image:[UIImage systemImageNamed:@"magnifyingglass"] identifier:nil handler:^(UIAction *action) {
         [view showFindBar];
     }];

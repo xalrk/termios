@@ -14,6 +14,7 @@
 @property CGPoint contentViewOrigin;
 @property ScrollbarViewDelegate *outerDelegate;
 @property (nonatomic, readwrite) BOOL adjustingLayout;
+@property (nonatomic, readonly) CGRect contentViewFrame;
 
 @end
 
@@ -24,8 +25,7 @@
 
 - (void)scrollViewDidScroll:(ScrollbarView *)scrollView {
     CGRect frame = scrollView.contentView.frame;
-    frame.origin.x = scrollView.contentOffset.x + scrollView.contentViewOrigin.x;
-    frame.origin.y = scrollView.contentOffset.y + scrollView.contentViewOrigin.y;
+    frame.origin = scrollView.contentViewFrame.origin;
     scrollView.contentView.frame = frame;
     [self.innerDelegate scrollViewDidScroll:scrollView];
 }
@@ -42,6 +42,7 @@
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
+        _contentMaximumTop = INFINITY;
         self.outerDelegate = [ScrollbarViewDelegate new];
         super.delegate = self.outerDelegate;
     }
@@ -70,6 +71,31 @@
     self.adjustingLayout = adjusting;
 }
 
+- (void)setContentExtension:(CGFloat)extension {
+    _contentExtension = extension;
+    _contentMaximumTop = INFINITY;
+    self.clipsToBounds = extension == 0;
+    [self setNeedsLayout];
+}
+
+- (void)setContentMaximumTop:(CGFloat)top {
+    _contentMaximumTop = top;
+    [self setNeedsLayout];
+}
+
+- (CGRect)contentViewFrame {
+    CGSize size = self.bounds.size;
+    CGFloat top = self.contentOffset.y;
+    if (self.contentExtension > 0) {
+        size.height += self.contentExtension;
+        top = MIN(top, self.contentMaximumTop);
+    }
+    return (CGRect) {
+        .origin = CGPointMake(self.contentOffset.x + self.contentViewOrigin.x, top + self.contentViewOrigin.y),
+        .size = size,
+    };
+}
+
 - (void)layoutSubviews {
     BOOL adjusting = self.adjustingLayout;
     self.adjustingLayout = YES;
@@ -81,11 +107,7 @@
     // view whose frame is animated shows its old page stretched and then
     // redraws, which flashes. This view clips, so the terminal's last rows
     // come into view as the keyboard moves away, and go under it as it rises.
-    CGRect frame = (CGRect) {
-        .origin = CGPointMake(self.contentOffset.x + self.contentViewOrigin.x,
-                              self.contentOffset.y + self.contentViewOrigin.y),
-        .size = self.bounds.size,
-    };
+    CGRect frame = self.contentViewFrame;
     if (self.contentView == nil || CGRectEqualToRect(self.contentView.frame, frame))
         return;
     [UIView performWithoutAnimation:^{

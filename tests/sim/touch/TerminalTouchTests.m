@@ -104,7 +104,10 @@ static BOOL isBlack(int r, int g, int b) { return r < 3 && g < 3 && b < 3; }
         NSString *file = [NSString stringWithFormat:@"%02lu-%@.png", (unsigned long) self.step, name];
         [screenshot.PNGRepresentation writeToFile:[self.outDir stringByAppendingPathComponent:file] atomically:YES];
     }
-    UIImage *image = screenshot.image;
+    return [self pixelsOf:screenshot.image];
+}
+
+- (TouchShot *)pixelsOf:(UIImage *)image {
     CGImageRef cg = image.CGImage;
     TouchShot *shot = [TouchShot new];
     shot.width = CGImageGetWidth(cg);
@@ -311,6 +314,201 @@ static NSString *rectText(CGRect r) {
     XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, y)];
     XCUICoordinate *end = [start coordinateWithOffset:CGVectorMake(0, dy)];
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:500 thenHoldForDuration:0.3];
+}
+
+// A quick sideways swipe across the terminal.
+- (void)swipeSideways:(CGFloat)dx {
+    XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(dx < 0 ? 0.85 : 0.15, 0.4)];
+    [start pressForDuration:0.05 thenDragToCoordinate:[start coordinateWithOffset:CGVectorMake(dx, 12)]
+                withVelocity:900 thenHoldForDuration:0];
+    [self settle];
+}
+
+// The left edge of the active session's tab; -1 without the tab strip.
+- (CGFloat)activeTab {
+    CGFloat top = CGRectGetMinY(self.webView.frame);
+    for (XCUIElement *tab in [self.app.buttons matchingPredicate:[NSPredicate predicateWithFormat:@"selected == YES"]].allElementsBoundByIndex) {
+        if (CGRectGetMaxY(tab.frame) <= top + 1)
+            return CGRectGetMinX(tab.frame);
+    }
+    return -1;
+}
+
+// The text continues where the keyboard was while a finger still drags it.
+// The host takes the pictures (run.sh), as XCUITest waits for the gesture.
+- (void)checkTextUnderDraggedKeyboard {
+    [self showKeyboard];
+    [self type:@"clear; sh t\n"];
+    [NSThread sleepForTimeInterval:4];
+    CGFloat bottom = CGRectGetMaxY(self.webView.frame);
+    CGRect keyboard = self.app.keyboards.firstMatch.frame;
+    CGFloat finger = CGRectGetMinY(keyboard) + CGRectGetHeight(keyboard) * 0.6;
+    NSString *capture = [self.outDir stringByAppendingPathComponent:@"capture"];
+    [NSData.data writeToFile:capture atomically:NO];
+    XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)];
+    XCUICoordinate *end = [[self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)]
+            coordinateWithOffset:CGVectorMake(CGRectGetMidX(self.app.frame), finger)];
+    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:400 thenHoldForDuration:4];
+    [NSFileManager.defaultManager removeItemAtPath:capture error:nil];
+    [self settle];
+    // The most text seen in the uncovered part of any picture.
+    CGRect uncovered = CGRectMake(0, bottom + 4, 60, finger - 24 - bottom);
+    double most = 0;
+    int pictures = 0;
+    for (int n = 1; n < 100; n++) {
+        NSString *path = [self.outDir stringByAppendingPathComponent:[NSString stringWithFormat:@"during-%02d.png", n]];
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data == nil)
+            break;
+        UIImage *image = [UIImage imageWithData:data scale:UIScreen.mainScreen.scale];
+        // The last one may not be complete.
+        if (image == nil)
+            continue;
+        pictures++;
+        TouchShot *shot = [self pixelsOf:image];
+        // Only while the keyboard is off that part: its keys are not black
+        // at the left edge, where the numbered lines leave most of it black.
+        double text = [self textRowsIn:shot rect:uncovered];
+        if (text < 0.95)
+            most = MAX(most, text);
+    }
+    [self check:@"text-under-dragged-keyboard" ok:most > 0.2 detail:[NSString stringWithFormat:
+            @"%.0f%% of the pixel rows from y %.0f to %.0f had text, in %d pictures", most * 100,
+            CGRectGetMinY(uncovered), CGRectGetMaxY(uncovered), pictures]];
+    [self check:@"long-drag-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
+    [self shot:@"after-long-drag"];
+}
+
+// The share of pixel rows in rect with light text on the dark background.
+- (double)textRowsIn:(TouchShot *)shot rect:(CGRect)rect {
+    const uint8_t *p = shot.pixels.bytes;
+    long y0 = (long) (CGRectGetMinY(rect) * shot.scale), y1 = MIN((long) shot.height, (long) (CGRectGetMaxY(rect) * shot.scale));
+    long x1 = MIN((long) shot.width, (long) (CGRectGetMaxX(rect) * shot.scale)), rows = 0;
+    for (long y = y0; y < y1; y++) {
+        for (long x = 0; x < x1; x++) {
+            const uint8_t *px = p + (y * shot.width + x) * 4;
+            if (px[0] > 150 && px[1] > 150 && px[2] > 150) {
+                rows++;
+                break;
+            }
+        }
+    }
+    return y1 > y0 ? (double) rows / (y1 - y0) : 0;
+}
+
+// Copying what a long press selected, with its handles: a word, then more
+// rows; pasted into a command that looks at it.
+- (void)checkCopy {
+    [self showKeyboard];
+    [self type:@"clear; sh t\n"];
+    [NSThread sleepForTimeInterval:4];
+    NSInteger before = UIPasteboard.generalPasteboard.changeCount;
+    XCUICoordinate *number = [[self.webView coordinateWithNormalizedOffset:CGVectorMake(0, 0.4)] coordinateWithOffset:CGVectorMake(10, 0)];
+    [number pressForDuration:1.0];
+    XCUIElement *start = self.app.otherElements[@"Selection Start"], *end = self.app.otherElements[@"Selection End"];
+    BOOL handles = [self waitUntil:^BOOL { return start.exists && end.exists; } timeout:4];
+    [self shot:@"selection"];
+    [self check:@"selection-has-handles" ok:handles detail:[NSString stringWithFormat:@"start %@, end %@",
+            handles ? rectText(start.frame) : @"none", handles ? rectText(end.frame) : @"none"]];
+    [self tapCopy];
+    [self settle];
+    NSInteger after = UIPasteboard.generalPasteboard.changeCount;
+    [self check:@"copy-fills-clipboard" ok:after != before detail:[NSString stringWithFormat:@"change count %ld, then %ld", (long) before, (long) after]];
+    [self type:@"clear; sh c "];
+    [self.app.buttons[@"Paste"] tap];
+    [self settle];
+    [self type:@"\n"];
+    __block CGRect green = CGRectNull;
+    [self waitUntil:^BOOL {
+        green = [self find:isGreen in:[self shot:nil] rect:self.webView.frame];
+        return !CGRectIsNull(green);
+    } timeout:8];
+    [self shot:@"copied-word"];
+    [self check:@"copied-word-is-the-number" ok:!CGRectIsNull(green) detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
+
+    // The end handle, four rows down.
+    [self type:@"clear; sh t\n"];
+    [NSThread sleepForTimeInterval:4];
+    [number pressForDuration:1.0];
+    handles = [self waitUntil:^BOOL { return end.exists; } timeout:4];
+    if (handles) {
+        CGFloat y = CGRectGetMidY(end.frame);
+        XCUICoordinate *grip = [end coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.7)];
+        [grip pressForDuration:0.1 thenDragToCoordinate:[grip coordinateWithOffset:CGVectorMake(20, 60)] withVelocity:300 thenHoldForDuration:0.3];
+        [self settle];
+        CGFloat moved = end.exists ? CGRectGetMidY(end.frame) - y : 0;
+        [self shot:@"handle-dragged"];
+        [self check:@"handle-extends-selection" ok:moved > 30 detail:[NSString stringWithFormat:@"the end moved %.0f pt down", moved]];
+        before = UIPasteboard.generalPasteboard.changeCount;
+        [self tapCopy];
+        [self settle];
+        [self check:@"copy-after-handle" ok:UIPasteboard.generalPasteboard.changeCount != before && !end.exists
+             detail:@"the clipboard changed and the selection is gone"];
+    }
+}
+
+- (void)tapCopy {
+    XCUIElement *item = self.app.menuItems[@"Copy"], *button = self.app.buttons[@"Copy"];
+    [self waitUntil:^BOOL { return item.exists || button.exists; } timeout:4];
+    if (item.exists)
+        [item tap];
+    else if (button.exists)
+        [button tap];
+}
+
+- (void)checkKeyBarOrder {
+    [self showKeyboard];
+    CGFloat last = -1;
+    BOOL ordered = YES;
+    NSMutableArray<NSString *> *places = [NSMutableArray new];
+    for (NSString *name in @[@"Escape", @"Tab", @"Control", @"Paste", @"Settings", @"Hide Keyboard"]) {
+        XCUIElement *key = self.app.buttons[name].firstMatch;
+        CGFloat x = key.exists ? CGRectGetMinX(key.frame) : -1;
+        ordered = ordered && x > last;
+        last = x;
+        [places addObject:[NSString stringWithFormat:@"%@ %.0f", name, x]];
+    }
+    [self check:@"key-bar-order" ok:ordered detail:[places componentsJoinedByString:@", "]];
+}
+
+- (void)checkSessionSwipes {
+    [self showKeyboard];
+    [self type:@"clear; sh t\n"];
+    [NSThread sleepForTimeInterval:3];
+    // One session: a sideways swipe does nothing.
+    TouchShot *one = [self shot:nil];
+    [self swipeSideways:-220];
+    double changed = [self changedRowsFrom:one to:[self shot:nil] rect:self.webView.frame];
+    [self check:@"swipe-with-one-session" ok:changed < 0.1 detail:[NSString stringWithFormat:@"%.0f%% of the pixel rows changed", changed * 100]];
+    [self.app.buttons[@"Sessions"].firstMatch tap];
+    XCUIElement *add = self.app.navigationBars.buttons[@"Add"];
+    if (![self waitUntil:^BOOL { return add.exists; } timeout:6]) {
+        [self check:@"swipe-between-sessions" ok:NO detail:@"no session list to add a session with"];
+        return;
+    }
+    [add tap];
+    [self waitUntil:^BOOL { return self.activeTab > 40; } timeout:10];
+    [NSThread sleepForTimeInterval:3];
+    [self shot:@"second-session"];
+    CGFloat second = self.activeTab;
+    [self swipeSideways:-220];
+    CGFloat still = self.activeTab;
+    [self swipeSideways:220];
+    CGFloat first = self.activeTab;
+    [self shot:@"swiped-to-first"];
+    [self check:@"swipe-between-sessions" ok:second > 0 && still == second && first >= 0 && first < second
+         detail:[NSString stringWithFormat:@"active tab at x %.0f; %.0f after a swipe past the last; %.0f after a swipe back", second, still, first]];
+    [self check:@"session-swipe-keeps-keyboard" ok:self.keyboardShown detail:self.layoutText];
+    [self hideKeyboardWithButton];
+    TouchShot *before = [self shot:nil];
+    [self dragFrom:0.3 by:200];
+    [self settle];
+    changed = [self changedRowsFrom:before to:[self shot:nil] rect:self.webView.frame];
+    [self check:@"scroll-with-two-sessions" ok:changed > 0.3 && self.activeTab == first
+         detail:[NSString stringWithFormat:@"%.0f%% of the pixel rows changed", changed * 100]];
+    [self swipeSideways:-220];
+    [self check:@"session-swipe-keeps-keyboard-hidden" ok:!self.keyboardShown && self.activeTab == second detail:self.layoutText];
+    [self swipeSideways:220];
 }
 
 // A drag from the terminal down to three quarters of the way into the
@@ -746,6 +944,11 @@ static NSString *rectText(CGRect r) {
     [self shot:@"wrap-at-words"];
     [self check:@"wrap-at-words" ok:!CGRectIsNull(green)
          detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
+
+    [self checkTextUnderDraggedKeyboard];
+    [self checkKeyBarOrder];
+    [self checkCopy];
+    [self checkSessionSwipes];
 
     // Permission prompts.
     [self checkConsentPrompts];

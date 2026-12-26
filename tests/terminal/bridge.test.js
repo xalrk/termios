@@ -202,6 +202,28 @@ test('taps are short and still', () => {
     assert.equal(helpers.isTap(start, null), false);
 });
 
+test('a press selects the word around it', () => {
+    const word = (text, index) => {
+        const cells = Array.from(text);
+        const {start, end} = helpers.wordAround(index, (i) => cells[i] ?? null);
+        return cells.slice(start, end + 1).join('');
+    };
+    assert.equal(word('git push origin', 5), 'push');
+    assert.equal(word('git push origin', 0), 'git');
+    assert.equal(word('git push origin', 14), 'origin');
+    assert.equal(word('git push origin', 3), ' ');
+    assert.equal(word('see (https://a.example/x?y=1#z) now', 12), 'https://a.example/x?y=1#z');
+    assert.equal(word('"./src/main-app.c:12"', 4), './src/main-app.c:12');
+    assert.equal(word('│ total │', 3), 'total');
+    // The second half of a wide character belongs to its word.
+    const wide = ['日', '', '本', '', ' ', 'x'];
+    assert.deepEqual(helpers.wordAround(1, (i) => wide[i] ?? null), {start: 0, end: 3});
+    // A word that moved to the next row starts there, not in the padding.
+    const moved = ['a', ' ', '', '', 'w', 'o'];
+    assert.deepEqual(helpers.wordAround(5, (i) => moved[i] ?? null), {start: 4, end: 5});
+    assert.deepEqual(helpers.wordAround(50, () => 'a', 10), {start: 40, end: 60});
+});
+
 test('points map to clamped viewport cells', () => {
     const rect = {left: 4, top: 20};
     assert.deepEqual(helpers.cellAtPoint(4, 20, rect, 7, 16, 80, 24), {col: 0, row: 0, x: 0, y: 0});
