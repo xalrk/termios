@@ -543,9 +543,6 @@ static void record_activity(const struct guest_capability_info *info, const char
             info == guest_capability_get(GUEST_CAP_HAPTIC)))
         return;
     guest_activity_record(@(info->title), target, decision, process, allowed);
-    if (allowed && info->flash && !test)
-        guest_activity_flash(target.length > 0 ? [NSString stringWithFormat:@"%@: %@", @(info->title), target] :
-                @(info->title));
 }
 
 static bool acquire_prompt_lock(enum guest_answer *answer) {

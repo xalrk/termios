@@ -33,50 +33,50 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs show alerts marked as coming from Linux, one at a time, up to 10 a minute.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .rate = 10.0 / 60.0, .burst = 5},
     [GUEST_CAP_SHARE] = {"share", "share", "Share sheet", "Programs offer files or text in the system share sheet.",
-        GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .flash = true},
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
     [GUEST_CAP_OPEN_IN] = {"open-in", "open-in", "Open in another app",
         "Programs offer a file to another app through the system menu.",
-        GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .flash = true},
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
     [GUEST_CAP_OPEN_WEB] = {"open.web", "open", "Open web links",
         "Programs open http and https links; remembered hosts open without asking.",
         GUEST_LEVEL_SESSION, OFF_ASK_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
-        .offer_session = true, .auth_always = true, .flash = true, .rate = 1.0 / 3.0, .burst = 1},
+        .offer_session = true, .auth_always = true, .rate = 1.0 / 3.0, .burst = 1},
     [GUEST_CAP_OPEN_SCHEME] = {"open.scheme", "open", "Open other apps' links",
         "Programs open links of the URL schemes listed here, such as mailto.",
         GUEST_LEVEL_OFF, GUEST_LEVEL_BIT(GUEST_LEVEL_OFF), GUEST_KEY_SCHEME, OFF_ASK_ALWAYS,
-        .list_only = true, .auth_always = true, .flash = true, .rate = 1.0 / 3.0, .burst = 1},
+        .list_only = true, .auth_always = true, .rate = 1.0 / 3.0, .burst = 1},
     [GUEST_CAP_SHORTCUT] = {"shortcut", "shortcut", "Run Shortcuts",
         "Programs run the user's Shortcuts; listed names can run without asking.",
         GUEST_LEVEL_ASK, OFF_ASK, GUEST_KEY_NAME, OFF_ASK_ALWAYS,
-        .auth_always = true, .flash = true, .rate = 1.0 / 3.0, .burst = 2},
+        .auth_always = true, .rate = 1.0 / 3.0, .burst = 2},
     [GUEST_CAP_CLIPBOARD_READ] = {"clipboard.read", "clipboard", "Read the clipboard",
         "Programs read /dev/clipboard. iOS may also ask before pasting.",
-        GUEST_LEVEL_SESSION, ALL_LEVELS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_SESSION, ALL_LEVELS, .offer_session = true, .auth_always = true},
     [GUEST_CAP_CLIPBOARD_WRITE] = {"clipboard.write", "clipboard", "Write the clipboard",
         "Programs replace the clipboard through /dev/clipboard.",
-        GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .flash = true},
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
     [GUEST_CAP_LOCATION] = {"location", "location", "Location data",
         "Programs read the device position from /dev/location and termios location.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true},
     [GUEST_CAP_KEEPALIVE] = {"keepalive", "keepalive", "Background keep-alive",
         "Programs keep Termios running in the background with location updates.",
-        GUEST_LEVEL_SESSION, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_SESSION, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true},
     [GUEST_CAP_PREVIEW_LOOPBACK] = {"preview.local", "preview", "Preview local pages",
         "Programs show pages served on this device (127.0.0.1, localhost) in a sheet.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
     [GUEST_CAP_PREVIEW_REMOTE] = {"preview.remote", "preview", "Preview remote pages",
         "Programs show pages from the network in a sheet; remembered hosts open without asking.",
         GUEST_LEVEL_SESSION, OFF_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
-        .offer_session = true, .auth_always = true, .flash = true},
+        .offer_session = true, .auth_always = true},
     [GUEST_CAP_INSTALL] = {"install.link", "install-ipa", "Install apps by link",
         "Programs hand an app package to an installer app; every install asks and needs authentication.",
-        GUEST_LEVEL_ASK, OFF_ASK, .auth_every_use = true, .flash = true},
+        GUEST_LEVEL_ASK, OFF_ASK, .auth_every_use = true},
     [GUEST_CAP_AUTOMATION] = {"automation", "automation", "UI automation",
         "Programs drive other apps; each session asks and needs authentication.",
-        GUEST_LEVEL_OFF, OFF_SESSION, .offer_session = true, .auth_every_use = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_SESSION, .offer_session = true, .auth_every_use = true},
 #define PROVISIONAL(cap, name, group, label, text, level, levels) [cap] = {name, group, label, text, level, levels, \
         .offer_session = ((levels) & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION)) != 0, \
-        .auth_always = (level) != GUEST_LEVEL_ALWAYS, .flash = true}
+        .auth_always = (level) != GUEST_LEVEL_ALWAYS}
     // Face ID is passive, so these ask every time: the tap on Allow is the
     // deliberate act.
     PROVISIONAL(GUEST_CAP_AUTH, "auth", "auth", "Authentication requests",
@@ -98,7 +98,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_DOWNLOAD] = {"download", "download", "Downloads",
         "Programs download URLs with iOS, also while Termios is suspended; remembered hosts download without asking.",
         GUEST_LEVEL_SESSION, OFF_ASK_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
-        .offer_session = true, .auth_always = true, .flash = true},
+        .offer_session = true, .auth_always = true},
     PROVISIONAL(GUEST_CAP_VISION, "vision", "vision", "Image recognition",
         "Programs recognise text and barcodes in their own image files, on the device.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
@@ -134,7 +134,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_WEB_REMOTE] = {"web.remote", "web", "Web automation of remote pages",
         "Programs load pages from the network in a scriptable web view; remembered hosts load without asking.",
         GUEST_LEVEL_SESSION, OFF_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
-        .offer_session = true, .auth_always = true, .flash = true},
+        .offer_session = true, .auth_always = true},
     // Guest programs can open listening sockets themselves; this covers the
     // command that does it for them.
     PROVISIONAL(GUEST_CAP_SERVE, "serve", "serve", "Serve files over HTTP",
@@ -148,7 +148,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_SHORTCUTS_RUN] = {"shortcuts.run", "shortcuts.run", "Allow Shortcuts to run commands",
         "The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts and automations "
         "run Linux commands; each run is logged.",
-        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
     // Someone holding the locked phone can start a shortcut with Siri, and
     // whatever it passes on becomes a command; so a run needs the phone
     // unlocked unless the user allows this as well.
@@ -163,7 +163,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_SHORTCUTS_JOBS] = {"shortcuts.jobs", "shortcuts.jobs", "Allow Shortcuts to queue jobs",
         "The Queue Job action in Shortcuts and automations queues a job for termios jobd; it can only name a "
         "job template defined in Linux (termios job template add), never a command. Each job is logged.",
-        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
     // Refused by the kernel unless this is on (fs/net_policy.h); the app sets
     // the kernel's switch from it at launch and whenever the policy changes.
     [GUEST_CAP_DEVICE_SERVICES] = {"net.device-services", "net.device-services",
@@ -190,11 +190,11 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs ask to sign in to servers, or sign commits, with an SSH key kept in the Secure Enclave. "
         "Each signature asks here, then needs Face ID, Touch ID or the passcode, unless the key's own "
         "approval window is open. A program allowed to sign can log in to every server that trusts the key.",
-        GUEST_LEVEL_OFF, OFF_ASK, .flash = true},
+        GUEST_LEVEL_OFF, OFF_ASK},
     [GUEST_CAP_SSH_KEY] = {"ssh.key", "ssh", "Manage SSH keys",
         "Programs create SSH keys in the Secure Enclave, change how often a key asks, or delete a key, "
         "which cannot be undone.",
-        GUEST_LEVEL_OFF, OFF_ASK, .auth_every_use = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_ASK, .auth_every_use = true},
     // termios jit-exec runs code the program supplies in a hidden web view
     // with no network and no storage (docs/JIT_LANE.md); off until turned on.
     [GUEST_CAP_JIT] = {"jit", "jit", "Run tools in the JIT lane",
@@ -205,7 +205,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     // sending to them and receiving from them asks, as recording does.
     [GUEST_CAP_MIDI] = {"midi", "midi", "MIDI instruments",
         "Programs list the MIDI instruments connected to the phone, send them messages and receive theirs.",
-        GUEST_LEVEL_ASK, ALL_LEVELS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_ASK, ALL_LEVELS, .offer_session = true, .auth_always = true},
     // The persistent web data store holds whatever the owner signed in to in
     // a persistent session or preview: scripts in such a page act as that
     // account. Off until turned on, with authentication; never a prompt of
@@ -213,12 +213,12 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_WEB_PERSISTENT] = {"web.persistent", "web", "Web automation with saved sign-ins",
         "termios web open --persistent and termios preview -p load pages with the cookies, storage and "
         "sign-ins Termios keeps between sessions, so a program's scripts run as whoever is signed in there.",
-        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
     // termios ble: which devices are near can tell where the phone is, so
     // this is off by default with the same levels as location.
     [GUEST_CAP_BLUETOOTH] = {"bluetooth", "bluetooth", "Bluetooth devices",
         "Programs see nearby Bluetooth devices, which can reveal where the phone is, and exchange data with them.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true},
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true},
     // termios camera --capture takes a picture with no camera screen and no
     // shutter for the user to press, so unlike camera it is off by default,
     // with the levels of location; a banner names the program while the
@@ -227,14 +227,14 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_CAMERA_CAPTURE] = {"camera.capture", "camera", "Photos without the camera screen",
         "Programs take a photo while Termios is in front, without showing the camera or waiting for the shutter; "
         "a banner in the app names the program while the camera is on.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true,
         .rate = 1.0 / 5.0, .burst = 3},
     // termios contacts --all reads every contact, where contacts gets only
     // those the user picks. Off by default, with the levels of location;
     // three reads at once, then one a minute.
     [GUEST_CAP_CONTACTS_LIST] = {"contacts.list", "contacts", "Read all contacts",
         "Programs read the name and phone numbers of every contact, without a picker.",
-        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true, .flash = true,
+        GUEST_LEVEL_OFF, OFF_SESSION_ALWAYS, .offer_session = true, .auth_always = true,
         .rate = 1.0 / 60.0, .burst = 3},
     // sudo: every command as root asks and needs authentication. No
     // "always", and no "once per session": no tie to a tab or session keeps
@@ -248,8 +248,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_ADMIN] = {"admin", "sudo", "Administrator commands (sudo)",
         "sudo runs one command as root after Face ID, Touch ID or the passcode; off: sudo asks for the Linux "
         "password instead.",
-        GUEST_LEVEL_ASK, OFF_ASK, .session_scoped = true, .auth_every_use = true, .confirm_only = true,
-        .flash = true},
+        GUEST_LEVEL_ASK, OFF_ASK, .session_scoped = true, .auth_every_use = true, .confirm_only = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

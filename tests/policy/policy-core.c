@@ -195,11 +195,10 @@ static void test_defaults(void) {
         reset();
     }
     // The JIT lane: off by default and in safe mode; every level can be set,
-    // raising it needs authentication, a session grant is offered, and it
-    // never flashes the indicator (nothing leaves Termios).
+    // raising it needs authentication, a session grant is offered, and it.
     {
         const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_JIT);
-        CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && !info->flash && info->offer_session);
+        CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && info->offer_session);
         expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
         CHECK(guest_policy_effective_level(&policy, GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
         struct guest_policy before = policy;
@@ -226,7 +225,7 @@ static void test_defaults(void) {
         const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_BLUETOOTH);
         const struct guest_capability_info *location = guest_capability_get(GUEST_CAP_LOCATION);
         CHECK(info->default_level == GUEST_LEVEL_OFF && info->levels == location->levels && !info->safe_mode &&
-                info->flash && info->offer_session && info->key_kind == GUEST_KEY_NONE &&
+                info->offer_session && info->key_kind == GUEST_KEY_NONE &&
                 guest_policy_list_index(GUEST_CAP_BLUETOOTH) < 0);
         CHECK(guest_capability_from_id("bluetooth") == GUEST_CAP_BLUETOOTH);
         CHECK(guest_policy_group_level(&policy, "bluetooth") == GUEST_LEVEL_OFF);
@@ -268,7 +267,7 @@ static void test_defaults(void) {
             enum guest_capability cap = caps[i];
             const struct guest_capability_info *info = guest_capability_get(cap);
             CHECK(info->default_level == GUEST_LEVEL_OFF && info->levels == location->levels && !info->safe_mode &&
-                    info->flash && info->offer_session && info->auth_always && !info->auth_every_use &&
+                    info->offer_session && info->auth_always && !info->auth_every_use &&
                     info->key_kind == GUEST_KEY_NONE && guest_policy_list_index(cap) < 0 && info->rate > 0);
             CHECK(guest_capability_from_id(info->id) == (int) cap);
             CHECK(guest_policy_group_level(&policy, groups[i]) == GUEST_LEVEL_ALWAYS);
@@ -312,7 +311,7 @@ static void test_defaults(void) {
     // mode turns it off.
     {
         const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_MIDI);
-        CHECK(info->default_level == GUEST_LEVEL_ASK && !info->safe_mode && info->flash && info->key_kind == GUEST_KEY_NONE);
+        CHECK(info->default_level == GUEST_LEVEL_ASK && !info->safe_mode && info->key_kind == GUEST_KEY_NONE);
         struct guest_decision asked = decide(GUEST_CAP_MIDI, "", 0);
         CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK && !asked.offer_session);
         guest_session_add_grant(&session, GUEST_CAP_MIDI, "", 0, true);

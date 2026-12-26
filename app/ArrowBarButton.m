@@ -160,6 +160,13 @@ static CGPoint anchors[] = {
     }];
 }
 
+// Every arrow sent is felt, the repeats of a held one too.
+- (void)sendArrow {
+    [self.feedback impactOccurred];
+    [self.feedback prepare];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+
 - (void)setDirection:(ArrowDirection)direction {
     ArrowDirection oldDirection = _direction;
     _direction = direction;
@@ -167,13 +174,11 @@ static CGPoint anchors[] = {
         [self animateLayerUpdates];
         [self.timer invalidate];
         if (direction != ArrowNone) {
-            // One tap for each arrow pressed, none for its repeats.
-            [self.feedback impactOccurred];
-            [self sendActionsForControlEvents:UIControlEventValueChanged];
+            [self sendArrow];
             self.timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:NO block:^(NSTimer *timer) {
-                [self sendActionsForControlEvents:UIControlEventValueChanged];
+                [self sendArrow];
                 self.timer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
-                    [self sendActionsForControlEvents:UIControlEventValueChanged];
+                    [self sendArrow];
                 }];
             }];
         }

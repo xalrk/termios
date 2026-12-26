@@ -2,7 +2,7 @@
 #define GUEST_ACTIVITY_H
 
 // The activity log of guest requests to phone features (the latest 200, in
-// memory only) and a small indicator that names the latest phone action.
+// memory only) and a small notice for a security warning.
 
 #import <Foundation/Foundation.h>
 
@@ -34,7 +34,8 @@ extern NSNotificationName const GuestActivityChangedNotification;
 
 // Shows text for a few seconds in a strip at the top of the screen, outside
 // the terminal; tapping it opens the activity list. Any thread. Does nothing
-// while Termios is not active.
+// while Termios is not active. For warnings only: ordinary requests go to the
+// activity list without a notice.
 void guest_activity_flash(NSString *text);
 
 #if __has_include(<UIKit/UIKit.h>) && !defined(GUEST_POLICY_STANDALONE)

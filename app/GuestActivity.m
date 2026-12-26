@@ -1,4 +1,4 @@
-// The activity log and the phone-action indicator (see GuestActivity.h).
+// The activity log and the security notice (see GuestActivity.h).
 
 #if (defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX) || defined(GUEST_POLICY_STANDALONE)
 
@@ -160,8 +160,8 @@ void guest_activity_flash(NSString *text) {
     CGFloat width = MIN(bounds.size.width - 32, 420);
     self.frame = CGRectMake((bounds.size.width - width) / 2, top + 4, width, 28);
     self.label.frame = CGRectMake(0, 0, width, 28);
-    self.label.text = [@"  Linux: " stringByAppendingFormat:@"%@  ", text];
-    self.label.accessibilityLabel = [@"Linux program: " stringByAppendingString:text];
+    self.label.text = [NSString stringWithFormat:@"  %@  ", text];
+    self.label.accessibilityLabel = text;
     self.alpha = 1;
     self.hidden = NO;
     NSUInteger generation = ++self.generation;

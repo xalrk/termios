@@ -138,7 +138,6 @@ struct guest_capability_info {
     // use is ever offered.
     bool confirm_only;
     bool safe_mode;      // stays available in safe mode
-    bool flash;          // allowed uses flash the activity indicator
     double rate;         // tokens per second; 0: no rate limit
     double burst;        // bucket size
 };

@@ -19,7 +19,7 @@ The parts:
 | `app/GuestPolicyCore.c` | Decision logic in plain C: capability table, levels, allow-lists, session grants, rate limits, URL canonicalisation and display escaping. |
 | `app/GuestPolicy.m` | The broker: the entry point, Keychain storage, locking, the activity log calls and the realfs mount policy. |
 | `app/GuestConsent.m` | The native consent prompt and device owner authentication. |
-| `app/GuestActivity.m` | The activity log and the phone-action indicator. |
+| `app/GuestActivity.m` | The activity log and the notice for security warnings. |
 | `app/GuestPolicyViewController.m` | Settings, allow-lists and the activity list. |
 | `app/GuestPermissionsCommand.m` | `termios permissions`. |
 
@@ -506,7 +506,7 @@ not open the settings while safe mode is on; they open from Termios itself.
 Safe mode is deliberately absent from the Settings app, whose values live in
 `NSUserDefaults`.
 
-## Activity and the indicator
+## Activity
 
 The broker records requests with time, capability, target, decision and the
 requesting process, in three lists of up to 200 entries each: the user's
@@ -514,9 +514,11 @@ answers to prompts (and files the user sent to Termios), refusals made without
 asking, and routine allowed requests. A flood of one kind cannot push another
 out: a program that sets off refusals in a loop, cheap with a capability set to
 Off, does not hide the user's answers. Allowed `info` and `haptic` requests are
-not recorded. Settings, Permissions, Activity lists them. Allowed requests that reach outside Termios flash a short strip at the
-top of the screen, outside the terminal; tapping it opens the activity list.
-Other code shows the same strip with `guest_activity_flash()`.
+not recorded. Settings, Permissions, Activity lists them. An
+allowed request shows nothing on the screen by itself. Only a warning does, such
+as an SSH server that presents another host key than the pinned one: a short
+strip at the top of the screen, outside the terminal, from
+`guest_activity_flash()`. Tapping it opens the activity list.
 
 ## termios permissions
 

@@ -146,7 +146,7 @@ right:
 | ⎋ | Escape. |
 | ⇥ | Tab. |
 | ⌃ | Control, applied to the next key. Hold it while typing to apply it to several keys. |
-| Arrow pad | Swipe in a direction to send arrow keys, with a light tap for each one; holding the swipe repeats after half a second. A swipe stays on its axis: one that goes up or down sends no Left or Right, however far it drifts, until the finger comes back to the middle or lifts. |
+| Arrow pad | Swipe in a direction to send arrow keys, with a light tap for each one; holding the swipe repeats after half a second, each repeat with its tap. A swipe stays on its axis: one that goes up or down sends no Left or Right, however far it drifts, until the finger comes back to the middle or lifts. |
 | Your keys | A strip of keys that scrolls sideways. |
 | Paste | Pastes the clipboard. |
 | Settings | Opens Settings. |
