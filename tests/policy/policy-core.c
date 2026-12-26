@@ -195,7 +195,7 @@ static void test_defaults(void) {
         reset();
     }
     // The JIT lane: off by default and in safe mode; every level can be set,
-    // raising it needs authentication, a session grant is offered, and it.
+    // raising it needs authentication, and a session grant is offered.
     {
         const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_JIT);
         CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && info->offer_session);
