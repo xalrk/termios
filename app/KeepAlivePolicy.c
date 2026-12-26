@@ -64,7 +64,7 @@ void keepalive_policy_update(struct keepalive_policy *policy, const struct keepa
         return;
     }
     bool busy = conditions->busy_jobs > 0;
-    if (!settings->always && !busy) {
+    if (!settings->always && !busy && conditions->programs == 0) {
         decision->reason = KEEPALIVE_RELEASED;
         return;
     }
@@ -81,7 +81,9 @@ void keepalive_policy_update(struct keepalive_policy *policy, const struct keepa
         hold &= ~(unsigned) KEEPALIVE_CONTINUED;
     if (settings->automatic) {
         // Never prompts: location joins only once the user has allowed it.
-        if (!conditions->location_authorized)
+        // A program that merely runs in a session is held with audio alone,
+        // without the location indicator.
+        if (!conditions->location_authorized || (!settings->always && !busy))
             hold &= ~(unsigned) KEEPALIVE_LOCATION;
     } else if ((hold & KEEPALIVE_LOCATION) && conditions->location_undetermined) {
         decision->ask_location = true;

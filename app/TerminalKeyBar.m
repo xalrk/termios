@@ -7,6 +7,7 @@
 #import "KeptWidgets.h"
 
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
+NSString *const TerminalKeepProgramsKey = @"Keep Programs Running";
 NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
@@ -204,6 +205,9 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
         @{@"key": TerminalFullScreenKey, @"title": @"Full Screen",
           @"footer": @"Hides the key bar and the status bar so that the terminal fills the screen. A two-finger double tap on the terminal turns it on and off; so does Full Screen for Termios in the iOS Settings app.",
           @"default": @NO},
+        @{@"key": TerminalKeepProgramsKey, @"title": @"Keep Programs Running",
+          @"footer": @"While a session runs a program, Termios stays awake after you leave it, by playing silence, so that iOS does not pause or end the program. Uses some battery; stops at 20 percent unless charging, and when the phone is hot.",
+          @"default": @YES},
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
           @"footer": @"Keeps each session's screen in the app's storage and shows it again after the app is closed; programs do not keep running.",
           @"default": @NO},

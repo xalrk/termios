@@ -24,11 +24,14 @@
 #if __has_include("Terminal.h")
 #import "Terminal.h"
 #endif
+#import "TerminalKeyBar.h"
+#import "TerminalSessions.h"
 #include "GapDetector.h"
 #include "KeepAlivePolicy.h"
 #include "LocationKeepAlive.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "kernel/task.h"
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "kernel/native_offload.h"
@@ -69,6 +72,7 @@ static BGContinuedProcessingTask *continued_task API_AVAILABLE(ios(26.0));
 #endif
 static long continued_counter;
 static bool booted;
+static bool leaving_screen; // between resigning active and becoming active again
 static bool seen_foreground; // the app has been on screen in this run
 static NSDate *on_until; // "on --for MINUTES" turns off at this time
 static bool progress_notifications = false; // opt-in: set progress-notifications on
@@ -174,6 +178,44 @@ static bool continued_available(void) {
     return false;
 }
 
+// Whether group, in the foreground of a session's terminal, is the session's
+// shell. login may run the shell as a child instead of becoming it.
+static bool is_session_shell(int group, int pid) {
+    if (group == pid)
+        return true;
+    // Main thread: never wait for the process table. Unknown counts as a
+    // program, which errs on the side of keeping it alive.
+    if (trylock(&pids_lock) != 0)
+        return false;
+    bool shell = false;
+    struct task *task = pid_get_task((dword_t) group);
+    struct task *parent = task != NULL ? task->parent : NULL;
+    if (parent != NULL && parent->group != NULL && parent->group->leader != NULL &&
+            parent->group->leader->pid == pid)
+        shell = strncmp(parent->comm, "login", sizeof(parent->comm)) == 0;
+    unlock(&pids_lock);
+    return shell;
+}
+
+static bool keeps_programs(void) {
+    id value = [defaults() objectForKey:TerminalKeepProgramsKey];
+    return value == nil || [value boolValue];
+}
+
+// Sessions with a program in the foreground, such as an editor, a build or an
+// agent: iOS may end a suspended app at any time, and the program with it.
+static unsigned running_programs(void) {
+    unsigned count = 0;
+    if (!keeps_programs())
+        return 0;
+    for (TerminalSession *session in TerminalSessionRegistry.allSessions) {
+        int group = session.terminal.foregroundProcessGroup;
+        if (group > 0 && !is_session_shell(group, session.pid))
+            count++;
+    }
+    return count;
+}
+
 static struct keepalive_conditions current_conditions(void) {
     UIDevice *device = UIDevice.currentDevice;
     device.batteryMonitoringEnabled = YES;
@@ -185,6 +227,10 @@ static struct keepalive_conditions current_conditions(void) {
                 device.batteryState == UIDeviceBatteryStateFull,
         .thermal_state = (int) NSProcessInfo.processInfo.thermalState,
         .busy_jobs = (unsigned) jobs.count,
+        // From the moment the app leaves the screen: on screen nothing needs
+        // holding, and a session of silent audio could move headphones here.
+        .programs = UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !leaving_screen ?
+                0 : running_programs(),
         .location_authorized = location_authorized(location.authorization),
         .location_undetermined = location.authorization == kCLAuthorizationStatusNotDetermined,
         .continued_available = continued_available(),
@@ -853,8 +899,15 @@ void keepalive_did_finish_launching(NSDictionary *launchOptions) {
             usingBlock:^(NSNotification *note) {
         will_enter_foreground();
     }];
+    // Audio starts more surely before the app is in the background.
+    [center addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+            usingBlock:^(NSNotification *note) {
+        leaving_screen = true;
+        evaluate();
+    }];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil
             usingBlock:^(NSNotification *note) {
+        leaving_screen = false;
         journal_set(@"state", @"foreground");
         // A launch straight onto the screen may post no will-enter-foreground.
         if (!seen_foreground) {
@@ -943,6 +996,20 @@ static id or_null(id value) {
     return value != nil ? value : NSNull.null;
 }
 
+// Whether a program would be held now if the app left the screen.
+static bool programs_can_hold(void) {
+    __block bool can = false;
+    keepalive_on_main(^{
+        struct keepalive_policy trial = policy;
+        struct keepalive_conditions conditions = current_conditions();
+        struct keepalive_decision result;
+        conditions.programs = 1;
+        keepalive_policy_update(&trial, &conditions, &result);
+        can = result.hold != 0;
+    });
+    return can;
+}
+
 // Main thread.
 static NSDictionary *status_dictionary(void) {
     struct location_keepalive_state location;
@@ -1003,6 +1070,7 @@ static NSDictionary *status_dictionary(void) {
         @"held": mechanism_list(decision.hold),
         @"reason": @(keepalive_reason_name(decision.reason)),
         @"busy_jobs": job_list,
+        @"keeps_programs": @(keeps_programs()),
         @"app_state": app_state,
         @"proof_of_life_age": age_value(proof),
         @"suspensions": gap_summary,
@@ -1592,7 +1660,13 @@ static int doctor_command(int stdout_fd) {
         [working addObject:@"location updates"];
     if (continued_ok)
         [working addObject:@"the continued-processing task"];
-    if (protected_now)
+    // On screen nothing is held yet; what counts is what happens on leaving.
+    bool when_leaving = !protected_now && [status[@"reason"] isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))] &&
+            [status[@"keeps_programs"] boolValue] && programs_can_hold();
+    if (when_leaving)
+        guest_printf(stdout_fd, "Protected: yes, while a program runs in a session. Termios then keeps running in the "
+                "background; with only shells at their prompts, iOS suspends it.\n");
+    else if (protected_now)
         guest_printf(stdout_fd, "Protected: yes. Termios keeps running in the background through %s.\n",
                 [working componentsJoinedByString:@" and "].UTF8String);
     else
@@ -1606,6 +1680,9 @@ static int doctor_command(int stdout_fd) {
         [notes addObject:@"Termios has turned the keep-alive off (safe mode). Fix: turn safe mode off in Termios."];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
         [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios keepalive on"];
+    else if (when_leaving)
+        [notes addObject:@"Settings, Terminal, Keep Programs Running turns this off. To hold Termios with no program "
+                "running too: termios keepalive on"];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))])
         [notes addObject:@"Keep-alive is off and no job is busy. Fix: termios keepalive on, or run long work as "
                 "termios-busy run -- COMMAND, which holds the app only while COMMAND runs."];
@@ -1677,7 +1754,7 @@ static int doctor_command(int stdout_fd) {
         [notes addObject:@"No suspension recorded since Termios started."];
     for (NSString *note in notes)
         guest_printf(stdout_fd, "- %s\n", note.UTF8String);
-    return protected_now ? 0 : 1;
+    return protected_now || when_leaving ? 0 : 1;
 }
 
 // Location data for guest programs (/dev/location) is a capability of its

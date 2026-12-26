@@ -396,7 +396,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 |---|---|
 | Appearance | Theme, font, size, accent, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
-| Terminal | Key Bar, Full Screen, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, Wrap at Words, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell; in the widget build also Show Session Text in Widgets and Live Activity for Kept Sessions (both off by default, see [Widgets](../WIDGETS.md)). |
+| Terminal | Key Bar, Full Screen, Keep Programs Running (on by default, see [Keeping work alive](background.md)), Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, Wrap at Words, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell, Haptic on Bell; in the widget build also Show Session Text in Widgets and Live Activity for Kept Sessions (both off by default, see [Widgets](../WIDGETS.md)). |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |

@@ -39,6 +39,7 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 @end
 
 // Preference keys of the terminal settings screen.
+extern NSString *const TerminalKeepProgramsKey;        // BOOL, default YES
 extern NSString *const TerminalRestoreScreensKey;      // BOOL, default NO
 extern NSString *const TerminalAllowClipboardReadsKey; // BOOL, default NO
 extern NSString *const TerminalWebGLRendererKey;       // BOOL, default NO

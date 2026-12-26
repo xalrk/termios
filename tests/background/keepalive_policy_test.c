@@ -69,6 +69,37 @@ static void test_off_and_released(void) {
     CHECK(decision.reason == KEEPALIVE_ACTIVE);
 }
 
+// A program running in a session holds the app like a busy job, with audio
+// alone in auto, and never past the battery and thermal limits.
+static void test_programs(void) {
+    struct keepalive_decision decision;
+    struct keepalive_conditions conditions = normal();
+    struct keepalive_policy policy = policy_with("auto", false);
+    conditions.programs = 1;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == KEEPALIVE_AUDIO);
+    CHECK(decision.reason == KEEPALIVE_ACTIVE);
+    conditions.busy_jobs = 1;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == (KEEPALIVE_LOCATION | KEEPALIVE_AUDIO));
+    conditions.busy_jobs = 0;
+    conditions.battery_level = 0.2;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == 0 && decision.reason == KEEPALIVE_LOW_BATTERY);
+    conditions.battery_level = 0.8;
+    conditions.disabled = true;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == 0 && decision.reason == KEEPALIVE_DISABLED);
+    conditions.disabled = false;
+    conditions.programs = 0;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == 0 && decision.reason == KEEPALIVE_RELEASED);
+    policy = policy_with("off", false);
+    conditions.programs = 2;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == 0 && decision.reason == KEEPALIVE_MODE_OFF);
+}
+
 static void test_auto(void) {
     struct keepalive_decision decision;
     struct keepalive_conditions conditions = normal();
@@ -343,6 +374,7 @@ int main(void) {
     test_defaults();
     test_off_and_released();
     test_auto();
+    test_programs();
     test_explicit_location();
     test_continued_only();
     test_battery();

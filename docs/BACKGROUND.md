@@ -309,6 +309,18 @@ releases, the audio session, continued processing, notification permission
 and the last suspension, each with what to change. It exits 0 when protected
 and 1 when not.
 
+## Programs in a session
+
+With **Keep Programs Running** on (Settings > Terminal, on by default), a
+program in the foreground of a session counts like a busy job once Termios
+leaves the screen: the audio mechanism starts as the app resigns active and
+stops when the app is active again or the last such program has ended. The
+shell itself, also when `login` runs it as a child, does not count, nor does a
+job in the shell's background; use `termios busy run` for those. In mode `auto`
+this uses audio alone, never location. The battery, thermal and safe mode
+releases and `mode off` apply. No permission is asked, as no program requests
+it: the owner's setting decides.
+
 ## Busy jobs
 
 ```sh

@@ -35,6 +35,7 @@ struct keepalive_conditions {
     bool charging;            // charging or full
     int thermal_state;        // KEEPALIVE_THERMAL_*
     unsigned busy_jobs;
+    unsigned programs;        // sessions with a program running, while Termios is off the screen
     bool location_authorized; // when in use or always
     bool location_undetermined;
     bool continued_available; // iOS 26 or later with a permitted identifier
@@ -44,7 +45,7 @@ struct keepalive_conditions {
 enum keepalive_reason {
     KEEPALIVE_ACTIVE,         // the decision holds at least one mechanism
     KEEPALIVE_MODE_OFF,       // the mode selects no mechanism
-    KEEPALIVE_RELEASED,       // keep-alive is off and no job is busy
+    KEEPALIVE_RELEASED,       // keep-alive is off, no job is busy and no program runs
     KEEPALIVE_LOW_BATTERY,
     KEEPALIVE_THERMAL,
     KEEPALIVE_UNAVAILABLE,    // the mode's mechanisms cannot run now (auto without permission and no audio)

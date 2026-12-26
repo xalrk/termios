@@ -13,6 +13,16 @@ programs continue, unless iOS ended the app in the meantime, for example to
 free memory; then they are gone. Closing Termios from the app switcher always
 ends every program.
 
+## Programs in a session
+
+While a program runs in a session (an editor, a build, a coding agent),
+Termios keeps itself awake after you leave it or lock the phone, by playing
+silence mixed with other apps' audio, and lets go when the last such program
+ends. A shell that waits at its prompt is not kept awake. This stops at 20
+percent battery or less while not charging and when the phone gets hot, like
+the keep-alive below, and a phone call can interrupt it. Settings > Terminal >
+**Keep Programs Running** turns it off, as does `termios keepalive mode off`.
+
 ## Keep-alive
 
 Termios can keep itself running in the background with mechanisms that iOS
