@@ -24,6 +24,17 @@ got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" START="$dir/start dir" sh -
 	case "$PATH" in /evil) echo bad ;; esac' sh "$profile")
 check "session file" "$got" "Europe/Berlin|9.9|$dir/start dir|truecolor|Termios|C.UTF-8|removed"
 
+# A login that forks: the file has the pid of the shell's parent.
+cat > "$dir/login" <<'EOF'
+#!/bin/sh
+printf 'TZ=Europe/Berlin\nTERMIOS_START_DIR=%s\n' "$START" > "$TERMIOS_SESSION_DIR/session-$$"
+sh -c '. "$1"; printf "%s|%s|" "${TZ-unset}" "$(pwd)"' sh "$1"
+[ -e "$TERMIOS_SESSION_DIR/session-$$" ] && echo kept || echo removed
+EOF
+chmod +x "$dir/login"
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" START="$dir/start dir" "$dir/login" "$profile")
+check "login that forks" "$got" "Europe/Berlin|$dir/start dir|removed"
+
 # Existing values win; a missing directory is ignored.
 got=$(env -i PATH="$PATH" TZ=UTC LANG=en_US.UTF-8 TERMIOS_SESSION_DIR="$dir" sh -c '
 	cd /
