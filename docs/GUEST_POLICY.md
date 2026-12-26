@@ -373,15 +373,16 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   "Allow All Programs for Now" how long it lasts).
   Each has a fixed slot of fixed height at the bottom of the card, whose
   bottom edge is a fifth of the safe area's height above its bottom (at the
-  bottom in compact height and at accessibility text sizes), whatever the
-  text; the text above grows upwards, then scrolls. From the
+  bottom in windows less than 750 points high and at the larger text sizes),
+  whatever the text; the text above grows upwards, then scrolls. From the
   bottom (from the left in compact height): Deny, Allow Once (Confirm for
   `sudo`), Allow All Programs for Now, Always Allow. A button
   not offered leaves its slot empty, so no text a program supplies can move
   an Allow button onto the place of Deny, and Always Allow is never where
   Deny or Allow Once is in another prompt.
   `sudo` gets its own layout: the title "Run as administrator", the rows of
-  the command, and only Deny and Confirm.
+  the command, and only Deny and Confirm. A tab that is not on screen and
+  files the user can change are named above the command, in bold.
   Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
   that was under way does not deny by accident; Return never means Allow.
 - **Inert buttons.** No button accepts a tap in the first 600 ms after the

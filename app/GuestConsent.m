@@ -45,6 +45,8 @@
 // How far the card's bottom edge sits above the safe area's, as a share of its
 // height: near the middle for a usual prompt, and the same for every prompt.
 #define CONSENT_LIFT 0.2
+// Below this window height the card stays at the bottom: the text needs the room.
+#define CONSENT_LIFT_MIN_HEIGHT 750.0
 #define CONSENT_TARGET_CHARS 120
 #define CONSENT_DETAIL_CHARS 400
 #define CONSENT_PROCESS_CHARS 160
@@ -229,29 +231,33 @@ static NSString *target_kind(enum guest_capability capability) {
     return YES;
 }
 
-// sudo's rows: the command in a block, then what needs a second look (a file
-// the user can change, a tab that is not on screen), then the rest.
+// sudo's rows, in the order GuestSudo.m gives them: the command, folder, user,
+// terminal, whether its tab is on screen, who asked, and what the user can
+// change, if anything. What needs a second look comes first, above the
+// command, so no text a program supplies can push it out of view; a row is
+// known by its place, never by its text, which a program can shape.
+#define SUDO_ROW_ON_SCREEN 4
+#define SUDO_ROW_CHANGEABLE 6
+
 - (void)addCommandRows:(UIStackView *)content {
-    NSMutableArray<NSString *> *rows = [[_request.detail componentsSeparatedByString:@"\n"] mutableCopy];
-    NSString *command = rows.firstObject;
-    [rows removeObjectAtIndex:0];
-    NSString *prefix = @"Run as administrator: ";
+    NSArray<NSString *> *rows = [_request.detail componentsSeparatedByString:@"\n"];
+    NSMutableArray<UIView *> *plain = [NSMutableArray array];
+    for (NSUInteger i = 1; i < rows.count; i++) {
+        BOOL warning = i >= SUDO_ROW_CHANGEABLE ||
+                (i == SUDO_ROW_ON_SCREEN && ![rows[i] hasPrefix:@"Its tab on screen: yes"]);
+        if (warning)
+            [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:rows[i]],
+                    bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
+        else
+            [plain addObject:make_label(rows[i], [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                    UIColor.secondaryLabelColor)];
+    }
+    NSString *command = rows.firstObject, *prefix = @"Run as administrator: ";
     if ([command hasPrefix:prefix])
         command = [command substringFromIndex:prefix.length];
     UILabel *label = make_label(command, mono_font(16, UIFontTextStyleBody), UIColor.labelColor);
     label.lineBreakMode = NSLineBreakByCharWrapping;
     [content addArrangedSubview:make_block(label)];
-    NSMutableArray<UIView *> *plain = [NSMutableArray array];
-    for (NSString *row in rows) {
-        if ([row containsString:@" can change: "] || [row isEqualToString:@"Its tab on screen: NO"]) {
-            [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:row],
-                    bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
-            continue;
-        }
-        UILabel *line = make_label(row, [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
-                UIColor.secondaryLabelColor);
-        [plain addObject:line];
-    }
     UIStackView *list = [[UIStackView alloc] initWithArrangedSubviews:plain];
     list.axis = UILayoutConstraintAxisVertical;
     list.spacing = 3;
@@ -393,8 +399,7 @@ static NSString *target_kind(enum guest_capability capability) {
     _buttons = buttons;
 
     // The card's bottom edge has a fixed place, a share of the safe area up
-    // from its bottom (at its bottom in compact height and at accessibility
-    // text sizes, which need the room), with the buttons at the bottom of the
+    // from its bottom (see placeCard), with the buttons at the bottom of the
     // card: their places do not depend on the text above them, which grows
     // upwards and then scrolls. The keyboard, which programs can raise and lower, never moves
     // the card (the prompt takes the keyboard away).
@@ -463,9 +468,24 @@ static NSString *target_kind(enum guest_capability capability) {
     _buttonsHeight = [_buttons.heightAnchor constraintEqualToConstant:rows * slot +
             (rows - 1) * CONSENT_SLOT_SPACING];
     _buttonsHeight.active = YES;
-    BOOL low = across || UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
+    [self placeCard];
+}
+
+// Raised, or at the bottom where the text needs the room: decided by the
+// window's height and the text size, never by what the prompt says.
+- (void)placeCard {
+    BOOL low = self.view.bounds.size.height < CONSENT_LIFT_MIN_HEIGHT ||
+            UIContentSizeCategoryCompareToCategory(self.traitCollection.preferredContentSizeCategory,
+                    UIContentSizeCategoryExtraLarge) == NSOrderedDescending;
+    if ((low ? _lowered : _lifted).active)
+        return;
     (low ? _lifted : _lowered).active = NO;
     (low ? _lowered : _lifted).active = YES;
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self placeCard];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {

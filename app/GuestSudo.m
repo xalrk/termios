@@ -509,6 +509,8 @@ static int sudo_main(void *context, const char *guest_file, int argc, char **arg
             }
             bool on_screen = false;
             NSString *typed_in = sudo_typed_in(&terminal, native_offload_handler_isatty(0), &on_screen);
+            // The prompt knows these rows by their order (SUDO_ROW_... in
+            // GuestConsent.m).
             NSMutableString *rows = [NSMutableString stringWithFormat:@"Run as administrator: %@" GUEST_POLICY_ROW
                     "In folder: %@" GUEST_POLICY_ROW "As user: %@" GUEST_POLICY_ROW "Typed in: %@" GUEST_POLICY_ROW
                     "Its tab on screen: %@" GUEST_POLICY_ROW "Asked by: %@",
