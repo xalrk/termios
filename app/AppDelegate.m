@@ -256,7 +256,14 @@ static int bootError;
     exit_hook = ios_handle_exit;
     die_handler = ios_handle_die;
 #if !TARGET_OS_SIMULATOR
-    NSString *sockTmp = [NSTemporaryDirectory() stringByAppendingString:@"ishsock"];
+    // Every guest socket is backed by a host socket named PREFIX PID.ID, and
+    // sun_path holds 103 characters. The container path uses most of them, so
+    // the prefix must leave 16 for the longest PID.ID: drop /private (/var is a
+    // link to it) and keep the name to one letter.
+    NSString *sockTmp = NSTemporaryDirectory();
+    if ([sockTmp hasPrefix:@"/private/var/"])
+        sockTmp = [sockTmp substringFromIndex:@"/private".length];
+    sockTmp = [sockTmp stringByAppendingString:@"s"];
     sock_tmp_prefix = strdup(sockTmp.UTF8String);
 #endif
     
