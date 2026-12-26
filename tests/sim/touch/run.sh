@@ -96,7 +96,9 @@ done
 codesign --force --sign - --timestamp=none "$xctest"
 codesign --force --sign - --timestamp=none "$runner"
 
-payload=$(base64 < "$here/guest.sh" | tr -d '\n')
+# Compressed: the app takes a launch command of at most 4096 bytes.
+payload=$(gzip -9n < "$here/guest.sh" | base64 | tr -d '\n')
+[ ${#payload} -le 3900 ] || { echo "guest.sh is too long for a launch command: ${#payload} bytes"; exit 1; }
 plat='__PLATFORMS__/iPhoneSimulator.platform/Developer'
 cat > "$work/touch.xctestrun" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

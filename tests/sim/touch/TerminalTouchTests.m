@@ -49,7 +49,7 @@ static BOOL isBlack(int r, int g, int b) { return r < 3 && g < 3 && b < 3; }
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:bundle];
     NSString *payload = env[@"TOUCH_GUEST_PAYLOAD"] ?: @"";
     NSString *command = [NSString stringWithFormat:
-            @"(\"/bin/sh\", \"-c\", \"echo %@ | base64 -d > /root/.touch.sh; exec /bin/sh /root/.touch.sh\")", payload];
+            @"(\"/bin/sh\", \"-c\", \"echo %@ | base64 -d | gunzip > /root/.touch.sh; exec /bin/sh /root/.touch.sh\")", payload];
     self.app.launchArguments = @[@"-Init Command", command];
 }
 
