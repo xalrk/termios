@@ -1205,7 +1205,11 @@ static BOOL consumeStickyKey(UIButton *key) {
         NSProcessInfo.processInfo.systemUptime - self.lastDelete < HELD_DELETE_GAP;
 }
 
+// Only while Delete is held: a text view with a tokenizer is one text element
+// to accessibility, which then finds nothing of the terminal inside it.
 - (id<UITextInputTokenizer>)tokenizer {
+    if (!self.deleteIsHeld)
+        return nil;
     if (_heldDeleteTokenizer == nil)
         _heldDeleteTokenizer = [[TerminalTokenizer alloc] initWithTextInput:self];
     return _heldDeleteTokenizer;

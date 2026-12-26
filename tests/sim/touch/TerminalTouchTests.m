@@ -810,8 +810,11 @@ static NSString *rectText(CGRect r) {
     [self.app launch];
     BOOL loaded = [self.webView waitForExistenceWithTimeout:90];
     [self check:@"terminal-shown" ok:loaded detail:@"the terminal's web view exists"];
-    if (!loaded)
+    if (!loaded) {
+        [self shot:@"no-terminal"];
+        [self log:self.app.debugDescription];
         return;
+    }
     BOOL prompt = [self waitUntil:^BOOL { return !CGRectIsNull([self promptBox:[self shot:nil]]); } timeout:90];
     [self check:@"prompt-shown" ok:prompt detail:@"the test shell's prompt is on screen"];
     [self shot:@"start"];
