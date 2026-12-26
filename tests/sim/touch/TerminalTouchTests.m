@@ -921,6 +921,8 @@ static NSString *rectText(CGRect r) {
     // keys.
     [self showKeyboard];
     [self type:@"sh a\n"];
+    // It has started when the shell's prompt is off the screen.
+    [self waitUntil:^BOOL { return CGRectIsNull([self promptBox:[self shot:nil]]); } timeout:30];
     [NSThread sleepForTimeInterval:3];
     [self dragFrom:0.3 by:150];
     __block CGRect blue = CGRectNull;
