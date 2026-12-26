@@ -41,7 +41,10 @@
 #define CONSENT_INERT_ALWAYS 1.5
 // Button slots: a fixed height each, the same in every prompt.
 #define CONSENT_SLOT_HEIGHT 48.0
-#define CONSENT_SLOT_SPACING 4.0
+#define CONSENT_SLOT_SPACING 8.0
+// How far the card's bottom edge sits above the safe area's, as a share of its
+// height: near the middle for a usual prompt, and the same for every prompt.
+#define CONSENT_LIFT 0.2
 #define CONSENT_TARGET_CHARS 120
 #define CONSENT_DETAIL_CHARS 400
 #define CONSENT_PROCESS_CHARS 160
@@ -122,7 +125,7 @@ static NSString *escaped(const char *text, size_t limit) {
     CGRect _cardFrame;
     NSUInteger _armGeneration;
     NSTimeInterval _keysLiveAt;
-    NSLayoutConstraint *_buttonsHeight;
+    NSLayoutConstraint *_buttonsHeight, *_lifted, *_lowered;
     NSUInteger _keyRetakes;
     BOOL _done;
 }
@@ -156,6 +159,28 @@ static UIFont *bold_font(UIFontTextStyle style) {
     return [UIFont fontWithDescriptor:descriptor size:0];
 }
 
+// Text in a rounded, tinted block: what the program supplied, set apart from
+// what the app says.
+static UIView *make_block(UILabel *label) {
+    UIView *block = [UIView new];
+    block.backgroundColor = UIColor.tertiarySystemFillColor;
+    block.layer.cornerRadius = 10;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [block addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.topAnchor constraintEqualToAnchor:block.topAnchor constant:10],
+        [label.bottomAnchor constraintEqualToAnchor:block.bottomAnchor constant:-10],
+        [label.leadingAnchor constraintEqualToAnchor:block.leadingAnchor constant:12],
+        [label.trailingAnchor constraintEqualToAnchor:block.trailingAnchor constant:-12],
+    ]];
+    return block;
+}
+
+static UIFont *mono_font(CGFloat size, UIFontTextStyle style) {
+    return [[UIFontMetrics metricsForTextStyle:style]
+            scaledFontForFont:[UIFont monospacedSystemFontOfSize:size weight:UIFontWeightRegular]];
+}
+
 static NSString *target_kind(enum guest_capability capability) {
     switch (guest_capability_get(capability)->key_kind) {
         case GUEST_KEY_HOST: return @"Host";
@@ -179,6 +204,8 @@ static NSString *target_kind(enum guest_capability capability) {
     button.titleLabel.adjustsFontSizeToFitWidth = YES;
     button.titleLabel.minimumScaleFactor = 0.6;
     button.titleLabel.textAlignment = NSTextAlignmentCenter;
+    button.backgroundColor = UIColor.tertiarySystemFillColor;
+    button.layer.cornerRadius = 12;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
@@ -202,6 +229,35 @@ static NSString *target_kind(enum guest_capability capability) {
     return YES;
 }
 
+// sudo's rows: the command in a block, then what needs a second look (a file
+// the user can change, a tab that is not on screen), then the rest.
+- (void)addCommandRows:(UIStackView *)content {
+    NSMutableArray<NSString *> *rows = [[_request.detail componentsSeparatedByString:@"\n"] mutableCopy];
+    NSString *command = rows.firstObject;
+    [rows removeObjectAtIndex:0];
+    NSString *prefix = @"Run as administrator: ";
+    if ([command hasPrefix:prefix])
+        command = [command substringFromIndex:prefix.length];
+    UILabel *label = make_label(command, mono_font(16, UIFontTextStyleBody), UIColor.labelColor);
+    label.lineBreakMode = NSLineBreakByCharWrapping;
+    [content addArrangedSubview:make_block(label)];
+    NSMutableArray<UIView *> *plain = [NSMutableArray array];
+    for (NSString *row in rows) {
+        if ([row containsString:@" can change: "] || [row isEqualToString:@"Its tab on screen: NO"]) {
+            [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:row],
+                    bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
+            continue;
+        }
+        UILabel *line = make_label(row, [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                UIColor.secondaryLabelColor);
+        [plain addObject:line];
+    }
+    UIStackView *list = [[UIStackView alloc] initWithArrangedSubviews:plain];
+    list.axis = UILayoutConstraintAxisVertical;
+    list.spacing = 3;
+    [content addArrangedSubview:list];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     const struct guest_capability_info *info = guest_capability_get(_request.capability);
@@ -214,14 +270,14 @@ static NSString *target_kind(enum guest_capability capability) {
     UIView *card = [UIView new];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    card.layer.cornerRadius = 14;
+    card.layer.cornerRadius = 20;
     card.clipsToBounds = YES;
     [self.view addSubview:card];
     _card = card;
 
     UIStackView *content = [UIStackView new];
     content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 8;
+    content.spacing = 10;
     content.translatesAutoresizingMaskIntoConstraints = NO;
     if (_request.backToBack)
         [content addArrangedSubview:make_label(@"A new request, right after the last one: read it again.",
@@ -240,15 +296,19 @@ static NSString *target_kind(enum guest_capability capability) {
         target.lineBreakMode = NSLineBreakByCharWrapping;
         [content addArrangedSubview:target];
     }
-    NSMutableArray<NSString *> *notes = [NSMutableArray array];
+    if (_request.confirmOnly && _request.detail.length > 0)
+        [self addCommandRows:content];
+    // Warnings about this request stand out; notes on what the buttons do
+    // are plain.
+    NSMutableArray<NSString *> *warnings = [NSMutableArray array], *notes = [NSMutableArray array];
     if (_request.savedSignins)
-        [notes addObject:@"Uses your saved sign-ins: this page has the cookies and storage Termios keeps between "
+        [warnings addObject:@"Uses your saved sign-ins: this page has the cookies and storage Termios keeps between "
                 "sessions. Scripts the program runs here act as whoever is signed in to this host in Termios, and "
                 "can read that account's cookies."];
     if (_request.idn)
-        [notes addObject:@"International domain name, shown in its ASCII form."];
+        [warnings addObject:@"International domain name, shown in its ASCII form."];
     if (_request.insecure)
-        [notes addObject:@"Not encrypted (http)."];
+        [warnings addObject:@"Not encrypted (http)."];
     if (_request.needsAuth)
         [notes addObject:_request.confirmOnly ? @"Confirm runs this one command as root after Face ID, Touch ID or "
                 "the device passcode. Deny refuses it; the next sudo asks again." :
@@ -263,23 +323,27 @@ static NSString *target_kind(enum guest_capability capability) {
         [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
                 "program do this without asking, not only this one, until Termios goes to the background or "
                 "%d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
-    for (NSString *note in notes)
-        [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:note],
+    for (NSString *warning in warnings)
+        [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:warning],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
-    if (_request.detail.length > 0) {
+    for (NSString *note in notes)
+        [content addArrangedSubview:make_label(note, [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                UIColor.labelColor)];
+    if (!_request.confirmOnly && _request.detail.length > 0) {
         [content addArrangedSubview:make_label(@"Details, as the program gives them:",
                 [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1], UIColor.secondaryLabelColor)];
-        UIFont *mono = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote]
-                scaledFontForFont:[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]];
-        UILabel *detail = make_label(_request.detail, mono, UIColor.labelColor);
+        UILabel *detail = make_label(_request.detail, mono_font(13, UIFontTextStyleFootnote), UIColor.labelColor);
         detail.lineBreakMode = NSLineBreakByCharWrapping;
-        detail.backgroundColor = UIColor.tertiarySystemFillColor;
-        [content addArrangedSubview:detail];
+        [content addArrangedSubview:make_block(detail)];
     }
-    [content addArrangedSubview:make_label(@(info->summary),
-            [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
-    [content addArrangedSubview:make_label([@"Program (name it gives itself): " stringByAppendingString:
-            _request.process], [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
+    // sudo's rows already say what runs and who asked.
+    if (!_request.confirmOnly) {
+        [content addArrangedSubview:make_label(@(info->summary),
+                [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
+        [content addArrangedSubview:make_label([@"Program (name it gives itself): " stringByAppendingString:
+                _request.process], [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                UIColor.secondaryLabelColor)];
+    }
     [content addArrangedSubview:make_label(@"Termios asks only on this screen, never in the terminal or in an "
             "alert from a Linux program.", [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2],
             UIColor.secondaryLabelColor)];
@@ -327,13 +391,19 @@ static NSString *target_kind(enum guest_capability capability) {
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:buttons];
     _buttons = buttons;
-    [self layoutButtons];
 
-    // Pinned to the bottom of the safe area, with the buttons at the bottom
-    // of the card: their places do not depend on the text above them, which
-    // scrolls. The keyboard, which programs can raise and lower, never moves
+    // The card's bottom edge has a fixed place, a share of the safe area up
+    // from its bottom (at its bottom in compact height and at accessibility
+    // text sizes, which need the room), with the buttons at the bottom of the
+    // card: their places do not depend on the text above them, which grows
+    // upwards and then scrolls. The keyboard, which programs can raise and lower, never moves
     // the card (the prompt takes the keyboard away).
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *lift = [UILayoutGuide new];
+    [self.view addLayoutGuide:lift];
+    _lifted = [card.bottomAnchor constraintEqualToAnchor:lift.topAnchor];
+    _lowered = [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12];
+    [self layoutButtons];
     NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:420];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *contentHeight = [scroll.heightAnchor constraintEqualToAnchor:content.heightAnchor];
@@ -344,7 +414,8 @@ static NSString *target_kind(enum guest_capability capability) {
         [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
         [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
         [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],
-        [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [lift.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [lift.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:CONSENT_LIFT],
         [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
         [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
@@ -354,10 +425,10 @@ static NSString *target_kind(enum guest_capability capability) {
         [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
         [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
         [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
-        [buttons.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:10],
+        [buttons.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:16],
         [buttons.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
         [buttons.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
-        [buttons.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+        [buttons.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
     ]];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -392,6 +463,9 @@ static NSString *target_kind(enum guest_capability capability) {
     _buttonsHeight = [_buttons.heightAnchor constraintEqualToConstant:rows * slot +
             (rows - 1) * CONSENT_SLOT_SPACING];
     _buttonsHeight.active = YES;
+    BOOL low = across || UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
+    (low ? _lifted : _lowered).active = NO;
+    (low ? _lowered : _lifted).active = YES;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {

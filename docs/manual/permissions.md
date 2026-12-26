@@ -133,8 +133,8 @@ the prompt appears, the Allow buttons also for 600 milliseconds after any
 other touch, and a touch that began before the prompt appeared never counts.
 A prompt that appears within 3 seconds of the last one closing, for whatever
 reason, says "A new request, right after the last one" and ignores taps for
-its first 2 seconds. The buttons sit at the bottom of the screen, each in a
-place of its own that is the same in every prompt: Deny at the bottom (at the
+its first 2 seconds. The buttons sit at the bottom of the prompt, each in a
+place of its own that is the same in every prompt, however long its text: Deny at the bottom (at the
 left in landscape), then Allow Once or Confirm, Allow All Programs for Now
 and Always Allow; a button a prompt does not offer leaves
 its place empty.

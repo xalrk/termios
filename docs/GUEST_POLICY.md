@@ -371,8 +371,10 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
 - **Buttons.** Deny, Allow Once and, where offered, Allow All Programs for
   Now and Always Allow (each with a note that it covers every program, and for
   "Allow All Programs for Now" how long it lasts).
-  Each has a fixed slot of fixed height at the bottom of the card, which is
-  pinned to the bottom of the safe area; the text above scrolls. From the
+  Each has a fixed slot of fixed height at the bottom of the card, whose
+  bottom edge is a fifth of the safe area's height above its bottom (at the
+  bottom in compact height and at accessibility text sizes), whatever the
+  text; the text above grows upwards, then scrolls. From the
   bottom (from the left in compact height): Deny, Allow Once (Confirm for
   `sudo`), Allow All Programs for Now, Always Allow. A button
   not offered leaves its slot empty, so no text a program supplies can move
