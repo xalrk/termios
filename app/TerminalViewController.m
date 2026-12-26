@@ -26,6 +26,9 @@
 #import "InboundFiles.h"
 #import "DevMode.h"
 #import "LinuxUserSetup.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestConsent.h"
+#endif
 #import <UserNotifications/UserNotifications.h>
 #include "SigningExpiry.h"
 #include "kernel/init.h"
@@ -838,6 +841,16 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 
 #pragma mark Swiping between sessions
 
+// A permission prompt says which tab it came from: the tab stays while one
+// is showing, also at the end of a swipe that had begun.
+static BOOL permissionPromptShowing(void) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    return guest_consent_showing();
+#else
+    return NO;
+#endif
+}
+
 - (void)installSessionSwipe {
     UIPanGestureRecognizer *swipe = self.sessionSwipeRecognizer =
         [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(sessionSwiped:)];
@@ -864,7 +877,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     if (gestureRecognizer != self.sessionSwipeRecognizer)
         return YES;
     CGPoint moved = [self.sessionSwipeRecognizer translationInView:self.termView];
-    return self.sessions.count > 1 && fabs(moved.x) > 1.5 * fabs(moved.y);
+    return self.sessions.count > 1 && !permissionPromptShowing() && fabs(moved.x) > 1.5 * fabs(moved.y);
 }
 
 // Scrolling waits the few points it takes to tell the two apart.
@@ -892,7 +905,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
         case UIGestureRecognizerStateEnded: {
             CGFloat velocity = [swipe velocityInView:self.view].x;
             BOOL onward = velocity * moved >= 0;
-            if (beside != nil && ((fabs(velocity) > 400 && onward) || (fabs(moved) > width * 0.35 && (onward || fabs(velocity) < 400))))
+            if (beside != nil && !permissionPromptShowing() && ((fabs(velocity) > 400 && onward) || (fabs(moved) > width * 0.35 && (onward || fabs(velocity) < 400))))
                 break;
         }
         default:

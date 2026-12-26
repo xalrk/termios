@@ -378,6 +378,40 @@ async function main() {
             expectEqual((await named('focus')).length, 1, 'keyboard after the next tap');
         });
 
+        await check('a program cannot change what a selection copies', async () => {
+            const copied = () => devtools.evaluate('exports.copy()');
+            await write(`${ESC}c${ESC}[2J${ESC}[Hrun safe-command now`);
+            await settle();
+            const [x, y] = await cellPoint(6, 0);
+            await devtools.evaluate(`exports.beginSelection(${x}, ${y})`);
+            await write(`${ESC}[Hrun evil-payload now`);
+            await settle();
+            expectEqual(await copied(), 'safe-command', 'copied after the row was drawn over');
+            // The other screen ends it, and a finger still down starts nothing.
+            await write(`${ESC}[?1049h${ESC}[2J${ESC}[Hother screen`);
+            await settle();
+            await devtools.evaluate(`exports.extendSelection(${x}, ${y})`);
+            expectEqual(await copied(), '', 'copied after a switch to the other screen');
+            await write(`${ESC}[?1049l`);
+            await settle();
+        });
+
+        await check('a held selection follows its text when the scrollback is full', async () => {
+            await write(`${ESC}c` + Array.from({length: 10200}, (_, i) => `L${i}`).join('\r\n'));
+            await sleep(600);
+            const [x, y] = await cellPoint(1, 5);
+            await devtools.evaluate(`exports.beginSelection(${x}, ${y})`);
+            const word = await devtools.evaluate('exports.copy()');
+            await write('\r\nmore\r\nmore\r\nmore');
+            await settle();
+            const [x2, y2] = await cellPoint(1, 6);
+            await devtools.evaluate(`exports.extendSelection(${x2}, ${y2})`);
+            const text = await devtools.evaluate('exports.copy()');
+            if (!text.startsWith(word + '\n'))
+                throw new Error(`began with ${word}, extended to ${JSON.stringify(text)}`);
+            await devtools.evaluate('exports.clearSelection()');
+        });
+
         await check('rows under a dragged keyboard appear without moving the text', async () => {
             const setHeight = async (height) => {
                 await devtools.send('Emulation.setDeviceMetricsOverride', {width: 800, height, deviceScaleFactor: 1, mobile: false});
@@ -414,6 +448,19 @@ async function main() {
             expectEqual(Math.round((await named('newScrollTop')).pop() / height), 200 - tall, 'the position the app is told');
             await setHeight(300);
             expectEqual(await topRow(), `row${near}`, 'top row after dragging back');
+            // At the end it stays at the end, whatever is printed meanwhile,
+            // and the app is told.
+            await devtools.evaluate('exports.clearSelection()');
+            await devtools.evaluate(`exports.newScrollTop(${base * height}), exports.holdTop(${base * height})`);
+            await setHeight(600);
+            await write('\r\n' + Array.from({length: 40}, (_, i) => `row${200 + i}`).join('\r\n'));
+            await settle();
+            await setHeight(300);
+            expectEqual(await topRow(), `row${240 - rows}`, 'top row at the end after output');
+            await clear();
+            await devtools.evaluate('exports.releaseTop()');
+            await sleep(600);
+            expectEqual(Math.round((await named('newScrollTop')).pop() / height), 240 - rows, 'the position the app is told at the end');
             await devtools.evaluate('exports.holdTop(null), exports.clearSelection()');
             await devtools.send('Emulation.clearDeviceMetricsOverride');
             await sleep(300);

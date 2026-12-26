@@ -1165,6 +1165,8 @@ if (typeof module === 'object' && module.exports)
     // keyboard away (holdTop); null otherwise.
     let heldTop = null;
     let heldTopTimer = null;
+    // It was at the end, and stays there whatever is printed meanwhile.
+    let heldAtEnd = false;
     let lastNativeScrollHeight;
     let lastNativeScrollTop;
     let nativeScrollRequest = null;
@@ -1174,6 +1176,10 @@ if (typeof module === 'object' && module.exports)
     // indexes counted from the top of the scrollback): the word it began on,
     // or the end opposite the handle being dragged.
     let selectionAnchor = null;
+    // What was selected, as it read then: a program may draw something else
+    // there before the user copies.
+    let selectedText = '';
+    let heldMarker = null;
     // Selected by touch: the app draws handles at both ends.
     let touchSelection = false;
     let reportedSelectionEnds = 'null';
@@ -1262,11 +1268,13 @@ if (typeof module === 'object' && module.exports)
     term.onScroll(scheduleScrollSync);
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
+    // The other screen's cells are not the ones a finger holds.
+    term.buffer.onBufferChange(forgetTouchSelection);
     // The app needs only whether something is selected and a short sample;
     // copying reads the whole selection when asked.
     term.onSelectionChange(() => {
         if (!term.hasSelection())
-            touchSelection = false;
+            forgetTouchSelection();
         native.selectionChanged(term.getSelection().slice(0, 4096));
         reportSelectionEnds();
     });
@@ -1398,11 +1406,12 @@ if (typeof module === 'object' && module.exports)
     function fitKeepingSelection() {
         const range = touchSelection && term.buffer.active.type === 'normal' ? term.getSelectionPosition() : undefined;
         const text = range && term.getSelection();
+        const kept = {anchor: selectionAnchor, text: selectedText};
         const cols = term.cols;
         fitAddon.fit();
         if (heldTop !== null && term.buffer.active.type === 'normal' && getCellSize().height) {
             const buffer = term.buffer.active;
-            const line = Math.min(Math.round(heldTop / getCellSize().height), buffer.baseY);
+            const line = heldAtEnd ? buffer.baseY : Math.min(Math.round(heldTop / getCellSize().height), buffer.baseY);
             // Not term.scrollLines: it counts from the scroll bar, which
             // learns of the resize only in the next frame.
             (term._core?._bufferService ?? term).scrollLines(line - buffer.viewportY);
@@ -1411,8 +1420,12 @@ if (typeof module === 'object' && module.exports)
             return;
         selectCells(range.start.y * cols + range.start.x, range.end.y * cols + range.end.x - 1);
         touchSelection = term.getSelection() === text;
-        if (!touchSelection)
+        if (touchSelection) {
+            selectionAnchor = kept.anchor;
+            selectedText = kept.text;
+        } else {
             term.clearSelection();
+        }
         reportSelectionEnds();
     }
 
@@ -1504,24 +1517,26 @@ if (typeof module === 'object' && module.exports)
             return [term.buffer.active.cursorX, term.buffer.active.cursorY];
         },
         copy() {
-            return term.getSelection();
+            return touchSelection && term.hasSelection() ? selectedText : term.getSelection();
         },
         // Selects the word at a point.
         beginSelection(x, y) {
             const cell = selectionCell(x, y);
             if (!cell)
                 return;
-            selectionAnchor = TerminalBridgeHelpers.wordAround(cell.row * term.cols + cell.col, cellTextIn(cell.row));
+            const word = TerminalBridgeHelpers.wordAround(cell.row * term.cols + cell.col, cellTextIn(cell.row));
+            holdCells(word.start, word.end);
             touchSelection = true;
-            selectCells(selectionAnchor.start, selectionAnchor.end);
+            selectCells(word.start, word.end);
         },
         // Extends the selection from what it began with to a point.
         extendSelection(x, y) {
             const cell = selectionCell(x, y);
-            if (!selectionAnchor || !cell)
+            const held = heldCells();
+            if (!held || !cell)
                 return;
             const index = cell.row * term.cols + cell.col;
-            selectCells(Math.min(selectionAnchor.start, index), Math.max(selectionAnchor.end, index));
+            selectCells(Math.min(held.start, index), Math.max(held.end, index));
         },
         // Takes hold of the selection's start or end: extendSelection then
         // moves that end and keeps the other.
@@ -1530,13 +1545,16 @@ if (typeof module === 'object' && module.exports)
             if (!range)
                 return false;
             const kept = start ? range.end.y * term.cols + range.end.x - 1 : range.start.y * term.cols + range.start.x;
-            selectionAnchor = {start: kept, end: kept};
+            holdCells(kept, kept);
+            if (!touchSelection)
+                selectedText = term.getSelection();
             touchSelection = true;
             return true;
         },
         selectAll() {
             touchSelection = true;
             term.selectAll();
+            selectedText = term.getSelection();
             reportSelectionEnds();
         },
         showPreviewMarks(col, row, length) {
@@ -1568,8 +1586,7 @@ if (typeof module === 'object' && module.exports)
             return link ? String(link.text) : null;
         },
         clearSelection() {
-            selectionAnchor = null;
-            touchSelection = false;
+            forgetTouchSelection();
             term.clearSelection();
             reportSelectionEnds();
         },
@@ -1589,18 +1606,31 @@ if (typeof module === 'object' && module.exports)
         holdTop(top) {
             clearTimeout(heldTopTimer);
             heldTop = Number.isFinite(top) ? top : null;
+            heldAtEnd = heldTop !== null && Math.round(heldTop / (getCellSize().height || 1)) >= term.buffer.active.baseY;
         },
         // After the resize that may still be on its way.
         releaseTop() {
             clearTimeout(heldTopTimer);
-            heldTopTimer = setTimeout(() => { heldTop = null; }, 400);
+            heldTopTimer = setTimeout(() => {
+                const {height} = getCellSize();
+                // Output has moved the page from where the app's scroll view
+                // is: say so again.
+                if (heldTop !== null && Math.abs(heldTop - term.buffer.active.viewportY * height) > height) {
+                    lastNativeScrollTop = undefined;
+                    scheduleScrollSync();
+                }
+                heldTop = null;
+            }, 400);
         },
         newScrollTop(top) {
             if (!Number.isFinite(top))
                 return;
-            if (heldTop !== null)
-                heldTop = top;
             const cellHeight = getCellSize().height;
+            if (heldTop !== null) {
+                if (top < heldTop - cellHeight / 2)
+                    heldAtEnd = false;
+                heldTop = top;
+            }
             if (!cellHeight)
                 return;
             const buffer = term.buffer.active;
@@ -1816,6 +1846,37 @@ if (typeof module === 'object' && module.exports)
 
     function selectCells(start, end) {
         term.select(start % term.cols, Math.floor(start / term.cols), end - start + 1);
+        selectedText = term.getSelection();
+    }
+
+    // Cell indexes count from the top of the scrollback, which loses rows
+    // once it is full; a marker moves with them.
+    function holdCells(start, end) {
+        heldMarker?.dispose();
+        const buffer = term.buffer.active;
+        const row = Math.floor(start / term.cols);
+        heldMarker = term.registerMarker(row - buffer.baseY - buffer.cursorY);
+        selectionAnchor = {start, end, row, marker: heldMarker};
+    }
+
+    function heldCells() {
+        if (!selectionAnchor)
+            return null;
+        const {start, end, row, marker} = selectionAnchor;
+        if (!marker)
+            return {start, end};
+        if (marker.isDisposed || marker.line < 0)
+            return null;
+        const moved = (marker.line - row) * term.cols;
+        return {start: start + moved, end: end + moved};
+    }
+
+    function forgetTouchSelection() {
+        // A resize may put the selection back, with its marker.
+        selectionAnchor = null;
+        touchSelection = false;
+        selectedText = '';
+        reportSelectionEnds();
     }
 
     // Where the ends of a selection made by touch are on screen, for the

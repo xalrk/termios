@@ -334,6 +334,11 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
         if (_terminal.loaded) {
             [self installTerminalView];
             [self _updateStyle];
+        } else {
+            // A page that is loading again has nothing selected.
+            self.selectedText = nil;
+            self.selectionEnds = nil;
+            [self placeSelectionHandles];
         }
     }
 }
@@ -342,6 +347,9 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
+        // Ends in the page it began in.
+        if (_terminal != terminal)
+            self.extensionBelow = 0;
         // The session left behind loses focus (a focus-out report, an
         // unfocused cursor).
         if (_terminal != terminal && _terminal.loaded)
@@ -746,6 +754,19 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     }
 }
 
+- (void)placeMask {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.mask.frame = CGRectMake(0, 0, self.bounds.size.width, self.bounds.size.height + self.extensionBelow);
+    [CATransaction commit];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.layer.mask != nil)
+        [self placeMask];
+}
+
 - (void)setExtensionBelow:(CGFloat)extension {
     if (extension == _extensionBelow)
         return;
@@ -762,8 +783,8 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     if (extension > 0) {
         CALayer *mask = [CALayer layer];
         mask.backgroundColor = UIColor.blackColor.CGColor;
-        mask.frame = CGRectMake(0, 0, self.bounds.size.width, self.bounds.size.height + extension);
         self.layer.mask = mask;
+        [self placeMask];
     } else {
         self.layer.mask = nil;
     }
