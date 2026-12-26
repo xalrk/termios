@@ -308,6 +308,17 @@ static NSString *rectText(CGRect r) {
     [self.app typeText:text];
 }
 
+// Runs a command that fills the screen, and waits for the prompt after it.
+- (void)typeForLongOutput:(NSString *)command {
+    [self type:command];
+    [NSThread sleepForTimeInterval:2];
+    [self waitUntil:^BOOL {
+        CGRect box = [self promptBox:[self shot:nil]];
+        return !CGRectIsNull(box) && CGRectGetMaxY(box) >= MIN(CGRectGetMaxY(self.webView.frame), self.coverTop) - 2.5 * CGRectGetHeight(box);
+    } timeout:40];
+    [NSThread sleepForTimeInterval:1];
+}
+
 // A slow drag in the terminal that ends with the finger held still, so
 // nothing glides on afterwards.
 - (void)dragFrom:(CGFloat)y by:(CGFloat)dy {
@@ -338,8 +349,7 @@ static NSString *rectText(CGRect r) {
 // The host takes the pictures (run.sh), as XCUITest waits for the gesture.
 - (void)checkTextUnderDraggedKeyboard {
     [self showKeyboard];
-    [self type:@"clear; sh t\n"];
-    [NSThread sleepForTimeInterval:4];
+    [self typeForLongOutput:@"clear; sh t\n"];
     CGFloat bottom = CGRectGetMaxY(self.webView.frame);
     CGRect keyboard = self.app.keyboards.firstMatch.frame;
     CGFloat finger = CGRectGetMinY(keyboard) + CGRectGetHeight(keyboard) * 0.6;
@@ -348,7 +358,7 @@ static NSString *rectText(CGRect r) {
     XCUICoordinate *start = [self.webView coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.3)];
     XCUICoordinate *end = [[self.app coordinateWithNormalizedOffset:CGVectorMake(0, 0)]
             coordinateWithOffset:CGVectorMake(CGRectGetMidX(self.app.frame), finger)];
-    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:400 thenHoldForDuration:4];
+    [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:400 thenHoldForDuration:8];
     [NSFileManager.defaultManager removeItemAtPath:capture error:nil];
     [self settle];
     // The most text seen in the uncovered part of any picture.
@@ -399,8 +409,7 @@ static NSString *rectText(CGRect r) {
 // rows; pasted into a command that looks at it.
 - (void)checkCopy {
     [self showKeyboard];
-    [self type:@"clear; sh t\n"];
-    [NSThread sleepForTimeInterval:4];
+    [self typeForLongOutput:@"clear; sh t\n"];
     NSInteger before = UIPasteboard.generalPasteboard.changeCount;
     XCUICoordinate *number = [[self.webView coordinateWithNormalizedOffset:CGVectorMake(0, 0.4)] coordinateWithOffset:CGVectorMake(10, 0)];
     [number pressForDuration:1.0];
@@ -426,8 +435,7 @@ static NSString *rectText(CGRect r) {
     [self check:@"copied-word-is-the-number" ok:!CGRectIsNull(green) detail:[NSString stringWithFormat:@"green block %@", rectText(green)]];
 
     // The end handle, four rows down.
-    [self type:@"clear; sh t\n"];
-    [NSThread sleepForTimeInterval:4];
+    [self typeForLongOutput:@"clear; sh t\n"];
     [number pressForDuration:1.0];
     handles = [self waitUntil:^BOOL { return end.exists; } timeout:4];
     if (handles) {
@@ -499,8 +507,7 @@ static NSString *rectText(CGRect r) {
 
 - (void)checkSessionSwipes {
     [self showKeyboard];
-    [self type:@"clear; sh t\n"];
-    [NSThread sleepForTimeInterval:3];
+    [self typeForLongOutput:@"clear; sh t\n"];
     // One session: a swipe to the right does nothing, one to the left opens
     // a second.
     TouchShot *one = [self shot:nil];
@@ -837,8 +844,7 @@ static NSString *rectText(CGRect r) {
 
     // 1. Long output with the keyboard up: the last line (the prompt) stays
     // above the key bar.
-    [self type:@"sh t\n"];
-    [NSThread sleepForTimeInterval:4];
+    [self typeForLongOutput:@"sh t\n"];
     [self checkPromptAtBottom:@"last-line-above-keyboard" shot:[self shot:@"long-output-keyboard"]];
     [self doctor:@"1-keyboard-up"];
 
@@ -889,8 +895,7 @@ static NSString *rectText(CGRect r) {
     // 3. Dragging down onto the keyboard hides it, at the bottom of a long
     // scrollback and with no scrollback at all.
     [self showKeyboard];
-    [self type:@"printf '\\033[3J'; clear; sh t\n"];
-    [NSThread sleepForTimeInterval:4];
+    [self typeForLongOutput:@"printf '\\033[3J'; clear; sh t\n"];
     [self shot:@"before-drag-to-keyboard"];
     [self dragDownOntoKeyboard];
     [self waitUntil:^BOOL { return !self.keyboardShown; } timeout:4];
