@@ -120,6 +120,8 @@ static void scheduleSigningExpiryNotification(void);
 @property UITapGestureRecognizer *fullScreenRecognizer;
 // A sideways swipe on the terminal: the next or previous session.
 @property UIPanGestureRecognizer *sessionSwipeRecognizer;
+// Where the finger of a session swipe landed.
+@property CGPoint sessionSwipeStart;
 @property UILabel *fullScreenHint;
 @property BOOL fullScreenHintShownAtStart;
 
@@ -871,7 +873,13 @@ static BOOL permissionPromptShowing(void) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    return gestureRecognizer != self.sessionSwipeRecognizer || [self.termView touchIsOnTerminal:touch];
+    if (gestureRecognizer != self.sessionSwipeRecognizer)
+        return YES;
+    if (![self.termView touchIsOnTerminal:touch])
+        return NO;
+    if (gestureRecognizer.numberOfTouches == 0)
+        self.sessionSwipeStart = [touch locationInView:self.view];
+    return YES;
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -892,6 +900,10 @@ static BOOL permissionPromptShowing(void) {
     TerminalView *view = self.termView;
     CGFloat width = view.bounds.size.width;
     CGFloat moved = [swipe translationInView:self.view].x;
+    // A swipe recognized late, while the web view is busy, has a translation
+    // shorter than the finger's way.
+    if (swipe.state == UIGestureRecognizerStateEnded)
+        moved = [swipe locationInView:self.view].x - self.sessionSwipeStart.x;
     // Moving left brings in the session to the right.
     NSInteger offset = moved < 0 ? 1 : -1;
     TerminalSession *beside = [self sessionBesideActive:offset];
@@ -941,7 +953,7 @@ static BOOL permissionPromptShowing(void) {
     if (!slides)
         return;
     CGFloat side = offset > 0 ? width : -width;
-    view.transform = CGAffineTransformMakeTranslation(moved + side, 0);
+    view.transform = CGAffineTransformMakeTranslation(view.transform.tx + side, 0);
     [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
         view.transform = CGAffineTransformIdentity;
         leaving.transform = CGAffineTransformMakeTranslation(-side, 0);
