@@ -352,7 +352,7 @@ static NSString *rectText(CGRect r) {
     [NSFileManager.defaultManager removeItemAtPath:capture error:nil];
     [self settle];
     // The most text seen in the uncovered part of any picture.
-    CGRect uncovered = CGRectMake(0, bottom + 4, 60, finger - 24 - bottom);
+    CGRect uncovered = CGRectMake(0, bottom + 4, 24, finger - 24 - bottom);
     double most = 0;
     int pictures = 0;
     for (int n = 1; n < 100; n++) {
@@ -366,20 +366,18 @@ static NSString *rectText(CGRect r) {
             continue;
         pictures++;
         TouchShot *shot = [self pixelsOf:image];
-        // Only while the keyboard is off that part: its keys are not black
-        // at the left edge, where the numbered lines leave most of it black.
-        double text = [self textRowsIn:shot rect:uncovered];
-        if (text < 0.95)
-            most = MAX(most, text);
+        most = MAX(most, [self textRowsIn:shot rect:uncovered]);
     }
-    [self check:@"text-under-dragged-keyboard" ok:most > 0.2 detail:[NSString stringWithFormat:
+    [self check:@"text-under-dragged-keyboard" ok:most > 0.35 detail:[NSString stringWithFormat:
             @"%.0f%% of the pixel rows from y %.0f to %.0f had text, in %d pictures", most * 100,
             CGRectGetMinY(uncovered), CGRectGetMaxY(uncovered), pictures]];
     [self check:@"long-drag-hides-keyboard" ok:!self.keyboardShown detail:self.layoutText];
     [self shot:@"after-long-drag"];
 }
 
-// The share of pixel rows in rect with light text on the dark background.
+// The share of pixel rows in rect with text in strong contrast to the row's
+// first pixel, on a light or dark theme. Numbered lines fill about half; the
+// keyboard's few letters at the left edge far less.
 - (double)textRowsIn:(TouchShot *)shot rect:(CGRect)rect {
     const uint8_t *p = shot.pixels.bytes;
     long y0 = (long) (CGRectGetMinY(rect) * shot.scale), y1 = MIN((long) shot.height, (long) (CGRectGetMaxY(rect) * shot.scale));
@@ -387,7 +385,8 @@ static NSString *rectText(CGRect r) {
     for (long y = y0; y < y1; y++) {
         for (long x = 0; x < x1; x++) {
             const uint8_t *px = p + (y * shot.width + x) * 4;
-            if (px[0] > 150 && px[1] > 150 && px[2] > 150) {
+            const uint8_t *edge = p + y * shot.width * 4;
+            if (abs(px[0] - edge[0]) + abs(px[1] - edge[1]) + abs(px[2] - edge[2]) > 300) {
                 rows++;
                 break;
             }
@@ -462,7 +461,9 @@ static NSString *rectText(CGRect r) {
     BOOL ordered = YES;
     NSMutableArray<NSString *> *places = [NSMutableArray new];
     for (NSString *name in @[@"Escape", @"Tab", @"Control", @"Paste", @"Settings", @"Hide Keyboard"]) {
-        XCUIElement *key = self.app.buttons[name].firstMatch;
+        // Control is a toggle, which XCUITest may list as a switch.
+        XCUIElement *key = [[self.app descendantsMatchingType:XCUIElementTypeAny]
+                matchingPredicate:[NSPredicate predicateWithFormat:@"label == %@", name]].firstMatch;
         CGFloat x = key.exists ? CGRectGetMinX(key.frame) : -1;
         ordered = ordered && x > last;
         last = x;

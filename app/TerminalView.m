@@ -156,7 +156,9 @@ static const CGFloat kHandleReach = 33, kHandleOverlap = 9, kHandleDot = 11;
     self.frame = CGRectMake(self.start ? x - kHandleReach : x - kHandleOverlap, y, kHandleReach + kHandleOverlap, height);
     CGPoint origin = self.frame.origin;
     _line.frame = CGRectMake(x - 1 - origin.x, top - origin.y, 2, bottom - top);
-    _dot.frame = CGRectMake(x - kHandleDot / 2 - origin.x, (above ? top - kHandleDot : bottom) - origin.y, kHandleDot, kHandleDot);
+    // Whole at the edges of the screen, too.
+    CGFloat dotX = MAX(CGRectGetMinX(bounds), MIN(x - kHandleDot / 2, CGRectGetMaxX(bounds) - kHandleDot));
+    _dot.frame = CGRectMake(dotX - origin.x, (above ? top - kHandleDot : bottom) - origin.y, kHandleDot, kHandleDot);
     [CATransaction commit];
 }
 
