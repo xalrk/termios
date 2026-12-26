@@ -13,7 +13,7 @@ Termios began as a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit
 
 ## Status
 
-Termios is at an early stage. It is based on ios-linuxkit 2.6.1. The app bundle, executable, home-screen name, icon and default bundle identifier (`io.github.xalrk.termios`) are Termios; the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage, but it already runs on an iPhone, with an AI coding agent working inside it. It is based on ios-linuxkit 2.6.1. The app bundle, executable, home-screen name, icon and default bundle identifier (`io.github.xalrk.termios`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
 What Termios adds to ios-linuxkit, in short:
 
@@ -29,7 +29,7 @@ What Termios adds to ios-linuxkit, in short:
 
 [What Termios adds](docs/manual/what-termios-adds.md) in the manual lists the features one by one, with how far each has been tested.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. The normal-user boundary and `sudo` were reviewed independently in several rounds, each round's findings were fixed, and a CI suite runs those attacks as an ordinary user.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its self-test there. On an iPhone, the app installs, finishes its self-test without a failed check, and runs a coding agent in the terminal. The code that guest programs can reach was reviewed before the first installation on a device, and the findings were fixed. The normal-user boundary and `sudo` were reviewed independently in several rounds, each round's findings were fixed, and a CI suite runs those attacks as an ordinary user.
 
 ## How it works
 

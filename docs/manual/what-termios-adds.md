@@ -11,6 +11,10 @@ Status:
 - **Tested in CI**: a workflow also checks its behaviour, on Linux, macOS or
   an iOS simulator; the note says what.
 
+The app as a whole also runs on an iPhone, where it finishes its self-test
+without a failed check and runs a coding agent in the terminal. The tables
+list only the automatic checks of each feature.
+
 ## Building and installing
 
 | Feature | Status | Doc |
