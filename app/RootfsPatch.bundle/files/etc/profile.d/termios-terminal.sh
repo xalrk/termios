@@ -33,6 +33,12 @@ fi
 termios_session_dir=${TERMIOS_SESSION_DIR:-/run/termios-session}
 termios_session_file=$termios_session_dir/session-$$
 termios_session_own() { [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }
+# The app names the file after the process it started. A login that execs the
+# shell leaves it that pid; one that forks and waits is the shell's parent.
+if ! termios_session_own "$termios_session_file" &&
+	[ "$(sed -n "s/^Name:[[:space:]]*//p" "/proc/$PPID/status" 2>/dev/null)" = login ]; then
+	termios_session_file=$termios_session_dir/session-$PPID
+fi
 termios_start_command=
 if termios_session_own "$termios_session_file" && [ -r "$termios_session_file" ]; then
 	while IFS='=' read -r termios_key termios_value; do

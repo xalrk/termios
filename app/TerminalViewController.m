@@ -377,7 +377,8 @@ static const NSUInteger kMaximumSessions = 9;
 // login keeps only TERM from the environment above, so values a login shell
 // should still get go in a file that /etc/profile.d/termios-terminal.sh
 // reads and deletes: /run/termios-session/session-<pid>, one NAME=value per
-// line. The shell keeps the session's pid because busybox login execs it.
+// line. The pid is login's: the shell has it too if login execs the shell,
+// and is its child if login forks, so the profile looks for both.
 // The directory is only used for this; /run/termios is where the session
 // journal mounts its status files.
 //
