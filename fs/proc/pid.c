@@ -328,7 +328,6 @@ static void proc_print_cpu_mask(struct proc_data *buf, unsigned cpus) {
 }
 
 // Every capability up to CAP_CHECKPOINT_RESTORE (40), as Linux gives root.
-#define PROC_CAP_FULL 0x000001ffffffffffull
 
 static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf) {
     bool zombie;
@@ -393,6 +392,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     uid_t_ uid = task->uid, euid = task->euid, suid = task->suid, fsuid = task->fsuid;
     uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid, fsgid = task->fsgid;
     bool no_new_privs = task->no_new_privs;
+    uint64_t cap_inheritable = task->cap_inheritable, cap_permitted = task_cap_permitted(task);
+    uint64_t cap_effective = task_cap_effective(task), cap_bounding = CAP_FULL_SET_ & ~task->cap_bset_dropped;
     unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
     uid_t_ groups[MAX_GROUPS];
     memcpy(groups, task->groups, ngroups * sizeof(groups[0]));
@@ -457,12 +458,10 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_print_mask(buf, "SigBlk", blocked);
     proc_print_mask(buf, "SigIgn", ignored);
     proc_print_mask(buf, "SigCgt", caught);
-    // Root may do everything and other users nothing; capget(2) keeps no
-    // separate state.
-    proc_print_mask(buf, "CapInh", 0);
-    proc_print_mask(buf, "CapPrm", euid == 0 ? PROC_CAP_FULL : 0);
-    proc_print_mask(buf, "CapEff", euid == 0 ? PROC_CAP_FULL : 0);
-    proc_print_mask(buf, "CapBnd", PROC_CAP_FULL);
+    proc_print_mask(buf, "CapInh", cap_inheritable);
+    proc_print_mask(buf, "CapPrm", cap_permitted);
+    proc_print_mask(buf, "CapEff", cap_effective);
+    proc_print_mask(buf, "CapBnd", cap_bounding);
     proc_print_mask(buf, "CapAmb", 0);
     // seccomp(2) is not supported, so it is off.
     proc_printf(buf, "NoNewPrivs:\t%d\n", no_new_privs ? 1 : 0);

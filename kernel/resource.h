@@ -116,11 +116,15 @@ int_t sys_setpriority(int_t which, pid_t_ who, int_t prio);
 
 int_t sys_sched_getparam(pid_t_ pid, addr_t param_addr);
 int64_t sys_sched_setparam(pid_t_ pid, addr_t param_addr);
-int_t sys_sched_getscheduler(pid_t_ UNUSED(pid));
-int64_t sys_sched_setscheduler(pid_t_ UNUSED(pid), int_t policy, addr_t param_addr);
+int_t sys_sched_getscheduler(pid_t_ pid);
+int64_t sys_sched_setscheduler(pid_t_ pid, int_t policy, addr_t param_addr);
+int_t sys_sched_setattr(pid_t_ pid, addr_t attr_addr, dword_t flags);
+int_t sys_sched_getattr(pid_t_ pid, addr_t attr_addr, dword_t size, dword_t flags);
 int_t sys_sched_get_priority_max(int_t policy);
+int_t sys_sched_get_priority_min(int_t policy);
+int_t sys_sched_rr_get_interval(pid_t_ pid, addr_t interval_addr);
 
-int_t sys_ioprio_set(int_t UNUSED(which), int_t UNUSED(who), int_t UNUSED(ioprio));
-int_t sys_ioprio_get(int_t UNUSED(which), int_t UNUSED(who), int_t UNUSED(ioprio));
+int_t sys_ioprio_set(int_t which, int_t who, int_t ioprio);
+int_t sys_ioprio_get(int_t which, int_t who);
 
 #endif

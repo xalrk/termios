@@ -746,6 +746,10 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     current->sgid = current->egid;
     current->fsuid = current->euid;
     current->fsgid = current->egid;
+    // A root program gets every capability of the bounding set back.
+    current->cap_perm_dropped = current->cap_bset_dropped;
+    current->cap_eff_dropped = 0;
+    current->keep_caps = false;
     // A new program is dumpable again, as on Linux, unless it raised its ids.
     current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_force_secure;
 

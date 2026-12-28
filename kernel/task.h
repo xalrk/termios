@@ -38,6 +38,24 @@ struct task {
 #define MAX_GROUPS 32
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];
+    // Capabilities are not checked: euid 0 may do everything, others nothing
+    // of what needs one. These are what capset and prctl took away or set,
+    // for capget, prctl and /proc to report (task_cap_permitted).
+    uint64_t cap_perm_dropped, cap_eff_dropped, cap_bset_dropped, cap_inheritable;
+    bool keep_caps; // prctl(PR_SET_KEEPCAPS)
+    // Scheduling attributes, per thread and inherited by fork. Reported back
+    // and checked as on Linux; the host schedules all threads alike.
+    // Locked by pids_lock.
+    struct {
+        int nice; // -20 to 19
+        int policy;
+        int priority; // of a real-time policy, else 0
+        bool reset_on_fork;
+        uint64_t runtime, deadline, period; // SCHED_DEADLINE
+        uint64_t cpus_excluded; // by sched_setaffinity
+        int ioprio;
+    } sched;
+    uint64_t timer_slack_ns, default_timer_slack_ns;
     char comm[16] __strncpy_safe; // locked by general_lock
     // When the thread was made, on the clock of /proc/uptime
     // (task_boot_clock_ns): /proc/PID/stat's start time.
@@ -378,6 +396,11 @@ void task_run_current(void);
 extern void (*exit_hook)(struct task *task, int code);
 
 #define superuser() (current != NULL && current->euid == 0)
+
+#define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
+#define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
+uint64_t task_cap_permitted(struct task *task);
+uint64_t task_cap_effective(struct task *task);
 
 // Linux's ptrace_may_access without capabilities: whether the current task
 // may read or change task's memory. Root may; otherwise the task must belong

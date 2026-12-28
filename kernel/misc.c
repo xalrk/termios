@@ -17,15 +17,46 @@
 #define PR_GET_CHILD_SUBREAPER_ 37
 #define PR_SET_NO_NEW_PRIVS_ 38
 #define PR_GET_NO_NEW_PRIVS_ 39
-#define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
+#define PR_GET_SECCOMP_ 21
+#define PR_CAPBSET_DROP_ 24
+#define PR_SET_TIMERSLACK_ 29
+#define PR_GET_TIMERSLACK_ 30
+#define PR_SET_THP_DISABLE_ 41
+#define PR_GET_THP_DISABLE_ 42
+#define PR_CAP_AMBIENT_ 47
+#define PR_CAP_AMBIENT_IS_SET_ 1
+#define PR_CAP_AMBIENT_RAISE_ 2
+#define PR_CAP_AMBIENT_LOWER_ 3
+#define PR_CAP_AMBIENT_CLEAR_ALL_ 4
+#define DEFAULT_TIMER_SLACK_NS 50000
 
 int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t arg5) {
     switch (option) {
         case PR_SET_KEEPCAPS_:
-            // stub: capabilities are not modelled
-            return arg2 > 1 ? _EINVAL : 0;
-        case PR_GET_KEEPCAPS_:
+            if (arg2 > 1)
+                return _EINVAL;
+            current->keep_caps = arg2;
             return 0;
+        case PR_GET_KEEPCAPS_:
+            return current->keep_caps;
+        case PR_GET_SECCOMP_:
+            return 0; // disabled: there is none
+        case PR_SET_TIMERSLACK_:
+            // Kept and reported; the host's timers have their own.
+            if ((int64_t) arg2 <= 0)
+                current->timer_slack_ns = current->default_timer_slack_ns;
+            else
+                current->timer_slack_ns = arg2;
+            return 0;
+        case PR_GET_TIMERSLACK_: {
+            uint64_t slack = current->timer_slack_ns != 0 ? current->timer_slack_ns : DEFAULT_TIMER_SLACK_NS;
+            return slack > INT32_MAX ? INT32_MAX : (int_t) slack;
+        }
+        case PR_SET_THP_DISABLE_:
+            // There are no huge pages to turn off.
+            return arg3 != 0 || arg4 != 0 || arg5 != 0 ? _EINVAL : 0;
+        case PR_GET_THP_DISABLE_:
+            return arg2 != 0 || arg3 != 0 || arg4 != 0 || arg5 != 0 ? _EINVAL : 0;
         case PR_SET_NAME_: {
             // Linux keeps the first 15 bytes of a longer name.
             char name[16];
@@ -67,8 +98,31 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
             current->group->not_dumpable = arg2 == 0;
             return 0;
         case PR_CAPBSET_READ_:
-            // Every capability is in the bounding set, as for root.
-            return arg2 <= CAP_LAST_CAP_ ? 1 : _EINVAL;
+            if (arg2 > CAP_LAST_CAP_)
+                return _EINVAL;
+            return !(current->cap_bset_dropped >> arg2 & 1);
+        case PR_CAPBSET_DROP_:
+            if (!superuser())
+                return _EPERM;
+            if (arg2 > CAP_LAST_CAP_)
+                return _EINVAL;
+            current->cap_bset_dropped |= UINT64_C(1) << arg2;
+            return 0;
+        case PR_CAP_AMBIENT_:
+            // None can be raised: a program without root has no permitted
+            // capability to pass on.
+            if (arg2 == PR_CAP_AMBIENT_CLEAR_ALL_)
+                return arg3 != 0 || arg4 != 0 || arg5 != 0 ? _EINVAL : 0;
+            if (arg3 > CAP_LAST_CAP_ || arg4 != 0 || arg5 != 0)
+                return _EINVAL;
+            switch (arg2) {
+                case PR_CAP_AMBIENT_IS_SET_:
+                case PR_CAP_AMBIENT_LOWER_:
+                    return 0;
+                case PR_CAP_AMBIENT_RAISE_:
+                    return _EPERM;
+            }
+            return _EINVAL;
         case PR_SET_CHILD_SUBREAPER_:
             lock(&pids_lock);
             current->group->child_subreaper = arg2 != 0;

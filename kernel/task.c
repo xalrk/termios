@@ -144,6 +144,14 @@ struct task *task_create_(struct task *parent) {
     task->futex_pipe[0] = -1;
     task->futex_pipe[1] = -1;
     task->did_exec = false;
+    task->default_timer_slack_ns = task->timer_slack_ns;
+    if (task->sched.reset_on_fork) {
+        task->sched.reset_on_fork = false;
+        task->sched.policy = 0;
+        task->sched.priority = 0;
+        if (task->sched.nice < 0)
+            task->sched.nice = 0;
+    }
     lock_init(&task->general_lock);
 
     task->sockrestart = (struct task_sockrestart) {};
