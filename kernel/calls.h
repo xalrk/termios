@@ -55,6 +55,9 @@ extern __thread bool exec_force_secure;
 // root, working directory and umask of its own, when another process shares
 // them (CLONE_FILES, CLONE_FS). The other threads must have ended.
 int exec_unshare_files_fs(bool fs_too);
+// Gives the current task its own copy of what it shares of these.
+int task_unshare(bool files, bool fs);
+int_t sys_unshare(dword_t flags);
 dword_t sys_exit(dword_t status);
 noreturn void do_exit(int status);
 noreturn void do_exit_group(int status);
@@ -67,7 +70,7 @@ int exec_end_other_threads(void);
 bool exec_thread_ending(void);
 dword_t sys_exit_group(dword_t status);
 dword_t sys_wait4(pid_t_ pid, addr_t status_addr, dword_t options, addr_t rusage_addr);
-dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options);
+dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, addr_t rusage_addr);
 dword_t sys_waitpid(pid_t_ pid, addr_t status_addr, dword_t options);
 
 // memory management
@@ -156,6 +159,13 @@ int_t sys_epoll_pwait2(fd_t epoll_f, addr_t events_addr, int_t max_events, addr_
 
 int_t sys_eventfd2(uint_t initval, int_t flags);
 int_t sys_pidfd_open(pid_t_ pid, uint_t flags);
+int_t sys_pidfd_getfd(fd_t pidfd, fd_t target, uint_t flags);
+int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2);
+int_t sys_process_madvise(fd_t pidfd, addr_t vec_addr, qword_t vec_len, int_t advice, uint_t flags);
+int_t sys_syncfs(fd_t f);
+int_t sys_readahead(fd_t f, off_t_ offset, size_t count);
+int_t sys_adjtimex(addr_t timex_addr);
+int_t sys_clock_adjtime(dword_t clock, addr_t timex_addr);
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags);
 void pidfd_notify_exit(pid_t_ pid);
 int_t sys_eventfd(uint_t initval);

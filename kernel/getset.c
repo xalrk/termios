@@ -226,8 +226,10 @@ int_t sys_setgroups(dword_t size, addr_t list) {
     // Root only, as on Linux: a group is a permission.
     if (!superuser())
         return _EPERM;
-    if (size > MAX_GROUPS)
+    if (size > 65536)
         return _EINVAL;
+    if (size > MAX_GROUPS)
+        return user_accessible(list, size * sizeof(uid_t_), false) < size * sizeof(uid_t_) ? _EFAULT : _EINVAL;
     uid_t_ groups[MAX_GROUPS];
     if (size != 0 && user_read(list, groups, size * sizeof(uid_t_)))
         return _EFAULT;

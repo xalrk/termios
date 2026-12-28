@@ -885,7 +885,7 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     if (sigev.method != SIGEV_SIGNAL_ && sigev.method != SIGEV_NONE_ && sigev.method != SIGEV_THREAD_ID_)
         return _EINVAL;
     // A timer that sends a signal must name one iSH has (Linux: EINVAL
-    // unless 1..SIGRTMAX; iSH's table stops at NUM_SIGS - 1). The stored
+    // unless 1..SIGRTMAX). The stored
     // number is what posix_timer_callback hands to send_signal. SIGEV_NONE
     // sends nothing, so its number is not looked at.
     if (sigev.method != SIGEV_NONE_ && (sigev.signo < 1 || sigev.signo >= NUM_SIGS))
@@ -1169,3 +1169,48 @@ static struct fd_ops timerfd_ops = {
     .poll = timerfd_poll,
     .close = timerfd_close,
 };
+
+struct timex_ {
+    uint32_t modes;
+    int64_t offset, freq, maxerror, esterror;
+    int32_t status;
+    int64_t constant, precision, tolerance;
+    int64_t time_sec, time_usec;
+    int64_t tick;
+    int64_t ppsfreq, jitter;
+    int32_t shift;
+    int64_t stabil, jitcnt, calcnt, errcnt, stbcnt;
+    int32_t tai;
+    int32_t pad[11];
+};
+
+// The host keeps its clock right by itself: it can be looked at, not steered.
+int_t sys_clock_adjtime(dword_t clock, addr_t timex_addr) {
+    STRACE("clock_adjtime(%d, %#llx)", clock, (unsigned long long) timex_addr);
+    struct timex_ timex;
+    if (user_get(timex_addr, timex))
+        return _EFAULT;
+    if (clock != CLOCK_REALTIME_)
+        return clock > 11 ? _EINVAL : _EOPNOTSUPP;
+    if (timex.modes == 0x8001) // ADJ_OFFSET_SINGLESHOT
+        return superuser() ? _EINVAL : _EPERM;
+    if (timex.modes != 0 && timex.modes != 0xa001) // ADJ_OFFSET_SS_READ
+        return _EPERM;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    timex = (struct timex_) {
+        .modes = timex.modes,
+        .maxerror = 16000,
+        .constant = 2,
+        .precision = 1,
+        .tolerance = 32768000,
+        .time_sec = now.tv_sec,
+        .time_usec = now.tv_nsec / 1000,
+        .tick = 10000,
+    };
+    return user_put(timex_addr, timex) ? _EFAULT : 0; // TIME_OK
+}
+
+int_t sys_adjtimex(addr_t timex_addr) {
+    return sys_clock_adjtime(CLOCK_REALTIME_, timex_addr);
+}

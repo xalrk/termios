@@ -676,7 +676,7 @@ dup_out:
         case F_SETSIG_:
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            if (arg > NUM_SIGS)
+            if (arg >= NUM_SIGS)
                 return _EINVAL;
             fd->owner_signal = (int) arg;
             return 0;

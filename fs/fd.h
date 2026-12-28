@@ -55,6 +55,7 @@ struct fd {
         } epollfd;
         struct {
             uint64_t val;
+            bool semaphore; // each read takes one
         } eventfd;
         struct {
             struct timer *timer;

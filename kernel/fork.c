@@ -41,8 +41,10 @@
 #define CLONE_NEWPID_ 0x20000000
 #define CLONE_NEWNET_ 0x40000000
 #define CLONE_IO_ 0x80000000
+#define CLONE_NEWTIME_ 0x00000080 // unshare only: clone has the exit signal there
 #define IMPLEMENTED_FLAGS (CLONE_VM_|CLONE_FILES_|CLONE_FS_|CLONE_SIGHAND_|CLONE_SYSVSEM_|CLONE_VFORK_|CLONE_THREAD_|\
-        CLONE_SETTLS_|CLONE_CHILD_SETTID_|CLONE_PARENT_SETTID_|CLONE_CHILD_CLEARTID_|CLONE_DETACHED_)
+        CLONE_SETTLS_|CLONE_CHILD_SETTID_|CLONE_PARENT_SETTID_|CLONE_CHILD_CLEARTID_|CLONE_DETACHED_|\
+        CLONE_PARENT_|CLONE_UNTRACED_|CLONE_PTRACE_|CLONE_IO_)
 
 static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     struct tgroup *group = malloc(sizeof(struct tgroup));
@@ -176,6 +178,15 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         task->group = tgroup_copy(old_group);
         task->group->leader = task;
         task->tgid = task->pid;
+        // CLONE_PARENT: a sister of the caller's process, not a child of it,
+        // and as such its end is told as the caller's own is.
+        struct task *parent = current->group->leader->parent;
+        if ((flags & CLONE_PARENT_) && parent != NULL) {
+            list_remove(&task->siblings);
+            task->parent = parent;
+            list_add(&parent->children, &task->siblings);
+            task->exit_signal = current->group->leader->exit_signal;
+        }
     }
     // Signal delivery walks the threads under the sighand lock alone.
     lock(&task->sighand->lock);
@@ -199,6 +210,44 @@ fail_free_mem:
 }
 
 #define CLONE_PIDFD_ 0x00001000
+#define CLONE_NAMESPACES_ (CLONE_NEWNS_ | CLONE_NEWCGROUP_ | CLONE_NEWUTS_ | CLONE_NEWIPC_ | \
+        CLONE_NEWUSER_ | CLONE_NEWPID_ | CLONE_NEWNET_)
+
+// There is one namespace of each kind. The answer is that of a Linux built
+// without others; who may not ask is told that first.
+static int namespaces_refused(uint64_t flags) {
+    if ((flags & CLONE_NAMESPACES_ & ~(uint64_t) CLONE_NEWUSER_) &&
+            !(task_cap_effective(current) >> CAP_SYS_ADMIN_ & 1))
+        return _EPERM;
+    return _EINVAL;
+}
+
+int_t sys_unshare(dword_t flags) {
+    STRACE("unshare(%#x)", flags);
+    if (flags & ~(CLONE_THREAD_ | CLONE_FS_ | CLONE_SIGHAND_ | CLONE_VM_ | CLONE_FILES_ | CLONE_SYSVSEM_ |
+                CLONE_NAMESPACES_ | CLONE_NEWTIME_))
+        return _EINVAL;
+    if (flags & (CLONE_NAMESPACES_ | CLONE_NEWTIME_))
+        return namespaces_refused(flags);
+    // Threads share these for good: only a process of one thread has them to
+    // itself already.
+    if (flags & (CLONE_THREAD_ | CLONE_SIGHAND_ | CLONE_VM_)) {
+        lock(&pids_lock);
+        bool alone = list_size(&current->group->threads) == 1 &&
+            (!(flags & CLONE_SIGHAND_) || current->sighand->refcount == 1);
+        unlock(&pids_lock);
+        if (!alone)
+            return _EINVAL;
+    }
+    if (flags & (CLONE_FS_ | CLONE_FILES_)) {
+        int err = task_unshare(flags & CLONE_FILES_, flags & CLONE_FS_);
+        if (err < 0)
+            return err;
+    }
+    // (Semaphore adjustments are kept for each process, never shared.)
+    return 0;
+}
+
 // clone3-only flags, above the 32 bits clone() can pass
 #define CLONE_CLEAR_SIGHAND_ 0x100000000ULL
 #define CLONE_INTO_CGROUP_ 0x200000000ULL
@@ -206,10 +255,14 @@ fail_free_mem:
 // The part clone() and clone3() share. flags holds clone3's 64-bit flags and
 // the exit signal in CSIGNAL; pidfd_addr is where CLONE_PIDFD stores the pidfd.
 static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t ctid, addr_t pidfd_addr) {
+    if (flags & CLONE_NAMESPACES_)
+        return namespaces_refused(flags);
     if ((dword_t) flags & ~CSIGNAL_ & ~(IMPLEMENTED_FLAGS | CLONE_PIDFD_)) {
         FIXME("unimplemented clone flags 0x%x", (dword_t) flags & ~CSIGNAL_ & ~IMPLEMENTED_FLAGS);
         return _EINVAL;
     }
+    if ((flags & CLONE_PARENT_) && current->group->leader->parent == NULL)
+        return _EINVAL; // init has none
     if (flags & CLONE_SIGHAND_ && !(flags & CLONE_VM_))
         return _EINVAL;
     if (flags & CLONE_THREAD_ && !(flags & CLONE_SIGHAND_))
@@ -376,7 +429,6 @@ dword_t sys_clone3(addr_t args_addr, size_t size) {
         return _EINVAL;
     if ((flags & CLONE_SIGHAND_) && (flags & CLONE_CLEAR_SIGHAND_))
         return _EINVAL;
-    // Linux takes 1..64; iSH has no slot for signal 64.
     if (args.exit_signal & ~(uint64_t) CSIGNAL_ || args.exit_signal >= NUM_SIGS)
         return _EINVAL;
     if ((flags & (CLONE_THREAD_ | CLONE_PARENT_)) && args.exit_signal != 0)

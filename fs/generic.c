@@ -35,7 +35,7 @@ bool contains_mount_point(const char *path) {
 
 // Root, or the app's own code running with no guest task.
 static bool fs_privileged(void) {
-    return current == NULL || superuser();
+    return current == NULL || fs_superuser();
 }
 
 // A set-user-ID or set-group-ID program loses those bits when someone other
@@ -166,7 +166,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     }
 
     // Reading without a trace in the access time is for the owner.
-    if ((flags & O_NOATIME_) && !path_only && !fs_privileged() && current->euid != stat.uid) {
+    if ((flags & O_NOATIME_) && !path_only && !fs_privileged() && current->fsuid != stat.uid) {
         err = _EPERM;
         goto error;
     }
@@ -357,7 +357,7 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
     // link to a set-user-ID program would outlive its update or removal.
     struct statbuf src_stat;
     if (!fs_privileged() && mount->fs->stat != NULL && mount->fs->stat(mount, src, &src_stat) == 0 &&
-            current->euid != src_stat.uid &&
+            current->fsuid != src_stat.uid &&
             (!S_ISREG(src_stat.mode) || (src_stat.mode & S_ISUID) ||
              (src_stat.mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) ||
              access_check(&src_stat, AC_R | AC_W) < 0))

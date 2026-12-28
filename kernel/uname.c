@@ -135,27 +135,6 @@ dword_t sys_sysinfo(addr_t info_addr) {
     info.loads[2] = uptime.load_15m;
     sysinfo_specific(&info);
 
-    // glibc static binaries sometimes call sysinfo with the __stack_chk_guard address
-    // as the buffer. This is a quirk of glibc's raise()/abort() implementation.
-    // The canary address is typically in .data.rel.ro section.
-    // We detect this by checking if the address is in that range and preserving
-    // the first 8 bytes (the canary value).
-    //
-    // Known canary address: 0x613870 for busybox-static (glibc)
-    // Check if this looks like a canary address by seeing if we'd overwrite
-    // a value that looks like a canary (high entropy, low byte is 0)
-    uint64_t existing_value = 0;
-    if (user_get(info_addr, existing_value) == 0) {
-        // Check if this looks like a canary: non-zero, low byte is 0
-        if (existing_value != 0 && (existing_value & 0xFF) == 0) {
-            // Write sysinfo data starting AFTER the canary (skip first 8 bytes)
-            // This means info.uptime won't be written, which is acceptable
-            if (user_write(info_addr + 8, ((char*)&info) + 8, sizeof(info) - 8))
-                return _EFAULT;
-            return 0;
-        }
-    }
-
     if (user_put(info_addr, info))
         return _EFAULT;
     return 0;

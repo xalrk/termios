@@ -8,6 +8,7 @@
 #include "kernel/mm.h"
 #include "kernel/futex.h"
 #include "kernel/ptrace.h"
+#include "kernel/pidfd.h"
 #include "fs/fd.h"
 #include "fs/tty.h"
 #include "platform/platform.h"
@@ -152,6 +153,13 @@ static void reparent_children(struct task *task, struct task *new_parent) {
             notify(&child->ptrace.cond);
             unlock(&child->ptrace.lock);
             send_process_signal_locked(child, SIGKILL_, SIGINFO_NIL);
+        } else if (child->ptrace.traced) {
+            // Else it is let go and runs on untraced.
+            lock(&child->ptrace.lock);
+            child->ptrace.traced = false;
+            child->ptrace.stopped = false;
+            notify(&child->ptrace.cond);
+            unlock(&child->ptrace.lock);
         }
     }
 }
@@ -837,11 +845,14 @@ dword_t sys_exit_group(dword_t status) {
 #define WEXITED_ (1 << 2)
 #define WCONTINUED_ (1 << 3)
 #define WNOWAIT_ (1 << 24)
+#define __WNOTHREAD_ (1 << 29)
 #define __WALL_ (1 << 30)
+#define __WCLONE_ (1 << 31)
 
 #define P_ALL_ 0
 #define P_PID_ 1
 #define P_PGID_ 2
+#define P_PIDFD_ 3
 
 // returns false if the task cannot be reaped and true if the task was reaped
 static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
@@ -874,14 +885,15 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     return true;
 }
 
-static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {
+static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out, int options) {
     lock(&task->group->lock);
     bool stopped = task->group->stopped;
     unlock(&task->group->lock);
     if (!stopped || task->group->group_exit_code == 0)
         return false;
     dword_t exit_code = task->group->group_exit_code;
-    task->group->group_exit_code = 0;
+    if (!(options & WNOWAIT_))
+        task->group->group_exit_code = 0;
     info_out->child.status = exit_code;
     return true;
 }
@@ -901,7 +913,7 @@ static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, in
 
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
-    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
+    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out, options)) ||
         (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options))) {
         // As Linux's getrusage(RUSAGE_BOTH) of the child: its time so far
         // and its waited-for children's (pids_lock held, by do_wait).
@@ -923,7 +935,8 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
         // making GDB think we support events (we don't). I can't remember what
         // it fixed but until then commenting it out for now.
         info_out->child.status = /* task->ptrace.trap_event << 16 |*/ task->ptrace.signal << 8 | 0x7f;
-        task->ptrace.signal = 0;
+        if (!(options & WNOWAIT_))
+            task->ptrace.signal = 0;
         unlock(&task->ptrace.lock);
         return true;
     }
@@ -934,7 +947,7 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
 int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options) {
     if (idtype != P_ALL_ && idtype != P_PID_ && idtype != P_PGID_)
         return _EINVAL;
-    if (options & ~(WNOHANG_|WUNTRACED_|WEXITED_|WCONTINUED_|WNOWAIT_|__WALL_))
+    if (options & ~(WNOHANG_|WUNTRACED_|WEXITED_|WCONTINUED_|WNOWAIT_|__WNOTHREAD_|__WALL_|__WCLONE_))
         return _EINVAL;
 
     lock(&pids_lock);
@@ -1063,16 +1076,46 @@ static void waitid_decode_status(struct siginfo_ *info) {
     }
 }
 
-dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options) {
+dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, addr_t rusage_addr) {
     STRACE("waitid(%d, %d, %#x, %#x)", idtype, id, info_addr, options);
+    if (!(options & (WEXITED_ | WUNTRACED_ | WCONTINUED_)))
+        return _EINVAL;
+    if ((idtype == P_PID_ && id <= 0) || ((idtype == P_PGID_ || idtype == P_PIDFD_) && id < 0))
+        return _EINVAL;
+    if (idtype == P_PIDFD_) {
+        bool nonblock;
+        id = pidfd_get_pid(id, &nonblock);
+        if (id < 0)
+            return id;
+        idtype = P_PID_;
+        if (nonblock && !(options & WNOHANG_)) {
+            // Asked not to wait through the descriptor: EAGAIN, not 0.
+            struct siginfo_ probe = {};
+            int err = do_wait(P_PID_, id, &probe, NULL, options | WNOHANG_ | WNOWAIT_);
+            if (err < 0)
+                return err;
+            if (probe.child.pid == 0)
+                return _EAGAIN;
+        }
+    } else if (idtype == P_PGID_ && id == 0) {
+        id = current->group->pgid;
+    }
     struct siginfo_ info = {};
-    int_t res = do_wait(idtype, id, &info, NULL, options);
-    if (res < 0 || (res == 0 && info.child.pid == 0))
+    struct rusage_ rusage = {};
+    int_t res = do_wait(idtype, id, &info, &rusage, options);
+    if (res < 0)
         return res;
+    if (info.child.pid == 0) {
+        // Nothing yet (WNOHANG): all zero.
+        info = (struct siginfo_) {};
+        return info_addr != 0 && user_put(info_addr, info) ? _EFAULT : 0;
+    }
     // do_wait hands back the raw wait(2)-encoded status, which is what wait4
     // wants but not what waitid does: waitid must report the decoded value in
     // si_status and say which kind of event it was in si_code.
     waitid_decode_status(&info);
+    if (rusage_addr != 0 && user_put(rusage_addr, rusage))
+        return _EFAULT;
     if (info_addr != 0 && user_put(info_addr, info))
         return _EFAULT;
     return 0;
@@ -1080,8 +1123,10 @@ dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options) {
 
 dword_t sys_wait4(pid_t_ id, addr_t status_addr, dword_t options, addr_t rusage_addr) {
     STRACE("wait4(%d, %#x, %#x, %#x)", id, status_addr, options, rusage_addr);
-    if (options & WNOWAIT_)
+    if (options & (WNOWAIT_ | WEXITED_))
         return _EINVAL;
+    if (id == INT32_MIN)
+        return _ESRCH; // the group would have no number
 
     int idtype;
     if (id > 0)

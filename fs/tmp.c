@@ -243,7 +243,7 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     inode->stat.dev = fs->dev;
     inode->stat.mode = mode;
     inode->stat.nlink = S_ISDIR(mode) ? 2 : 1;
-    inode->stat.uid = current ? current->euid : 0;
+    inode->stat.uid = current ? current->fsuid : 0;
     inode->stat.gid = current ? current->egid : 0;
     inode->stat.blksize = TMPFS_BLOCK;
     if (S_ISDIR(mode))
@@ -495,9 +495,9 @@ static int build_path(struct tmp_fs *fs, struct tmp_inode *inode, char *buf, siz
 // Linux's sticky directory rule: in a directory with S_ISVTX only the owner
 // of the entry or of the directory (or root) may remove or rename it.
 static int sticky_check(struct tmp_inode *dir, struct tmp_inode *inode) {
-    if (!(dir->stat.mode & S_ISVTX) || superuser())
+    if (!(dir->stat.mode & S_ISVTX) || fs_superuser())
         return 0;
-    if (current->euid == inode->stat.uid || current->euid == dir->stat.uid)
+    if (current->fsuid == inode->stat.uid || current->fsuid == dir->stat.uid)
         return 0;
     return _EPERM;
 }
@@ -1873,7 +1873,7 @@ static int tmpfs_utime(struct mount *mount, const char *path, struct timespec at
     // Setting times to now needs write access; any other time, ownership.
     bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
         (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_);
-    if (!superuser() && current->euid != inode->stat.uid &&
+    if (!fs_superuser() && current->fsuid != inode->stat.uid &&
             (!only_now || access_check(&inode->stat, AC_W) < 0)) {
         err = only_now ? _EACCES : _EPERM;
     } else if (atime.tv_nsec != UTIME_OMIT_ || mtime.tv_nsec != UTIME_OMIT_) {

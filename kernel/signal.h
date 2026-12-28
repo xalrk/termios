@@ -30,7 +30,7 @@ struct sigaction_ {
     sigset_t_ mask;
 } __attribute__((packed));
 
-#define NUM_SIGS 64
+#define NUM_SIGS 65 // 1 to 64; there is no signal 0
 
 #define	SIGHUP_    1
 #define	SIGINT_    2
@@ -305,6 +305,7 @@ struct stack_t_ {
 #endif
 #define SS_ONSTACK_ 1
 #define SS_DISABLE_ 2
+#define SS_AUTODISARM_ (1u << 31)
 dword_t sys_sigaltstack(addr_t ss, addr_t old_ss);
 
 int_t sys_rt_sigsuspend(addr_t mask_addr, uint_t size);

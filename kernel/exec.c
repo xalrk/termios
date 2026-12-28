@@ -198,17 +198,17 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
     exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
 }
 
-int exec_unshare_files_fs(bool fs_too) {
+int task_unshare(bool files, bool fs) {
     struct fdtable *old_files = NULL, *new_files = NULL;
     struct fs_info *old_fs = NULL, *new_fs = NULL;
     // The count also takes in readers holding the table for a moment
     // (/proc): a copy then is harmless.
-    if (current->files != NULL && current->files->refcount > 1) {
+    if (files && current->files != NULL && current->files->refcount > 1) {
         new_files = fdtable_copy(current->files);
         if (IS_ERR(new_files))
             return PTR_ERR(new_files);
     }
-    if (fs_too && current->fs != NULL && current->fs->refcount > 1) {
+    if (fs && current->fs != NULL && current->fs->refcount > 1) {
         new_fs = fs_info_copy(current->fs);
         if (new_fs == NULL) {
             if (new_files != NULL)
@@ -232,6 +232,10 @@ int exec_unshare_files_fs(bool fs_too) {
     if (old_fs != NULL)
         fs_info_release(old_fs);
     return 0;
+}
+
+int exec_unshare_files_fs(bool fs_too) {
+    return task_unshare(true, fs_too);
 }
 
 static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {

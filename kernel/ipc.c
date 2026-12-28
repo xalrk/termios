@@ -528,7 +528,7 @@ int_t sys_mq_notify(fd_t mqdes, addr_t notification_addr) {
             return _EFAULT;
         if (event.method != SIGEV_NONE_ && event.method != SIGEV_SIGNAL_ && event.method != SIGEV_THREAD_)
             return _EINVAL;
-        if (event.method == SIGEV_SIGNAL_ && (event.signo < 0 || event.signo > NUM_SIGS))
+        if (event.method == SIGEV_SIGNAL_ && (event.signo < 0 || event.signo >= NUM_SIGS))
             return _EINVAL;
         // The C library asks for a thread through a netlink socket that the
         // kernel sends to, which is not there.

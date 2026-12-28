@@ -12,7 +12,7 @@
 // directory (S_ISVTX, such as /tmp) only the owner of the entry or of the
 // directory may remove it or rename it, or replace it by a rename.
 static int check_parent_write(const char *path, int flags) {
-    if (superuser())
+    if (fs_superuser())
         return 0;
     const char *slash = strrchr(path, '/');
     if (slash == NULL)
@@ -39,7 +39,7 @@ static int check_parent_write(const char *path, int flags) {
     if (err < 0)
         return err;
     if ((want & N_PARENT_DIR_REMOVE) && exists && (stat.mode & S_ISVTX) &&
-            current->euid != entry.uid && current->euid != stat.uid)
+            current->fsuid != entry.uid && current->fsuid != stat.uid)
         return _EPERM;
     return 0;
 }
@@ -66,7 +66,7 @@ static int may_follow_link(struct mount *mount, const char *link_path) {
         return 0;
     if (mount->fs->stat(mount, link_path, &link) < 0)
         return 0;
-    if (link.uid == current->euid || link.uid == dir.uid)
+    if (link.uid == current->fsuid || link.uid == dir.uid)
         return 0;
     return _EACCES;
 }

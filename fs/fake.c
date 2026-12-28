@@ -714,7 +714,7 @@ static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *i
     dir_path[len] = '\0';
     struct ish_stat dir;
     ino_t dir_inode;
-    ishstat->uid = current->euid;
+    ishstat->uid = current->fsuid;
     if (path_read_stat(fs, dir_path, &dir, &dir_inode)) {
         mode_t_ mode = ishstat->mode;
         ishstat->gid = new_file_gid(dir.mode, dir.gid, &mode);

@@ -571,7 +571,8 @@ static int queue_process_signal_locked(struct task *task, struct sighand *sighan
     // SIGURG, ignored by default, through a signalfd). Linux looks at the
     // mask of the thread named (for kill(), the leader's).
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
-    if (!blocked && signal_action(sighand, sig) == SIGNAL_IGNORE)
+    // A tracer sees also what the process ignores.
+    if (!blocked && !task->ptrace.traced && signal_action(sighand, sig) == SIGNAL_IGNORE)
         return 0;
 
     struct task *target = process_signal_target_locked(task, sighand, sig);
@@ -641,7 +642,7 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
     // A blocked signal is queued whatever its action (queue_process_signal_locked).
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
     int err = 0;
-    if (blocked || signal_action(sighand, sig) != SIGNAL_IGNORE)
+    if (blocked || task->ptrace.traced || signal_action(sighand, sig) != SIGNAL_IGNORE)
         err = deliver_signal_unlocked(task, sig, info, refusable);
     unlock(&sighand->lock);
     sighand_release(sighand);
@@ -1193,16 +1194,18 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
 #endif
 
     if (action->flags & SA_RESETHAND_)
-        *action = (struct sigaction_) {.handler = SIG_DFL_};
+        action->handler = SIG_DFL_; // the flags stay
     return handler_mask;
 }
 
+// Returns with the signal the tracer lets through in info->sig, or 0.
 void signal_delivery_stop(int sig, struct siginfo_ *info) {
     struct sighand *sighand = current->sighand;
     lock(&current->ptrace.lock);
     current->ptrace.stopped = true;
     current->ptrace.signal = sig;
     current->ptrace.info = *info;
+    current->ptrace.resume_signal = 0;
     unlock(&current->ptrace.lock);
     // The parent's process is told without this sighand lock: it may be
     // the parent's too (CLONE_SIGHAND), and pids_lock comes first.
@@ -1235,6 +1238,13 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
             unlock(&current->ptrace.lock);
             do_exit_group(SIGKILL_);
         }
+    }
+    int resume = current->ptrace.resume_signal;
+    if (resume == sig) {
+        *info = current->ptrace.info; // perhaps changed (PTRACE_SETSIGINFO)
+        info->sig = sig;
+    } else {
+        *info = (struct siginfo_) {.sig = resume, .code = SI_USER_};
     }
     unlock(&current->ptrace.lock);
     lock(&sighand->lock);
@@ -1280,7 +1290,8 @@ void receive_signals() {
             // Any signals received while waiting are left on the queue, except
             // for SIGKILL_, which causes an immediate exit.
             signal_delivery_stop(info.sig, &info);
-        } else {
+        }
+        if (info.sig != 0) {
             blocked |= receive_signal(sighand, &info, cont_gen);
         }
     }
@@ -1520,9 +1531,10 @@ void sighand_release(struct sighand *sighand) {
 }
 
 static int do_sigaction(int sig, const struct sigaction_ *action, struct sigaction_ *oldaction) {
-    if (sig >= NUM_SIGS)
+    if (sig < 1 || sig >= NUM_SIGS)
         return _EINVAL;
-    if (!signal_is_blockable(sig))
+    // Looking is allowed.
+    if (action != NULL && !signal_is_blockable(sig))
         return _EINVAL;
 
     // An action that ignores the signal discards it where it is pending, in
@@ -1795,14 +1807,13 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
     // The kernel silently removes SIGKILL/SIGSTOP from the signalfd mask.
     sigset_del(&mask, SIGKILL_);
     sigset_del(&mask, SIGSTOP_);
-    if (fd_no >= 0) {
+    if (fd_no != -1) {
         struct fd *fd FD_REF = f_get_retained(fd_no);
         if (fd == NULL)
             return _EBADF;
         if (fd->ops != &signalfd_ops)
             return _EINVAL;
         fd->data = (void *)(uintptr_t)mask;
-        fd_setflags(fd, flags & O_NONBLOCK_);
         return fd_no;
     }
     struct fd *fd = adhoc_fd_create(&signalfd_ops);
@@ -1837,16 +1848,14 @@ static void altstack_to_user(struct task *task, struct stack_t_ *user_stack) {
 
 dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
     STRACE("sigaltstack(0x%x, 0x%x)", ss_addr, old_ss_addr);
+    // The new one is read before the old one is written: they may be one
+    // structure.
+    struct stack_t_ ss = {}, old_ss = {};
+    if (ss_addr != 0 && user_get(ss_addr, ss))
+        return _EFAULT;
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
-    if (old_ss_addr != 0) {
-        struct stack_t_ old_ss = {};
-        altstack_to_user(current, &old_ss);
-        if (user_put(old_ss_addr, old_ss)) {
-            unlock(&sighand->lock);
-            return _EFAULT;
-        }
-    }
+    altstack_to_user(current, &old_ss);
     if (ss_addr != 0) {
 #if defined(GUEST_ARM64)
         if (is_on_altstack(current->cpu.sp, current)) {
@@ -1856,12 +1865,12 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
             unlock(&sighand->lock);
             return _EPERM;
         }
-        struct stack_t_ ss;
-        if (user_get(ss_addr, ss)) {
+        dword_t mode = ss.flags & ~SS_AUTODISARM_;
+        if (mode != 0 && mode != SS_ONSTACK_ && mode != SS_DISABLE_) {
             unlock(&sighand->lock);
-            return _EFAULT;
+            return _EINVAL;
         }
-        if (ss.flags & SS_DISABLE_) {
+        if (mode == SS_DISABLE_) {
             current->altstack = 0;
             current->altstack_size = 0;
         } else {
@@ -1874,7 +1883,7 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
         }
     }
     unlock(&sighand->lock);
-    return 0;
+    return old_ss_addr != 0 && user_put(old_ss_addr, old_ss) ? _EFAULT : 0;
 }
 
 int_t sys_rt_sigsuspend(addr_t mask_addr, uint_t size) {

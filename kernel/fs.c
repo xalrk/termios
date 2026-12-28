@@ -35,7 +35,7 @@ static void apply_umask(mode_t_ *mode) {
 }
 
 bool current_in_group(uid_t_ gid) {
-    if (current->egid == gid)
+    if (current->fsgid == gid)
         return true;
     unsigned n = current->ngroups < MAX_GROUPS ? current->ngroups : MAX_GROUPS;
     for (unsigned i = 0; i < n; i++)
@@ -47,12 +47,12 @@ bool current_in_group(uid_t_ gid) {
 int access_check(struct statbuf *stat, int check) {
     if (check == 0) return 0;
     // Root may do anything but run a file that no one may run.
-    if (superuser())
+    if (fs_superuser())
         return (check & AC_X) && !S_ISDIR(stat->mode) && !(stat->mode & 0111) ? _EACCES : 0;
     // Align check with the correct bits in mode: the owner's bits for the
     // owner, the group's for a member of the group (supplementary groups
     // included), the others' for everyone else.
-    if (current->euid == stat->uid) {
+    if (current->fsuid == stat->uid) {
         check <<= 6;
     } else if (current_in_group(stat->gid)) {
         check <<= 3;
@@ -65,10 +65,10 @@ int access_check(struct statbuf *stat, int check) {
 
 uid_t_ new_file_gid(mode_t_ dir_mode, uid_t_ dir_gid, mode_t_ *mode) {
     if (!(dir_mode & S_ISGID))
-        return current != NULL ? current->egid : 0;
+        return current != NULL ? current->fsgid : 0;
     if (S_ISDIR(*mode))
         *mode |= S_ISGID;
-    else if ((*mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) && current != NULL && !superuser() &&
+    else if ((*mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) && current != NULL && !fs_superuser() &&
             !current_in_group(dir_gid))
         *mode &= ~S_ISGID; // or anyone could make a program that runs as the group
     return dir_gid;
@@ -79,20 +79,20 @@ uid_t_ new_file_gid(mode_t_ dir_mode, uid_t_ dir_gid, mode_t_ *mode) {
 // groups; nobody else anything. A mode from someone outside the file's
 // group loses S_ISGID (attr->mode is changed). Sizes are checked elsewhere.
 int setattr_check(uid_t_ uid, uid_t_ gid, struct attr *attr) {
-    if (current == NULL || superuser() || attr->forced)
+    if (current == NULL || fs_superuser() || attr->forced)
         return 0;
     switch (attr->type) {
     case attr_uid:
         // Only a chown to the owner it already has, by that owner.
-        if (current->euid != uid || attr->uid != uid)
+        if (current->fsuid != uid || attr->uid != uid)
             return _EPERM;
         return 0;
     case attr_gid:
-        if (current->euid != uid || (attr->gid != gid && !current_in_group(attr->gid)))
+        if (current->fsuid != uid || (attr->gid != gid && !current_in_group(attr->gid)))
             return _EPERM;
         return 0;
     case attr_mode:
-        if (current->euid != uid)
+        if (current->fsuid != uid)
             return _EPERM;
         if (!current_in_group(gid))
             attr->mode &= ~S_ISGID;
@@ -149,13 +149,15 @@ dword_t sys_faccessat2(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags)
     if (flags & AT_EACCESS_)
         return by_fd ? fd_access(at, mode) : generic_accessat(at, path, mode, follow_links);
 
-    uid_t_ uid_tmp = current->euid;
-    uid_t_ gid_tmp = current->egid;
-    current->euid = current->uid;
-    current->egid = current->gid;
+    uid_t_ uid_tmp = current->euid, fsuid_tmp = current->fsuid;
+    uid_t_ gid_tmp = current->egid, fsgid_tmp = current->fsgid;
+    current->euid = current->fsuid = current->uid;
+    current->egid = current->fsgid = current->gid;
     int err = by_fd ? fd_access(at, mode) : generic_accessat(at, path, mode, follow_links);
     current->euid = uid_tmp;
     current->egid = gid_tmp;
+    current->fsuid = fsuid_tmp;
+    current->fsgid = fsgid_tmp;
     return err;
 }
 
@@ -1382,14 +1384,14 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
     const char *target = path_addr != 0 ? path : ".";
     // As on Linux: the owner (or root) may set any times; anyone with write
     // permission may set them to the current time.
-    if (!superuser()) {
+    if (!fs_superuser()) {
         now = now || ((atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
                 (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_));
         struct statbuf stat;
         int err = generic_statat(at, target, &stat, follow_links);
         if (err < 0)
             return err;
-        if (current->euid != stat.uid) {
+        if (current->fsuid != stat.uid) {
             if (!now)
                 return _EPERM;
             if (access_check(&stat, AC_W) < 0)
@@ -1758,6 +1760,26 @@ dword_t sys_fsync(fd_t f) {
     if (fd->ops->fsync)
         err = fd->ops->fsync(fd);
     return err;
+}
+
+int_t sys_syncfs(fd_t f) {
+    STRACE("syncfs(%d)", f);
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL || (fd->flags & O_PATH_))
+        return _EBADF;
+    // What the file system holds goes to the host as it is written, which
+    // takes care of the rest; this file is made sure of.
+    return fd->ops->fsync && S_ISREG(fd_file_type(fd)) ? fd->ops->fsync(fd) : 0;
+}
+
+int_t sys_readahead(fd_t f, off_t_ offset, size_t count) {
+    STRACE("readahead(%d, %lld, %zu)", f, (long long) offset, count);
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL || (fd->flags & O_PATH_) || (fd->flags & O_ACCMODE_) == O_WRONLY_)
+        return _EBADF;
+    if (!S_ISREG(fd_file_type(fd)))
+        return _EINVAL;
+    return 0; // a hint
 }
 
 #define SYNC_FILE_RANGE_WAIT_BEFORE_ 1

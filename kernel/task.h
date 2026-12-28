@@ -33,7 +33,7 @@ struct task {
     uid_t_ euid, egid;
     uid_t_ suid, sgid;
     // File system ids: set to euid and egid whenever those change, and by
-    // setfsuid and setfsgid. Nothing checks them yet.
+    // setfsuid and setfsgid: whose files these are and who opens them.
     uid_t_ fsuid, fsgid;
 #define MAX_GROUPS 32
     unsigned ngroups;
@@ -99,6 +99,7 @@ struct task {
         bool traced;
         bool stopped;
         int signal;
+        int resume_signal; // what PTRACE_CONT lets through
         struct siginfo_ info;
         int trap_event;
         unsigned options; // PTRACE_SETOPTIONS (only PTRACE_O_EXITKILL acts)
@@ -398,7 +399,11 @@ void task_run_current(void);
 extern void (*exit_hook)(struct task *task, int code);
 
 #define superuser() (current != NULL && current->euid == 0)
+// May pass over the permissions of files: setfsuid gives that up for a while.
+#define fs_superuser() (superuser() && current->fsuid == 0)
 
+#define CAP_SETPCAP_ 8
+#define CAP_SYS_ADMIN_ 21
 #define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
 #define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
 uint64_t task_cap_permitted(struct task *task);

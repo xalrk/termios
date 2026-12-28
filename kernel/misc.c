@@ -18,6 +18,10 @@
 #define PR_SET_NO_NEW_PRIVS_ 38
 #define PR_GET_NO_NEW_PRIVS_ 39
 #define PR_GET_SECCOMP_ 21
+#define PR_GET_TIMING_ 13
+#define PR_SET_TIMING_ 14
+#define PR_GET_SECUREBITS_ 27
+#define PR_SET_SECUREBITS_ 28
 #define PR_CAPBSET_DROP_ 24
 #define PR_SET_TIMERSLACK_ 29
 #define PR_GET_TIMERSLACK_ 30
@@ -78,7 +82,7 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
         }
         case PR_SET_PDEATHSIG_:
             STRACE("prctl(PR_SET_PDEATHSIG, %d)", (int) arg2);
-            if (arg2 > NUM_SIGS)
+            if (arg2 >= NUM_SIGS)
                 return _EINVAL;
             lock(&pids_lock);
             current->pdeathsig = (int) arg2;
@@ -102,7 +106,7 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
                 return _EINVAL;
             return !(current->cap_bset_dropped >> arg2 & 1);
         case PR_CAPBSET_DROP_:
-            if (!superuser())
+            if (!(task_cap_effective(current) >> CAP_SETPCAP_ & 1))
                 return _EPERM;
             if (arg2 > CAP_LAST_CAP_)
                 return _EINVAL;
@@ -123,6 +127,14 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
                     return _EPERM;
             }
             return _EINVAL;
+        case PR_GET_SECUREBITS_:
+            return 0;
+        case PR_SET_SECUREBITS_:
+            return _EPERM;
+        case PR_GET_TIMING_:
+            return 0; // statistical, the only one
+        case PR_SET_TIMING_:
+            return arg2 != 0 ? _EINVAL : 0;
         case PR_SET_CHILD_SUBREAPER_:
             lock(&pids_lock);
             current->group->child_subreaper = arg2 != 0;
