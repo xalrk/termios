@@ -622,6 +622,15 @@ void fsnotify_group_close(struct fsnotify_group *g) {
     group_release(g);
 }
 
+void fsnotify_group_each(struct fsnotify_group *g,
+        void (*show)(void *data, int wd, ino_t ino, uint32_t mask), void *data) {
+    lock(&registry_lock);
+    struct fsn_watch *w;
+    list_for_each_entry(&g->watches, w, group_link)
+        show(data, w->wd, w->inode->ino, w->mask);
+    unlock(&registry_lock);
+}
+
 static struct fsn_watch *group_find_wd_locked(struct fsnotify_group *g, int wd) {
     struct fsn_watch *w;
     list_for_each_entry(&g->watches, w, group_link) {

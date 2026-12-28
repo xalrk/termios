@@ -62,13 +62,6 @@
 #define UTIME_OMIT_ ((1l << 30) - 2l)
 
 // fcntl(2) F_ADD_SEALS
-#define F_SEAL_SEAL_ 0x01
-#define F_SEAL_SHRINK_ 0x02
-#define F_SEAL_GROW_ 0x04
-#define F_SEAL_WRITE_ 0x08
-#define F_SEAL_FUTURE_WRITE_ 0x10
-#define F_SEAL_EXEC_ 0x20
-#define F_ALL_SEALS_ 0x3f
 
 struct tmp_fs {
     lock_t lock;
@@ -1337,7 +1330,10 @@ static struct fd *tmpfs_open(struct mount *mount, const char *path, int flags, i
             goto fail_inode;
         }
         lock(&inode->lock);
-        err = file_resize_locked(inode, 0);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
         if (err == 0)
             inode_touch_locked(inode, TOUCH_M | TOUCH_C);
         unlock(&inode->lock);

@@ -63,7 +63,9 @@ static int timer_spec_from_user(struct itimerspec_ itspec, int_t flags, clockid_
     *spec = timer_spec_to_real(itspec);
     if ((flags & TIMER_ABSTIME_) && !timespec_is_zero(spec->value)) {
         spec->value = timespec_subtract(spec->value, timespec_now(clockid));
-        if (!timespec_positive(spec->value))
+        // One in the past stays negative: it runs out at once, and the
+        // periods since then count.
+        if (timespec_is_zero(spec->value))
             spec->value = (struct timespec) {0, 1};
     }
     return 0;
@@ -882,6 +884,9 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     } else if (user_get(sigevent_addr, sigev)) {
         return _EFAULT;
     }
+    // The C library makes the thread; to the kernel it is a signal.
+    if (sigev.method == SIGEV_THREAD_)
+        sigev.method = SIGEV_SIGNAL_;
     if (sigev.method != SIGEV_SIGNAL_ && sigev.method != SIGEV_NONE_ && sigev.method != SIGEV_THREAD_ID_)
         return _EINVAL;
     // A timer that sends a signal must name one iSH has (Linux: EINVAL

@@ -961,6 +961,12 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
         err = argc;
         goto err_free_argv;
     }
+    // Programs take argv[0] for granted: Linux gives them an empty one.
+    if (argc == 0) {
+        argv[0] = argv[1] = '\0';
+        argc = 1;
+        argv_used = 1;
+    }
 
     envp = malloc(envp_cap);
     if (envp == NULL)

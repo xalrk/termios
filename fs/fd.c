@@ -450,10 +450,12 @@ static int pipe_get_size(struct fd *fd) {
 #endif
 }
 
+_Atomic int pipe_size_max = PIPE_SIZE_MAX_;
+
 static int pipe_set_size(struct fd *fd, dword_t size) {
     if (size > INT_MAX)
         return _EINVAL;
-    if (size > PIPE_SIZE_MAX_)
+    if (size > PIPE_SIZE_MAX_ || (size > (dword_t) pipe_size_max && !superuser()))
         return _EPERM;
 #if defined(__linux__)
     int res = fcntl(fd->real_fd, 1031 /* F_SETPIPE_SZ */, (int) size);

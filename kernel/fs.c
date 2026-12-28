@@ -264,15 +264,16 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
 
 int_t sys_memfd_create(addr_t name_addr, uint_t flags) {
     char name[256];
-    if (name_addr != 0 && user_read_string(name_addr, name, sizeof(name)))
-        return _EFAULT;
-    STRACE("memfd_create(\"%s\", %#x)", name_addr ? name : "", flags);
+    int name_err = name_addr != 0 ? user_read_string(name_addr, name, sizeof(name)) : 0;
+    STRACE("memfd_create(\"%s\", %#x)", name_addr && (name_err == 0 || name_err == 2) ? name : "", flags);
     if ((flags & ~(MFD_CLOEXEC_ | MFD_ALLOW_SEALING_ | MFD_NOEXEC_SEAL_ | MFD_EXEC_)) ||
             ((flags & MFD_NOEXEC_SEAL_) && (flags & MFD_EXEC_)))
         return _EINVAL;
     if (name_addr == 0)
         return _EFAULT;
-    if (strlen(name) > 249) // Linux: at most 249 bytes
+    if (name_err != 0 && name_err != 2)
+        return _EFAULT;
+    if (name_err == 2 || strlen(name) > 249) // Linux: at most 249 bytes
         return _EINVAL;
     // A tmpfs file: resizable, mappable, and its pages charged like tmpfs.
     struct fd *fd = tmpfs_memfd_create(name, flags & (MFD_ALLOW_SEALING_ | MFD_NOEXEC_SEAL_));
@@ -1707,6 +1708,10 @@ dword_t sys_fallocate(fd_t f, dword_t mode, off_t_ offset, off_t_ len) {
     if (err < 0)
         return err;
     off_t_ size = statbuf.size;
+    int seals = tmpfs_get_seals(fd);
+    if (seals > 0 && (((punch || zero) && (seals & (F_SEAL_WRITE_ | F_SEAL_FUTURE_WRITE_))) ||
+            ((seals & F_SEAL_GROW_) && !keep && end > size)))
+        return _EPERM;
     if (punch || zero) {
         err = zero_range(fd, offset, end < size ? end : size);
         if (err < 0)
@@ -1998,6 +2003,27 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
         fd_set_position(out, out_pos);
     }
     return total;
+}
+
+// No file system here has extended attributes, but a file that is not there
+// or cannot be reached is still that.
+static dword_t xattr_path(addr_t path_addr, bool follow) {
+    char path[MAX_PATH];
+    int err = user_read_path(path_addr, path, sizeof(path));
+    struct statbuf stat;
+    if (err == 0)
+        err = generic_statat(AT_PWD, path, &stat, follow);
+    return err < 0 ? err : _EOPNOTSUPP;
+}
+dword_t sys_xattr_path(addr_t path_addr) {
+    return xattr_path(path_addr, true);
+}
+dword_t sys_xattr_lpath(addr_t path_addr) {
+    return xattr_path(path_addr, false);
+}
+dword_t sys_xattr_fd(fd_t f) {
+    struct fd *fd FD_REF = f_get_retained(f);
+    return fd == NULL || (fd->flags & O_PATH_) ? _EBADF : _EOPNOTSUPP;
 }
 
 dword_t sys_xattr_stub(addr_t UNUSED(path_addr), addr_t UNUSED(name_addr),

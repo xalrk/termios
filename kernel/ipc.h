@@ -6,6 +6,7 @@
 
 // The limits of System V IPC and POSIX message queues, Linux's defaults.
 #define IPC_MSGMNI 32000
+extern _Atomic int ipc_msgmni, ipc_shmmni; // as set in /proc/sys/kernel
 #define IPC_MSGMAX 8192
 #define IPC_MSGMNB 16384
 #define IPC_SEMMNI 32000

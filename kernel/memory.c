@@ -839,7 +839,7 @@ int pt_map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned flags)
 // keeps its contents, and so its charge, whatever its protection.
 #define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY | \
         P_FILE_TOUCH | P_FILE_TOUCHED | P_WIPEONFORK | P_DONTFORK | \
-        P_NEVER_WRITE)
+        P_NEVER_WRITE | P_LOCKED)
 
 // The high bit serializes shared-backing upgrade claims. Debt below it is
 // owned by this allocation, never by individual aliases. Claim through host
@@ -1190,7 +1190,7 @@ void pt_move(struct mem *mem, page_t from, page_t to, pages_t pages) {
     mem_changed(mem);
 }
 
-void pt_set_fork_flags(struct mem *mem, page_t start, pages_t pages, unsigned set, unsigned clear) {
+void pt_change_flags(struct mem *mem, page_t start, pages_t pages, unsigned set, unsigned clear) {
     for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
         struct pt_entry *entry = mem_pt(mem, page);
         if (entry != NULL)
@@ -1222,7 +1222,7 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
         struct pt_entry *dst_entry = mem_pt_new(dst, page);
         dst_entry->data = entry->data;
         dst_entry->offset = entry->offset;
-        dst_entry->flags = entry->flags;
+        dst_entry->flags = entry->flags & ~P_LOCKED;
 #if ANON_MMAP_LIMIT_PAGES > 0
         if (anon_page_is_charged(entry->flags))
             anon_copied++;

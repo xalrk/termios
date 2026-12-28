@@ -258,7 +258,7 @@ dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
 
 // The task a scheduling call names, 0 for the caller. Caller holds pids_lock.
 static struct task *sched_find_task(pid_t_ pid) {
-    return pid == 0 ? current : pid_get_task(pid);
+    return pid == 0 ? current : pid_get_task_zombie(pid);
 }
 
 // Whether the caller may change that task's scheduling.

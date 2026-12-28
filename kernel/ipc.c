@@ -598,6 +598,7 @@ struct ipc_object {
 struct ipc_table {
     struct ipc_object *objects;
     int count, max;
+    _Atomic int *setting; // the most objects, when it can be changed
     unsigned seq;
     _Atomic int *next_id;
 };
@@ -662,9 +663,10 @@ struct shm_attach {
 #define SEMVMX 32767
 
 _Atomic int ipc_msg_next_id = -1, ipc_sem_next_id = -1, ipc_shm_next_id = -1;
-static struct ipc_table msg_table = {.max = IPC_MSGMNI, .next_id = &ipc_msg_next_id};
+_Atomic int ipc_msgmni = IPC_MSGMNI, ipc_shmmni = IPC_SHMMNI;
+static struct ipc_table msg_table = {.setting = &ipc_msgmni, .next_id = &ipc_msg_next_id};
 static struct ipc_table sem_table = {.max = IPC_SEMMNI, .next_id = &ipc_sem_next_id};
-static struct ipc_table shm_table = {.max = IPC_SHMMNI, .next_id = &ipc_shm_next_id};
+static struct ipc_table shm_table = {.setting = &ipc_shmmni, .next_id = &ipc_shm_next_id};
 static struct sem_undo *sem_undos;
 static struct shm_attach *shm_attaches;
 
@@ -731,7 +733,7 @@ static int ipc_get(struct ipc_table *table, int key, int flags, struct ipc_objec
 
 // Gives obj an id and links it in, or _ENOSPC at the limit.
 static int ipc_add(struct ipc_table *table, struct ipc_object *obj, int key, int flags) {
-    if (table->count >= table->max)
+    if (table->count >= (table->setting != NULL ? atomic_load(table->setting) : table->max))
         return _ENOSPC;
     int index = 0;
     struct ipc_object **link = &table->objects;
@@ -849,7 +851,7 @@ int_t sys_msgget(int_t key, int_t msgflg) {
 static int msg_info(int_t cmd, addr_t buf_addr) {
     struct guest_msginfo info = {
         .msgpool = IPC_MSGMNI * IPC_MSGMNB / 1024, .msgmap = IPC_MSGMNB, .msgmax = IPC_MSGMAX, .msgmnb = IPC_MSGMNB,
-        .msgmni = IPC_MSGMNI, .msgssz = 16, .msgtql = IPC_MSGMNB, .msgseg = 0xffff,
+        .msgmni = ipc_msgmni, .msgssz = 16, .msgtql = IPC_MSGMNB, .msgseg = 0xffff,
     };
     lock(&shm_lock);
     if (cmd == MSG_INFO_) {
@@ -1578,7 +1580,7 @@ static int shm_info(int_t cmd, addr_t buf_addr) {
     unlock(&shm_lock);
     if (cmd == SHM_INFO_)
         return user_put(buf_addr, used) ? _EFAULT : highest;
-    struct guest_shminfo limits = {.shmmax = IPC_SHMMAX, .shmmin = 1, .shmmni = IPC_SHMMNI, .shmseg = IPC_SHMMNI, .shmall = IPC_SHMMAX};
+    struct guest_shminfo limits = {.shmmax = IPC_SHMMAX, .shmmin = 1, .shmmni = ipc_shmmni, .shmseg = ipc_shmmni, .shmall = IPC_SHMMAX};
     return user_put(buf_addr, limits) ? _EFAULT : highest;
 }
 

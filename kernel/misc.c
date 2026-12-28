@@ -194,7 +194,24 @@ int_t sys_membarrier(int_t cmd, dword_t flags, int_t cpu_id) {
         return _EINVAL;
     if (!(cmd & MEMBARRIER_SUPPORTED_CMDS) || (cmd & ~MEMBARRIER_SUPPORTED_CMDS))
         return _EINVAL;
+    if (cmd & (cmd - 1))
+        return _EINVAL; // one at a time
     (void)cpu_id;
+    // A process says first that it will use the ones for itself.
+    switch (cmd) {
+        case MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED:
+        case MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE:
+        case MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ:
+            atomic_fetch_or(&current->mm->membarriers, cmd);
+            break;
+        case MEMBARRIER_CMD_PRIVATE_EXPEDITED:
+        case MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE:
+        case MEMBARRIER_CMD_PRIVATE_EXPEDITED_RSEQ:
+            // The register command is the next bit.
+            if (!(atomic_load(&current->mm->membarriers) & (cmd << 1)))
+                return _EPERM;
+            break;
+    }
     atomic_thread_fence(memory_order_seq_cst);
     return 0;
 }

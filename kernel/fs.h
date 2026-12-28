@@ -244,7 +244,16 @@ extern const struct fs_ops tmpfs;
 struct fd *tmpfs_memfd_create(const char *name, bool allow_sealing);
 // fcntl F_ADD_SEALS and F_GET_SEALS; EINVAL when the file takes no seals.
 int tmpfs_add_seals(struct fd *fd, dword_t seals);
+#define F_SEAL_SEAL_ 0x01
+#define F_SEAL_SHRINK_ 0x02
+#define F_SEAL_GROW_ 0x04
+#define F_SEAL_WRITE_ 0x08
+#define F_SEAL_FUTURE_WRITE_ 0x10
+#define F_SEAL_EXEC_ 0x20
+#define F_ALL_SEALS_ 0x3f
 int tmpfs_get_seals(struct fd *fd);
+// The inotify group of a descriptor, NULL for any other one.
+struct fsnotify_group *inotify_group(struct fd *fd);
 extern const struct fs_ops fusefs;
 // Makes a file system type known to mount(2) by name. A type registered with
 // FS_APP_ONLY is refused (EPERM) when a guest program names it: only the app

@@ -218,6 +218,9 @@ extern atomic_uint fsnotify_max_user_watches;
 // Internal interface, also used by the native unit test.
 struct fsnotify_group;
 struct fsnotify_group *fsnotify_group_new(void);
+// Calls show for each watch of the group, for /proc/PID/fdinfo.
+void fsnotify_group_each(struct fsnotify_group *group,
+        void (*show)(void *data, int wd, ino_t ino, uint32_t mask), void *data);
 // The guest fd woken by poll_wakeup() when events arrive.
 void fsnotify_group_attach_fd(struct fsnotify_group *group, struct fd *fd);
 void fsnotify_group_close(struct fsnotify_group *group);

@@ -87,6 +87,8 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "AnonPages:      ", used_bytes > shmem_bytes ? used_bytes - shmem_bytes : 0);
     show_kb(buf, "Mapped:         ", 0);
     show_kb(buf, "Slab:           ", 0);
+    show_kb(buf, "CommitLimit:    ", usage.total / 2);
+    show_kb(buf, "Committed_AS:   ", used_bytes);
     return 0;
 }
 

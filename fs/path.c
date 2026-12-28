@@ -132,6 +132,19 @@ restart:;
     while (*p == '/')
         p++;
 
+    // A search goes through the directory it starts in too (root may enter
+    // any).
+    if (at_path != NULL && *p != '\0' && !fs_superuser() && *at_path != '\0' && strcmp(at_path, "/") != 0) {
+        char start_path[MAX_PATH];
+        strcpy(start_path, out);
+        struct mount *mount = find_mount_and_trim_path(start_path);
+        struct statbuf stat;
+        int err = mount->fs->stat != NULL ? mount->fs->stat(mount, start_path, &stat) : _ENOSYS;
+        mount_release(mount);
+        if (err >= 0 && S_ISDIR(stat.mode) && (err = access_check(&stat, AC_X)) < 0)
+            return err;
+    }
+
     while (*p != '\0') {
         if (p[0] == '.') {
             if (p[1] == '\0' || p[1] == '/') {

@@ -298,5 +298,7 @@ int f_close(fd_t f);
 #else
 #define PIPE_SIZE_MAX_ 65536
 #endif
+// The most a process other than root's may ask for (/proc/sys/fs/pipe-max-size).
+extern _Atomic int pipe_size_max;
 
 #endif

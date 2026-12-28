@@ -4,7 +4,9 @@
 #include "kernel/calls.h"
 #include "fs/proc.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/tty.h"
+#include "kernel/fsnotify.h"
 #include "kernel/fs.h"
 #include "kernel/vdso.h"
 #include "util/sync.h"
@@ -109,8 +111,10 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
         // Pages mapped inside a reservation are counted with it above.
         if (pt != NULL) {
             unsigned flags = pt_entry_flags(pt);
-            if (!(flags & P_ANONYMOUS) || (flags & P_CHARGED))
+            if (!(flags & P_ANONYMOUS) || (flags & (P_CHARGED | P_LOCKED)))
                 vm->resident++;
+            if (flags & P_LOCKED)
+                vm->locked++;
         }
         if (pt != NULL && !reserved) {
             unsigned flags = pt_entry_flags(pt);
@@ -448,7 +452,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "NSsid:\t%d\n", sid);
     if (has_mm) {
         proc_printf(buf, "VmSize:\t%8llu kB\n", ((unsigned long long) vm.size << (PAGE_BITS - 10)));
-        proc_printf(buf, "VmLck:\t%8d kB\n", 0);
+        proc_printf(buf, "VmLck:\t%8llu kB\n", ((unsigned long long) vm.locked << (PAGE_BITS - 10)));
         proc_printf(buf, "VmRSS:\t%8llu kB\n", ((unsigned long long) vm.resident << (PAGE_BITS - 10)));
         proc_printf(buf, "VmData:\t%8llu kB\n", ((unsigned long long) vm.data << (PAGE_BITS - 10)));
         proc_printf(buf, "VmStk:\t%8llu kB\n", ((unsigned long long) vm.stack << (PAGE_BITS - 10)));
@@ -729,12 +733,12 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
             if (pt == NULL)
                 break;
             unsigned flags = pt_entry_flags(pt);
-            if ((flags & P_RWX) != (start_flags & P_RWX))
+            if ((flags & (P_RWX | P_LOCKED)) != (start_flags & (P_RWX | P_LOCKED)))
                 break;
             // region continues if data is the same or both are anonymous
             if (!(pt->data == data || (flags & P_ANONYMOUS && start_flags & P_ANONYMOUS)))
                 break;
-            if (!(flags & P_ANONYMOUS) || (flags & P_CHARGED))
+            if (!(flags & P_ANONYMOUS) || (flags & (P_CHARGED | P_LOCKED)))
                 resident++;
             if (flags & P_CHARGED)
                 charged++;
@@ -757,7 +761,7 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
                 path_strip_root(path, root);
         }
 #ifdef GUEST_ARM64
-        proc_printf(buf, "%012llx-%012llx %c%c%c%c %08lx 00:00 %-10d %s\n",
+        proc_printf(buf, "%08llx-%08llx %c%c%c%c %08lx 00:00 %-10d %s\n",
                 (unsigned long long)(start << PAGE_BITS),
                 (unsigned long long)(end << PAGE_BITS),
 #else
@@ -782,12 +786,13 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
         proc_printf(buf, "Shared_Clean:   %8llu kB\nShared_Dirty:   %8llu kB\n", shared ? clean : 0, shared ? dirty : 0);
         proc_printf(buf, "Private_Clean:  %8llu kB\nPrivate_Dirty:  %8llu kB\n", shared ? 0 : clean, shared ? 0 : dirty);
         proc_printf(buf, "Referenced:     %8llu kB\nAnonymous:      %8llu kB\n", clean + dirty, dirty);
-        proc_printf(buf, "Swap:           %8d kB\nLocked:         %8d kB\n", 0, 0);
-        proc_printf(buf, "VmFlags:%s%s%s%s%s%s%s\n",
+        proc_printf(buf, "Swap:           %8d kB\nLocked:         %8llu kB\n", 0,
+                start_flags & P_LOCKED ? (unsigned long long) (end - start) * kb : 0);
+        proc_printf(buf, "VmFlags:%s%s%s%s%s%s%s%s\n",
                 start_flags & P_READ ? " rd" : "", start_flags & P_WRITE ? " wr" : "",
                 start_flags & P_EXEC ? " ex" : "", shared ? " sh" : "",
                 start_flags & P_GROWSDOWN ? " gd" : "", start_flags & P_DONTFORK ? " dc" : "",
-                start_flags & P_WIPEONFORK ? " wf" : "");
+                start_flags & P_LOCKED ? " lo" : "", start_flags & P_WIPEONFORK ? " wf" : "");
     }
     read_wrunlock(&mem->lock);
 }
@@ -915,6 +920,7 @@ static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position
 
 
 static struct proc_dir_entry proc_pid_fd;
+static struct proc_dir_entry proc_pid_fdinfo;
 
 static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
     struct task *task = proc_get_task(entry);
@@ -970,6 +976,57 @@ static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
     int err = generic_getpath_seen(fd, buf, NULL);
     fd_close(fd);
     return err;
+}
+
+static bool proc_pid_fdinfo_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
+    bool any_left = proc_pid_fd_readdir(entry, index, next_entry);
+    if (any_left)
+        next_entry->meta = &proc_pid_fdinfo;
+    return any_left;
+}
+
+static void proc_show_watch(void *buf, int wd, ino_t ino, uint32_t mask) {
+    proc_printf(buf, "inotify wd:%x ino:%llx sdev:0 mask:%x ignored_mask:0\n", wd, (unsigned long long) ino, mask);
+}
+
+// /proc/PID/fdinfo/N: the position and flags of an open file.
+static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    if (!task_may_access(task)) {
+        proc_put_task(task);
+        return _EACCES;
+    }
+    lock(&task->files->lock);
+    struct fd *fd = fdtable_get(task->files, entry->fd);
+    bool cloexec = false;
+    if (fd != NULL) {
+        fd = fd_retain(fd);
+        cloexec = bit_test(entry->fd, task->files->cloexec);
+    }
+    unlock(&task->files->lock);
+    proc_put_task(task);
+    if (fd == NULL)
+        return _ENOENT;
+    off_t_ pos = 0;
+    if (S_ISREG(fd->type) && fd->ops->lseek != NULL && !(fd->flags & O_PATH_)) {
+        lock(&fd->lock);
+        pos = fd->ops->lseek(fd, 0, LSEEK_CUR);
+        unlock(&fd->lock);
+    }
+    int flags = fd_getflags(fd);
+    if (flags < 0)
+        flags = fd->flags;
+    proc_printf(buf, "pos:\t%lld\nflags:\t0%o\nmnt_id:\t%u\n", pos < 0 ? 0 : (long long) pos,
+            (flags & ~O_CLOEXEC_) | (cloexec ? O_CLOEXEC_ : 0), fd->mount != NULL ? fd->mount->id : 0);
+    if (fd->inode != NULL)
+        proc_printf(buf, "ino:\t%llu\n", (unsigned long long) fd->inode->number);
+    struct fsnotify_group *group = inotify_group(fd);
+    if (group != NULL)
+        fsnotify_group_each(group, proc_show_watch, buf);
+    fd_close(fd);
+    return 0;
 }
 
 static int proc_pid_exe_readlink(struct proc_entry *entry, char *buf) {
@@ -1051,6 +1108,7 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
     {"environ", S_IFREG | 0400, .open = proc_pid_access_open, .show = proc_pid_environ_show},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
+    {"fdinfo", S_IFDIR | 0500, .readdir = proc_pid_fdinfo_readdir},
     {"limits", .show = proc_pid_limits_show},
     {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"mem", S_IFREG | 0600, .open = proc_pid_mem_open, .pread = proc_pid_mem_pread,
@@ -1079,6 +1137,7 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
     {"environ", S_IFREG | 0400, .open = proc_pid_access_open, .show = proc_pid_environ_show},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
+    {"fdinfo", S_IFDIR | 0500, .readdir = proc_pid_fdinfo_readdir},
     {"limits", .show = proc_pid_limits_show},
     {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"oom_score", .show = proc_pid_oom_score_show},
@@ -1092,6 +1151,9 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
 
 static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
     .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
+
+static struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
+    .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
 
 static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,
     .children = &proc_tid_children, .getname = proc_pid_task_getname};
