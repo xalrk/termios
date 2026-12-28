@@ -8,10 +8,10 @@
 // it. security.* is kept for programs that copy it, may be read by anyone
 // and written by root, and has no meaning here, with one exception: setting
 // security.capability is refused with ENOTSUP. The kernel gives no program
-// capabilities for it, and an installer that is told so falls back to what
-// works here (Debian's ping package then makes ping set-user-ID root), while
-// one told that it was set would leave a program that cannot do its work. It
-// reads as absent, so there is none for a write to the file to clear.
+// capabilities for it, and an installer that is told so can fall back to
+// what works here, such as the set-user-ID bit, while one told that it was
+// set would leave a program that cannot do its work. It reads as absent, so
+// there is none for a write to the file to clear.
 // system.posix_acl_access and system.posix_acl_default are not supported, as
 // access control lists are not enforced.
 #include <stdlib.h>
