@@ -44,6 +44,14 @@ static struct migration {
         "create trigger if not exists bind_meta_cleanup after delete on stats "
         "begin delete from bind_meta where inode = old.inode; end;"
     },
+    // version 5: extended attributes, for the same reasons in a table of
+    // their own with a trigger. A build from before this version leaves the
+    // version number and the table alone. Its rebuild gives every file a new
+    // inode number and deletes the old rows, attributes included; they are
+    // lost then, but never found on another file.
+    {
+        FAKEFS_XATTRS_SQL
+    },
 };
 
 int fakefs_migrate(struct fakefs_db *fs, int UNUSED(root_fd)) {

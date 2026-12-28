@@ -38,12 +38,19 @@ int fakefs_rebuild(struct fakefs_db *fs, int root_fd) {
     EXEC("create table stats_old (inode integer primary key, stat blob)");
     EXEC("insert into paths_old select * from paths");
     EXEC("insert into stats_old select * from stats");
+    // Deleting the stats rows deletes their extended attributes too (the
+    // trigger of fs/fake-migrate.c).
+    EXEC("create table xattrs_old (inode integer, name blob, value blob, primary key (inode, name)) without rowid");
+    EXEC("insert into xattrs_old select inode, name, value from xattrs");
     EXEC("delete from paths");
     EXEC("delete from stats");
     sqlite3_stmt *get_paths = PREPARE("select path, inode from paths_old");
     sqlite3_stmt *read_stat = PREPARE("select stat from stats_old where inode = ?");
     sqlite3_stmt *write_path = PREPARE("insert into paths (path, inode) values (?, ?)");
     sqlite3_stmt *write_stat = PREPARE("replace into stats (inode, stat) values (?, ?)");
+
+    sqlite3_stmt *write_xattrs = PREPARE("insert or replace into xattrs (inode, name, value) "
+            "select ?, name, value from xattrs_old where inode = ?");
 
     struct list hashtable[2000];
 #define HASH_SIZE (sizeof(hashtable)/sizeof(hashtable[0]))
@@ -94,6 +101,10 @@ int fakefs_rebuild(struct fakefs_db *fs, int root_fd) {
         err = sqlite3_bind_blob(write_stat, 2, stat_data, stat_data_size, SQLITE_TRANSIENT); CHECK_ERR();
         STEP(write_stat);
         RESET(write_stat);
+        err = sqlite3_bind_int64(write_xattrs, 1, real_inode); CHECK_ERR();
+        err = sqlite3_bind_int64(write_xattrs, 2, inode); CHECK_ERR();
+        STEP(write_xattrs);
+        RESET(write_xattrs);
         err = sqlite3_bind_blob(write_path, 1, path, strlen(path), SQLITE_TRANSIENT); CHECK_ERR();
         err = sqlite3_bind_int64(write_path, 2, real_inode); CHECK_ERR();
         STEP(write_path);
@@ -113,10 +124,12 @@ int fakefs_rebuild(struct fakefs_db *fs, int root_fd) {
 
     EXEC("drop table paths_old");
     EXEC("drop table stats_old");
+    EXEC("drop table xattrs_old");
     EXEC("commit");
     FINALIZE(get_paths);
     FINALIZE(read_stat);
     FINALIZE(write_path);
     FINALIZE(write_stat);
+    FINALIZE(write_xattrs);
     return 0;
 }
