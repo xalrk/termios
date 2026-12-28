@@ -92,7 +92,9 @@ static void seals(void) {
     close(again);
     again = open(link, O_RDWR | O_TRUNC);
     CHECK(again >= 0 && lseek(plain, 0, SEEK_END) == 0, "and empty it");
-    close(again), close(plain);
+    close(again);
+    FAILS(open(link, O_RDWR | O_CREAT | O_EXCL, 0600), EEXIST, "the link of a descriptor exists");
+    close(plain);
     char name[300];
     memset(name, 'n', sizeof(name) - 1);
     name[sizeof(name) - 1] = 0;

@@ -2234,6 +2234,17 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     bool writes = flags & (O_WRONLY_ | O_RDWR_);
     struct statbuf stat;
     stat_copy(inode, &stat);
+    // One that still has a name is found by it, with the checks of any open.
+    if (stat.nlink != 0)
+        return NULL;
+    if ((flags & O_CREAT_) && (flags & O_EXCL_))
+        return ERR_PTR(_EEXIST);
+    if (writes && (old->mount->flags & MS_READONLY_))
+        return ERR_PTR(_EROFS);
+    if ((flags & O_NOATIME_) && !fs_superuser() && current->fsuid != stat.uid)
+        return ERR_PTR(_EPERM);
+    if (writes && inode_is_executing(old->mount, stat.inode))
+        return ERR_PTR(_ETXTBSY);
     int err = access_check(&stat, ((flags & O_WRONLY_) ? 0 : AC_R) | (writes || (flags & O_TRUNC_) ? AC_W : 0));
     if (err < 0)
         return ERR_PTR(err);
@@ -2262,6 +2273,10 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->flags = flags;
     inode_retain(old->inode);
     fd->inode = old->inode;
+    // As in generic_openat: opened for writing by someone other than root,
+    // it loses its set-user-ID and set-group-ID bits.
+    if (err == 0 && writes && !fs_superuser() && setattr_chown_mode(stat.mode) != stat.mode)
+        err = tmpfs_fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777));
     if (err < 0) {
         fd_close(fd);
         return ERR_PTR(err);

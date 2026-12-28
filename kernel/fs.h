@@ -252,8 +252,8 @@ int tmpfs_add_seals(struct fd *fd, dword_t seals);
 #define F_SEAL_EXEC_ 0x20
 #define F_ALL_SEALS_ 0x3f
 int tmpfs_get_seals(struct fd *fd);
-// A new open of the regular file fd is open on, for one that may have no name
-// any more (a memfd, a deleted file). NULL if fd is not such a file.
+// A new open of the regular file fd is open on, for one that has no name (a
+// memfd, a deleted file). NULL if fd is not such a file.
 struct fd *tmpfs_reopen(struct fd *fd, int flags);
 // The inotify group of a descriptor, NULL for any other one.
 struct fsnotify_group *inotify_group(struct fd *fd);
