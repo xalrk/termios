@@ -66,6 +66,7 @@ jobs:
             --include=busybox,libcap2,procps,mount,e2fsprogs,kmod trixie "$work" http://deb.debian.org/debian > debootstrap.log 2>&1 || { tail -30 debootstrap.log; exit 1; }
           sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
           sudo cp -a "$RUNNER_TEMP/ltp-inst/opt/." "$work/opt/"
+          cd "$RUNNER_TEMP"
           sudo tar --numeric-owner -C "$work" -cf root.tar .
           sudo chmod a+r root.tar
           zstd -q --rm root.tar -o root.tar.zst
