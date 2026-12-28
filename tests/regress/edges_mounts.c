@@ -469,7 +469,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     umask(022);
     char base[] = "/tmp/edges-mounts-XXXXXX";
-    if (mkdtemp(base) == NULL || chdir(base) < 0) {
+    if (mkdtemp(base) == NULL || chmod(base, 0755) < 0 || chdir(base) < 0) {
         perror(base);
         return 1;
     }
@@ -481,17 +481,18 @@ int main(int argc, char **argv) {
     fflush(stdout);
     pid_t pid = fork();
     if (pid == 0) {
-        if (root && (setgid(1000) < 0 || setuid(1000) < 0))
-            _exit(100);
-        if (chdir("u") < 0 || mkdir("dir", 0755) < 0)
-            _exit(101);
-        unreadable();
-        open_for_writing();
+        if ((root && (setgid(1000) < 0 || setuid(1000) < 0)) || chdir("u") < 0 || mkdir("dir", 0755) < 0) {
+            CHECK(0, "become an ordinary user in a directory of its own");
+        } else {
+            unreadable();
+            open_for_writing();
+        }
         fflush(stdout);
         _exit(failures);
     }
     waitpid(pid, &status, 0);
-    failures += WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    CHECK(WIFEXITED(status), "the user's part ends");
+    failures += WIFEXITED(status) ? WEXITSTATUS(status) : 0;
 
     if (root) {
         // In a mount namespace of its own where there are such.
