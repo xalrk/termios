@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include "kernel/random.h"
 #include "kernel/calls.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
@@ -246,7 +247,6 @@ static lock_t peer_lock = LOCK_INITIALIZER;
 // connect(). Tokens rather than fd pointers, so an accept() after the client
 // closed finds nothing instead of a freed fd.
 static struct list unix_pending_connects = {&unix_pending_connects, &unix_pending_connects};
-static uint64_t unix_next_token;
 
 // Consumes the host fd on every path, including allocation failure. Keep
 // construction separate from publication so callers can pin the original object.
@@ -1244,9 +1244,13 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         // Send our token to the other end so accept() can set up the peer
         // pointers; do not wait for it.
         lock(&peer_lock);
-        uint64_t token = ++unix_next_token;
+        // It cannot be guessed: another thread writing on this socket before
+        // us could otherwise claim someone else's connection, and with it
+        // their ids for SO_PEERCRED. Without one there is no pair.
+        uint64_t token = 0;
+        bool known = get_random((char *) &token, sizeof(token)) == 0 && token != 0;
         ssize_t res = write(sock->real_fd, &token, sizeof(token));
-        if (res == sizeof(token)) {
+        if (known && res == sizeof(token)) {
             sock->socket.unix_connect_token = token;
             list_add_tail(&unix_pending_connects, &sock->socket.unix_pending);
         }

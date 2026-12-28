@@ -44,6 +44,32 @@ static bool mode_has_priv(mode_t_ mode) {
     return S_ISREG(mode) && ((mode & S_ISUID) || (mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP));
 }
 
+// Goes up when any file gets one of those bits, so that a write need not look
+// at its file's mode unless that happened since the descriptor's last look.
+static atomic_uint priv_changes = 1;
+
+void fs_priv_changed(struct attr *attr) {
+    if (attr->type == attr_mode && (attr->mode & (S_ISUID | S_ISGID)))
+        atomic_fetch_add(&priv_changes, 1);
+}
+
+void fd_priv_written(struct fd *fd) {
+    unsigned changes = atomic_load(&priv_changes);
+    if (atomic_load(&fd->priv_checked) == changes || fs_privileged())
+        return;
+    struct mount *mount = fd->mount;
+    if ((fd->type != 0 && !S_ISREG(fd->type)) || (fd->flags & O_PATH_) || !(fd->flags & (O_WRONLY_ | O_RDWR_)) ||
+            mount == NULL || mount->fs->fstat == NULL || mount->fs->fsetattr == NULL)
+        return;
+    struct statbuf stat;
+    if (mount->fs->fstat(fd, &stat) < 0)
+        return;
+    if (mode_has_priv(stat.mode) &&
+            mount->fs->fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777)) < 0)
+        return;
+    atomic_store(&fd->priv_checked, changes);
+}
+
 static bool ends_with_slash(const char *path) {
     size_t n = strlen(path);
     return n > 0 && path[n - 1] == '/';
@@ -121,6 +147,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
         fsnotify_lookup(mount, path, &before);
+    unsigned changes = atomic_load(&priv_changes);
     struct fd *fd = mount->fs->open(mount, path, flags, mode);
     if (IS_ERR(fd)) {
         // if an error happens after this point, fd_close will release the
@@ -208,7 +235,10 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         err = mount->fs->fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777));
         if (err < 0)
             goto error;
+        stat.mode = setattr_chown_mode(stat.mode);
     }
+    if (for_writing && !mode_has_priv(stat.mode))
+        atomic_store(&fd->priv_checked, changes);
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
@@ -580,6 +610,8 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         err = _ETXTBSY; // truncate() of a running program's file
     else if (mount->fs->setattr)
         err = mount->fs->setattr(mount, path, attr);
+    if (err >= 0)
+        fs_priv_changed(&attr);
     // truncate() by someone other than root clears set-user-ID and
     // set-group-ID, as a write does.
     if (err >= 0 && attr.type == attr_size && have && !fs_privileged() && mode_has_priv(existing.mode))

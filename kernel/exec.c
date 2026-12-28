@@ -74,6 +74,21 @@ static ssize_t exec_pread(struct fd *fd, void *buf, size_t size, off_t_ off) {
     return n;
 }
 
+// Whether the current task may run this file, also as the interpreter of a
+// script or a program.
+static int exec_check(struct fd *fd, struct statbuf *stat) {
+    // A descriptor (execveat) may be a pipe, a socket or a directory: only
+    // a regular file runs, as on Linux.
+    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
+        return _EACCES;
+    int err = fd->mount->fs->fstat(fd, stat);
+    if (err < 0)
+        return err;
+    if (!S_ISREG(stat->mode) || (fd->mount->flags & MS_NOEXEC_))
+        return _EACCES;
+    return access_check(stat, AC_X);
+}
+
 static int read_header(struct fd *fd, exec_elf_header *header) {
     int err;
     if ((err = exec_pread(fd, header, sizeof(*header), 0)) != sizeof(*header)) {
@@ -301,10 +316,9 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
             err = PTR_ERR(interp_fd);
             goto out_free_interp;
         }
-        if (interp_fd->mount->flags & MS_NOEXEC_) {
-            err = _EACCES;
+        struct statbuf interp_stat;
+        if ((err = exec_check(interp_fd, &interp_stat)) < 0)
             goto out_free_interp;
-        }
         if ((err = read_header(interp_fd, &interp_header)) < 0) {
             if (err == _ENOEXEC) err = _ELIBBAD;
             goto out_free_interp;
@@ -731,7 +745,10 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
         free(new_argv_buf);
         return PTR_ERR(interpreter_fd);
     }
-    int err = format_exec(interpreter_fd, interpreter, new_argv, envp);
+    struct statbuf stat;
+    int err = exec_check(interpreter_fd, &stat);
+    if (err == 0)
+        err = format_exec(interpreter_fd, interpreter, new_argv, envp);
     free(new_argv_buf);
     fd_close(interpreter_fd);
     return err;
@@ -741,23 +758,10 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
 // interpreter is given, comm); fd: the file, with a reference the caller
 // keeps.
 static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
-    // A descriptor (execveat) may be a pipe, a socket or a directory: only
-    // a regular file runs, as on Linux.
-    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
-        return _EACCES;
     struct statbuf stat;
-    int err = fd->mount->fs->fstat(fd, &stat);
+    int err = exec_check(fd, &stat);
     if (err < 0)
         return err;
-    if (!S_ISREG(stat.mode))
-        return _EACCES;
-
-    if (fd->mount->flags & MS_NOEXEC_)
-        return _EACCES;
-
-    // if nobody has permission to execute, it should be safe to not execute
-    if (!(stat.mode & 0111))
-        return _EACCES;
 
     // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set or the task
     // is traced (its tracer could change the raised program), and only for
@@ -778,6 +782,13 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     }
     if (err < 0)
         return err;
+
+    // Neither a message queue nor the end of a child signals the new program
+    // as the old one asked: it may have other ids.
+    ipc_exec_group(current->group);
+    lock(&pids_lock);
+    current->group->exec_count++;
+    unlock(&pids_lock);
 
     current->euid = euid;
     current->egid = egid;

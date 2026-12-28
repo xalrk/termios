@@ -142,6 +142,9 @@ static void reparent_children(struct task *task, struct task *new_parent) {
         child->parent = new_parent;
         list_remove(&child->siblings);
         list_add(&new_parent->children, &child->siblings);
+        // The signal the child's end was to send was the old process's choice.
+        if (new_parent->group != task->group)
+            child->exit_signal = SIGCHLD_;
         // As on Linux: the parent thread is gone, whoever adopts the child.
         if (child->pdeathsig != 0)
             send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
@@ -464,7 +467,9 @@ noreturn void do_exit(int status) {
             // SIGCHLD ignored, which also ends the process unwaited for, as
             // SA_NOCLDWAIT does with the signal still sent. A traced process
             // is always left for its tracer.
-            int exit_signal = leader->exit_signal;
+            // A child may choose the signal, but not for a program its parent
+            // has started since, which may have other ids.
+            int exit_signal = leader->parent_exec == parent->group->exec_count ? leader->exit_signal : SIGCHLD_;
             if (exit_signal == SIGCHLD_ && !leader->ptrace.traced) {
                 struct sigaction_ action = signal_child_action(parent);
                 if (action.handler == SIG_IGN_ || (action.flags & SA_NOCLDWAIT_))

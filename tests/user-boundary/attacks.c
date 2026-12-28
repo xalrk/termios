@@ -8,7 +8,9 @@
 // set-user-ID root program. Prints one line per check and
 // "attacks: N failure(s)".
 #include "common.h"
+#include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -86,7 +88,8 @@ static void user_namespace_calls(void) {
 }
 
 // The effective uid a set-user-ID root program runs with, or -1 with errno.
-static int raised_uid(const char *program) {
+// With death it is started to tell that signal instead, which goes there.
+static int raised_uid(const char *program, unsigned long *death) {
     int out[2], in[2], uid = -1;
     if (pipe(out) < 0 || pipe(in) < 0)
         return -1;
@@ -95,14 +98,19 @@ static int raised_uid(const char *program) {
     if (pid == 0) {
         dup2(in[0], 0);
         dup2(out[1], 1);
-        execl(program, "raised", "mem", (char *) NULL);
+        if (death != NULL)
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+        execl(program, "raised", death != NULL ? "death" : "mem", (char *) NULL);
         dprintf(1, "error %d\n", errno);
         _exit(1);
     }
     close(out[1]);
     char text[64] = "";
+    unsigned long first = 99;
     if (read(out[0], text, sizeof(text) - 1) > 0 && sscanf(text, "error %d", &errno) != 1)
-        sscanf(text, "%*s %d", &uid);
+        sscanf(text, "%lx %d", &first, &uid);
+    if (death != NULL)
+        *death = first;
     close(out[0]), close(in[0]), close(in[1]);
     waitpid(pid, NULL, 0);
     return uid;
@@ -112,10 +120,24 @@ static void user_phase(void) {
     gid_t groups[] = {GROUP, EXTRA_GROUP};
     become(USER, GROUP, 2, groups);
 
-    check("user: a set-user-ID program runs as root", raised_uid(W "/suid") == 0, NULL);
-    check("user: but not from a nosuid mount", raised_uid(W "/nosuid/suid") == USER, NULL);
+    check("user: a set-user-ID program runs as root", raised_uid(W "/suid", NULL) == 0, NULL);
+    unsigned long death = 99;
+    check("user: which no longer has the signal asked for at a parent's death",
+            raised_uid(W "/suid", &death) == 0 && death == 0, NULL);
+    check("setup: the copies are set-user-ID", mode_of(W "/nosuid/suid") == 04755 && mode_of(W "/noexec/suid") == 04755, NULL);
+    check("user: but not from a nosuid mount", raised_uid(W "/nosuid/suid", NULL) == USER, NULL);
     errno = 0;
-    check("user: and from a noexec mount not at all", raised_uid(W "/noexec/suid") == -1 && errno == EACCES, NULL);
+    check("user: and from a noexec mount not at all", raised_uid(W "/noexec/suid", NULL) == -1 && errno == EACCES, NULL);
+    write_file(W "/noexec-script", "#!" W "/noexec/suid\n", 0755);
+    chmod(W "/noexec-script", 0755);
+    errno = 0;
+    check("user: nor as the interpreter of a script", raised_uid(W "/noexec-script", NULL) == -1 && errno == EACCES, NULL);
+    int program = open(W "/noexec/suid", O_RDONLY);
+    void *code = mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, program, 0);
+    expect("user: map a file of a noexec mount to run", code == MAP_FAILED ? -1 : 0, EPERM);
+    code = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, program, 0);
+    expect("user: mprotect such a map to run", mprotect(code, 4096, PROT_READ | PROT_EXEC), EACCES);
+    close(program);
 
     // chmod and chown of files of root
     mode_t shadow = mode_of("/etc/shadow");
@@ -232,6 +254,43 @@ static void user_phase(void) {
     expect("user: unlink own file in a sticky directory", unlink(W "/u-fifo"), 0);
 }
 
+// A user keeps a descriptor of a file that root makes a set-user-ID program:
+// changing it through that takes the bit away.
+static void kept_descriptor(void) {
+    static const char *const ways[] = {"write", "pwrite", "ftruncate"};
+    for (int way = 0; way < 3; way++) {
+        write_file(W "/kept", "program\n", 0755);
+        chown(W "/kept", USER, GROUP);
+        chmod(W "/kept", 0755);
+        int ready[2], go[2];
+        char c = 0;
+        if (pipe(ready) < 0 || pipe(go) < 0)
+            return;
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            gid_t group = GROUP;
+            become(USER, GROUP, 1, &group);
+            int fd = open(W "/kept", O_WRONLY);
+            write(fd, "p", 1);
+            write(ready[1], "x", 1);
+            read(go[0], &c, 1);
+            _exit(way == 0 ? write(fd, "X", 1) != 1 : way == 1 ? pwrite(fd, "X", 1, 0) != 1 : ftruncate(fd, 3) != 0);
+        }
+        close(ready[1]);
+        read(ready[0], &c, 1);
+        chown(W "/kept", 0, 0);
+        chmod(W "/kept", 04755);
+        int before = mode_of(W "/kept"), status = -1;
+        write(go[1], "x", 1);
+        waitpid(pid, &status, 0);
+        check("root: a program changed through a kept descriptor is not set-user-ID",
+                before == 04755 && status == 0 && mode_of(W "/kept") == 0755, ways[way]);
+        close(ready[0]), close(go[0]), close(go[1]);
+        unlink(W "/kept");
+    }
+}
+
 static void root_phase(void) {
     // Protected symlinks: root does not follow a link of the user in a
     // sticky directory that all may write to.
@@ -298,6 +357,7 @@ int main(void) {
     setup();
     in_child(user_phase);
     root_phase();
+    kept_descriptor();
     fuse_mount_of_user();
     printf("attacks: %d failure(s)\n", failures);
     return failures != 0;

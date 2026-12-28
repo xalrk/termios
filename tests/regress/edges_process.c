@@ -213,7 +213,67 @@ static void dropped_ids(void) {
     waitpid(held, NULL, 0);
 }
 
+// A clone given a bad address for the child's id, while another process looks
+// at the child: it is there or it is not. (Linux makes the child all the
+// same, so it has to end at once.)
+static void failing_clones(void) {
+    const unsigned long parent_settid = 0x00100000;
+    pid_t looker = fork();
+    if (looker == 0) {
+        pid_t next = getpid() + 1;
+        for (int i = 0; i < 20000; i++) {
+            char name[64], text[256];
+            snprintf(name, sizeof(name), "/proc/%d/%s", next + i % 120, i & 1 ? "cwd" : "fd/0");
+            if (readlink(name, text, sizeof(text)) < 0)
+                continue;
+        }
+        _exit(0);
+    }
+    for (int i = 0; i < 100; i++) {
+        long child = syscall(SYS_clone, parent_settid | SIGCHLD, 0, (void *) 8, 0, 0);
+        if (child == 0)
+            _exit(0);
+        if (child > 0)
+            waitpid(child, NULL, 0);
+    }
+    int status = -1;
+    waitpid(looker, &status, 0);
+    CHECK(status == 0, "clones that fail while others look");
+}
+
+// The end of a child sends the signal it chose only to the program that made
+// it; one started since gets SIGCHLD.
+static void child_signal(const char *self) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int hold[2];
+        char text[16], c;
+        if (pipe(hold) < 0)
+            _exit(9);
+        long child = syscall(SYS_clone, SIGTERM, 0, 0, 0, 0);
+        if (child == 0) {
+            close(hold[1]);
+            read(hold[0], &c, 1);
+            _exit(0);
+        }
+        if (child < 0)
+            _exit(9);
+        snprintf(text, sizeof(text), "%d", hold[1]);
+        setenv("EDGES_CHILD", text, 1);
+        execl(self, "edges", (char *) NULL);
+        _exit(9);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "a child's own exit signal after an execve");
+}
+
 int main(int argc, char **argv) {
+    if (getenv("EDGES_CHILD") != NULL) {
+        close(atoi(getenv("EDGES_CHILD")));
+        int status = -1;
+        return waitpid(-1, &status, __WALL) <= 0 || status != 0;
+    }
     if (getenv("EDGES_COUNT") != NULL) {
         printf("argc %d", argc);
         return 0;
@@ -227,6 +287,8 @@ int main(int argc, char **argv) {
     timers();
     timer_races();
     dropped_ids();
+    failing_clones();
+    child_signal("/proc/self/exe");
     (void) argv;
     if (failures == 0)
         printf("edges_process: ok\n");

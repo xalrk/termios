@@ -695,7 +695,7 @@ static ssize_t fsize_check(struct fd *fd, size_t size, bool positional, off_t_ o
     return fsize_allowed(off, size);
 }
 
-static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+static ssize_t rw_call_plain(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
     if (write) {
         ssize_t allowed = fsize_check(fd, size, positional, off);
         if (allowed < 0)
@@ -707,6 +707,15 @@ static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool p
     lock(&fd->lock);
     ssize_t res = write ? fd_pwrite_buf(fd, buf, size, off) : fd_pread_buf(fd, buf, size, off);
     unlock(&fd->lock);
+    return res;
+}
+
+static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+    if (write && size > 0)
+        fd_priv_written(fd);
+    ssize_t res = rw_call_plain(fd, buf, size, write, positional, off);
+    if (write && res > 0)
+        fd_priv_written(fd);
     return res;
 }
 
@@ -1513,7 +1522,13 @@ static int generic_fsetattr(struct fd *fd, struct attr attr) {
         if (denied < 0)
             return denied;
     }
+    if (attr.type == attr_size)
+        fd_priv_written(fd);
     int err = fd->mount->fs->fsetattr(fd, attr);
+    if (err >= 0 && attr.type == attr_size)
+        fd_priv_written(fd);
+    else if (err >= 0)
+        fs_priv_changed(&attr);
     if (err >= 0 && fsnotify_active())
         fsnotify_fd_event(fd, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
     return err;
@@ -1760,7 +1775,9 @@ dword_t sys_fallocate(fd_t f, dword_t mode, off_t_ offset, off_t_ len) {
             ((seals & F_SEAL_GROW_) && !keep && end > size)))
         return _EPERM;
     if (punch || zero) {
+        fd_priv_written(fd);
         err = zero_range(fd, offset, end < size ? end : size);
+        fd_priv_written(fd);
         if (err < 0)
             return err;
     }
@@ -2018,6 +2035,7 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
             break;
         }
         ssize_t nwritten;
+        fd_priv_written(out);
         do {
             nwritten = out->ops->pwrite(out, buf, nread, out_pos);
         } while (nwritten == _EINTR && !realfs_should_surface_eintr());
@@ -2025,6 +2043,7 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
             err = nwritten;
             break;
         }
+        fd_priv_written(out);
         if (fsnotify_active())
             fsnotify_fd_event(out, IN_MODIFY_);
         in_pos += nwritten;

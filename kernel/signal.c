@@ -1219,7 +1219,7 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
         .child.uid = current->uid,
         .child.status = sig,
     };
-    send_process_signal_locked(current->parent, current->group->leader->exit_signal, cld);
+    send_process_signal_locked(current->parent, SIGCHLD_, cld);
     unlock(&pids_lock);
 
     lock(&current->ptrace.lock);
@@ -1388,7 +1388,7 @@ void signal_notify_parent_cldstop(int code, int status) {
         info.child.utime = clock_from_ns(time.user);
         info.child.stime = clock_from_ns(time.system);
         if (!(signal_child_action(parent).flags & SA_NOCLDSTOP_))
-            send_process_signal_locked(parent, leader->exit_signal, info);
+            send_process_signal_locked(parent, SIGCHLD_, info);
     }
     unlock(&pids_lock);
 }

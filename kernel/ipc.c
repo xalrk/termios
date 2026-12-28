@@ -1457,6 +1457,15 @@ int_t sys_semop(int_t semid, addr_t sops_addr, size_t nsops) {
     return sys_semtimedop(semid, sops_addr, nsops, 0);
 }
 
+// A new program starts: the queues' descriptors close, and with them goes
+// what the old one asked to be told.
+void ipc_exec_group(struct tgroup *group) {
+    lock(&shm_lock);
+    for (struct mq_queue *queue = mq_queues; queue != NULL; queue = queue->next)
+        mq_forget_notify(queue, group);
+    unlock(&shm_lock);
+}
+
 void ipc_exit_group(struct tgroup *group) {
     lock(&shm_lock);
     for (struct mq_queue *queue = mq_queues; queue != NULL; queue = queue->next)

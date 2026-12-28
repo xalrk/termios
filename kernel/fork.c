@@ -90,6 +90,9 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         CPU_SP(task->cpu) = stack;
 
     int err;
+    struct sighand *sighand = NULL;
+    struct fs_info *fs = NULL;
+    struct fdtable *files = NULL;
     struct mm *mm = task->mm;
     if (flags & CLONE_VM_) {
         mm_retain(mm);
@@ -100,28 +103,31 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     if (flags & CLONE_FILES_) {
         task->files->refcount++;
     } else {
-        task->files = fdtable_copy(task->files);
-        if (IS_ERR(task->files)) {
-            err = PTR_ERR(task->files);
+        struct fdtable *copy = fdtable_copy(task->files);
+        if (IS_ERR(copy)) {
+            err = PTR_ERR(copy);
             goto fail_free_mem;
         }
+        task->files = copy;
     }
 
     err = _ENOMEM;
     if (flags & CLONE_FS_) {
         task->fs->refcount++;
     } else {
-        task->fs = fs_info_copy(task->fs);
-        if (task->fs == NULL)
+        struct fs_info *copy = fs_info_copy(task->fs);
+        if (copy == NULL)
             goto fail_free_files;
+        task->fs = copy;
     }
 
     if (flags & CLONE_SIGHAND_) {
         task->sighand->refcount++;
     } else {
-        task->sighand = sighand_copy(task->sighand);
-        if (task->sighand == NULL)
+        struct sighand *copy = sighand_copy(task->sighand);
+        if (copy == NULL)
             goto fail_free_fs;
+        task->sighand = copy;
     }
 
     // Linux keeps sigaltstack state per thread. fork-style children inherit the
@@ -178,6 +184,7 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         task->group = tgroup_copy(old_group);
         task->group->leader = task;
         task->tgid = task->pid;
+        task->parent_exec = old_group->exec_count;
         // CLONE_PARENT: a sister of the caller's process, not a child of it,
         // and as such its end is told as the caller's own is.
         struct task *parent = current->group->leader->parent;
@@ -186,6 +193,7 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
             task->parent = parent;
             list_add(&parent->children, &task->siblings);
             task->exit_signal = current->group->leader->exit_signal;
+            task->parent_exec = current->group->leader->parent_exec;
         }
     }
     // Signal delivery walks the threads under the sighand lock alone.
@@ -198,14 +206,33 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     // remember to do CLONE_SYSVSEM
     return 0;
 
+    // Others can find the task by its pid already: it is shown as ended
+    // before what it has goes.
 fail_free_sighand:
-    sighand_release(task->sighand);
+    sighand = task->sighand;
 fail_free_fs:
-    fs_info_release(task->fs);
+    fs = task->fs;
 fail_free_files:
-    fdtable_release(task->files);
+    files = task->files;
 fail_free_mem:
-    mm_release(task->mm);
+    lock(&pids_lock);
+    lock(&task->general_lock);
+    task->exiting = true;
+    mm = task->mm;
+    task->mm = NULL;
+    task->mem = NULL;
+    task->files = NULL;
+    task->fs = NULL;
+    unlock(&task->general_lock);
+    task_sighand_detach(task);
+    unlock(&pids_lock);
+    if (sighand != NULL)
+        sighand_release(sighand);
+    if (fs != NULL)
+        fs_info_release(fs);
+    if (files != NULL)
+        fdtable_release(files);
+    mm_release(mm);
     return err;
 }
 

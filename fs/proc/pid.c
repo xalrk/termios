@@ -1082,6 +1082,11 @@ static int proc_fs_readlink(struct proc_entry *entry, char *buf, bool root) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
+    if (task->fs == NULL || !task_may_access(task)) {
+        int err = task->fs == NULL ? _ENOENT : _EACCES;
+        proc_put_task(task);
+        return err;
+    }
     lock(&task->fs->lock);
     struct fd *dir = fd_retain(root ? task->fs->root : task->fs->pwd);
     unlock(&task->fs->lock);

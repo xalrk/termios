@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
                 // Before the execve descriptor 3 is closed: only the raised
                 // program opens one there.
                 int fd = syscall(SYS_pidfd_getfd, process, 3, 0);
-                tries[2] += fd >= 0 || errno == EBADF;
+                tries[2] += fd >= 0 || errno == EPERM; // raised already
                 if (fd >= 0) {
                     taken += pread(fd, text, 1, 0) == 1;
                     close(fd);
@@ -124,7 +124,8 @@ int main(int argc, char **argv) {
             late += pwrite(kept[i], "X", 1, (off_t) address[1]) == 1;
             close(kept[i]);
         }
-        if (write(c.in, "x", 1) == 1 && line(c.out, text, sizeof(text)) && way < 2 && strcmp(text, "untouched") != 0)
+        // A program that died before its last line was changed too.
+        if (way < 2 && (write(c.in, "x", 1) != 1 || !line(c.out, text, sizeof(text)) || strcmp(text, "untouched") != 0))
             changed[way]++;
         close(c.in), close(c.out), close(process);
         waitpid(c.pid, NULL, 0);

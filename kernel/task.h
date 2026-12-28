@@ -191,6 +191,9 @@ struct task {
         lock_t lock;
     } *vfork;
     int exit_signal;
+    // The parent process's exec_count when this one was made: once it differs
+    // the parent is told with SIGCHLD (task_exit_signal). Locked by pids_lock.
+    unsigned parent_exec;
 
     // lock for anything that needs locking but is not covered by some other lock
     // specifically: comm, mm
@@ -273,6 +276,7 @@ struct tgroup {
     struct cpu_time children_cpu_time;
 
     // locked by pids_lock
+    unsigned exec_count; // programs it has started
     pid_t_ sid, pgid;
     struct list session;
     struct list pgroup;
