@@ -868,16 +868,45 @@ static size_t invalidate_range_locked(struct asbestos *absestos, page_t start, p
     return dropped;
 }
 
+static inline bool page_filter_may_have(struct asbestos *asbestos, page_t page) {
+    return atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) != 0 &&
+        atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], memory_order_seq_cst) != 0;
+}
+
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
     // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
     // second cleanup path may run pt_unmap_always after asbestos has already
     // been freed and nulled (see mem_destroy). Treat as no-op — the freed
     // asbestos had already been invalidated by the winning cleanup.
     if (absestos == NULL) return;
-    lock(&absestos->lock);
-    size_t dropped = invalidate_range_locked(absestos, start, end);
-    fiber_finish_invalidate(absestos, dropped);
-    unlock(&absestos->lock);
+    // Unmapping goes through here with a whole table of pages at a time, and
+    // hardly any of them has blocks: only those the filter does not rule out
+    // are looked at under the lock. The order of the fence and the loads is
+    // that of asbestos_invalidate_page.
+    atomic_thread_fence(memory_order_seq_cst);
+    bool all = absestos->page_filter == NULL;
+    if (!all && atomic_load_explicit(&absestos->compiling, memory_order_seq_cst) != 0) {
+        // A block of page cp - 1 may reach into page cp.
+        uint64_t cp = atomic_load_explicit(&absestos->compiling_page, memory_order_seq_cst);
+        all = cp == 0 || (cp >= FIBER_PAGE(start) && cp <= FIBER_PAGE(end - 1) + 1);
+    }
+    for (page_t page = start; page < end; ) {
+        page_t to = end;
+        if (!all) {
+            while (page < end && !page_filter_may_have(absestos, page))
+                page++;
+            to = page;
+            while (to < end && page_filter_may_have(absestos, to))
+                to++;
+            if (page == to)
+                break;
+        }
+        lock(&absestos->lock);
+        size_t dropped = invalidate_range_locked(absestos, page, to);
+        fiber_finish_invalidate(absestos, dropped);
+        unlock(&absestos->lock);
+        page = to;
+    }
 }
 
 void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
