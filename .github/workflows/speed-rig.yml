@@ -1,0 +1,98 @@
+name: Speed comparison
+on:
+  push:
+    branches: ['work/edge2-speed-rig']
+    paths: ['rig/bench/go']
+permissions:
+  contents: read
+concurrency:
+  group: speed-comparison-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc make meson ninja-build pkg-config file tar xz-utils \
+            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring libcap-dev linux-tools-common gdb
+          sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" || sudo apt-get install -y --no-install-recommends linux-tools-azure || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf_bin="$(command -v perf || true)"
+          "${perf_bin:-false}" --version >/dev/null 2>&1 || perf_bin="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -1)"
+          mkdir -p "$RUNNER_TEMP/bin"; ln -sf "$perf_bin" "$RUNNER_TEMP/bin/perf"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$perf_bin" --version; lscpu | head -20; free -m
+      - name: Builds
+        run: |
+          set -eu
+          mkdir -p bin
+          while read -r name ref flags; do
+            [ -n "$name" ] || continue
+            git worktree add --detach "$RUNNER_TEMP/src-$name" "$ref" > /dev/null 2>&1
+            ( cd "$RUNNER_TEMP/src-$name"
+              meson setup b -Dguest_arch=arm64 --buildtype=release -Dc_args="-g -fno-omit-frame-pointer $flags" > setup.log 2>&1 || { cat setup.log; exit 1; }
+              ninja -C b > build.log 2>&1 || { tail -40 build.log; exit 1; } )
+            mkdir -p "bin/$name"; cp "$RUNNER_TEMP/src-$name/b/ish" "$RUNNER_TEMP/src-$name/b/tools/fakefsify" "bin/$name/"
+          done < rig/bench/refs
+          ls -l bin/*
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: root
+        with:
+          path: ${{ runner.temp }}/root.tar.zst
+          key: root-20260930-1
+      - name: Test programs and root
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/linux-test-project/ltp/releases/download/20260930/ltp-full-20260930.tar.xz
+          echo "b9837481134fa6eabce91c2fba57d96695f81360468f83e11e6982584ad4d29d  ltp-full-20260930.tar.xz" | sha256sum -c
+          tar xf ltp-full-20260930.tar.xz && cd ltp-full-20260930
+          env CC=gcc ./configure --prefix=/opt/ltp > configure.log 2>&1 || { tail -50 configure.log; exit 1; }
+          for d in lib libs testcases/lib testcases/kernel/lib testcases/kernel/syscalls testcases/kernel/pty testcases/kernel/mem testcases/kernel/sched testcases/misc/math; do
+            [ -d "$d" ] || continue
+            make -k -j4 -C "$d" > build.log 2>&1 || tail -15 build.log
+            make -k -C "$d" install DESTDIR="$RUNNER_TEMP/ltp-inst" SKIP_IDCHECK=1 > install.log 2>&1 || tail -15 install.log
+          done
+          mkdir -p "$RUNNER_TEMP/ltp-inst/opt/ltp/runtest"
+          cp runtest/* "$RUNNER_TEMP/ltp-inst/opt/ltp/runtest/"
+          work="$RUNNER_TEMP/root"
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+            --include=busybox,libcap2,procps,mount,e2fsprogs,kmod trixie "$work" http://deb.debian.org/debian > debootstrap.log 2>&1 || { tail -30 debootstrap.log; exit 1; }
+          sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
+          sudo cp -a "$RUNNER_TEMP/ltp-inst/opt/." "$work/opt/"
+          sudo tar --numeric-owner -C "$work" -cf root.tar .
+          sudo chmod a+r root.tar
+          zstd -q --rm root.tar -o root.tar.zst
+          sudo rm -rf "$work"
+      - name: Unpack
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/r"
+          sudo tar --numeric-owner --zstd -C "$RUNNER_TEMP/r" -xf "$RUNNER_TEMP/root.tar.zst"
+          gcc -O2 -w -pthread -static -o speed rig/bench/speed.c
+          sudo cp speed "$RUNNER_TEMP/r/usr/bin/speed"
+          sudo tar --numeric-owner -C "$RUNNER_TEMP/r" -cf "$RUNNER_TEMP/r.tar" .
+          sudo chmod a+r "$RUNNER_TEMP/r.tar"
+          first=$(ls bin | head -1)
+          bin/$first/fakefsify "$RUNNER_TEMP/r.tar" "$RUNNER_TEMP/fakefs"
+          sudo mount --bind /dev "$RUNNER_TEMP/r/dev"
+      - name: Measure
+        run: |
+          set -a; . rig/bench/env; set +a
+          names=$(awk 'NF { print $1 }' rig/bench/refs | grep -v '^count' | tr '\n' ' ')
+          ROOT_SRC="$RUNNER_TEMP/r" FAKEFS="$RUNNER_TEMP/fakefs" BIN="$PWD/bin" bash rig/bench/bench.sh logs ${NATIVE-native} $names
+          python3 rig/bench/table.py logs/results.txt | tee logs/table.txt
+      - name: Profiles
+        if: ${{ !cancelled() }}
+        run: |
+          set -a; . rig/bench/env; set +a
+          FAKEFS="$RUNNER_TEMP/fakefs" BIN="$PWD/bin" bash rig/bench/profile.sh logs/perf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: {name: bench, path: logs, retention-days: 7}

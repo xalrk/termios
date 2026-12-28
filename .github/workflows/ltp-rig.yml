@@ -2,6 +2,7 @@ name: Kernel comparison
 on:
   push:
     branches: ['work/*-rig']
+    paths: ['rig/ref', 'rig/only.txt', 'rig/go']
 permissions:
   contents: read
 concurrency:
