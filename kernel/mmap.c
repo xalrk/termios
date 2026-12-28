@@ -821,7 +821,7 @@ int_t sys_msync(addr_t addr, addr_t len, dword_t flags) {
 }
 
 // A page is in memory when it was written, or comes from a file.
-int_t sys_mincore(addr_t addr, addr_t len, addr_t vec_addr) {
+int_t sys_mincore(addr_t addr, size_t len, addr_t vec_addr) {
     STRACE("mincore(%#llx, %#llx, %#llx)", (unsigned long long) addr, (unsigned long long) len, (unsigned long long) vec_addr);
     if (PGOFFSET(addr) != 0)
         return _EINVAL;
