@@ -26,7 +26,13 @@ jobs:
           make -C "$RUNNER_TEMP/src" build-arm64-linux
           mkdir -p out && cp "$RUNNER_TEMP/src/build-arm64-linux/ish" "$RUNNER_TEMP/src/build-arm64-linux/tools/fakefsify" out/
           ldd out/ish
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: root
+        with:
+          path: ${{ runner.temp }}/root.tar.zst
+          key: root-20260930-1
       - name: Test programs
+        if: steps.root.outputs.cache-hit != 'true'
         run: |
           set -eu
           cd "$RUNNER_TEMP"
@@ -44,6 +50,7 @@ jobs:
           cp runtest/* "$RUNNER_TEMP/ltp-inst/opt/ltp/runtest/"
           ls "$RUNNER_TEMP/ltp-inst/opt/ltp/testcases/bin" | wc -l
       - name: Root file system
+        if: steps.root.outputs.cache-hit != 'true'
         run: |
           set -eu
           work="$RUNNER_TEMP/root"
@@ -54,6 +61,9 @@ jobs:
           sudo tar --numeric-owner -C "$work" -cf out/root.tar .
           sudo chmod a+r out/root.tar
           zstd -q --rm out/root.tar
+          cp out/root.tar.zst "$RUNNER_TEMP/root.tar.zst"
+      - name: Cached root file system
+        run: '[ -f out/root.tar.zst ] || cp "$RUNNER_TEMP/root.tar.zst" out/'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: build, path: out, retention-days: 2, compression-level: 0}
   run:
