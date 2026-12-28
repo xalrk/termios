@@ -3,10 +3,10 @@
 The guest runs Node with `--jitless` and without WebAssembly (see
 [Architecture](ARCHITECTURE.md#guest-compatibility-settings)), and the
 interpreter executes Node itself instruction by instruction, so JavaScript
-tools such as the TypeScript compiler, bundlers and linters are slow in the
+tools such as the TypeScript compiler, bundlers, and linters are slow in the
 guest. Every iOS app can create a `WKWebView`, whose JavaScript and
-WebAssembly run with a full JIT in Apple's WebContent process, which free
-signing does not restrict. The JIT lane runs selected tools in a hidden web
+WebAssembly run with a full JIT in Apple's WebContent process. Signing with a
+free Apple ID does not restrict that. The JIT lane runs selected tools in a hidden web
 view and exchanges files with the guest:
 
 ```text
@@ -35,7 +35,7 @@ with the tool's status; with no lane it runs the guest's own tool
 | Lock file, test host, tests, timing | [`tools/wasm-lane/`](../tools/wasm-lane/) |
 
 This document covers the measurements, the page and its protocol, how the
-tools reach the phone, the guest front end, `termios jit-exec`, security
+tools reach the phone, the guest front end, `termios jit-exec`, security,
 and limits.
 
 ## Status
@@ -44,7 +44,7 @@ and limits.
 |---|---|---|
 | Runner page, protocol, content cache, workers, limits | Built | CI: headless Chrome (DevTools and WebDriver) on `ubuntu-latest`, Safari through `safaridriver` on `macos-26` |
 | `tsc` adapter (TypeScript 6.0.3) | Built | Output equal to `tsc` under Node on every fixture, in both engines |
-| `esbuild` adapter (esbuild-wasm 0.28.2) | Built | Output, messages and output file bytes equal to esbuild-wasm under Node |
+| `esbuild` adapter (esbuild-wasm 0.28.2) | Built | Output, messages, and output file bytes equal to esbuild-wasm under Node |
 | Guest front end `termios jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
 | `termios jit setup` | Built | CI: with BusyBox tools only on `ubuntu-latest`, and in the Termios guest (BusyBox `wget` over HTTPS, before Python is installed) on `ubuntu-24.04-arm` |
 | `termios jit-exec` | Built | CI: the app compiles (`IPA build`); its portable parts are unit-tested on Linux and macOS, and its manifest equals the front end's on every fixture; the `jit` capability is tested with the permission core |
@@ -56,9 +56,9 @@ type-checks a generated, service-shaped project of 410 TypeScript files plus
 `@types/node` 24.19.2 (`tsc --noEmit -p .`, 16 seeded errors) on three
 runners. Ratios are against Node with its JIT on the same machine.
 
-Measured in CI (medians of three runs, two on macOS; wall time in milliseconds, ratio to
-Node with its JIT in parentheses). The tools' own files travel with the job,
-as they do on a phone:
+These are CI measurements: medians of three runs (two on macOS), as wall time in
+milliseconds with the ratio to Node with its JIT in parentheses. The tools' own
+files travel with the job, as they do on a phone:
 
 | Run | `ubuntu-latest` x86-64, Chrome 158 | `macos-26` arm64, Safari 27.2 | `ubuntu-24.04-arm` |
 |---|---:|---:|---:|
@@ -73,24 +73,24 @@ as they do on a phone:
 | Guest: TypeScript 7.0.2 binary, `--singleThreaded` | | | 25,709 (8.3) |
 | Guest: Python front end listing and hashing (706 entries, 16 MB) | | | 3,250 first run, 347 with its hash cache |
 
-Over four workflow runs the guest's `tsc` 6 took 308, 331, 339 and 429
+Over four workflow runs the guest's `tsc` 6 took 308, 331, 339, and 429
 seconds (98 to 134 times Node with its JIT on the same runner). Diagnostics
 were identical in every engine and in the guest.
 
-What the numbers say:
+The numbers show the following:
 
 - In WebKit the lane type-checks at about the speed of Node with its JIT
   (warm 1.0 times, cold 1.5 times with the 16 MB of compiler and library
   files sent once), and in Chrome slightly faster. The guest's own `tsc` is
-  about 100 times slower than that. If WebKit on a phone keeps the same ratio
-  to the phone's native speed, the lane turns a five-minute check into
-  seconds.
+  about 100 times slower than Node with its JIT. If WebKit on a phone keeps the
+  same ratio to the phone's native speed, the lane turns a five-minute check
+  into seconds.
 - The TypeScript 7 binary, which `npm install typescript` now installs, is a
-  native Go program; interpreted in the guest it is about 8 to 10 times
-  slower than `tsc` under a JIT, so the lane is still about 8 to 10 times
-  faster than the guest's best option once warm, but no longer 100 times.
-- `node --jitless`, which the guest uses, costs 2.7 to 3.5 times. The
-  interpreter multiplies that by a further 40.
+  native Go program. Interpreted in the guest, it is about 8 to 10 times
+  slower than `tsc` under a JIT. Once warm, the lane is therefore still about
+  8 to 10 times faster than the guest's best option, but no longer 100 times.
+- `node --jitless`, which the guest uses, takes 2.7 to 3.5 times as long as Node
+  with its JIT. The interpreter multiplies that by a further 40.
 - Listing and hashing the job's files in interpreted Python takes 3.3 seconds
   the first time and 0.35 seconds once the hash cache knows the files.
   `termios jit-exec` lists and hashes natively instead (see
@@ -110,14 +110,14 @@ The same project bundled with esbuild (`src/main.ts --bundle
 | Guest: Alpine's native `esbuild` 0.27.1 | | | 1,552 (1.03) |
 
 esbuild is a Go program, and its native build interpreted in the guest is
-already as fast as its WebAssembly build under Node; the lane is 3 to 4 times
-faster than either once warm.
+already as fast as its WebAssembly build under Node. Once warm, the lane is 3 to
+4 times faster than either.
 
-Notes on the table:
+Notes on the tables:
 
-- "Lane cold" starts a new tool worker and an empty content cache: it includes
-  sending the compiler (9 MB) and its library files, loading them into the
-  worker, sending every project file and the run. "Warm" repeats the run with the worker alive and every file
+- "Lane, cold" starts a new tool worker and an empty content cache. Its time
+  includes sending the compiler (9 MB) and its library files, loading them into
+  the worker, sending every project file, and the run. "Warm" repeats the run with the worker alive and every file
   cached; only the manifest travels. "One file changed" edits one file between
   runs, so one file's contents travel.
 - Times for the lane are wall times from the front end's call to its result,
@@ -134,7 +134,7 @@ Notes on the table:
   comparison that matters for a user who runs `npm install typescript` today.
 
 The file transfer cost was measured in CI by
-shipping generated file sets of 3, 20 and 100 MB into the page with a trivial
+sending generated file sets of 3, 20, and 100 MB into the page with a trivial
 run:
 
 | Engine | Set | Inline base64: host ms | Page ms | Binary pack: host ms | Page ms | Already cached: host ms |
@@ -145,34 +145,34 @@ run:
 | Safari 27.2 | 400 files, 3.2 MB | 151 | 31 | 18 | 44 | 10 |
 | Safari 27.2 | 2,000 files, 20 MB | 1,122 | 244 | 91 | 271 | 19 |
 
-"Page" is the page's own work: decoding, checking each SHA-256 and caching.
+"Page" is the page's own work: decoding, checking each SHA-256, and caching.
 
 Checking and caching in the page take about 7 ms per MB in Chrome and 13 ms
-in Safari; once the files are cached a run costs only the manifest. Base64
-inside WebDriver or DevTools messages is the test driver's cost; the app's
-transport can hand the page one binary pack through its URL scheme handler
-instead, which the "binary pack" columns approximate.
+in Safari; once the files are cached, a run costs only the manifest. Base64
+inside WebDriver or DevTools messages is the test driver's cost. The app's
+transport can instead hand the page one binary pack through its URL scheme
+handler, which the "binary pack" columns approximate.
 
 The incremental strategy follows from these figures: content hashes in the
 manifest, a content cache in the page that outlives jobs, a warm worker per
 tool, and only the contents the page asks for on the wire. A warm run of the
 mid-sized project sends 112 KB (the manifest, the tool's files included) and
-a run with one changed file 225 KB, against 16 MB for a cold run; keeping the
-page alive between jobs saves the 0.2 to 0.5 s of loading the compiler as
-well. TypeScript's own `--incremental` mode works on top of
-this but was not measured.
+a run with one changed file 225 KB, against 16 MB for a cold run. Keeping the
+page alive between jobs also saves the 0.2 to 0.5 s of loading the compiler.
+TypeScript's own `--incremental` mode works on top of
+this strategy but was not measured.
 
 ## Supply chain
 
 Nothing is installed with npm and nothing from a package runs at install time.
 [`vendor.lock.json`](../tools/wasm-lane/vendor.lock.json) pins each tarball by
-URL, version and the npm registry's `sha512` integrity value;
-[`fetch_vendor.py`](../tools/wasm-lane/fetch_vendor.py) downloads it over HTTPS
-from `registry.npmjs.org` only, refuses it unless the digest matches, then
-extracts only the listed regular files (no links, absolute paths or `..`) into
-`tools/wasm-lane/vendor/`, which Git ignores. It writes `vendor/index.json`
-with each file's size and SHA-256 next to the package's name, version,
-licence, publication date and tarball digest, and the runner page serves only
+URL, version, and the npm registry's `sha512` integrity value.
+[`fetch_vendor.py`](../tools/wasm-lane/fetch_vendor.py) downloads each one over
+HTTPS from `registry.npmjs.org` only, refuses it unless the digest matches, then
+extracts only the listed regular files (no links, absolute paths, or `..`) into
+`tools/wasm-lane/vendor/`, which Git ignores. The script also writes
+`vendor/index.json` with each file's size and SHA-256 next to the package's name,
+version, licence, publication date, and tarball digest, and the runner page serves only
 the files listed there.
 
 | Package | Version | Published | Licence | Used for |
@@ -183,7 +183,7 @@ the files listed there.
 | `@typescript/typescript-linux-x64`, `-linux-arm64` | 7.0.2 | 2026-07-08 | Apache-2.0 | Timing only: the native TypeScript 7 compiler |
 
 Every version was published more than seven days before it was pinned. The
-packages are fetched, not committed: the TypeScript compiler alone is 9 MB
+packages are fetched, not committed. The TypeScript compiler alone is 9 MB
 and its library files another 4 MB, the WebAssembly build of esbuild is 14
 MB, and the lock file records exactly what was fetched. The registry's ECDSA
 signatures in the package metadata are not checked; the pinned digest is.
@@ -192,7 +192,7 @@ signatures in the package metadata are not checked; the pinned digest is.
 
 The app bundle carries only this project's code: the runner page and the two
 adapters (`app/JitLane.bundle`, 52 KB) and the guest front end in the root
-filesystem overlay (`termios-jit`, `termios_jit.py`, `setup.sh` and
+filesystem overlay (`termios-jit`, `termios_jit.py`, `setup.sh`, and
 `vendor.lock.tsv`, 73 KB). The app downloads nothing. The tools' own files are
 installed inside the guest by the user:
 
@@ -203,10 +203,10 @@ termios jit setup --check  # exit 0 when installed
 
 `setup.sh` is POSIX `sh` that needs only BusyBox (`wget` or `curl`,
 `sha512sum`, `tar`), so it works on a fresh root filesystem before Python is
-installed. It reads `vendor.lock.tsv`, generated from `vendor.lock.json` by
-`fetch_vendor.py --write-tsv` and checked against it in CI: one line per lane
-package with the tarball URL (only `https://registry.npmjs.org/` is
-accepted), the sha512 in hex, the target directory and the files to install.
+installed. The script reads `vendor.lock.tsv`, generated from `vendor.lock.json`
+by `fetch_vendor.py --write-tsv` and checked against it in CI. That file has one
+line per lane package with the tarball URL (only `https://registry.npmjs.org/` is
+accepted), the sha512 in hex, the target directory, and the files to install.
 A tarball whose sha512 differs is refused before anything is unpacked; only
 the listed regular files (with the licence files) are installed, and a
 marker records the version and digest. `--from DIR` installs from tarballs
@@ -226,7 +226,7 @@ to give the same results; see [Limits](#limits).
 ## The runner page
 
 [`runner.html`](../app/JitLane.bundle/runner.html) loads three plain scripts
-from `lane/`; there is no build step, framework or remote load. The page:
+from `lane/`; there is no build step, framework, or remote load. The page:
 
 - keeps a content cache keyed by SHA-256 (384 MiB, least recently used
   dropped first; files of the running job are kept);
@@ -236,7 +236,7 @@ from `lane/`; there is no build step, framework or remote load. The page:
   guest's absolute paths, so tools print the same file names they would print
   in the guest;
 - enforces the limits below, cancels a job by terminating its worker, and
-  replaces the worker after a cancellation, a time-out or a crash.
+  replaces the worker after a cancellation, a time-out, or a crash.
 
 The worker is created from a `blob:` URL, so it inherits the page's
 Content-Security-Policy whatever headers the host sends with the scripts. The
@@ -275,9 +275,9 @@ arrives.
 | `error` | `id`, `code`, `message` |
 
 A manifest entry in `files` is one of `{p, s, h, m}` (a file with contents,
-size, SHA-256 and mode), `{p, s}` (a file that exists but was not sent),
-`{p, l}` (a symbolic link and its target) or `{p, d: true}` (a directory).
-Paths are absolute and normalized. `roots` names the directories whose
+size, SHA-256, and mode), `{p, s}` (a file that exists but was not sent),
+`{p, l}` (a symbolic link and its target), or `{p, d: true}` (a directory).
+Paths are absolute and normalised. `roots` names the directories whose
 complete listing is in `files`.
 
 Job options: `tool_dir` (required: the directory in the manifest that holds
@@ -304,8 +304,8 @@ Error codes: `bad-request`, `bad-path`, `bad-hash`, `duplicate-id`,
 
 ### Files the job did not supply
 
-The guest cannot answer a tool's file reads synchronously during a run (that
-is phase 2), so the page records two things and returns them with the result:
+The guest cannot answer a tool's file reads synchronously during a run, so the
+page records two things and returns them with the result:
 
 - `misses`: files that were listed without contents and that the tool read;
 - `outside`: paths the tool looked up outside every listed root.
@@ -317,10 +317,10 @@ not send, completes in a second round; a fixture tests both.
 
 ### TLP1 container
 
-Requests, responses and packs share one binary layout: the 4 bytes `TLP1`, a
+Requests, responses, and packs share one binary layout: the 4 bytes `TLP1`, a
 32-bit little-endian header length, a UTF-8 JSON header, then the blob
 region. The header's `blobs` array lists `{h, o, n}`: SHA-256, offset from the
-start of the blob region and length. Implementations are
+start of the blob region, and length. Implementations are
 `lane/pack.js` and `encode_pack`/`decode_pack` in `termios_jit.py`; a test
 round-trips a container through both.
 
@@ -334,8 +334,9 @@ command-line behaviour is therefore the compiler's: option parsing, `-p` and
 `-b`, `tsconfig.json` with `extends`, `include`, `exclude`, `files`, `paths`,
 `typeRoots` and `types`, `node_modules/@types`, `package.json` `exports` and
 `types`, symbolic links, `--showConfig`, `--listFilesOnly`, emitting into the
-returned output files, and `--incremental` with its build information file. The
-result also carries the diagnostics as JSON (`file`, `line`, `column`, `code`,
+returned output files, and `--incremental` with its build information file.
+
+The result also carries the diagnostics as JSON (`file`, `line`, `column`, `code`,
 `category`, `message`, `start`, `length`), collected the same way the compiler
 reports them, and `diagnostics_match_text`, which is true when the printed
 text begins with exactly those diagnostics. `--watch` reports that the host
@@ -356,7 +357,7 @@ official `esbuild.wasm` as the `esbuild` command. Go's js/wasm runtime makes
 its file and process calls through `globalThis.fs` and `globalThis.process` in
 Node's callback style; the adapter provides both over the in-memory
 filesystem, with stdout and stderr captured and files written on close. Every
-option, the resolver, the output and the messages are therefore esbuild's
+option, the resolver, the output, and the messages are therefore esbuild's
 own. The same shim fits other Go programs built for js/wasm.
 
 Guest Node cannot run `esbuild-wasm` at all, because the runtime starts Node
@@ -367,26 +368,26 @@ package under the interpreter, which the guest timing includes.
 
 1. Pin its package in `vendor.lock.json` (registry tarball, version older than
    seven days, `sha512` integrity, licence, `group: "lane"`, the files to
-   extract and the `guest_files` the lane needs), then regenerate the guest
+   extract, and the `guest_files` the lane needs), then regenerate the guest
    lock file with `fetch_vendor.py --write-tsv
    app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/vendor.lock.tsv`.
 2. Write `app/JitLane.bundle/adapters/NAME.js`. It calls
    `LaneTools.register({name, init(ctx), run(job, vfs, io)})`. `init` loads
    the tool from its own files with `ctx.file(path)` (bytes) and
    `ctx.script(path)` (runs a script) and returns `{version}`; `run` gets
-   `job.args`, `job.cwd`, `job.env` and `job.options` and a `LaneVFS`, and
+   `job.args`, `job.cwd`, `job.env`, `job.options`, and a `LaneVFS`, and
    returns `{exit_code, stdout, stderr}` and optionally `diagnostics`. Files
    written to the VFS come back as outputs.
 3. Add the tool to `TOOLS` in `lane/runner.js`, to `TOOLS` in
    `termios_jit.py` (collection policy, package directory, the files the lane
-   needs) and to `jit_policy_named` and `jit_policy_supply` in
+   needs), and to `jit_policy_named` and `jit_policy_supply` in
    `app/GuestJitCore.c`. `tests/manifest_equal.py` checks that the two
    collections agree.
 4. Add fixtures and an equivalence test in `tests/run_tests.py` that compares
    the lane with the same package run under Node.
 
 Tools fit when they are pure JavaScript or WebAssembly, read and write files
-but need no native add-ons, sockets, subprocesses or file watching, and finish
+but need no native add-ons, sockets, subprocesses, or file watching, and finish
 within the time limit.
 
 ## Guest front end
@@ -397,7 +398,7 @@ POSIX shell wrapper around
 (Python standard library). The root filesystem overlay installs
 both, with `setup.sh` and `vendor.lock.tsv`, under `/usr/local`. Without
 `python3` the wrapper runs the guest's own tool; `termios jit setup` works
-without it.
+without Python.
 
 ```sh
 termios jit setup
@@ -406,7 +407,7 @@ termios jit esbuild src/main.ts --bundle --platform=node --outfile=dist/main.js
 ```
 
 The project root is the nearest directory with `.git`, else the current
-directory. The job lists every file under it except `.git`, `.hg` and `.svn`
+directory. The job lists every file under it except `.git`, `.hg`, and `.svn`,
 and hashes the files the tool's policy expects it to read: for `tsc`,
 TypeScript sources and JSON files outside `node_modules`, and only
 `package.json` and declaration files inside it; for `esbuild`, every file up
@@ -415,23 +416,23 @@ is listed and fetched when a tool reads it. The tool's own files under
 `TERMIOS_JIT_HOME/vendor` are added the same way.
 
 With the app's `termios jit-exec` as transport, the front end sends only the
-tool, arguments, project root and options (`collect` in the request), and the
-app lists and hashes natively, answers the page's requests for contents from
-the guest filesystem and handles the extra rounds for missed files itself.
+tool, arguments, project root, and options (`collect` in the request). The app
+then lists and hashes natively, answers the page's requests for contents from
+the guest filesystem, and handles the extra rounds for missed files itself.
 With other transports (the test bridge), the Python front end builds the
 manifest, reusing hashes from `~/.cache/termios-jit/hashes.json` while a
-file's size, modification time and inode are unchanged; the first request
-carries only the manifest and only the contents the lane asks for follow.
+file's size, modification time, and inode are unchanged. The first request
+carries only the manifest, and only the contents the lane asks for follow.
 `tests/manifest_equal.py` checks that both collections give the same manifest
 on every fixture.
 
-Output files are written only when the path is absolute, normalized, inside
+Output files are written only when the path is absolute, normalised, and inside
 the project root, and every existing parent directory resolves inside the
 root; a symbolic link at the target is refused, and contents must match their
 SHA-256. Files are written through a temporary file and renamed.
 
 When the lane cannot run the job (no transport, the transport fails, the
-tools are not installed, a version mismatch, a refused job or any non-`ok`
+tools are not installed, a version mismatch, a refused job, or any non-`ok`
 status), the front end runs `node_modules/.bin/TOOL` from the nearest
 directory that has one, else `TOOL` from `PATH`, with the same arguments.
 
@@ -459,7 +460,7 @@ RESPONSE` behaves like `termios jit-exec` against it.
 jit-exec [-T SECONDS] REQUEST RESPONSE
 ```
 
-A guest command (see [Guest commands](GUEST_COMMANDS.md)) in
+This is a guest command (see [Guest commands](GUEST_COMMANDS.md)) in
 [`app/GuestJit.m`](../app/GuestJit.m) that reads one request file and writes
 one response file through the guest filesystem. Programs call it through
 `termios jit`; it is not meant to be typed.
@@ -469,7 +470,7 @@ broker for the capability `jit` ("Run tools in the JIT lane"), which is off
 until the user turns it on in Settings, Permissions, and off in safe mode
 ([Guest permission policy](GUEST_POLICY.md#capabilities)). The prompt, at
 `ask` or `session`, shows the tool, its arguments, the directory, where the
-files come from and the tool's directory. While it is off, `termios jit-exec`
+files come from, and the tool's directory. While `jit` is off, `termios jit-exec`
 exits 5 and `termios jit` runs the guest's own tool.
 
 **Request.** A TLP1 container, at most 600 MiB, whose header is:
@@ -480,18 +481,18 @@ exits 5 and `termios jit` runs the guest's own tool.
 | `kind` | `"request"` |
 | `tool` | `"tsc"` or `"esbuild"` |
 | `args` | Arguments as the tool receives them, without the tool name. |
-| `cwd` | Absolute, normalized guest path. |
+| `cwd` | Absolute, normalised guest path. |
 | `env` | Selected environment variables (`NODE_ENV`, `NO_COLOR`, `TZ`). |
 | `options` | Job options from the page protocol; `tool_dir` is required. |
 | `files`, `roots` | The manifest as in `begin`, with the contents as blobs (any subset of the manifest's hashes). |
 | `collect` | Instead of a manifest: `{policy, roots, tool_dir, tool_files}`. The command lists and hashes `roots` with the tool's policy and the files under `tool_dir` matching `tool_files`, and answers the page's requests for contents from the guest filesystem, checking each against its hash. |
 
-Every path must be absolute and normalized before the permission check
+Every path must be absolute and normalised before the permission check
 (`GuestJitPure.m`, `jit_check_request`), and every blob must match its
 SHA-256 before anything runs.
 
 **Response.** A TLP1 container whose header is the page's `result` message
-without `t` and `id`, plus `protocol: 1`, `kind: "response"`, `engine` and
+without `t` and `id`, plus `protocol: 1`, `kind: "response"`, `engine`, and
 timing added by the command (`rounds`, `native_collect_ms`,
 `native_total_ms`, `entries`), with the output files' contents as blobs.
 `status` is one of:
@@ -521,11 +522,11 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
   `termios-lane://lane/runner.html`, cancels every other and every response
   but that page's (so nothing becomes a download);
   `createWebViewWithConfiguration` returns `nil`, and requests for the
-  camera, the microphone and the motion sensors are denied without a prompt.
+  camera, the microphone, and the motion sensors are denied without a prompt.
 - A `WKURLSchemeHandler` for `termios-lane:` that serves only `runner.html`,
-  `lane/NAME.js` and `adapters/NAME.js` from `JitLane.bundle`, read-only, and
+  `lane/NAME.js`, and `adapters/NAME.js` from `JitLane.bundle`, read-only, and
   the current job's pack (`jobs/ID.pack`, served once), each with its MIME
-  type, the page's Content-Security-Policy as a header, `nosniff` and
+  type, the page's Content-Security-Policy as a header, `nosniff`, and
   `no-store` (`jit_scheme_resolve` in `GuestJitCore.c`).
 - A compiled `WKContentRuleList` that blocks every load except
   `termios-lane:` and `blob:` URLs, as a second layer under the CSP. Without
@@ -534,7 +535,7 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
 - Messages from the page are accepted only from the main frame of that view
   with the `termios-lane` origin, and only after `jit_check_page_message`
   (`GuestJitPure.m`) has checked them: known types only, the running job's
-  id, hashes as 64 hex digits, paths absolute and normalized, numbers finite,
+  id, hashes as 64 hex digits, paths absolute and normalised, numbers finite,
   `exit_code` 0 to 255, strings and lists within limits (stdout 16 MiB, 2,000
   misses, 40 MiB per message), output contents matching their size and
   SHA-256. Unknown fields are dropped. After 100 invalid messages the job
@@ -542,8 +543,8 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
   output contents of one job beyond 64 MiB end it with `output-too-large`,
   and more than 64 requests for contents with `bad-request`.
 - The view is 1 x 1 point in a window of its own, one level below the
-  terminal window, with interaction and accessibility off: in the window
-  hierarchy and on screen as far as WebKit can tell, never visible and never
+  terminal window, with interaction and accessibility off. It is in the window
+  hierarchy and on screen as far as WebKit can tell, but never visible and never
   touched. A view outside any window, hidden or at zero alpha counts as not
   visible to WebKit, which throttles timers and may suspend the page; the
   same placement keeps `termios web`'s headless sessions rendering.
@@ -552,12 +553,12 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
   compiler compiled, and the content cache (384 MiB at most) keeps files
   between jobs. A job with other credentials gets a new page, and the
   remembered hashes are dropped. Two minutes after the last job the view is
-  torn down, which releases all of it; after a time-out, a cancellation or any
-  failure it is torn down at once, with any worker still running. If the
+  torn down, which releases all of it. After a time-out, a cancellation, or any
+  failure, the view is torn down at once, with any worker still running. If the
   WebContent process ends, the job fails with `lane-crashed` and the next call
   starts a new page.
 - Hashes of guest files are kept for the app session, by path, size,
-  modification time and inode, so a warm run hashes only changed files. A
+  modification time, and inode, so a warm run hashes only changed files. A
   remembered hash is used only while the calling program may still read the
   file.
 
@@ -565,8 +566,8 @@ by Ctrl-C or another signal, after posting `cancel` to the page.
 
 The tool's own files arrive with the job, so any guest program that may use
 `termios jit-exec` runs JavaScript and WebAssembly of its choice in the lane:
-`termios jit setup` pins what it installs, but the command does not check what
-a request carries. The lane is therefore treated like guest code that WebKit
+`termios jit setup` pins what it installs, but `termios jit-exec` does not check
+what a request carries. The lane is therefore treated like guest code that WebKit
 compiles: it gets nothing the guest does not already have.
 
 - **Permission.** Every job asks for `jit`, off by default and in safe mode
@@ -574,28 +575,28 @@ compiles: it gets nothing the guest does not already have.
 - **Where the code runs.** The tool's code runs only in dedicated Web Workers
   of the runner page, inside WebKit's WebContent process for the lane's
   non-persistent data store, not in the Termios process. Workers have no DOM,
-  no `window.open`, no navigation, no geolocation, camera, microphone,
-  clipboard or `RTCPeerConnection`. The page's own code comes from the app
+  no `window.open`, no navigation, and no geolocation, camera, microphone,
+  clipboard, or `RTCPeerConnection`. The page's own code comes from the app
   bundle and never runs code from a job outside a worker.
 - **No network.** The page's policy is `default-src 'none'; script-src 'self'
   blob: 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'` plus `none`
-  for styles, images, fonts, media, objects, frames, forms and base URIs. Tool
+  for styles, images, fonts, media, objects, frames, forms, and base URIs. Tool
   code runs in workers created from `blob:` URLs, which inherit that policy;
-  `blob:` scripts are the tool's own files from the job. In the app a content
+  `blob:` scripts are the tool's own files from the job. In the app, a content
   rule list that blocks every load except `termios-lane:` and `blob:` adds a
   second layer, and the page does not start without it. The lane makes no
   connection at all, so the guest network policy's refusals (the phone's
   device services, see [Guest permission policy](GUEST_POLICY.md#the-phones-device-services))
   have nothing to apply to. A test
-  tries `fetch`, `WebSocket`, an image, a script element and `sendBeacon` from
+  tries `fetch`, `WebSocket`, an image, a script element, and `sendBeacon` from
   the page, and `fetch`, synchronous `XMLHttpRequest`, `importScripts`,
-  `WebSocket`, `eval` and `Function` from a worker, against a server on
-  another port; all must fail and the server must see no request. It runs with
-  and without the server's CSP header. `connect-src 'self'` reaches only the
+  `WebSocket`, `eval`, and `Function` from a worker, against a server on
+  another port; all must fail and the server must see no request. The test runs
+  with and without the server's CSP header. `connect-src 'self'` reaches only the
   page's own origin: the app's scheme handler, which serves the read-only
   bundle and the job's pack.
 - **Storage.** The data store is non-persistent and new for every page:
-  cookies, IndexedDB and caches a tool creates are gone when the page is torn
+  cookies, IndexedDB, and caches a tool creates are gone when the page is torn
   down, and no other web view of the app shares them.
 - **Files.** WebKit gets no file URL. The scheme handler serves the runner's
   files from the app bundle and, once, the current job's pack from memory;
@@ -607,9 +608,9 @@ compiles: it gets nothing the guest does not already have.
   in-memory filesystem built from the manifest, and nothing else exists for
   it.
 - **Other jobs.** One job runs at a time. A page serves the jobs of one set of
-  guest credentials only; jobs with other credentials get a new page, cache
-  and workers. A job's pack is served once, under a random 128-bit name. A
-  time-out, a cancellation or a failure tears the page down.
+  guest credentials only; jobs with other credentials get a new page, cache,
+  and workers. Each job's pack is served once, under a random 128-bit name. After
+  a time-out, a cancellation, or a failure, the page is torn down.
 - **Outputs** go through the front end's path checks before anything is
   written in the guest.
 - **Contents** are verified against their SHA-256 in the page; the front end
@@ -618,30 +619,30 @@ compiles: it gets nothing the guest does not already have.
   terminated and the page torn down; sizes are bounded by the limits above,
   and the command counts output contents and requests for contents itself.
   Memory is bounded only by the WebContent process limit; when the process is
-  killed the job fails and the next one starts a new page.
+  killed, the job fails, and the next one starts a new page.
 - **The app host** registers no message handler beyond `termiosLane`, allows
   no navigation after the runner page, and checks every message from the page
   before using it.
 - **Tools on the phone** are installed by `termios jit setup` from the npm
-  registry over HTTPS, refused unless their sha512 matches the lock file; the
+  registry over HTTPS and refused unless their sha512 matches the lock file; the
   app downloads nothing.
 - **Trust.** Projects are untrusted input to the tools, and the tools'
   output is untrusted text for the guest.
 
 ## Limits
 
-- Each tool needs an adapter. This is not Node compatibility: tools that need
-  native add-ons, child processes, sockets, file watching (`tsc --watch`, dev
-  servers) or a terminal do not fit.
+- Each tool needs an adapter. The lane does not provide Node compatibility: tools
+  that need native add-ons, child processes, sockets, file watching
+  (`tsc --watch`, dev servers), or a terminal do not fit.
 - A tool's file reads are answered from the supplied set. Reads of files that
   were not sent cost another round trip, and files outside the project root
   are found only when a tool looks them up (parent `tsconfig.json`, a
-  `node_modules` higher up); probes under `/proc`, `/sys` and `/dev` are
+  `node_modules` higher up); probes under `/proc`, `/sys`, and `/dev` are
   ignored.
 - TypeScript in the lane is 6.0.3. A project pinned to another 6.x minor, or
   to 5.x, falls back to its own compiler unless the version check is turned
   off; a project on TypeScript 7 also falls back by default. TypeScript 6.0
-  deprecates options such as `baseUrl`, `moduleResolution: node10` and
+  deprecates options such as `baseUrl`, `moduleResolution: node10`, and
   `target: es5` (error TS5101 unless `ignoreDeprecations` is set).
 - Files are type-checked as of the moment they were collected; file
   modification times are not carried.

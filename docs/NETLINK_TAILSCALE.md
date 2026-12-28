@@ -8,13 +8,13 @@ not a merge of OpenMinis's kernel or app changes.
 ## Behaviour
 
 `RTM_GETLINK` and `RTM_GETADDR` dumps report host interface indices, names,
-flags, MTUs, hardware addresses where available, IPv4/IPv6 addresses and prefix
+flags, MTUs, hardware addresses where available, IPv4/IPv6 addresses, and prefix
 lengths. The replies use Linux message layouts and kernel sender addresses, with
 per-socket port IDs and the request sequence. Darwin flags and address families
 are translated; embedded link-local IPv6 scope bytes are cleared.
 
 The socketpair receive queue supplies poll/epoll readiness. Send/receive,
-scatter/gather, `read`/`write`, `MSG_PEEK`, `MSG_TRUNC` and nonblocking operations
+scatter/gather, `read`/`write`, `MSG_PEEK`, `MSG_TRUNC`, and nonblocking operations
 use the same compatibility path. Reply enqueue never waits for the sending guest
 to drain its own queue; a full queue returns `EAGAIN`.
 
@@ -26,7 +26,7 @@ receive errors. Batched requests and individual interface queries are unsupporte
 **Routes remain empty and multicast notifications are not generated.** Group
 masks are recorded, but no live network-change events arrive. This is not a full
 Linux netlink implementation. Wi-Fi/cellular handover and suspension/resume need
-separate testing. Host routes, addresses and interfaces cannot be changed through
+separate testing. Host routes, addresses, and interfaces cannot be changed through
 this path; the reported interfaces are not an isolated guest network namespace.
 
 When the switch is enabled, guest `SO_BINDTODEVICE` is also supported for
@@ -97,8 +97,8 @@ ISH_NETLINK_STUB=1 build-arm64-linux/ish -r /absolute/guest-root /tmp/interfaces
 Unlike the upstream test worktree, our CLI builds directly on Linux: no generated
 Darwin adapters are needed. `CPPFLAGS` can provide Linux UAPI include paths for a
 native `musl-gcc` installation. On the Debian AArch64 validation host, the
-wrapper's default include search omits Linux UAPI headers. Use them after musl's
-own headers, so glibc headers do not replace musl's definitions:
+wrapper's default include search omits Linux UAPI headers. Search the UAPI paths
+after musl's own headers, so glibc headers do not replace musl's definitions:
 
 ```sh
 CPPFLAGS='-idirafter /usr/include -idirafter /usr/include/aarch64-linux-gnu' \
@@ -108,7 +108,7 @@ CPPFLAGS='-idirafter /usr/include -idirafter /usr/include/aarch64-linux-gnu' \
 
 The opt-in netlink backend is independent of [native offload](NATIVE_OFFLOAD.md).
 Enabling interface snapshots does not enable cooperative handlers, admit arbitrary
-socket types as handler stdio or bypass the offload stream limits. Source 2.4.1
+socket types as handler stdio, or bypass the offload stream limits. Source 2.4.1
 retains the same default-off switch and packaged Alpine pin.
 
 ## Evidence and remaining checks
@@ -121,8 +121,8 @@ the publisher's SHA-256:
 9dd1e6a592a014bbaea0103167ffe299adeda4ba14e078ce9c2895364f6c4c3f
 ```
 
-An isolated daemon reported real interfaces, answered the local API and received
-an authentication URL from the official control server. No URL was followed;
-the login timeout was expected. No account, authenticated traffic, TUN support
+An isolated daemon reported real interfaces, answered the local API, and received
+an authentication URL from the official control server. The URL was not followed,
+so the login timeout was expected. No account, authenticated traffic, TUN support,
 or Darwin/Xcode/iOS build has been validated. The Xcode source
 list includes the encoder, but no iOS scheme enables this runtime switch.

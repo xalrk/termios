@@ -42,72 +42,78 @@ and [iOS AOT](NATIVE_AOT_IOS.md) for the unfinished app integration.
 |---|---|
 | `asbestos/guest-arm64/gen.c` | Decode AArch64 instructions and emit gadget words. |
 | `asbestos/guest-arm64/gadgets-aarch64/entry.S` | Enter and leave gadget execution; crash trampoline. |
-| `asbestos/guest-arm64/gadgets-aarch64/memory.S` | Loads, stores, TLB fast paths and fault exits. |
+| `asbestos/guest-arm64/gadgets-aarch64/memory.S` | Loads, stores, TLB fast paths, and fault exits. |
 | `asbestos/guest-arm64/gadgets-aarch64/control.S` | Branches and control flow. |
-| `asbestos/guest-arm64/gadgets-aarch64/math.S` | Integer, floating-point and AdvSIMD operations. |
+| `asbestos/guest-arm64/gadgets-aarch64/math.S` | Integer, floating-point, and AdvSIMD operations. |
 | `asbestos/guest-arm64/gadgets-aarch64/crypto.S` | Implemented cryptographic instructions. |
-| `asbestos/asbestos.c` | Block cache, chaining, invalidation and executor diagnostics. |
+| `asbestos/asbestos.c` | Block cache, chaining, invalidation, and executor diagnostics. |
 
-Instruction coverage is incomplete. A decoder match and a native-looking gadget do not establish architectural correctness on their own; each added instruction needs an executable guest fixture, including width, aliasing, alignment, flags and exceptional cases that apply.
+Instruction coverage is incomplete. A decoder match and a native-looking gadget do not establish architectural correctness on their own, so each added instruction needs an executable guest fixture that includes the width, aliasing, alignment, flags, and exceptional cases that apply.
 
-Floating-point conversion gadgets that depend on the guest control or status registers save the host thread's `FPCR` and `FPSR`, load `cpu_state`'s guest values, execute the native instruction, copy cumulative exceptions back to the guest `FPSR`, then restore the host values. The current implementation applies this hand-off to `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2` and `FCVTXN`/`FCVTXN2`. [`tests/arm64/fp/`](../tests/arm64/fp/) checks rounding, exception flags, vector halves, source/destination aliasing and decoder masks.
+Floating-point conversion gadgets that depend on the guest control or status registers save the host thread's `FPCR` and `FPSR`, load `cpu_state`'s guest values, execute the native instruction, copy cumulative exceptions back to the guest `FPSR`, and then restore the host values. The current implementation applies this hand-off to `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2`, and `FCVTXN`/`FCVTXN2`. [`tests/arm64/fp/`](../tests/arm64/fp/) checks rounding, exception flags, vector halves, source/destination aliasing, and decoder masks.
 
 ## Address space and memory
 
-`kernel/memory.h` defines a four-level page table with 512 entries per level and 4 KiB pages. This gives a 48-bit guest address space. Default stacks and ordinary anonymous mappings stay below 4 GiB for shorter, hotter page-table paths; explicit high mappings and lazy `MAP_NORESERVE` reservations can use the wider range.
+`kernel/memory.h` defines a four-level page table with 512 entries per level and 4 KiB pages, which gives a 48-bit guest address space. Default stacks and ordinary anonymous mappings stay below 4 GiB for shorter, hotter page-table paths; explicit high mappings and lazy `MAP_NORESERVE` reservations can use the wider range.
 
 Large lazy reservations record ranges and permissions without allocating every page-table entry. Guest faults materialise pages when required. Mapping changes increment a generation used by the TLB to reject stale host pointers.
 
-`emu/tlb.h` defines an 8,192-entry TLB and a 4,096-entry persistent block cache. Stores made through gadgets and the C memory helpers mark their page dirty, and the dispatcher drops that page's blocks after the block that wrote it; stores made by natively translated code do not. Writes by the kernel on the guest's behalf, and an instruction-cache flush (`ic ivau`, as `__builtin___clear_cache` issues), invalidate the page at once. Page invalidation discards stale blocks before later execution, which is required for guest self-modifying code. Code that changes instructions without an instruction-cache flush, which arm64 hardware requires as well, is not supported: an indirect branch from natively translated code can still enter the old translation of a page written by gadgets.
+`emu/tlb.h` defines an 8,192-entry TLB and a 4,096-entry persistent block cache. Stores made through gadgets and the C memory helpers mark their page dirty, and the dispatcher drops that page's blocks after the block that wrote it. Stores made by natively translated code do not mark their page. Writes by the kernel on the guest's behalf, and an instruction-cache flush (`ic ivau`, as `__builtin___clear_cache` issues), invalidate the page at once. Page invalidation discards stale blocks before later execution, which is required for guest self-modifying code. Code that changes instructions without an instruction-cache flush, which arm64 hardware requires as well, is not supported: an indirect branch from natively translated code can still enter the old translation of a page written by gadgets.
 
-Invalidation retires a block: it is unlinked from the lookup hash, every chained jump into or out of it is reset and it is marked retired. Per-thread block and return caches are not wiped; each cached block is checked for retirement before it runs (in the C dispatcher, in the indirect-branch lookup inside the gadgets and in native code). Retired blocks stay allocated until a batch free. From 2 MiB waiting, each quantum end tries to take `jetsam_lock` for writing without waiting, which succeeds only at a moment when no thread of the address space runs guest code; the freed blocks' pointers are then dropped by every thread on its next entry. The 2 MiB figure is when a free is tried, not a bound. Measured with the profile build on the Linux arm64 runners (`jetsam_peak_backlog_bytes`, `jetsam_peak_bytes`): the most bytes still waiting after a failed attempt were 4.8 MiB with four Bun worker threads, 3.3 MiB with four Node worker threads and 2.4 MiB for Bun's JIT, and with the native backend in PIC mode 11.7 MiB; since pages are marked dirty only by writes, no attempt failed in these workloads. One invalidation can retire more at once, for example a munmap of a JIT region (up to 52 MiB of blocks in the Bun worker run); those blocks were live a moment before and are freed at the next quantum end. A block-cache miss reads the lookup hash without the translation lock and takes the lock only to translate. A written page is checked against two hashed tables of block counts without the lock; when both counts are non-zero because of other pages, the thread takes the lock, and if it finds no block of that page it remembers the page until a block is inserted into the page's group, so a hot data page that shares both counts with code does not take the lock again on every write. The rules are in `asbestos/asbestos.h`.
+Invalidation retires a block: it is unlinked from the lookup hash, every chained jump into or out of it is reset, and it is marked retired. Per-thread block and return caches are not wiped; each cached block is checked for retirement before it runs (in the C dispatcher, in the indirect-branch lookup inside the gadgets, and in native code).
+
+Retired blocks stay allocated until a batch free. Once 2 MiB of them are waiting, each quantum end tries to take `jetsam_lock` for writing without waiting, which succeeds only at a moment when no thread of the address space runs guest code. Every thread then drops its pointers to the freed blocks on its next entry. The 2 MiB figure is when a free is tried, not a bound. Measured with the profile build on the Linux arm64 runners (`jetsam_peak_backlog_bytes`, `jetsam_peak_bytes`): the most bytes still waiting after a failed attempt were 4.8 MiB with four Bun worker threads, 3.3 MiB with four Node worker threads, and 2.4 MiB for Bun's JIT, and with the native backend in PIC mode 11.7 MiB; since pages are marked dirty only by writes, no attempt failed in these workloads. One invalidation can retire more at once, for example a munmap of a JIT region (up to 52 MiB of blocks in the Bun worker run); those blocks were live a moment before and are freed at the next quantum end.
+
+A block-cache miss reads the lookup hash without the translation lock and takes the lock only to translate. Without the lock, a written page is checked against two hashed tables of block counts. When both counts are non-zero because of other pages, the thread takes the lock. If it finds no block of that page, it remembers the page until a block is inserted into the page's group, so a hot data page that shares both counts with code does not take the lock again on every write. The rules are in `asbestos/asbestos.h`.
 
 ## Fault recovery
 
-A host `SIGSEGV` or `SIGBUS` can occur inside a memory gadget when a guest access needs copy-on-write, stack growth or page materialisation, or when the page belongs to a shared file mapping with no host memory under it: a page past the file's end, or of a file truncated while mapped. Faultable operations save their guest instruction address in `fiber_frame::jit_saved_pc`. The shared core in `platform/native_fault.c` reads the OS context through `platform/host_context_aarch64.h` and redirects execution to `jit_crash_trampoline`, only for a PC inside the gadget section (`GADGET_TEXT`), where `x1` is the frame. It decides that from the PC before it reads any thread-local. The dispatch loop resolves the guest fault and retries that instruction. A page that still has no host memory gives the guest `SIGBUS` (`BUS_ADRERR`) at the faulting address, with the saved address as its PC, so a handler that extends the file and returns resumes at the faulting instruction. The command-line adapter in `main.c` and the app adapter in `platform/native_fault_app.c`, which the app installs at boot in every build, both recover these faults.
+A host `SIGSEGV` or `SIGBUS` can occur inside a memory gadget when a guest access needs copy-on-write, stack growth, or page materialisation. It can also occur when the page belongs to a shared file mapping with no host memory under it: a page past the file's end, or of a file truncated while mapped. Faultable operations save their guest instruction address in `fiber_frame::jit_saved_pc`. The shared core in `platform/native_fault.c` reads the OS context through `platform/host_context_aarch64.h` and redirects execution to `jit_crash_trampoline`, only for a PC inside the gadget section (`GADGET_TEXT`), where `x1` is the frame. That check uses the PC and comes before any thread-local is read. The dispatch loop resolves the guest fault and retries the saved instruction.
+
+A page that still has no host memory gives the guest `SIGBUS` (`BUS_ADRERR`) at the faulting address, with the saved address as its PC, so a handler that extends the file and returns resumes at the faulting instruction. The command-line adapter in `main.c` and the app adapter in `platform/native_fault_app.c`, which the app installs at boot in every build, both recover these faults.
 
 Three other kinds of fault are recovered first, at no cost on the fast path:
 
 - kernel copies to and from guest memory (`user_read`, `user_write`, futex words), through a per-thread recovery point armed around each copy;
 - the translator's instruction fetch and the kernel's probes (`ish_fetch_u32`), one load whose PC the handler recognises;
-- the guest accesses of the C memory helpers that gadgets call: atomics, compare-and-swap, exclusive pairs, structure loads and stores, accesses across a page and `DC ZVA`. These go through small assembly accessors (`emu/tlb_access.S`). Each instruction that touches guest memory is listed in a fix-up table, and a fault there makes the accessor return failure, which the helper reports as the guest fault. Atomics use the LSE instructions when the host has them and exclusive pairs otherwise; `ISH_HOST_ATOMICS=llsc` selects exclusive pairs for tests.
+- the guest accesses of the C memory helpers that gadgets call: atomics, compare-and-swap, exclusive pairs, structure loads and stores, accesses across a page, and `DC ZVA`. These go through small assembly accessors (`emu/tlb_access.S`). Each instruction that touches guest memory is listed in a fix-up table, and a fault there makes the accessor return failure, which the helper reports as the guest fault. Atomics use the LSE instructions when the host has them and exclusive pairs otherwise; `ISH_HOST_ATOMICS=llsc` selects exclusive pairs for tests.
 
 A store made of several accesses (across a page, a register pair, a vector structure) that faults on a later part leaves the earlier part written, as the architecture allows and as Linux on hardware shows. The exclusive monitor is cleared when the fault reaches the guest as a signal. The handlers take no lock and allocate nothing; with the native backend (`ISH_JIT`), `jit_crash_recover` still reads the thread's active frame for a PC outside gadget code.
 
-The precise saved address prevents earlier instructions in the same block from executing twice. Normal-register unsigned-immediate `LDR X` saves that address inside `load64_imm_fast`, consuming `[operands][guest PC]` together instead of dispatching a separate PC-save gadget. Its LDR+CBZ/CBNZ fusion already saves the LDR PC internally; other memory forms retain their existing saves. Operand-stream producers and consumers must change together.
+The precise saved address prevents earlier instructions in the same block from executing twice. Normal-register unsigned-immediate `LDR X` saves that address inside `load64_imm_fast`, consuming `[operands][guest PC]` together instead of dispatching a separate PC-save gadget. The LDR+CBZ/CBNZ fusion of that load already saves the LDR PC internally; other memory forms retain their existing saves. Operand-stream producers and consumers must change together.
 
 A separate broad synthetic read-fault fallback is compiled only with `ENABLE_ARM64_READ_FAULT_RECOVERY` and is disabled in ordinary builds. This does **not** disable all compatibility recovery: `kernel/calls.c` still demand-maps readable zeros for an unmapped read page with a mapped neighbour within 16 pages, and retains targeted V8 recovery paths. These can suppress guest faults that native Linux would deliver. See [limitations](LIMITATIONS.md#memory-and-code-protection) and the [load-PC evidence](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
-Native memory operations record the exact host/guest PC, address and direction
+Native memory operations record the exact host/guest PC, address, and direction
 at each faultable access after canonicalising guest state. Recovery accepts a
-matching active checkpoint, disarms it and retries the guest instruction.
+matching active checkpoint, disarms it, and retries the guest instruction.
 Unmatched native faults stop execution. The ABI hash includes checkpoint/frame
-offsets, entry and pinning conventions, TLB/context layout and table sizes;
+offsets, entry and pinning conventions, TLB/context layout, and table sizes;
 incompatible images are rejected. Actual Linux restart tests and limits are in
 the [host report](legacy/reports/audits/AOT_ALPINE_HOST_2026-09-29.md) and
 [shared-recovery report](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md).
 
 Native builds expose read-only `jit_layout_read` and `/proc/ish/jit-layout`.
-They report compiled layouts without initialising the backend or mapping code.
+Both report compiled layouts without initialising the backend or mapping code.
 Convention fields are usable only with `ready=1`, after normal initialisation
-has selected them. A no-image bootstrap can stay not ready. Diagnostics neither
-relabel recordings nor establish an Apple target contract.
+has selected them. A bootstrap without an image can stay not ready. These
+diagnostics neither relabel recordings nor establish an Apple target contract.
 
 ## Userspace kernel
 
-The `kernel/` and `fs/` trees implement Linux-facing process, memory, signal, file, socket and polling interfaces in user space. `kernel/arch/arm64/calls.c` maps AArch64 syscall numbers to those implementations. Unimplemented calls return the configured stub result, usually `ENOSYS`.
+The `kernel/` and `fs/` trees implement Linux-facing process, memory, signal, file, socket, and polling interfaces in user space. `kernel/arch/arm64/calls.c` maps AArch64 syscall numbers to those implementations. Unimplemented calls return the configured stub result, usually `ENOSYS`.
 
 The principal filesystem choices are:
 
 - **realfs**, which exposes a host directory directly;
 - **fakefs**, which stores Linux metadata in SQLite while keeping file contents under a host directory;
-- in-memory and synthetic filesystems for `/tmp`, `/proc`, devices and pseudo-terminals.
+- in-memory and synthetic filesystems for `/tmp`, `/proc`, devices, and pseudo-terminals.
 
-This userspace compatibility layer reproduces enough Linux behaviour for the tested userland. Kernel modules, namespaces, cgroups and device passthrough are unavailable.
+This userspace compatibility layer reproduces enough Linux behaviour for the tested userland. Kernel modules, namespaces, cgroups, and device passthrough are unavailable.
 
 ## Host boundaries
 
-`platform/platform.h` separates common code from Linux and Darwin implementations for host statistics, random data, paths, thread names and memory-pressure hooks. `platform/host_context_aarch64.h` handles the incompatible Darwin and Linux AArch64 `ucontext_t` layouts used by fault recovery.
+`platform/platform.h` separates common code from Linux and Darwin implementations for host statistics, random data, paths, thread names, and memory-pressure hooks. `platform/host_context_aarch64.h` handles the incompatible Darwin and Linux AArch64 `ucontext_t` layouts used by fault recovery.
 
 Some host differences remain at their call sites:
 
@@ -121,9 +127,9 @@ Some host differences remain at their call sites:
 
 [Offload contracts](NATIVE_OFFLOAD.md) separate the existing legacy handler and
 macOS spawn paths from the startup-only cooperative API. Cooperative execution
-uses raw guest argv, retained VFS state and a guest-thread-owned cancellation
-context; it refuses sibling/exiting guest groups. It supports only connected
-TCP stdio with per-call nonblocking operations and work/retry limits.
+uses raw guest argv, retained VFS state, and a guest-thread-owned cancellation
+context; it refuses sibling/exiting guest groups. Its stdio support covers only
+connected TCP, with per-call nonblocking operations and work/retry limits.
 No production cooperative handler is registered. The bounded local-copy example
 is test-only; disk operations have no universal latency guarantee. Legacy host
 CWD/path translation and blocking forwarders retain their existing behaviour.
@@ -139,9 +145,9 @@ JSC_numberOfGCMarkers=1
 JSC_useConcurrentGC=0
 ```
 
-The Go settings avoid asynchronous pre-emption paths whose interrupted guest PC cannot always be represented precisely. The JavaScriptCore settings avoid multi-marker suspension and concurrent-GC hangs. They trade concurrency for reliable execution and are part of the current compatibility contract.
+The Go settings avoid asynchronous pre-emption paths whose interrupted guest PC cannot always be represented precisely. The JavaScriptCore settings avoid multi-marker suspension and concurrent-GC hangs. All four trade concurrency for reliable execution and are part of the current compatibility contract.
 
-The initial process path in `xX_main_Xx.h` adds `--jitless`, `--no-lazy`, `--no-expose-wasm` and a 512 MiB old-space limit when it launches Node directly. Later Node `execve` calls add `--jitless`, `--no-lazy` and the same old-space limit in `kernel/exec.c`; optional rootfs polyfills handle selected WebAssembly-dependent packages.
+The initial process path in `xX_main_Xx.h` adds `--jitless`, `--no-lazy`, `--no-expose-wasm`, and a 512 MiB old-space limit when it launches Node directly. Later Node `execve` calls add `--jitless`, `--no-lazy`, and the same old-space limit in `kernel/exec.c`; optional rootfs polyfills handle selected WebAssembly-dependent packages.
 
 ## iOS application boundary
 

@@ -4,9 +4,9 @@
 
 ## Security boundary
 
-The runtime assumes one user inside an outer iOS sandbox. Guest permissions, memory safety and thread safety do not confine hostile code. A guest process can exercise a large C/assembly codebase and any host integration exposed by the app.
+The runtime assumes one user inside an outer iOS sandbox. Guest permissions, memory safety, and thread safety do not confine hostile code. A guest process can exercise a large C/assembly codebase and any host integration exposed by the app.
 
-Do not use it to confine hostile workloads. Read [SECURITY.md](../SECURITY.md) for vulnerability reporting and the security model.
+Do not use the runtime to confine hostile workloads. Read [SECURITY.md](../SECURITY.md) for vulnerability reporting and the security model.
 
 Bind mounts and native offload widen the guest's access:
 
@@ -21,34 +21,34 @@ Validate paths and arguments at the host boundary.
 [Cooperative offload](NATIVE_OFFLOAD.md) is startup-only and has no production
 handler registration. It refuses sibling/exiting guest groups and unsupported
 stdio. Only connected TCP streams have the validated per-call nonblocking,
-byte/retry contract; Apple TTY/UI, PTY, file and pipe stdio are not admitted.
+byte/retry contract; Apple TTY/UI, PTY, file, and pipe stdio are not admitted.
 Poll readiness does not guarantee that a write returns within a deadline.
 
 Cooperative checkpoints are not a watchdog. Local VFS operations can block,
 workers cannot be abandoned, and a handler must close its owned descriptors and
 join its workers before returning. The test-only local-copy example bounds bytes
-and calls, retains partial output on failure/cancellation and never removes a
+and calls, retains partial output on failure/cancellation, and never removes a
 potentially replaced output path. It provides no stable source snapshot, atomic
-publication or durable-storage guarantee. Legacy handlers retain host chdir,
-path translation, scans and blocking forwarders; their cancellation is not made
+publication, or durable-storage guarantee. Legacy handlers retain host chdir,
+path translation, scans, and blocking forwarders; their cancellation is not made
 bounded by the cooperative API.
 
 ## Guest architecture
 
 Only an AArch64 guest is supported. `meson_options.txt` accepts only `arm64`, and `meson.build` rejects another guest architecture. The Linux command-line build also requires an AArch64 host for the precompiled AArch64 gadgets.
 
-Instruction support is incomplete. Unsupported or unrecognised encodings raise the guest undefined-instruction path. The guest is offered the base FP and AdvSIMD instruction sets only (`AT_HWCAP` reports `fp` and `asimd`, `AT_HWCAP2` is zero). `tests/arm64/simd-gaps/run-sweep.sh` runs every SIMD and FP data-processing encoding, with one fixed choice of registers and two input states, on the host CPU and in the guest: on a Cortex-A76 host every base encoding gives the host's result, and the FP16, RDM and dot product encodings raise SIGILL. Several older gadgets do not set the FPSR exception flags and run under the host FPCR. Load/store and other instruction classes have no such sweep.
+Instruction support is incomplete. Unsupported or unrecognised encodings raise the guest undefined-instruction path. The guest is offered the base FP and AdvSIMD instruction sets only (`AT_HWCAP` reports `fp` and `asimd`, `AT_HWCAP2` is zero). `tests/arm64/simd-gaps/run-sweep.sh` runs every SIMD and FP data-processing encoding, with one fixed choice of registers and two input states, on the host CPU and in the guest. On a Cortex-A76 host every base encoding gives the host's result, and the FP16, RDM, and dot product encodings raise SIGILL. Several older gadgets do not set the FPSR exception flags and run under the host FPCR. Load/store and other instruction classes have no such sweep.
 
 ## Linux facilities
 
 The runtime implements Linux interfaces in user space. The following classes are absent or incomplete:
 
 - kernel modules and direct kernel control;
-- Linux namespaces, cgroups and the mount behaviour needed by Docker containers;
+- Linux namespaces, cgroups, and the mount behaviour needed by Docker containers;
 - hardware passthrough such as GPUs and arbitrary USB devices;
-- a general seccomp, BPF, perf or fanotify implementation;
+- a general seccomp, BPF, perf, or fanotify implementation;
 - complete AIO and `io_uring` semantics;
-- every modern syscall, socket option, `procfs` field and filesystem edge case;
+- every modern syscall, socket option, `procfs` field, and filesystem edge case;
 - GUI stacks such as X11 or Wayland in the supplied app.
 
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.
@@ -70,26 +70,26 @@ Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial laun
 
 ## Memory and code protection
 
-The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservations. Host memory remains managed by the application process. Mapping, copy-on-write, translated-block invalidation and host-fault recovery have concurrency-sensitive paths; tests cover known failures but do not prove all memory races absent.
+The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservations. Host memory remains managed by the application process. Mapping, copy-on-write, translated-block invalidation, and host-fault recovery have concurrency-sensitive paths; tests cover known failures but do not prove all memory races absent.
 
-On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock: atomic against each other, but not against other atomics on the same memory.
+On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock. These emulated operations are atomic against each other, but not against other atomics on the same memory.
 
-The code tracks guest read, write and execute permissions. Some comments and paths still reflect iSH's historical compatibility-first model, so callers should not treat guest page permissions as a security control against the host process.
+The code tracks guest read, write, and execute permissions. Some comments and paths still reflect iSH's historical compatibility-first model, so callers should not treat guest page permissions as a security control against the host process.
 
-Self-modifying code is supported when the guest flushes the instruction cache for the address it executes, as the architecture requires. Without a flush, only stores made through gadgets and C helpers are seen (the last written page per block boundary); stores made by natively translated code are not tracked. Blocks are tracked by the address they run at: a program that maps the same code twice, writes it through the writable mapping and flushes only that address keeps running the stale translation of the executable mapping.
+Self-modifying code is supported when the guest flushes the instruction cache for the address it executes, as the architecture requires. Without a flush, only stores made through gadgets and C helpers are seen (the last written page per block boundary); stores made by natively translated code are not tracked. Blocks are tracked by the address they run at: a program that maps the same code twice, writes it through the writable mapping, and flushes only that address keeps running the stale translation of the executable mapping.
 
-In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). This is separate from the compile-time-disabled broad synthetic recovery mode. A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
+In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. This mapping is separate from the compile-time-disabled broad synthetic recovery mode. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
 ## Host differences
 
-Linux and Darwin use different signal frames, polling facilities, socket behaviours, filesystem metadata and synchronisation APIs. The platform layer covers named seams, but some conditional code remains in socket, polling, native-offload and lock paths.
+Linux and Darwin use different signal frames, polling facilities, socket behaviours, filesystem metadata, and synchronisation APIs. The platform layer covers named seams, but some conditional code remains in socket, polling, native-offload, and lock paths.
 
 A test passing on the Linux host does not establish iOS behaviour for:
 
 - app lifecycle and background suspension;
-- memory pressure and jetsam;
+- memory pressure and jetsam (iOS ending apps to free memory);
 - entitlements and sandbox paths;
-- signing, installation or App Store processing;
+- signing, installation, or App Store processing;
 - physical-device terminal input and rendering.
 
 ## The Termios app
@@ -99,46 +99,46 @@ The app has these limits:
 - **Interrupted native searches.** Ctrl-C ends a native program's command at
   once, but its threads cannot be stopped safely. A file the program had
   already mapped into memory, such as each of up to ten files named on an
-  `rg` command line, is searched to its end; until the run ends, the next
+  `rg` command line, is searched to its end. Until the run ends, the next
   native `rg` runs the guest's own copy or waits for it
   ([Interrupting a program](NATIVE_PROGRAMS.md#interrupting-a-program)).
 - **Servers while network listening is off.** With **Allow servers on the
   local network** (`net.listen`) off, the default, a UDP server bound to a
   fixed port on the wildcard address stays on loopback and cannot send to
-  other hosts; a dual-stack server bound to `::` answers on 127.0.0.1 only,
-  not on `::1`; and joining a multicast group fails with `EACCES` (with the
-  permission on, with `EINVAL`, since joins are not passed to the host). A
-  server already listening on the network when the permission goes off keeps
-  listening until it is restarted, and native programs' own sockets are not
-  covered ([Servers on the network](GUEST_POLICY.md#servers-on-the-network)).
+  other hosts, and a dual-stack server bound to `::` answers on 127.0.0.1
+  only, not on `::1`. Joining a multicast group fails with `EACCES`; with the
+  permission on, it fails with `EINVAL`, since joins are not passed to the
+  host. A server already listening on the network when the permission goes off
+  keeps listening until it is restarted, and native programs' own sockets are
+  not covered ([Servers on the network](GUEST_POLICY.md#servers-on-the-network)).
 - **The terminal page from the guest.** In developer mode, with **Terminal
   Page from the Guest** on, the page that draws the terminal comes from a
   folder any Linux program can change. That page sees all terminal output
   and can type into the shell ([Developer mode](DEVELOPER_MODE.md)).
 - **Geolocation in web views.** WebKit offers apps no decision for
   `navigator.geolocation`. `termios web` and `termios preview` remove it with
-  a script at document start in every frame unless location is allowed; a
+  a script at document start in every frame unless location is allowed. A
   frame WebKit runs no script in can still reach it, and WebKit then asks
   with its own prompt ([termios web](guest-commands/web.md#termios-web)).
 
 ## Rootfs and package state
 
-Most language and CLI results depend on the packaged distribution, repositories and installed versions. Test scripts can install or update packages in place. A missing class, command or shared library fails the workload. Check package contents before investigating the emulator.
+Most language and CLI results depend on the packaged distribution, repositories, and installed versions. Test scripts can install or update packages in place. A missing class, command, or shared library fails the workload. Check package contents before investigating the emulator.
 
 Dated reports under `docs/legacy/reports/` record their original rootfs and tool versions where known. They should not be presented as the result of the current package set without rerunning the command.
 
 ## Performance evidence
 
-Historical x86-versus-ARM64 measurements are retained under [`reports/benchmarks/historical/`](legacy/reports/benchmarks/historical/). They were collected on earlier source, host and rootfs combinations. Use `make perf-bench` or `make test-arm64-node-bun-perf` for a current comparison and report the host, revision, rootfs, run count and percentile method.
+Historical x86-versus-ARM64 measurements are retained under [`reports/benchmarks/historical/`](legacy/reports/benchmarks/historical/). They were collected on earlier source, host, and rootfs combinations. Use `make perf-bench` or `make test-arm64-node-bun-perf` for a current comparison and report the host, revision, rootfs, run count, and percentile method.
 
 Executor statistics are diagnostic counters. They do not establish user-visible speed without elapsed-time and workload measurements. The [September load-dispatch pass](legacy/reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md) measured modest Linux compute gains against 2.1.2; shell startup remained noisy. Do not add percentages from separate optimisation passes or extrapolate them to iOS.
 
 ## AOT constraints
 
-AOT images require compatible emulator layouts and matching guest modules.
-Package changes can reduce image use; old ABI images are rejected. Images
-record `JIT_CODE_VERSION` and the ABI hash (`jit_abi()`); version 16 added the
-retired-block check to native indirect-branch lookups. An image made by an
+AOT (ahead-of-time translation) images require compatible emulator layouts and
+matching guest modules. Package changes can reduce image use; old ABI images
+are rejected. Images record `JIT_CODE_VERSION` and the ABI hash (`jit_abi()`);
+version 16 added the retired-block check to native indirect-branch lookups. An image made by an
 older ish is not loaded: start-up prints "AOT image of ... was made by an ish
 with other conventions or layouts ... not used" and that code runs through
 gadgets until the images are recorded again with the current build. Code without
@@ -155,4 +155,4 @@ reference schemes retain the normal interpreter. Follow the
 
 ## Release tooling
 
-Releases are built by the `Release` workflow and published from the `master` branch ([Releases](RELEASES.md)); none has been published yet. The Fastlane lanes inherited from iSH were removed, and nothing uploads to TestFlight or the App Store.
+Releases are built by the `Release` workflow and published from the `master` branch ([Releases](RELEASES.md)). The Fastlane lanes inherited from iSH were removed, and nothing uploads to TestFlight or the App Store.

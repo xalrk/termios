@@ -1,9 +1,9 @@
 # JIT lane
 
-Runs selected JavaScript and WebAssembly tools in a web page, where the
-engine's JIT is available, instead of in the guest's interpreted, JIT-less
+The JIT lane runs selected JavaScript and WebAssembly tools in a web page, where
+the engine's JIT is available, instead of in the guest's interpreted, JIT-less
 Node. [docs/JIT_LANE.md](../../docs/JIT_LANE.md) describes the design, the
-measurements, the protocol and `termios jit-exec`.
+measurements, the protocol, and `termios jit-exec`.
 
 | Path | Contents |
 |---|---|
@@ -12,7 +12,7 @@ measurements, the protocol and `termios jit-exec`.
 | `app/RootfsPatch.bundle/files/usr/local/` | The guest front end (`termios-jit`, which `termios jit` runs, and `termios_jit.py`) and `termios jit setup` with its lock file. |
 | `tools/wasm-lane/vendor.lock.json`, `fetch_vendor.py` | Pinned npm tarballs with their registry integrity values; the fetcher for tests and the generator of the guest lock file. |
 | `tools/wasm-lane/host/` | Test host: serves the page, drives Chromium (DevTools) or Safari and Chrome (WebDriver), and offers the front end's test transport. |
-| `tools/wasm-lane/tests/` | Fixtures, equivalence and protocol tests, native tests, timing scripts. |
+| `tools/wasm-lane/tests/` | Fixtures, equivalence and protocol tests, native tests, and timing scripts. |
 
 ## Running the tests
 

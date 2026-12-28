@@ -1,37 +1,37 @@
 # Freeze, rebuild and share AOT artifacts
 
-`tools/jit_aot/kit.ts` packages the exact guest, recordings and build provenance
+`tools/jit_aot/kit.ts` packages the exact guest, recordings, and build provenance
 needed to reproduce a Linux AOT executable. A seed also supplies the inputs for
 [Apple image generation](NATIVE_AOT_IOS.md).
 
 Use the [Linux AOT guide](NATIVE_AOT_BUILD_PLAN.md) to build a recorder and train
-musl, BusyBox, Python and zlib. The commands here start with its `WORK`, `ROOT`,
-`RECORDINGS` and `GADGET_BUILD` variables. All paths must be absolute. Output
+musl, BusyBox, Python, and zlib. The commands here start with its `WORK`, `ROOT`,
+`RECORDINGS`, and `GADGET_BUILD` variables. All paths must be absolute. Output
 parents must exist, outputs must be new, and only one writer may use each path.
 
 ## Payloads and trust
 
 | Directory kind | Contents |
 |---|---|
-| Seed | Raw fakefs snapshot, portable guest archive, JSONL, original images/recorder, workload, package metadata, source archive and toolchain record. |
-| Generated | Four ELF or Mach-O assemblies, generator logs, headers/symbol requirements, workload and seed-manifest hash. |
-| Build | Gadget/release/debug binaries, build options, source archive, logs and acceptance evidence. |
+| Seed | Raw fakefs snapshot, portable guest archive, JSONL, original images/recorder, workload, package metadata, source archive, and toolchain record. |
+| Generated | Four ELF or Mach-O assemblies, generator logs, headers/symbol requirements, workload, and seed-manifest hash. |
+| Build | Gadget/release/debug binaries, build options, source archive, logs, and acceptance evidence. |
 | Restored guest | Writable `root/data` and SQLite metadata for a new run; keep outside sealed payloads. |
 
-A completed seed, generated set or build has an `ish-aot-kit/v1` manifest.
-`verify` checks every payload file's SHA-256, size and mode and rejects extra
+A completed seed, generated set, or build has an `ish-aot-kit/v1` manifest.
+`verify` checks every payload file's SHA-256, size, and mode, and rejects extra
 files and symlinks. The manifest itself can be edited, so distribute a trusted
 archive checksum separately. Use trusted input archives; the kit does not
 sandbox native helpers or validate hostile tar files.
 
 Publication renames a staging directory to the output on the same filesystem.
-Failed stages retain `.partial-PID` files. This protects against publishing an
-incomplete run; it provides no lock against another process writing the same
+Failed stages retain `.partial-PID` files. The rename protects against publishing
+an incomplete run but provides no lock against another process writing the same
 paths. Keep both output and source under a single operator's control.
 
 ## Freeze the training guest
 
-Stop every guest using `ROOT`. Include SQLite `meta.db`, `meta.db-wal` and
+Stop every guest using `ROOT`. Include SQLite `meta.db`, `meta.db-wal`, and
 `meta.db-shm` with the backing data. Guest permissions and symlink types are
 stored in metadata, so archiving `data/` alone loses them.
 
@@ -49,14 +49,14 @@ bun tools/jit_aot/kit.ts prepare \
 bun tools/jit_aot/kit.ts verify "$SEED"
 ```
 
-`prepare` checks module, JSONL, image, workload and original recorder hashes. The
-original recorder must still exist at the path in the recording manifest. It
-copies the raw fakefs, exports `rootfs.tar.gz` from a private clone and compares
-source content/mode hashes before and after. `--quiescent` is your confirmation
-that no guest is running; the script cannot stop an external writer.
+`prepare` checks module, JSONL, image, workload, and original recorder hashes. The
+original recorder must still exist at the path in the recording manifest. The
+command copies the raw fakefs, exports `rootfs.tar.gz` from a private clone, and
+compares source content/mode hashes before and after. `--quiescent` is your
+confirmation that no guest is running; the script cannot stop an external writer.
 
-The seed retains installed APK metadata, repository URLs and public keys, plus
-all installed guest bytes. It does not fetch original APK archives. Keep any
+The seed retains installed APK metadata, repository URLs, and public keys, plus
+all installed guest bytes. `prepare` does not fetch original APK archives. Keep any
 available package archives separately if later package installation must work
 without repositories. Source archives list submodule revisions but omit their
 contents; the Linux CLI uses system SQLite/libarchive. Apple builds need the
@@ -71,9 +71,9 @@ bun tools/jit_aot/kit.ts generate "$SEED" "$ELF" elf
 bun tools/jit_aot/kit.ts verify "$ELF"
 ```
 
-Restore uses the retained Linux `fakefsify` binary and imports the portable
+`restore` uses the retained Linux `fakefsify` binary and imports the portable
 archive with new host inode numbers. Run it on a compatible AArch64 Linux host.
-Generation extracts the four module files using host `tar`, checks their hashes
+`generate` extracts the four module files using host `tar`, checks their hashes,
 and resolves symbols with `nm`; it does not execute the recorder. The resulting
 assembly uses the original recording ABI. Unresolved symbols stop generation.
 
@@ -90,7 +90,7 @@ test -n "$PENDING"
 test -f "$PENDING/pending.json"
 ```
 
-The build creates fresh gadget, AOT release and AOT debug binaries. Both AOT
+The build creates fresh gadget, AOT release, and AOT debug binaries. Both AOT
 configurations use `jit_emit=false`. `PENDING` is a staging directory; leave it
 at its printed path until validation finishes because Meson stores absolute
 paths. Build commands require a clean Git checkout and Clang/Meson/Ninja/Make.
@@ -150,8 +150,8 @@ bun tests/arm64/native-aot/fakefs-identity.ts \
   "$WORK/raw-copy" "$WORK/identity-copy/root" "$PENDING/evidence/identity.json"
 ```
 
-This compares every logical path, guest stat blob, hardlink group and file byte,
-ignoring host inode numbers and timestamps. SQLite may update shared-memory
+This check compares every logical path, guest stat blob, hardlink group, and file
+byte, ignoring host inode numbers and timestamps. SQLite may update shared-memory
 files even on a read-only connection; inspect copies only.
 
 After the commands pass, inspect the pass markers and reports. Write an
@@ -165,10 +165,10 @@ acceptance record naming the actual logs and any limits. A minimal record is:
 }
 ```
 
-Save it as `PENDING/evidence/acceptance.json`. `publish` checks only that the
-record says `status: pass`; the operator must inspect and retain the evidence.
-It deletes non-relocatable build caches. Keep a separate copy first if more
-archive-linked tests are needed.
+Save the record as `PENDING/evidence/acceptance.json`. `publish` checks only that
+the record says `status: pass`; the operator must inspect and retain the evidence.
+Publishing also deletes non-relocatable build caches, so keep a separate copy
+first if more archive-linked tests are needed.
 
 ```sh
 bun tools/jit_aot/kit.ts publish "$PENDING" "$PRODUCT"
@@ -201,7 +201,7 @@ done
 ```
 
 Send the archive checksum through a trusted channel. Do not modify sealed files
-or add logs within a completed payload. Retain new run evidence beside it.
+or add logs within a completed payload. Retain new run evidence beside the payload.
 
 The [29 September archives](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md) were
 created for an older emulator build. Later emulator updates may invalidate

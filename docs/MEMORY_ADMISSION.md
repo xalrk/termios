@@ -1,9 +1,10 @@
 # Portable memory admission and platform adapters
 
-Experimental, default off. Logical anonymous-page accounting remains enabled as
-before; no-JIT defaults, AOT exact-image identity, fallback and recovery are
-unchanged. This is bounded admission for selected guest anonymous allocation
-paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
+Memory admission is experimental and off by default. It is bounded admission for
+selected guest anonymous allocation paths, **not** an RSS ceiling, OOM guarantee,
+or iOS jetsam protection. Logical anonymous-page accounting remains enabled as
+before; no-JIT defaults, AOT exact-image identity, fallback, and recovery are
+unchanged.
 
 ## Shared contracts
 
@@ -14,9 +15,9 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
   mapping rather than charging it twice. See
   [when anonymous pages are charged](#when-anonymous-pages-are-charged).
 - Host allocation cost is separately rounded to `real_page_size`. Anonymous
-  maps, materialized lazy/stack pages, CoW/ptrace copies and anonymous protection
+  maps, materialised lazy/stack pages, CoW/ptrace copies, and anonymous protection
   upgrades acquire a caller-owned ticket **before** allocation/protection.
-- A ticket is single-owner, zero-initialized, finished exactly once. Its logical
+- A ticket is single-owner, zero-initialised, and finished exactly once. Its logical
   charge and pending bytes survive until installation or failure cleanup.
   Successful cleanup of a failed allocation refunds both; success transfers host
   debt to the shared backing. If rollback `munmap` fails, logical pages are
@@ -28,17 +29,17 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
   after successful final host `munmap`. Protection downgrade does not release
   backing or debt.
 - The first protection upgrade reserves the entire host-rounded anonymous
-  allocation maximum. An atomic backing claim serializes reservation,
-  `mprotect`, commit and failure rollback across address spaces; subsequent
+  allocation maximum. An atomic backing claim serialises reservation,
+  `mprotect`, commit, and failure rollback across address spaces; subsequent
   aliases do not duplicate this backing debt. Logical alias charges remain
-  independent. This is deliberately conservative: a small upgrade inside a
+  independent. This reservation is deliberately conservative: a small upgrade inside a
   large PROT_NONE allocation can be refused against the full backing maximum.
 - Under the memory write lock, protection/reservation mutations publish once
   per operation, including completed prefixes before a later failure. No-op
   operations do not publish. TLB invalidation and partial-failure semantics
   remain mandatory; see the [optimisation evidence](legacy/reports/audits/AOT_RSS_OPTIM_2026-11-16.md).
 - Existing resident backing may be counted both by headroom and retained debt.
-  This knowingly refuses earlier; optimising settlement requires residency or
+  Admission knowingly refuses earlier as a result; optimising settlement requires residency or
   equivalent evidence, not merely a newer `memory.current` reading.
 - Mode changes invalidate samples and refuse outstanding transactions; they do
   not erase debt attached to live backing. Disabled-mode tickets acquire no new
@@ -51,15 +52,15 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
   failed feed cannot invalidate a newer capture. Admission I/O never runs under
   a guest memory lock.
 - Samples publish headroom, a matching limiting-source allowance, and critical
-  pressure as one locked value. Available must not exceed allowance. Brake below
-  10%; recover at 15%; critical pressure forces braking. These are experimental
-  policy values, not cross-platform safety guarantees.
+  pressure as one locked value. Available must not exceed allowance. Admission
+  brakes below 10% and recovers at 15%; critical pressure forces braking. These
+  are experimental policy values, not cross-platform safety guarantees.
 - `pt_set_flags` admits host backing bytes when an anonymous page gains access
   (it charges no logical page), refunds failed host protection, and publishes each successful page before a later failure can return. It
-  preserves current metadata, CoW, ptrace, stack and signal revalidation.
+  preserves current metadata, CoW, ptrace, stack, and signal revalidation.
 
 The policy does not cover every host allocation: page-table nodes, executable
-AOT/JIT mappings, the page cache of file-backed memory, runtime/host libraries
+AOT/JIT mappings, the page cache of file-backed memory, runtime/host libraries,
 and unrelated process allocations are outside its admission scope. Written
 pages of private file mappings are covered (see below). Existing `pt_map` callers
 and fork accounting retain their contracts. No reservation prevents siblings or
@@ -70,7 +71,7 @@ the host from consuming headroom after a sample.
 `ANON_MMAP_LIMIT_PAGES` (4 GiB of 4 KiB pages) bounds the anonymous pages the
 guest has written, across all processes. A private anonymous page is charged
 on its first write, whatever mapped it: `mmap`, `brk`, `mremap`, a grown
-stack or a lazy `MAP_NORESERVE` reservation. Reading a page that was never
+stack, or a lazy `MAP_NORESERVE` reservation. Reading a page that was never
 written returns zeros and charges nothing, as Linux maps its shared zero page
 for such reads. Runtimes that reserve large address ranges and use little of
 them (JavaScriptCore's gigacage and heaps, Go's arenas) therefore count only
@@ -82,20 +83,22 @@ privately, so reading costs only page cache, but the first write to a page
 makes the host copy it into anonymous memory. That write charges the page
 (`P_PRIVATE_COPY` marks such pages), as does the first write to the
 anonymous backing a file mapping gets past the end of the file. Libraries,
-which the dynamic linker maps privately, are charged only for the pages it
-relocates. A mapping of a large sparse file, written page by page, therefore
-stops at the cap with `SIGBUS` like anonymous memory. Admission debt for such
-a page stays on the mapping's backing until the whole backing is unmapped,
-and is counted per guest page rounded up to a host page, so on a 16 KiB host
-it is conservative by up to four times. Under memory braking such a first
+which the dynamic linker maps privately, are charged only for the pages the
+linker relocates. A mapping of a large sparse file, written page by page,
+therefore stops at the cap with `SIGBUS` like anonymous memory.
+
+Admission debt for a written page of a private file mapping stays on the
+mapping's backing until the whole backing is unmapped. The debt is counted per
+guest page rounded up to a host page, so on a 16 KiB host it is conservative by
+up to four times. Under memory braking such a first
 write can therefore be refused: a program then gets `SIGBUS` at its first
 store to a page of a library's `.data` or `.got`, or of its own, where it
 used to run.
 
-A `memfd_create` file is a tmpfs file charged by the page as it is first
-written, by `write(2)` or through a shared mapping, and not for the whole
-length of a mapping: a large sparse memfd mapping costs only what is written
-into it. The pages stay charged until the file's last descriptor and mapping
+A `memfd_create` file is a tmpfs file. Each page is charged when it is first
+written, by `write(2)` or through a shared mapping. The whole length of a mapping
+is not charged, so a large sparse memfd mapping costs only what is written into
+it. The pages stay charged until the file's last descriptor and mapping
 go, also when the file is made shorter.
 
 | Operation | Effect on the counter |
@@ -138,8 +141,8 @@ Two refusals keep the cap meaningful:
   succeed: the one that loses the reservation sees the page already charged.
 
 A `MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS` mapping placed over charged pages
-can fail with `ENOMEM` close to the cap although it gives back as many pages
-as it takes: its pages are reserved before the old mapping is removed (so that
+can fail with `ENOMEM` close to the cap, although it gives back as many pages
+as it takes. Its pages are reserved before the old mapping is removed (so that
 a failure leaves the old mapping in place), and until then the old pages stay
 charged. The same request succeeds after a `munmap` of the range.
 
@@ -168,10 +171,10 @@ When guest pages are unmapped but their backing survives (the rest of a
 window or mapping is still mapped), the host pages that no guest page uses any
 more are released (`MADV_DONTNEED`, `MADV_FREE_REUSABLE` on Darwin). A host
 page counts as unused only when every guest page on it was a private,
-non-CoW page removed by the same `munmap` (or `MAP_FIXED`, `brk`, `mremap`); on
-a 16 KiB host a page whose four guest pages go in different calls stays until
-the whole backing is unmapped. Pressure-admission debt of such a backing is
-held until then too. `MADV_DONTNEED` zeroes written pages in place and does not
+non-CoW page removed by the same `munmap` (or `MAP_FIXED`, `brk`, `mremap`). On
+a 16 KiB host, a page whose four guest pages go in different calls therefore
+stays until the whole backing is unmapped. Pressure-admission debt of such a
+backing is held until then too. `MADV_DONTNEED` zeroes written pages in place and does not
 release host memory.
 
 ## tmpfs pages
@@ -192,12 +195,12 @@ cap (2 GiB with the default cap).
 | an inode, a name (also a hard link), a symbolic link's target, the remembered name of an unlinked open file | their bytes, charged in whole pages for the mount |
 | the last name and the last descriptor or mapping of a file gone | all of its pages and metadata released |
 | `umount` | everything released |
-| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once. From then on every page of the host file is charged, holes included, since stores through a mapping go straight into it and are not seen: making it a mapped file charges its size, and a mapping, `ftruncate` or `write` that makes the host file longer charges the growth first and fails with `ENOSPC` or `ENOMEM` when it does not fit. A map larger than the file (LMDB's map over a small file) therefore works as long as its length fits the mount and the budget |
+| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once. From then on every page of the host file is charged, holes included, since stores through a mapping go straight into it and are not seen: making it a mapped file charges its size, and a mapping, `ftruncate`, or `write` that makes the host file longer charges the growth first and fails with `ENOSPC` or `ENOMEM` when it does not fit. A map larger than the file (LMDB's map over a small file) therefore works as long as its length fits the mount and the budget |
 
 A write that needs a page past the mount's `size` fails with `ENOSPC`, and
 one that needs a page past the shared budget or the cap fails with `ENOMEM`,
 as Linux's tmpfs answers when its own limit or the memory accounting
-refuses; a write that got some bytes in returns that short count. Creating a
+refuses. A write that got some bytes in returns that short count. Creating a
 name past `nr_inodes` fails with `ENOSPC`; each hard link counts, as on Linux.
 
 The host file of a mapped tmpfs file never gets shorter: a host access past
@@ -222,16 +225,16 @@ and subtracts each ancestor's own `memory.current` from its own finite
 `memory.max`/`memory.high`. `high` is a proactive reclaim boundary, not an OOM
 limit. The tightest observed bound competes with host `MemAvailable`.
 
-Two bounded observations recheck membership, mount text, cgroup identity and
+Two bounded observations recheck membership, mount text, cgroup identity, and
 limits. Publication is coherent, not an atomic kernel snapshot; ABA changes,
-hidden ancestors and later consumption cannot be excluded. A safety reserve is
-subtracted; relevant host/ancestor PSI can force braking. Missing/ambiguous/
-malformed/truncated controls, overflow, changed limits, traversal/symlinks or
-stale/backward timestamps fail closed. Root controller-file absence is accepted
+hidden ancestors, and later consumption cannot be excluded. A safety reserve is
+subtracted; relevant host/ancestor PSI can force braking. Missing, ambiguous,
+malformed, or truncated controls, overflow, changed limits, traversal/symlinks,
+and stale/backward timestamps fail closed. Root controller-file absence is accepted
 only under the sampler's explicitly checked root exception. Synchronous kernel
 reads cannot guarantee a hard I/O deadline.
 
-CLI opt-in, on Linux only:
+Opt in from the CLI, on Linux only:
 
 ```sh
 ISH_MEMORY_PRESSURE=1 ./build-arm64-linux/ish -f DISPOSABLE_ROOTFS /bin/true
@@ -244,8 +247,8 @@ sample until a later successful refresh. A stale sample stops admission even if
 sampling I/O stalls. The worker lives for the CLI process; the optional stop API
 joins it for embedders/tests. No app lifecycle hook or Apple worker is installed.
 
-Use disposable delegated cgroups for tests. Never impose limits on Piclaw or
-shared ancestors; never change global swap, overcommit, governors or caches.
+Use disposable delegated cgroups for tests. Never impose limits on
+the host's own services or shared ancestors; never change global swap, overcommit, governors, or caches.
 
 ## Darwin/iOS adapter contract — implementation deferred
 
@@ -254,32 +257,32 @@ adapter must obtain native process-footprint and pressure information, identify
 what its allowance means, reserve platform-specific safety headroom, use the
 same monotonic capture/freshness contract, and map pressure notifications into
 critical/brake/recovery state. Footprint is not interchangeable with virtual
-allocation, host free pages or a guaranteed per-process limit.
+allocation, host free pages, or a guaranteed per-process limit.
 
 If a trustworthy allowance/headroom pair is unavailable, leave the feature
 explicitly unsupported/disabled; do not invent a budget or silently substitute
 Linux thresholds. Sampling/notification lifecycle, foreground/background
-transitions and shutdown must be tested with the actual app. No unsupported API,
-entitlement or `os_proc_available_memory` availability is assumed here. Linux
+transitions, and shutdown must be tested with the actual app. No unsupported API,
+entitlement, or `os_proc_available_memory` availability is assumed here. Linux
 fixture success proves the shared mechanism, not Darwin measurements, jetsam
-avoidance, host protections, signing or device stability.
+avoidance, host protections, signing, or device stability.
 
 ## Geometry and other reusable mechanisms
 
 `memory_cluster.h` preserves a pure, bounded selection contract: at most one
 2/4-page host span, one owner, compatible permissions, unmapped pages, range and
-overflow checks, write-lock revalidation and single-page allocation fallback.
+overflow checks, write-lock revalidation, and single-page allocation fallback.
 It is **not connected to current fault allocation paths**. Synthetic 16KiB
 selection tests are not real 16KiB allocation/performance evidence. This host's
 4096-byte pages select one page. The lazy-reservation fault path commits
 16-page windows on its own (see above) and does not use this selection.
 
-Profiling/matching, instruction-count guards, semantic/restart tests and frozen
-workload oracles can be shared. Host emitters, ELF/Mach-O packaging, signing and
+Profiling/matching, instruction-count guards, semantic/restart tests, and frozen
+workload oracles can be shared. Host emitters, ELF/Mach-O packaging, signing, and
 recording layout compatibility still require platform-specific checks. No fusion
 is imported without a complete gadget/emitter/guard set and measured benefit.
 
-Cancellation tokens, signal eligibility and cleanup ownership are already
+Cancellation tokens, signal eligibility, and cleanup ownership are already
 mainlined. Reuse current guest-VFS/context/TCP APIs rather than the prototype's
 obsolete raw-fd offload ABI. Linux adapter tests cover actual cancellation and
 handler ownership; Apple lifecycle integration remains separate.

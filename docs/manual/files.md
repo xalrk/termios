@@ -6,8 +6,8 @@ the same filesystem code.
 
 The guest filesystem is private to Termios: other apps cannot see it, and it
 is not shown in the Files app. One folder is shared: the Files app shows it as
-On My iPhone > Termios, and the guest as `/mnt/Termios` (with the link
-`~/Termios`). Files cross the boundary in these ways:
+On My iPhone > Termios, and Linux programs find it at `/mnt/Termios` (with the
+link `~/Termios`). Files cross the boundary in these ways:
 
 | To do this | Use |
 |---|---|
@@ -24,17 +24,17 @@ On My iPhone > Termios, and the guest as `/mnt/Termios` (with the link
 
 Anything saved to On My iPhone > Termios, from the Files app or with another
 app's Save to Files, is in `/mnt/Termios` at once, and anything written there
-in the guest shows up in the Files app. It is mounted at every launch and
-listed first in Settings > Mounts and `termios mounts`, where it can be made
-read-only but not removed. See [The shared folder](../FILES.md#the-shared-folder)
-for the details, including what happens when `/mnt/Termios` already held
-files.
+in the guest shows up in the Files app. The folder is mounted (made visible in
+the guest) at every launch and listed first in Settings > Mounts and
+`termios mounts`, where it can be made read-only but not removed. See
+[The shared folder](../FILES.md#the-shared-folder) for the details, including
+what happens when `/mnt/Termios` already held files.
 
 ## Folders from the Files app
 
 Any folder the Files app can reach can be mounted into the guest: On My
-iPhone, iCloud Drive, a USB or SD drive, an SMB server or another provider's
-folder. Either open Settings > Mounts and tap **+**, or run:
+iPhone, iCloud Drive, a USB or SD drive, an SMB server (a network share), or
+another provider's folder. Either open Settings > Mounts and tap **+**, or run:
 
 ```sh
 termios files -d
@@ -42,8 +42,8 @@ termios files -d
 
 Pick the folder; it appears at `/mnt/NAME`, where `NAME` is the folder's name
 with unusual characters replaced by `-`, and the command prints where it is.
-`termios files -d --at ~/src` mounts it at another, empty or new, directory;
-`--ro` mounts it read-only.
+`termios files -d --at ~/src` mounts the folder at another directory, which
+has to be empty or new; `--ro` mounts it read-only.
 
 The folder itself is mounted, not a copy: what a program writes there is in
 the Files app at once, and changes made by other apps are visible in the
@@ -74,12 +74,12 @@ Things to know:
 - **Other providers.** Some providers deliver files only when an app asks iOS
   in a particular way; their files may look empty in the guest. Copy such
   files in with `termios files` instead.
-- **Permissions and links.** `chmod`, `chown` and symbolic links made in the
-  guest work for Linux programs but are not seen by other apps; files created
+- **Permissions and links.** `chmod`, `chown`, and symbolic links made in the
+  guest work for Linux programs but are not seen by other apps. Files created
   by other apps appear with mode `755` when executable and `644` otherwise.
 - **Git.** Git works in a mounted folder. If another Git app uses the same
   repository, mount the folder with `termios files -d --git`, which offers
-  to set `core.fileMode`, `core.symlinks` and the other settings that stop
+  to set `core.fileMode`, `core.symlinks`, and the other settings that stop
   either side reporting every file as changed (see
   [Git repositories on mounted folders](../FILES.md#git-repositories-on-mounted-folders)).
 
@@ -89,7 +89,7 @@ Every file operation on a mounted folder goes through iOS, so commands that
 touch many small files (`git status` in a large repository, `npm install`, a
 build) are slower there, and much slower on iCloud Drive or a network share.
 Keep the source in the mounted folder and the build output, `node_modules`,
-virtual environments and caches in the guest filesystem, such as `~/build`.
+virtual environments, and caches in the guest filesystem, such as `~/build`.
 
 ## Copying files in
 
@@ -100,7 +100,7 @@ termios pick -n 5 ~/photos             # up to five photos from the photo librar
 ```
 
 `termios files` shows the Files app's picker and prints the guest paths of
-the copies as JSON. A name that already exists gets `-2`, `-3` and so on.
+the copies as JSON. A name that already exists gets `-2`, `-3`, and so on.
 `--in-place` mounts a single picked file instead of copying it; mount the
 folder instead for programs that save by replacing the file.
 
@@ -110,8 +110,8 @@ Termios appears in the **Open in** menu and as **Copy to Termios** in the
 share sheet of other apps, and accepts files and folders dragged onto the
 terminal (on iPad, or with drag and drop between apps on iPhone). Each file
 is copied into `~/Inbox` of the user the terminal logs in as, keeping its name
-or adding `-2`, `-3` and so on. A notice at the top of the screen shows where
-it went; tapping the notice copies the path. Nothing is typed into the
+or adding `-2`, `-3`, and so on. A notice at the top of the screen shows where
+the file went; tapping the notice copies the path. Nothing is typed into the
 running program. Dropped text is pasted, with the same question as other
 pastes when it holds several lines.
 
@@ -128,7 +128,7 @@ termios quicklook diagram.png notes.md         # preview without moving anything
 `termios export` shows the Files app's picker in save mode, so the copy can
 go anywhere the Files app reaches. `termios share` with no file name shares
 text from a pipe: `git diff | termios share`. `termios quicklook` shows
-images, PDFs, text, audio, video, Office documents and 3D models.
+images, PDFs, text, audio, video, Office documents, and 3D models.
 
 **Export container** in the advanced settings saves a copy of every guest
 filesystem, keys and stored tokens included, to a place picked in the Files
@@ -139,10 +139,10 @@ in the shared folder.
 
 iCloud and computer backups of the phone leave the Linux systems out unless
 Settings > Filesystems > **Include Linux Files in Device Backups** is on (off
-by default), because they hold every key, token and sign-in programs stored.
+by default), because they hold every key, token, and sign-in programs stored.
 The shared folder is backed up as usual. After a restore without the
-switch, Termios starts with a fresh Linux system; Settings > Filesystems
-exports a system as an archive to keep a copy
+switch, Termios starts with a fresh Linux system. To keep a copy of a system,
+export it as an archive in Settings > Filesystems
 ([Device backups](linux.md#device-backups)).
 
 ## The clipboard
@@ -161,11 +161,13 @@ termios clipboard set -t image/png photo.jpg     # copy an image
 the clipboard, so `>>` replaces the clipboard rather than appending to it.
 `termios clipboard` also reads the
 clipboard's image as PNG and copies an image file. The command form reports a
-refusal as an exit status, which the device cannot. The usual clipboard
-commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,
-`wl-paste`, `termux-clipboard-get` and `termux-clipboard-set`, are installed
-in `/usr/local/bin` and use the same clipboard through `termios clipboard`;
-`xclip`, `wl-copy` and `wl-paste` also copy and paste images, so a program
-that pastes a picture by running one of them works. A real `xclip` or
-`wl-paste` installed with `apk` runs instead of these. iOS may ask whether
+refusal as an exit status, which the device cannot. iOS may ask whether
 Termios may paste what another app copied.
+
+The usual clipboard commands of other systems, `pbcopy`, `pbpaste`, `xclip`,
+`xsel`, `wl-copy`, `wl-paste`, `termux-clipboard-get`, and
+`termux-clipboard-set`, are installed in `/usr/local/bin` and use the same
+clipboard through `termios clipboard`. Of these, `xclip`, `wl-copy`, and
+`wl-paste` also copy and paste images, so a program that pastes a picture by
+running one of them works. A real `xclip` or `wl-paste` installed with `apk`
+runs instead of these.

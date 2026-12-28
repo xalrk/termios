@@ -1,7 +1,7 @@
 # Dialogs, speech and haptics
 
 Part of the [guest commands](../GUEST_COMMANDS.md), where the shared conventions,
-exit statuses and cancellation rules are described.
+exit statuses, and cancellation rules are described.
 
 ## termios dialog
 
@@ -16,11 +16,11 @@ termios dialog counter [-T SECONDS] [-r MIN,MAX] [-d START] MESSAGE...
 ```
 
 Shows a native alert, or for the last four forms a sheet, and waits for the
-answer. The title is always "A Linux program asks"; the message appears in
-the body, shortened to 500 characters and without control or bidirectional
-formatting characters, and choices are shortened to 100 characters. Return
-does not answer Yes. Termios itself never asks for permissions under that
-title.
+answer. The title is always "A Linux program asks", and Termios itself never
+asks for permissions under that title. The message appears in the body,
+shortened to 500 characters and without control or bidirectional formatting
+characters, and choices are shortened to 100 characters. Pressing Return does
+not answer Yes.
 
 | Form | Result |
 |---|---|
@@ -67,13 +67,15 @@ system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
 `VOICE` is a voice's identifier or name as
 [`termios voices`](media.md#termios-record-termios-listen-termios-voices)
 lists them (a name ignoring case; with `-l`, a voice of that language); an
-unknown voice is a usage error. `termios say --stop` ends all speech at once,
-queued speech included; each command that was waiting for it exits 1. Speech plays even with the silent switch on, and
-lowers other audio while it lasts. Text from several commands is queued and
-spoken in turn. The command waits until its speech ends and exits 0, or 1 when
-the speech was interrupted or audio could not start; `-n` returns at once.
-Speech needs Termios in the foreground: the command exits 3 otherwise, and
-speech stops when Termios moves to the background.
+unknown voice is a usage error.
+
+Speech plays even with the silent switch on, and lowers other audio while it
+lasts. Text from several commands is queued and spoken in turn. The command
+waits until its speech ends and exits 0, or 1 when the speech was interrupted
+or audio could not start; `-n` returns at once. `termios say --stop` ends all
+speech at once, queued speech included, and each command that was waiting for
+its speech exits 1. Speech needs Termios in the foreground: the command exits
+3 otherwise, and speech stops when Termios moves to the background.
 
 ## termios toast
 
@@ -81,27 +83,31 @@ speech stops when Termios moves to the background.
 termios toast [-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [--] TEXT...
 ```
 
-Shows `TEXT` for a moment in a banner inside Termios, in the look of the
-notice for arriving files and captioned "From a Linux program": 3.5 seconds,
-or 2 with `-s`. `-g` places it at the top, in the middle (the default) or at
+Shows `TEXT` in a banner inside Termios for 3.5 seconds, or 2 with `-s`. The
+banner has the look of the notice for arriving files and the caption "From a
+Linux program". `-g` places it at the top, in the middle (the default), or at
 the bottom, always below the banner a program using the camera or the
-microphone shows; `-b` sets the background and `-c` the text colour, as `#RRGGBB`,
-`#AARRGGBB` or one of the names Android knows (`black`, `darkgray`, `gray`,
-`lightgray`, `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`,
-`aqua`, `fuchsia`, `lime`, `maroon`, `navy`, `olive`, `purple`, `silver`,
-`teal`, and the `grey` spellings); another value keeps the default, with a
-note on standard error. Both colours are drawn opaque, whatever alpha
-`#AARRGGBB` gives, and a text colour whose contrast with the background is
-below 3:1 gives way to black or white, whichever reads better, with a note.
-The caption keeps the system's colours on a strip of its own. The text
-loses control and bidirectional formatting characters and is cut to 6 lines
-and 300 characters. A newer toast replaces one still shown; the banner takes
-no taps, and VoiceOver reads it with its caption. It needs the `dialog`
-permission, like `termios dialog`, and Termios in front: otherwise the
-command exits 3 and shows nothing. While a sheet, an alert or a permission
-prompt is showing it exits 6 and shows nothing, so a toast never covers what
-the person is asked to confirm. Exit 2 for a usage error (no text, an
-unknown `-g`).
+microphone shows.
+
+`-b` sets the background and `-c` the text colour, as `#RRGGBB`, `#AARRGGBB`,
+or one of the names Android knows (`black`, `darkgray`, `gray`, `lightgray`,
+`white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `aqua`,
+`fuchsia`, `lime`, `maroon`, `navy`, `olive`, `purple`, `silver`, `teal`, and
+the `grey` spellings); another value keeps the default, with a note on
+standard error. Both colours are drawn opaque, whatever alpha `#AARRGGBB`
+gives. A text colour whose contrast with the background is below 3:1 gives way
+to black or white, whichever reads better, with a note. The caption keeps the
+system's colours on a strip of its own.
+
+Control and bidirectional formatting characters are removed from the text,
+which is cut to 6 lines and 300 characters. A newer toast replaces one still
+shown; the banner takes no taps, and VoiceOver reads it with its caption.
+
+The command needs the `dialog` permission, like `termios dialog`, and Termios
+in front: when Termios is not in front, it exits 3 and shows nothing. While a
+sheet, an alert, or a permission prompt is showing, it exits 6 and shows
+nothing, so a toast never covers what the person is asked to confirm. A usage
+error (no text, an unknown `-g`) exits 2.
 
 ## termios haptic
 
@@ -113,11 +119,11 @@ termios haptic -d MS [light|medium|heavy]
 Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
 (`success`, `warning`, `error`) haptic pattern. `-d MS` (`--duration MS`)
 vibrates continuously for MS milliseconds, 1 to 5000, as strongly as
-`light`, `medium` (the default) or `heavy`, through Core Haptics; the command
-returns while it plays, and exits 1 on a device without a haptic engine.
-A new `-d` replaces a vibration still playing, and all of them together
-vibrate at most 5 seconds in any 10 seconds, so no program keeps the phone
-vibrating without a break: a longer request is cut (with a message on
+`light`, `medium` (the default), or `heavy`, through Core Haptics; the command
+returns while the vibration plays, and exits 1 on a device without a haptic
+engine. A new `-d` replaces a vibration still playing. All `-d` vibrations
+together last at most 5 seconds in any 10 seconds, so no program keeps the
+phone vibrating without a break: a longer request is cut (with a message on
 standard error), and one with nothing left of that budget exits 1.
 Haptics play only while Termios is in the foreground; otherwise the command
 exits 3.

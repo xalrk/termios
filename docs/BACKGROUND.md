@@ -1,19 +1,19 @@
 # Background work
 
 iOS suspends an app a few seconds after it leaves the foreground or the phone
-locks. A suspended app gets no processor time, so every guest process stops:
-a build pauses, a test run stops mid-way, network connections time out. When
-the app is opened again the processes continue where they stopped, unless iOS
-terminated the app in the meantime, which ends them for good.
+locks. A suspended app gets no processor time, so every process in the guest
+(the Linux system inside the app) stops: a build pauses, a test run stops
+mid-way, and network connections time out. When the app is opened again, the
+processes continue where they stopped, unless iOS terminated the app in the
+meantime, which ends them for good.
 
-Termios is installed with a free developer account, so the remote
-notifications, extensions and entitlements that other apps use for this are
-not available. What remains is a set of background modes, each meant for a
+Termios is built to install with a free developer account, so it does not use
+the remote notifications, extensions, and entitlements that other apps use for
+this. What remains is a set of background modes, each meant for a
 purpose other than running a Linux system, plus a few system services. This
 page describes each one, what it costs, how Termios combines them, and what
-to expect. The commands are `termios keepalive`, `termios busy` and
-`termios notify`; `termios keepalive` and `termios notify` are the same
-commands in subcommand form (see [Guest commands](GUEST_COMMANDS.md)).
+to expect. The commands are `termios keepalive`, `termios busy`, and
+`termios notify` (see [Guest commands](GUEST_COMMANDS.md)).
 
 ```sh
 termios keepalive on                 # keep running in the background (mode auto)
@@ -27,25 +27,13 @@ termios keepalive status             # what is holding the app, and since when
 | Mechanism | Mode name | Keeps the app running | Visible to the user | Main limits |
 |---|---|---|---|---|
 | Location updates | `location` | Yes, indefinitely | Location indicator in the status bar | Needs location permission; battery |
-| Silent audio session | `audio` | Yes, while the session plays | Nothing | Stopped by calls, alarms and Siri; restarted afterwards |
+| Silent audio session | `audio` | Yes, while the session plays | Nothing | Stopped by calls, alarms, and Siri; restarted afterwards |
 | Continued processing task (iOS 26 and later) | `continued` | While a busy job runs | A system progress view with a stop button | Starts only in the foreground; the system may end it |
 | Background task | (always used) | About 30 seconds | Nothing | Short |
 | Scheduled launches | `schedule` | Seconds to minutes, when the system chooses | Nothing | Timing is never guaranteed |
 | Picture in Picture | (not offered) | See below | A floating window | Needs a user action to start |
 
 ### Location
-
-Keeping the app alive with location does not give guest programs the
-coordinates: reading `/dev/location` is a separate permission, off at every
-launch. Opening the device fails with `Permission denied` (`EACCES`) until
-`termios keepalive location-data on` is confirmed with a tap on an alert in
-Termios; it then lasts until the app quits. `location-data off` withdraws it
-at once, also from programs that already have the device open: their reads
-fail with `EIO`. A program reading `/dev/location` gets updates while Termios
-is on screen or kept alive for another reason; it never keeps the app running
-in the background by itself, so the battery and thermal releases, `mode off`
-and safe mode stop location in the background whatever programs read. A
-permission broker can take over this decision.
 
 With location updates running, iOS keeps an app with the `location`
 background mode alive in the background. Termios sets the updates up the way
@@ -66,11 +54,25 @@ Apple suggests for background use:
   foreground when either is missing, and `status` says
   `waiting for Termios in the foreground` meanwhile.
 
-The status bar shows the location indicator while it runs. With
-`termios keepalive set location-accuracy 100m` the keep-alive asks for a
-hundred metres instead: some developers report that iOS 16.4 and later can
+The status bar shows the location indicator while location runs. With
+`termios keepalive set location-accuracy 100m`, the keep-alive asks for a
+hundred metres instead. Some developers report that iOS 16.4 and later can
 suspend apps that ask for low accuracy, so this setting exists for devices
 where the gap log shows suspensions with the reduced setting.
+
+Keeping the app alive with location does not give guest programs the
+coordinates. Reading `/dev/location` is a separate permission, off at every
+launch: opening the device fails with `Permission denied` (`EACCES`) until
+`termios keepalive location-data on` is confirmed with a tap on an alert in
+Termios. The permission then lasts until the app quits. `location-data off`
+withdraws it at once, also from programs that already have the device open:
+their reads fail with `EIO`.
+
+A program reading `/dev/location` gets updates while Termios is on screen or
+kept alive for another reason. Such a program never keeps the app running in
+the background by itself, so the battery and thermal releases, `mode off`,
+and safe mode stop location in the background whatever programs read. A
+permission broker can take over this decision.
 
 `termios keepalive on` with mode `location` exits 1 with a message when
 location permission is denied or restricted, and prints `location: waiting
@@ -90,23 +92,23 @@ only while it is on screen, where iOS shows its prompts:
   Always can only be chosen in Settings > Privacy & Security > Location
   Services > Termios.
 
-What While Using covers, with the `location` background mode that Termios
-has, as Apple's documentation for `requestWhenInUseAuthorization`,
-`allowsBackgroundLocationUpdates` and `CLBackgroundActivitySession` describes
-it:
+The table shows what While Using covers with the `location` background mode
+that Termios has, as Apple's documentation for
+`requestWhenInUseAuthorization`, `allowsBackgroundLocationUpdates`, and
+`CLBackgroundActivitySession` describes it:
 
 | Use | While Using | Needs Always |
 |---|---|---|
 | `termios location` or a program reading `/dev/location` while Termios is on screen | Works | |
 | A program reading `/dev/location` while the keep-alive holds Termios in the background | Works: updates started on screen go on in the background | |
 | The location keep-alive turned on while Termios is on screen, then the app leaves the screen | Works: updates go on in the background, with the location indicator; on iOS 17 and later the background session is held | |
-| The location keep-alive started while Termios is not on screen: a launch in the background with `persist on`, `termios keepalive on location` from a Shortcuts action or a remote login while Termios is in the background, the end of a battery or thermal release in the background | Waits: iOS refuses to start location updates in the background, so they start at the next return to the foreground | Starts at once |
+| The location keep-alive started while Termios is not on screen: a launch in the background with `persist on`, `termios keepalive on location` from a Shortcuts action or a remote login while Termios is in the background, or the end of a battery or thermal release in the background | Waits: iOS refuses to start location updates in the background, so they start at the next return to the foreground | Starts at once |
 
 Earlier versions asked for Always at the first use. iOS answers that request
 with its While Using prompt and treats "Allow While Using App" as a
 provisional Always, which also let the location keep-alive start in the
 background. Now a start in the background waits for the foreground unless
-Always was given; `termios keepalive status` shows the permission (`when in
+Always was given. `termios keepalive status` shows the permission (`when in
 use` or `always`), and `termios keepalive doctor` counts location as
 protecting the app only while updates arrive. Audio, in mode `both` or `auto`,
 covers such a start meanwhile.
@@ -121,19 +123,19 @@ session is active and playing. Termios plays silence through an audio engine:
   not appear in the lock screen's playback controls. Mixing also lets the
   session start again from the background, where iOS refuses a session that
   would interrupt others;
-- a phone call, an alarm or Siri interrupts the session. Termios restarts it
+- a phone call, an alarm, or Siri interrupts the session. Termios restarts it
   when the interruption ends, when the app returns to the foreground, and from
   a check every 15 seconds that also catches a reset of the system's media
   services, a change of output route, and another part of the app changing the
   shared session (for example `termios say`). iOS does not promise an end
-  notice for every interruption: while the session is interrupted, nothing
+  notice for every interruption. While the session is interrupted, nothing
   else holds the app unless another mechanism runs;
 - Apple's engineers describe playing silence to stay alive as not a supported
   technique. It works through the background mode, the App Store rule against
   it does not apply to a sideloaded app, and its behaviour can change with any
   iOS update. `status` shows when the engine last rendered audio.
 
-Audio works indoors, needs no permission and shows no location indicator.
+Audio works indoors, needs no permission, and shows no location indicator.
 
 The app has a single audio session, which `termios say` and audio recording
 share with the keep-alive. Native code that plays or records calls
@@ -144,22 +146,22 @@ While the keep-alive holds audio, these helpers:
 
 - keep `AVAudioSessionCategoryOptionMixWithOthers` in the options, so the
   user's music keeps playing, and leave out
-  `AVAudioSessionCategoryOptionDuckOthers`, because ducking lasts as long as
-  the session is active and the keep-alive keeps it active;
+  `AVAudioSessionCategoryOptionDuckOthers`, because ducking (lowering the
+  volume of other apps) lasts as long as the session is active, and the
+  keep-alive keeps it active;
 - use the playback category with the spoken-audio mode for speech, and the
   play-and-record category with output to the speaker for recording;
 - never deactivate the session, and give it back to the keep-alive's own
   configuration when the last user ends.
 
-Without the keep-alive they do what the speech and recording code did before:
-speech ducks other audio, and the session is deactivated afterwards so other
-apps resume.
+Without the keep-alive, speech ducks other audio, and the helpers deactivate
+the session afterwards so other apps resume.
 
 ### Continued processing (iOS 26 and later)
 
 A `BGContinuedProcessingTask` lets work that the user started in the
 foreground continue after the app leaves it. The system shows the task's
-title, a subtitle and its progress in a system view with a stop button. Termios
+title, a subtitle, and its progress in a system view with a stop button. Termios
 starts one when a busy job begins while the app is in the foreground and the
 mode includes `continued` (`auto,continued` for example; plain `auto` does not
 start it). The subtitle shows the job's label,
@@ -255,7 +257,7 @@ the audio mechanism and adds no run time.
 | `termios keepalive mode MODE --while-busy` | Choose the mechanisms, holding only while a job is busy. |
 | `termios keepalive mode off` | Hold nothing, not even for busy jobs. |
 
-MODE is `auto`, `location`, `audio`, `continued`, `both` (location and audio)
+MODE is `auto`, `location`, `audio`, `continued`, `both` (location and audio),
 or a comma-separated list such as `location,audio` or `auto,continued`.
 `auto` uses audio and adds location when permission was already given (it
 never asks). Continued processing, which shows a system progress view, is
@@ -305,7 +307,7 @@ Termios (its **Close Termios** button) and open it again.
 
 `termios keepalive doctor` explains in plain words whether Termios is
 protected right now and why: the mode, permissions, battery and thermal
-releases, the audio session, continued processing, notification permission
+releases, the audio session, continued processing, notification permission,
 and the last suspension, each with what to change. It exits 0 when protected
 and 1 when not.
 
@@ -317,8 +319,8 @@ leaves the screen: the audio mechanism starts as the app resigns active and
 stops when the app is active again or the last such program has ended. The
 shell itself, also when `login` runs it as a child, does not count, nor does a
 job in the shell's background; use `termios busy run` for those. In mode `auto`
-this uses audio alone, never location. The battery, thermal and safe mode
-releases and `mode off` apply. No permission is asked, as no program requests
+this uses audio alone, never location. The battery, thermal, and safe mode
+releases apply, and so does `mode off`. No permission is asked, as no program requests
 it: the owner's setting decides.
 
 ## Busy jobs
@@ -333,17 +335,20 @@ termios busy list
 
 A busy job tells the keep-alive that work is in progress. With keep-alive off
 and a mode chosen (the initial state), the app is held while any job is busy
-and released when the last one ends. A job ends when `end` is called, or when
-the process that began it exits: `run` uses its own shell, and `begin` the
-shell it was called from. A job that is never ended stops holding the app
+and released when the last one ends.
+
+A job ends when `end` is called, or when the process that began it exits:
+`run` uses its own shell, and `begin` the shell it was called from. A job that is never ended stops holding the app
 after 12 hours (`job begin --max-hours HOURS`, or `termios keepalive set
-job-max-hours HOURS` for the default; 0 never), which posts the `busy-expired`
-event. `termios notify --ask --wait SECONDS` counts as a busy job while it
-waits, for the wait's length; a wait without a limit (`--wait 0`) or for a
-tap (`--tap`) does not, since its answer does not need the app held. Completion notifications appear only once notifications are
-allowed; the first `termios notify` asks for that permission, `termios busy`
-never does. They count as notifications from Linux: `--notify` (of `busy
-run`, `job begin` and `job end`) goes through the Notifications permission
+job-max-hours HOURS` for the default; 0 never), and the `busy-expired` event
+is then posted. `termios notify --ask --wait SECONDS` counts as a busy job
+while it waits, for the wait's length; a wait without a limit (`--wait 0`) or
+for a tap (`--tap`) does not, since its answer does not need the app held.
+
+Completion notifications appear only once notifications are allowed. The first
+`termios notify` asks for that permission, while `termios busy` never does.
+These notifications count as notifications from Linux: `--notify` (of `busy
+run`, `job begin`, and `job end`) goes through the Notifications permission
 and its rate (5 at once, 30 per hour) as `termios notify` does. A refusal
 drops only the notification: the job still begins or ends, and a message
 on standard error says so.
@@ -383,7 +388,7 @@ while the app is frozen with the time of its previous tick. A tick more than
 that time the phone itself was asleep, the gap is reported as device sleep
 (`(device asleep)` in the log, a `wake` event) and not counted as a
 suspension. The heartbeat costs nothing while iOS has suspended the app,
-since it does not run then:
+since it does not run then. These commands show the suspensions:
 
 ```sh
 termios keepalive gaps                 # suspensions since launch
@@ -401,7 +406,7 @@ busy jobs were lost, and a likely reason. iOS does not tell an app why it was
 terminated; the reason is inferred from a marker written at each change of
 state and cleared at a clean exit. MetricKit reports, which the system
 delivers about once a day with counts of terminations by cause (memory limit,
-watchdog, background task timeout and others), are saved under
+watchdog, background task timeout, and others), are saved under
 the app's private storage; the latest ones are in
 `/run/termios/metrickit.json` and the latest counts in
 `/run/termios/exit-counts.json`.
@@ -439,12 +444,12 @@ VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
 | `journal-reset` | The previous run's record could not be used and was set aside. | What was wrong. |
 | `refresh`, `processing` | A scheduled background launch started. | |
 | `task-expired` | iOS ended a scheduled launch. | `refresh` or `processing`. |
-| `notify-answer` | A question was answered. | The question id, then `option`, `reply`, `dismiss` or `open` (stable). |
+| `notify-answer` | A question was answered. | The question id, then `option`, `reply`, `dismiss`, or `open` (stable). |
 | `memory` | Memory pressure. | `warning` or `critical` (stable). |
 | `busy-begin`, `busy-end`, `busy-expired` | A busy job began, ended, or reached its maximum age. | The job id first (stable), then its label or result. |
 | `keepalive`, `keepalive-expired` | What holds the app changed; `on --for` ran out. | |
 | `keepalive-disabled`, `keepalive-enabled` | Termios turned every mechanism off (safe mode), or allowed them again. | |
-| `audio-interrupted`, `audio-resumed` | A call, alarm or Siri took the audio session, and it came back. | |
+| `audio-interrupted`, `audio-resumed` | A call, alarm, or Siri took the audio session, and it came back. | |
 | `continued-start`, `continued-expired`, `continued-refused` | Continued processing started, ended early, or was refused. | |
 | `suspending` | The grace period for busy jobs ran out. | |
 | `schedule-refused`, `metrickit` | A schedule request failed; MetricKit delivered a report. | |

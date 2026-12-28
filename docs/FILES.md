@@ -28,9 +28,9 @@ again at every launch. On a computer, the same folder is shown through file
 sharing in Finder or the Apple Devices app.
 
 The first launch with the shared folder, after an install or after an
-update from an earlier version, puts one file there, `README.txt`, which says
-what the folder is, unless a file of that name is already there; it can be
-deleted and is not created again. At the first launch with the
+update from an earlier version, puts one file there, `README.txt`, unless a
+file of that name is already there. `README.txt` says what the folder is; it
+can be deleted and is not created again. At the first launch with the
 folder, Termios also adds the link `~/Termios`, pointing to `/mnt/Termios`, in
 the home directory of the user the terminal logs in as, unless something
 already has that name. A link that is removed stays removed.
@@ -48,7 +48,7 @@ follows the same rules (see [Behaviour of mounted folders](#behaviour-of-mounted
   outside. Let only trusted apps write to the folder.
 - Settings > Mounts and `termios mounts list` list it first, with the name
   `Termios` and `"builtin": true`. It cannot be removed, by Remove, by
-  swiping, by `termios mounts remove` or by Reset ios mounts; its Read-only
+  swiping, by `termios mounts remove`, or by Reset ios mounts; its Read-only
   switch works like that of any mount, at once.
 - It is not mounted in safe mode, and neither is any folder picked in the
   Files app. The links their mounts leave in the root filesystem are replaced
@@ -72,14 +72,14 @@ copies in for Open in may pass through its `Inbox` folder on their way to
 settings, hands its copy of every root filesystem to a place picked in the
 Files app and makes it in a temporary folder outside the shared folder, so
 neither guest programs nor other apps see it. Earlier versions put that copy
-in the folder `roots copy` here; delete it if it is still there, since every
-guest program can read it at `/mnt/Termios/roots copy`.
+in the folder `roots copy` inside the shared folder; delete it if it is still
+there, since every guest program can read it at `/mnt/Termios/roots copy`.
 
 ## Mounting folders
 
 A folder from any location the Files app can reach can be mounted into the
-guest: On My iPhone, iCloud Drive, a USB or SD drive, an SMB server or a third
-party provider. Mount one in either of these ways:
+guest: On My iPhone, iCloud Drive, a USB or SD drive, an SMB server, or a
+third-party provider. Mount one in either of these ways:
 
 - Settings (the gear button) > Mounts > `+`, then pick the folder.
 - In the terminal, `termios files -d`, which prints where the folder appeared:
@@ -90,8 +90,8 @@ $ termios files -d
 ```
 
 The folder appears at `/mnt/NAME`, where `NAME` is the folder's name with
-characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
-`/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios files -d --at
+characters other than letters, digits, `.`, `_`, and `-` replaced by `-`. When
+`/mnt/NAME` is taken, `-2`, `-3`, and so on are added. `termios files -d --at
 PATH` mounts the folder at another path instead, such as `~/src`. That path
 must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. A mount is never placed over
@@ -104,22 +104,24 @@ know. Default mount points keep to ASCII by replacing other characters.
 
 A program chooses the mount point, so where it may be is limited:
 
-- below `/mnt`, `/media`, `/root` or the home directory of the user running
+- below `/mnt`, `/media`, `/root`, or the home directory of the user running
   the command: allowed;
 - at `/` or at or below `/etc`, `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`,
-  `/proc`, `/dev`, `/run`, `/tmp`, `/sys`, `/var` or `/boot`: never;
+  `/proc`, `/dev`, `/run`, `/tmp`, `/sys`, `/var`, or `/boot`: never;
 - anywhere else, such as `/srv/data` or `/home` itself: only after the user
   confirms a warning that names the exact path, because programs that use
   that path then see the picked folder instead.
 
 The same rules apply when mounts are restored at launch; a mount made before
 these rules at a path that now needs confirmation is reported as unavailable
-until it is mounted again. `--ro` mounts the folder
-read-only: creating, writing, deleting, renaming and `chmod` through the mount
-fail with `EROFS`, for root as well (see the table below for the exceptions).
+until it is mounted again.
 
-Termios keeps a security-scoped bookmark for each mount in its preferences
-and mounts every folder again at the next launch, also after an app update.
+`--ro` mounts the folder read-only: creating, writing, deleting, renaming, and
+`chmod` through the mount fail with `EROFS`, for root as well (see the table
+below for the exceptions).
+
+Termios keeps a security-scoped bookmark (a saved reference that lets the app
+open a picked folder again) for each mount in its preferences and mounts every folder again at the next launch, also after an app update.
 The app keeps access to the folder for as long as it stays mounted. When iOS
 reports a bookmark as stale, for example after the folder was moved or
 renamed, Termios replaces it with a new one and keeps the mount. A folder that
@@ -133,7 +135,7 @@ soon as the provider answers.
 
 Selecting a mount in the Mounts screen shows its Linux path, the folder, its
 location on the device and whether it is available, and offers a read-only
-switch that takes effect at once, Refresh, Copy Linux Path and Remove.
+switch that takes effect at once, Refresh, Copy Linux Path, and Remove.
 `termios mounts remove NAME`, Remove, or swiping the row removes a mount and
 its mount point, and forgets the modes and owners set in the guest for files
 in it. Reset ios mounts, in the advanced section of Settings that appears after
@@ -153,7 +155,7 @@ the guest sync like changes made by any other app.
 
 A folder on a USB or SD drive stays mounted while the drive is connected.
 After the drive is removed and connected again, run `termios mounts refresh`.
-Drives formatted as FAT32 or exFAT do not store symbolic links, hard links or
+Drives formatted as FAT32 or exFAT do not store symbolic links, hard links, or
 Unix permissions in the way APFS does, and treat names that differ only in
 case as the same file.
 
@@ -180,14 +182,14 @@ filesystem's metadata database, keyed by path:
 |---|---|
 | Owner and group | Files appear as owned by root. `chown` works in the guest and is not visible to other apps. |
 | Permission bits | New files get the mode the program asks for. Files created by other apps appear as `755` when they are executable and `644` otherwise, and folders as `755`; on a read-only mount without the write bits. `chmod` works in the guest and is not visible to other apps. |
-| Renames and deletions in other apps | A mode or owner set in the guest stays with the old name. A file renamed outside the guest gets the default mode again, and a new file created later under an old name gets that name's old mode. |
+| Renames and deletions in other apps | A file renamed by another app keeps its mode and owner when it is next looked up. A file deleted and recreated gets the default mode. |
 | Symbolic links | Links created in the guest work in the guest; other apps see a regular file that contains the link target. Links created by other apps are links in the guest, and the guest resolves their targets in its own filesystem: a target outside the mounted folder, absolute or through `..`, never reaches other files of the device. |
 | Hard links | Work, and are visible to other apps. |
-| Case | Follows the volume that holds the folder. FAT32, exFAT and case-insensitive APFS drives treat names that differ only in case as one file. |
+| Case | Follows the volume that holds the folder. FAT32, exFAT, and case-insensitive APFS drives treat names that differ only in case as one file. |
 | Timestamps | Modification times set in the guest reach the file, with nanoseconds. |
 | Locks | `flock` locks are real locks on the file, also against other apps that use `flock`. POSIX record locks (`fcntl`) apply only between guest processes. |
 | Renames across the mount boundary | `rename` and `link` between a mount and the rest of the guest, or another mount, fail with `EXDEV`, as across file systems on Linux; `mv` then copies. A host link in the folder therefore never moves into the rest of the guest's tree. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
-| Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown` (also through a descriptor), setting times and making hard links to files on the mount fail with `EROFS`. Switching a mount to read-only applies to files opened afterwards: descriptors and shared mappings already open for writing keep working until closed. |
+| Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown` (also through a descriptor), setting times, and making hard links to files on the mount fail with `EROFS`. Switching a mount to read-only applies to files opened afterwards: descriptors and shared mappings already open for writing keep working until closed. |
 
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same
 filesystem code, and the "Mount tests" workflow runs it on every change to the
@@ -195,7 +197,7 @@ filesystem; its summary lists each result.
 
 ### Git repositories on mounted folders
 
-Git works in a mounted folder: clone, commit, branch, checkout, `gc` and
+Git works in a mounted folder: clone, commit, branch, checkout, `gc`, and
 `fsck` behave as in the guest filesystem. Executable bits and symbolic links
 made in the guest exist only for the guest, so another app that reads the same
 repository, such as a Git client or an editor, sees files whose mode changed
@@ -212,12 +214,12 @@ ignore those differences on both sides:
 | `safe.directory` | In `~/.gitconfig`: files on a mounted folder belong to root, which git otherwise refuses for other users. |
 
 `termios files -d --git` finds the repositories at the top of the picked
-folder or one level down, whose `.git` is a folder and not a link, asks for
-confirmation, and then writes the `core`
-settings into each repository's `.git/config` and the repositories' guest
-paths to `safe.directory` in the caller's `~/.gitconfig`. `--git` cannot be
-combined with `--ro`, which leaves the folder unchanged. The output gains a
-`git` member with `repositories`, `settings` and `applied`. For a repository
+folder or one level down, whose `.git` is a folder and not a link. After
+asking for confirmation, it writes the `core` settings into each repository's
+`.git/config` and the repositories' guest paths to `safe.directory` in the
+caller's `~/.gitconfig`. `--git` cannot be combined with `--ro`, which leaves
+the folder unchanged. The output gains a `git` member with `repositories`,
+`settings`, and `applied`. For a repository
 cloned later, set the same values with `git config`.
 
 ## Limits
@@ -225,7 +227,7 @@ cloned later, set the same values with `git config`.
 - At most 32 folders and files can be mounted at once, the shared folder
   included, so 31 can be picked in the Files app.
 - Guest metadata for files in a mounted folder is matched to the host file by
-  device, inode, birth time, size and modification time. A file renamed by
+  device, inode, birth time, size, and modification time. A file renamed by
   another app keeps its mode and owner when it is next looked up; a file
   deleted and recreated gets the default mode. Entries for files that other
   apps deleted stay in the metadata database until the folder is unmounted.
@@ -241,11 +243,11 @@ cloned later, set the same values with `git config`.
 ## Performance
 
 Every file operation on a mounted folder goes to the folder directly. Reading
-and writing large files is as fast as in the guest filesystem; operations on
+and writing large files is as fast as in the guest filesystem. Operations on
 many small files, such as `git status` in a large repository, a package
-install or a build, cost more there, and much more on iCloud Drive or a
-network share. Keep source code in a mounted folder and put build output,
-dependency trees (`node_modules`, `target`, `.venv`) and caches in the guest
+install, or a build, cost more in a mounted folder, and much more on iCloud
+Drive or a network share. Keep source code in a mounted folder and put build
+output, dependency trees (`node_modules`, `target`, `.venv`), and caches in the guest
 filesystem, for example in `~/build`, linked or configured from the project.
 
 ## termios files
@@ -271,7 +273,7 @@ Presents the system document picker and prints one JSON object.
 | `-T SECONDS` | Close the picker and exit 4 when nothing is picked in time (default 600). |
 
 Copies get the name of the picked file; when that name exists in the
-destination, `-2`, `-3` and so on are added before the extension. Folders
+destination, `-2`, `-3`, and so on are added before the extension. Folders
 picked as items are copied with their contents. The output lists guest paths:
 
 ```sh
@@ -333,12 +335,12 @@ termios export [--to-files] [-T SECONDS] FILE...
 Presents the document picker in export mode so the user can save copies of
 the files anywhere the Files app reaches, including iCloud Drive and external
 drives. Each file is copied through the guest filesystem to a temporary file,
-which is removed when the picker closes. `--to-files` names this destination,
-the only one, and may be left out. On success the command prints
+which is removed when the picker closes. `--to-files` names the Files app as
+the destination; it is the only one, so the option may be left out. On success the command prints
 `{"files":[...],"saved":[...]}` with the guest paths and the saved names, and
 exits 0; it exits 1 when the picker is cancelled, 2 for a missing or unreadable
 file, 3 when Termios was not in the foreground, 4 after `-T SECONDS`
-(default 600) and 6 while another command shows a sheet.
+(default 600), and 6 while another command shows a sheet.
 
 ```sh
 tar czf /tmp/site.tgz site && termios export /tmp/site.tgz
@@ -352,22 +354,26 @@ termios quicklook [-T SECONDS] FILE...
 
 Shows the files with Quick Look, one after another, and returns when the
 preview is closed. Quick Look shows images, PDFs, text, audio, video, Office
-and iWork documents, 3D models and other types iOS recognises. Files in the
-guest filesystem are copied to a temporary file first and removed afterwards;
-a copy of a text file without an extension is named with `.txt` so Quick Look
-shows it as text. Files in a mounted folder are shown in place. Web pages
+and iWork documents, 3D models, and other types iOS recognises. Files in the
+guest filesystem are copied to a temporary file first, and the copy is removed
+afterwards; a copy of a text file without an extension is named with `.txt` so
+Quick Look shows it as text. A file in a mounted folder is shown in place.
+
+Web pages
 (`.html`, `.htm`, `.shtml`, `.shtm`, `.xhtml`, `.xht`, `.xhtm`), SVG images
-(`.svg`, `.svgz`), web archives (`.webarchive`, `.mht`, `.mhtml`) and files
+(`.svg`, `.svgz`), web archives (`.webarchive`, `.mht`, `.mhtml`), and files
 with any other extension that iOS takes for one of these types are copied and
 shown as their source text: Quick Look would render them as web content, which can load
 remote resources with no permission prompt. To see such a page rendered, serve
 it from the guest and open it with
 [`termios preview`](guest-commands/web.md#termios-preview), for example
 `termios preview http://127.0.0.1:8000/page.html`, which asks before loading
-from other hosts. The command
+from other hosts.
+
+`termios quicklook`
 exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
 files, 2 for a missing file, 3 when Termios was not in the foreground, 4
-after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
+after `-T SECONDS` (default 600), and 6 while another command shows a sheet.
 
 ## The Inbox
 
@@ -377,7 +383,7 @@ file type keep precedence. A file sent this way, or dragged from another app
 and dropped on the terminal, is copied into
 `~/Inbox` of the user the terminal logs in as (`root` unless the launch command
 in Settings logs in as another user). The directory is created when the first
-file arrives, the file keeps its name with `-2`, `-3` and so on added when the
+file arrives, the file keeps its name with `-2`, `-3`, and so on added when the
 name is taken, and its owner is that user. A notice at the top of the screen
 shows the guest path; tapping it copies the path. Nothing is typed into the
 running program.
@@ -388,10 +394,10 @@ bash and zsh, receive it as one paste. Others, BusyBox ash among them, receive
 it as typed input, so each line of a multi-line drop runs when it arrives.
 
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
-waits for. It does not accept files, text or commands, because any web page or
+waits for. It does not accept files, text, or commands, because any web page or
 app can open such a URL. Content comes into the guest only through ways in
 which the user chose Termios in iOS: Open in, Copy to Termios, drag and drop,
-the document picker and the clipboard.
+the document picker, and the clipboard.
 
 Termios opens documents in place: a file sent from the Files app or a file
 provider is read where it is, under file coordination, and copied into
@@ -402,9 +408,10 @@ could not be imported, for example while Linux was not running, stays there
 for 7 days and is then deleted. Termios records each copy it leaves and
 deletes only those, and only while each is unchanged; files that the user,
 the Files app or a guest program put in that `Inbox` folder are never
-deleted. iOS may still refuse to let other apps write into it. Tapping a file
-in the shared folder in the Files app and choosing Termios copies it into
-`~/Inbox` as well; in the guest it is already in `/mnt/Termios`.
+deleted. iOS may still refuse to let other apps write into that folder.
+Tapping a file in the shared folder in the Files app and choosing Termios
+copies the file into `~/Inbox` as well, although the guest already has it in
+`/mnt/Termios`.
 
 ### The Inbox hook
 
@@ -420,8 +427,8 @@ never gets until it is stopped after 60 seconds.
 - **Argument.** The hook gets one argument, the guest path the item landed
   at, for example `/root/Inbox/report-2.pdf`, under the name the Inbox gave
   it. The path is an entry of the argument vector: no shell reads it and
-  nothing is typed into a terminal, so quotes, `$`, `;` or spaces in a
-  file's name stay part of the name. It always starts with `/`, so a name
+  nothing is typed into a terminal, so quotes, `$`, `;`, or spaces in a
+  file's name stay part of the name. The argument always starts with `/`, so a name
   that starts with `-` is never taken as an option. The same path is in the
   environment variable `TERMIOS_INBOX_FILE`. A folder counts as one item, its
   path the argument. An item whose name holds a line break gets no run, so
@@ -432,11 +439,11 @@ never gets until it is stopped after 60 seconds.
 - **User and environment.** The hook runs as the user the terminal logs in
   as, in that user's home directory, with `HOME`, `USER`, `LOGNAME`,
   `PATH` (with `~/bin` first), `SHELL=/bin/sh`, `LANG=C.UTF-8`,
-  `TERM=dumb` and `TZ`, but with no terminal: standard input is `/dev/null`.
+  `TERM=dumb`, and `TZ`, but with no terminal: standard input is `/dev/null`.
   A hook that is a script names its interpreter on its `#!` line.
 - **Output.** Standard output and error go to the session journal's
   `events.log` (`/run/termios/events.log` in the guest), one `inbox-hook`
-  line per run with the arrived path, the exit status, the time and the
+  line per run with the arrived path, the exit status, the time, and the
   first 300 characters of output, line breaks flattened; the log is capped at
   256 KiB (see [BACKGROUND.md](BACKGROUND.md#events)). Output past 4 KiB is
   not kept. A hook that needs its full output writes it to a file itself.
@@ -452,7 +459,7 @@ never gets until it is stopped after 60 seconds.
   items are not imported then either), in safe mode, or once the setting is
   turned off, also for items that were already waiting.
 - **Notices.** The import notice says that the hook will run; when each run
-  ends, a notice names the hook, the file and how it ended (`exit 0`,
+  ends, a notice names the hook, the file, and how the run ended (`exit 0`,
   `stopped after 60 s`), and a new notice takes the place of the one shown.
 
 The arriving file comes from another app, so a hook should treat its content
@@ -473,7 +480,7 @@ The Linux systems are stored in the app group container, in the folder
 `roots`, one folder per system (`roots/default` for the built-in one). The
 app's settings and the shared folder are in the app's own container.
 Installing a newer build over the app keeps both containers, so an update
-keeps every Linux system as it was, and the settings. At launch the app
+keeps the settings and every Linux system as they were. At launch the app
 unpacks the built-in system only when `roots` is empty.
 
 An update writes Termios's own helper files (the overlay,
@@ -482,9 +489,9 @@ higher than the one recorded in `/ish/overlay-version`:
 
 - in `/usr/local/bin`: `termios-bus`, `termios-bus-build`, `termios-jit`,
   `termios-job`, `termios-jobd`, `termios-keep`, `termios-service`,
-  `termios-session`, `termios-setup`, `termios-ssh-agent` and `termios-sshd`;
+  `termios-session`, `termios-setup`, `termios-ssh-agent`, and `termios-sshd`;
 - the folders `/usr/local/share/termios/setup`, `/usr/local/share/termios-bus`,
-  `/usr/local/lib/termios-jit` and `/usr/local/src/termios-bus`, and
+  `/usr/local/lib/termios-jit`, and `/usr/local/src/termios-bus`, and the file
   `/usr/local/include/termios_bus.h`;
 - `/etc/profile.d/termios-setup.sh` and `/etc/profile.d/termios-terminal.sh`;
 - `/lib/fetch-polyfill.js` and `/lib/wasm-polyfill.js`;
@@ -493,15 +500,18 @@ higher than the one recorded in `/ish/overlay-version`:
 Edits to these files are replaced at such an update; an update with the
 same overlay version keeps them. `/etc/resolv.conf` is also written again
 at every launch from the device's DNS servers, so an edit to it lasts until
-the next launch. When some of the files cannot be written, for example
+the next launch.
+
+When some of the files cannot be written, for example
 because a folder on their path was replaced by a file, or something other
-than a regular file is at their place (a link, a FIFO or a folder, which are
+than a regular file is at their place (a link, a FIFO, or a folder, which are
 left as they are), the new version is not recorded: `/ish/overlay-pending` lists the files that failed, and each
 later launch writes only those again until all are written. Files written
 at the first attempt, and edited since, are left alone. A launch that
 writes `/ish/overlay-version` or `/ish/overlay-pending` puts a regular file
-in place of anything else it finds there. The `termios`
-command files and the clipboard helpers in `/usr/local/bin` are written at
+in place of anything else it finds there.
+
+The `termios` command files and the clipboard helpers in `/usr/local/bin` are written at
 every launch, as
 [The Linux system](manual/linux.md#device-backups) describes. Nothing else
 in the Linux systems is written by an update.
@@ -514,15 +524,15 @@ containers next to the first. An expired signature keeps the files.
 
 The `Update tests` workflow (`.github/workflows/update-tests.yml`) checks
 this in the iOS simulator: it installs the tested build over an older one,
-then over itself, then a copy with a higher overlay version, then one whose
-files partly cannot be written and relaunches it. Each time it compares the
+then over itself, then a copy with a higher overlay version, and then one whose
+files partly cannot be written, which it relaunches. Each time it compares the
 files prepared in the guest with a manifest written before, and checks what
 became of an edited `/etc/motd`.
 
-## Not yet available: the whole guest filesystem in the Files app
+## The whole guest filesystem in the Files app
 
 The Files app shows the shared folder, not the guest's own filesystem (`/`,
-`/root`, `/etc` and the rest). Showing that needs a File Provider extension.
+`/root`, `/etc`, and the rest). Showing that needs a File Provider extension.
 The sources still carry the one from iSH (`app/FileProvider`), but the app
 does not build or embed it, for these reasons:
 
@@ -532,7 +542,7 @@ does not build or embed it, for these reasons:
 - It would run in its own process and change the root filesystem and its
   metadata database while the guest runs. The guest's kernel keeps that
   database's state in memory and does not expect another process to rename,
-  create or delete files under it, so a file changed from the Files app at
+  create, or delete files under it, so a file changed from the Files app at
   the wrong moment could leave the guest with wrong owners and modes, or a
   damaged database. A safe version needs a way, inside the filesystem code,
   for a second process to read the metadata, and to hand writes to the

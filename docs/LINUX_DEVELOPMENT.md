@@ -39,13 +39,13 @@ sudo apt install \
 
 The core binary needs POSIX threads and SQLite. Meson builds `tools/fakefsify` only when it finds libarchive.
 
-Optional SDL/VNC terminal development needs SDL2, SDL2_ttf, libvterm, libvncserver and libutil development files. `tools/meson.build` omits `ish-sdl-vnc` when any dependency is unavailable.
+Optional SDL/VNC terminal development needs SDL2, SDL2_ttf, libvterm, libvncserver, and libutil development files. `tools/meson.build` omits `ish-sdl-vnc` when any dependency is unavailable.
 
 ## Clone
 
 ```sh
-git clone --recurse-submodules https://github.com/rcarmo/ios-linuxkit.git
-cd ios-linuxkit
+git clone --recurse-submodules https://github.com/xalrk/termios.git
+cd termios
 ```
 
 For an existing checkout:
@@ -90,8 +90,8 @@ Meson stores compiler and option choices in the build directory. Use `meson conf
 
 The supported Clang build uses Clang's integrated assembler. GNU `as` rejects named-register `.req` syntax used by the existing AArch64 gadget sources; the July 2026 audit reproduced that failure on the pre-audit baseline.
 
-For the optional recorder and linked no-emission AOT CLI, use the
-[native/AOT build plan](NATIVE_AOT_BUILD_PLAN.md). Ordinary builds below remain
+For the optional recorder and the linked AOT CLI, which emits no code at run time,
+use the [native/AOT build plan](NATIVE_AOT_BUILD_PLAN.md). Ordinary builds below remain
 gadget-only.
 
 ## Run with realfs
@@ -102,7 +102,9 @@ gadget-only.
 ./build-arm64-linux/ish -r / /bin/echo hello
 ```
 
-This is useful for a small smoke test when the host contains AArch64 Linux programs. With `/` as the root, the current launcher can print `init: failed to chmod /dev/shm: Operation not permitted` because it attempts to enforce guest `/dev/shm` permissions on the host mount; the command still exits with the guest program's status. Realfs exposes the selected host tree. Prefer a restricted directory for ordinary tests; this runtime is not a security boundary for hostile guest code, even with a restricted realfs root.
+A realfs root is useful for a small smoke test when the host contains AArch64 Linux programs. With `/` as the root, the current launcher can print `init: failed to chmod /dev/shm: Operation not permitted` because it attempts to enforce guest `/dev/shm` permissions on the host mount; the command still exits with the guest program's status.
+
+Realfs exposes the selected host tree, so prefer a restricted directory for ordinary tests. This runtime is not a security boundary for hostile guest code, even with a restricted realfs root.
 
 Common command-line options implemented by `xX_main_Xx.h` are:
 
@@ -120,7 +122,7 @@ The program after these options is the initial guest process. There is no separa
 
 Ordinary Linux builds keep native-offload entry points disabled. The
 [offload guide](NATIVE_OFFLOAD.md) describes test-only actual-source adapters,
-startup registration, guest-VFS ownership, restricted TCP streams and the bounded
+startup registration, guest-VFS ownership, restricted TCP streams, and the bounded
 local-copy example. Run the focused Make targets against matching build archives;
 passing them does not enable a production command or validate Darwin behaviour.
 
@@ -147,7 +149,7 @@ Stop all guests using the fakefs before exporting it through `unfakefsify`:
   rootfs-export.tar.gz
 ```
 
-For a raw snapshot, keep `data/`, `meta.db` and any SQLite WAL/shared-memory files
+For a raw snapshot, keep `data/`, `meta.db`, and any SQLite WAL/shared-memory files
 together. Portable exports restore guest permissions and symlinks through
 `fakefsify`, assigning new host inode numbers. The [artifact procedure](NATIVE_AOT_ARTIFACT_KIT.md)
 checks a quiescent source and exports a private clone.
@@ -171,7 +173,7 @@ The focused conversion check builds one static AArch64 fixture on the host, runs
 CC=clang make test-arm64-fcvt-vector
 ```
 
-The target uses `debian-arm64-fakefs` by default and creates that fakefs through the Makefile recipe when absent. The fixture itself is static and needs no guest compiler. It checks `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2` and `FCVTXN`/`FCVTXN2`, including guest rounding mode, cumulative floating-point exceptions, vector-half semantics and register aliasing.
+The target uses `debian-arm64-fakefs` by default and creates that fakefs through the Makefile recipe when absent. The fixture itself is static and needs no guest compiler. It checks `FCVTN`/`FCVTN2`, `FCVTL`/`FCVTL2`, and `FCVTXN`/`FCVTXN2`, including guest rounding mode, cumulative floating-point exceptions, vector-half semantics, and register aliasing.
 
 ## Precise load-PC and paired performance tests
 
@@ -185,7 +187,7 @@ CC=clang ISH_BIN="$PWD/build-arm64-linux-debug/ish" \
 
 This static fixture tests exact LDR signal PCs and retry state. Its isolated two-page unmap avoids the existing nearby-page recovery workaround; it does not establish general page-permission conformance. See [VALIDATION.md](VALIDATION.md#focused-low-level-fixtures).
 
-For paired shell/Python startup, compute and temporary-file timing:
+For paired shell/Python startup, compute, and temporary-file timing:
 
 ```sh
 PERF_CPU=11 bun tests/arm64/perf-poke.ts \
@@ -193,7 +195,7 @@ PERF_CPU=11 bun tests/arm64/perf-poke.ts \
   debian-arm64-fakefs /tmp/paired-samples.json 15
 ```
 
-Use an available CPU on your host. The script requires Bun and guest Python, starts a fresh emulator each sample, alternates order, checks outputs and rejects `ISH_*` diagnostic overrides. It does not change CPU policy. Record frequency settings, workload, binary hashes and spread; a profile alone is not performance evidence.
+Use an available CPU on your host. The script requires Bun and guest Python, starts a fresh emulator for each sample, alternates order, checks outputs, and rejects `ISH_*` diagnostic overrides. It does not change CPU policy. Record frequency settings, workload, binary hashes, and spread; a profile alone is not performance evidence.
 
 ## Diagnostics
 
@@ -201,12 +203,12 @@ Diagnostics are disabled unless named below or enabled by a debug build.
 
 | Variable | Effect |
 |---|---|
-| `ISH_FAKEFS_CACHE=0` | Turn off fakefs's in-memory metadata cache, so every lookup goes to the database; for ruling the cache out when a mode, owner or name looks stale. |
+| `ISH_FAKEFS_CACHE=0` | Turn off fakefs's in-memory metadata cache, so every lookup goes to the database. Use it to rule the cache out when a mode, owner, or name looks stale. |
 | `ISH_TRACE_FAULTS=1` | Print guest fault and translated-block diagnostics. |
 | `ISH_TRACE_HIGHBITS=1` | Trace high-bit general-register values used during earlier fault investigations. |
 | `ISH_TRACE_PCS=...` | Trace selected guest program counters. |
 | `ISH_TRACE_GATE_PC`, `ISH_TRACE_GATE_X4`, `ISH_TRACE_GATE_BUDGET` | Bound a trace around a selected PC/register condition. |
-| `ISH_ARM64_BLOCK_STATS=1` | Print block-cache, chaining and prechain counters at exit. |
+| `ISH_ARM64_BLOCK_STATS=1` | Print block-cache, chaining, and prechain counters at exit. |
 | `ISH_ARM64_FUSION_STATS=1` | Print instruction-fusion counters. |
 | `ISH_ARM64_EAGER_PRECHAIN=0` | Disable outgoing eager prechain for diagnosis. |
 | `ISH_ARM64_EAGER_PRECHAIN_INCOMING=0` | Disable guarded incoming eager prechain. |
@@ -216,9 +218,9 @@ Diagnostics are disabled unless named below or enabled by a debug build.
 Do not enable statistics or trace output in exact-output test runs unless the harness explicitly expects it.
 
 Native builds also expose read-only `/proc/ish/jit-layout` and `jit_layout_read`.
-They report actual compiled layouts without initialising the backend. `ready=0`
-has no usable ABI/prologue/pinning values; `ready=1` reports conventions selected
-by normal initialisation. The endpoint is absent from gadget builds. See
+Both report actual compiled layouts without initialising the backend. With
+`ready=0` there are no usable ABI/prologue/pinning values; with `ready=1` the
+report has the conventions selected by normal initialisation. The endpoint is absent from gadget builds. See
 [Linux AOT](NATIVE_AOT_BUILD_PLAN.md#observe-layout-without-enabling-the-backend)
 for commands and target-contract limits.
 
@@ -231,4 +233,4 @@ CC=clang meson setup build-linux-harness -Dguest_arch=arm64
 ninja -C build-linux-harness tools/ish-sdl-vnc
 ```
 
-`tools/run-sdl-vnc.sh` starts the terminal harness. Its default inputs are `build-arm64-linux/ish`, `alpine-arm64-fakefs` and TCP port 5907. Inspect the script before exposing the VNC listener outside a trusted development network.
+`tools/run-sdl-vnc.sh` starts the terminal harness. Its default inputs are `build-arm64-linux/ish`, `alpine-arm64-fakefs`, and TCP port 5907. Inspect the script before exposing the VNC listener outside a trusted development network.

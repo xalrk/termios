@@ -16,4 +16,4 @@ What Termios does now, and any workaround you use.
 
 The behaviour you expect. If another terminal or platform already does it, say which and how.
 
-Do not put security vulnerabilities, credentials or private user data in a public issue. Use the private reporting route in [SECURITY.md](https://github.com/xalrk/termios/blob/master/SECURITY.md).
+Do not put security vulnerabilities, credentials, or private user data in a public issue. Use the private reporting route in [SECURITY.md](https://github.com/xalrk/termios/blob/master/SECURITY.md).

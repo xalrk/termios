@@ -1,12 +1,12 @@
 # Build and run AOT on Linux ARM64
 
 Ahead-of-time (AOT) builds link recorded ARM64 translations into the emulator.
-The Linux pipeline supports Alpine's musl, BusyBox, Python and zlib. Ordinary
+The Linux pipeline supports Alpine's musl, BusyBox, Python, and zlib. Ordinary
 builds use the gadget interpreter; enable AOT explicitly with the commands below.
 
-Use the [artifact guide](NATIVE_AOT_ARTIFACT_KIT.md) to freeze, restore and share
+Use the [artifact guide](NATIVE_AOT_ARTIFACT_KIT.md) to freeze, restore, and share
 inputs, or the [iOS guide](NATIVE_AOT_IOS.md) to prepare Apple builds. Existing
-Reference Xcode schemes use gadgets. The isolated Apple bootstrap compiles the
+reference Xcode schemes use gadgets. The isolated Apple bootstrap compiles the
 native/no-emitter backend but forces execution off. Apple image integration is
 incomplete.
 
@@ -20,10 +20,10 @@ incomplete.
 
 Guest programs need no recompilation. The images depend on their exact module
 bytes and the emulator's application binary interface (ABI). Keep the recorder,
-recordings, guest files and source revisions together. Regenerate images after
+recordings, guest files, and source revisions together. Regenerate images after
 an incompatible emulator change; retrain after changing the target guest files.
 
-The September 2026 prototype measured shell **1.12×**, zlib **1.13×** and Python
+The September 2026 prototype measured shell **1.12×**, zlib **1.13×**, and Python
 **0.87×** versus gadgets. Its AOT executable was 40.9MiB; Python peak RSS rose
 from 18.3MiB to 54.1MiB. These are short host workloads. Raw samples and test
 scope are in the [artifact report](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md).
@@ -33,7 +33,7 @@ scope are in the [artifact report](legacy/reports/audits/AOT_ARTIFACT_KIT_2026-0
 Use an AArch64 Linux host. The tested host is an Orange Pi 6 Plus: CIX P1
 (CD8180/CD8160), eight Cortex-A720 and four Cortex-A520 cores, 16GB-class RAM
 (about 14GiB visible), NVMe/ext4, Debian Trixie, kernel 6.6.89-cix. Tests used
-Clang19.1.7, Meson1.7.0, Ninja1.12.1, Bun1.4.2 and Python3.13.5.
+Clang 19.1.7, Meson 1.7.0, Ninja 1.12.1, Bun 1.4.2, and Python 3.13.5.
 
 Install the system packages:
 
@@ -47,8 +47,8 @@ upstream image generator; Bun runs orchestration and tests. Hardware-PC checks
 need GDB. Optional profiling needs `perf` and permission to sample user events.
 
 ```sh
-git clone --recurse-submodules https://github.com/rcarmo/ios-linuxkit.git
-cd ios-linuxkit
+git clone --recurse-submodules https://github.com/xalrk/termios.git
+cd termios
 git checkout master
 git rev-parse HEAD  # freeze this source identity with the recordings
 git submodule update --init --recursive
@@ -93,8 +93,8 @@ DNS=1.1.1.1  # replace with a resolver reachable from this host
   'cat /etc/alpine-release; apk list --installed musl busybox python3 zlib'
 ```
 
-The tested versions were musl1.2.6-r2, BusyBox1.37.0-r31, Python3.14.7-r1 and
-zlib1.3.2-r0. Alpine repositories change; a later install can produce different
+The tested versions were musl 1.2.6-r2, BusyBox 1.37.0-r31, Python 3.14.7-r1, and
+zlib 1.3.2-r0. Alpine repositories change, so a later install can produce different
 bytes. Save the guest export and package inventory for exact replay. The app's
 stock minirootfs does not include this Python installation step.
 
@@ -110,22 +110,22 @@ test -s "$RECORDINGS/manifest.json"
 ```
 
 `targeted.ts` discovers the actual sonames and runs a shell loop, Python
-arithmetic/JSON and zlib round-trips serially. It checks exit statuses,
-completion markers, module hashes and a common ABI. Family matching is disabled.
+arithmetic/JSON, and zlib round-trips serially. It checks exit statuses,
+completion markers, module hashes, and a common ABI. Family matching is disabled.
 The final `manifest.json` appears only after all four recordings and images
 succeed. `AOT_TIMEOUT_S` controls each recorder/generator command (default 120s).
 
 On failure, keep the output directory for diagnosis and retry with a new path.
 An existing output directory is refused. A manifest lists recorder, workload,
-module, JSONL and image hashes; it does not contain a complete guest snapshot.
+module, JSONL, and image hashes; it does not contain a complete guest snapshot.
 
 ## Reduce image RSS using training-only selection
 
 Full images can inflate resident code and read-only tables. Before evaluation,
 freeze a profile from **training only**, with the same module bytes. Ordinary
-gadget dispatch profiles are usable for ranking, but miss chained/return-cache
-edges; they are not exact execution coverage. For example, on the disposable
-training root, using a new profile path:
+gadget dispatch profiles are usable for ranking, but they miss chained/return-cache
+edges and are not exact execution coverage. This example uses the disposable
+training root and a new profile path:
 
 ```sh
 PROFILE="$WORK/training.profile"
@@ -139,13 +139,13 @@ bun tools/jit_aot/select.ts "$PROFILE" "$RECORDINGS/manifest.json" \
 RECORDINGS="$SELECTED"
 ```
 
-The selector verifies hashes/ABI, accounts for overlapping keep closure and
+The selector verifies hashes/ABI, accounts for overlapping keep closure, and
 writes an exclusive manifest plus keep lists. Coverage is only represented
 training dispatch weight; the byte budget counts native segments, not whole
 ELF size or RSS. Sparse context indices and exact-image/gadget fallback remain
 unchanged. Untrained modules have zero reported representation. Never tune
-this budget using the evaluation inputs/results, relabel stale recordings or
-assume removed translations imply runtime code emission.
+this budget using the evaluation inputs/results, relabel stale recordings, or
+assume that removed translations imply runtime code emission.
 
 The [November RSS/timing report](legacy/reports/audits/AOT_RSS_OPTIM_2026-11-16.md)
 shows measured memory savings but no demonstrated application break-even.
@@ -163,7 +163,7 @@ EVIDENCE_DIR="$WORK/linked-release" make test-arm64-linked-aot \
 ```
 
 The check requires four (or five with opt-in Bun) accepted images, zero rejections, positive installs for
-each module, zero emitted segments/units/bytes and matching workload results
+each module, zero emitted segments/units/bytes, and matching workload results
 with AOT on and off. It also checks the no-emitter compiler define and object
 imports. Executable mappings for the application and host libraries still exist.
 
@@ -231,8 +231,8 @@ Native builds expose a read-only JSON endpoint:
 ```
 
 `jit_layout_read` and `jit_layout_describe` return the compiled CPU/frame/block/
-TLB/context layouts, code version and compile-time emission setting. They do not
-call backend init, allocate, map executable memory or change pinning. Convention
+TLB/context layouts, code version, and compile-time emission setting. They do not
+call backend init, allocate, map executable memory, or change pinning. Convention
 fields (`abi`, `prologue_words`, `entry_off`, `n_pinned`, `pic`) are usable only
 with `ready=1` after normal backend initialisation or explicit no-emitter
 `jit_aot_prepare_layout` startup preparation. A no-emitter/no-image or
@@ -240,11 +240,12 @@ runtime-off process can report `ready=0` and zero conventions. Readiness does no
 mean images are accepted or code is executing. Gadget builds have no endpoint.
 
 The tested Linux PIC/pinned ABI is `3babd760`, code version 15, 20 prologue words,
-entry offset 76 and 16 pinned registers. Collect values separately for a different
+entry offset 76, and 16 pinned registers. Collect values separately for a different
 build; never relabel recordings. An Apple contract additionally requires actual
-SDK/platform, binary SHA-256 and calling-context evidence. The
-[shared-recovery report](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md)
-records Linux exact restart and native-only app-adapter tests; the app adapter
+SDK/platform, binary SHA-256, and calling-context evidence.
+
+The [shared-recovery report](legacy/reports/audits/SHARED_NATIVE_RECOVERY_2026-10-02.md)
+records Linux exact restart and native-only app-adapter tests. The app adapter
 is now installed by the isolated Apple bootstrap, with real Darwin static-fault
 tests described in the [Apple report](legacy/reports/audits/APPLE_AOT_2026-10-04.md).
 
@@ -260,8 +261,8 @@ PERF_CPU=0 bun tests/arm64/native-aot/profile.ts \
 
 Use an available CPU. Keep profiler runs separate from timings. The RSS script
 uses an exec/wait4 launcher to exclude Bun's inherited fork high-water value.
-Record binary hashes, governor, rootfs, samples and spread. Profile image lookup,
-slot conflicts and native/fallback execution before increasing training coverage.
+Record binary hashes, governor, rootfs, samples, and spread. Profile image lookup,
+slot conflicts, and native/fallback execution before increasing training coverage.
 
 When packages change, make a new guest snapshot and recording set. When the
 emulator ABI changes, regenerate with a matching recorder. Runtime rejection
@@ -269,11 +270,11 @@ should leave the gadget path usable; exercise that case before distributing an
 updated image. Never override the ABI field to force image acceptance.
 
 For startup-inclusive/steady-state comparisons, use explicit frozen gadget,
-full and selected build identities with
+full, and selected build identities with
 `bun tests/arm64/native-aot/break-even.ts CONFIG NEW_EVIDENCE`. Counts default
-to 1/8/32, with monotonic phases, exact checksums and raw GNU time RSS/faults.
+to 1/8/32, with monotonic phases, exact checksums, and raw GNU time RSS/faults.
 The [harness contract](legacy/reports/audits/AOT_BREAK_EVEN_2026-11-15.md) describes
-configuration, distinct per-image selection and bounded process-group timeouts.
+configuration, distinct per-image selection, and bounded process-group timeouts.
 Keep native references separate when runtime versions differ; do not extrapolate
 a fitted crossing outside the measured range.
 
@@ -287,12 +288,12 @@ This Linux-only sampler freezes the same explicit identities and adds opt-in
 counter/clock snapshots to the Python/Bun workloads. Read-only
 `/proc/ish/profile-clock` anchors host CLOCK_MONOTONIC to runtime clock brackets;
 Bun's process-relative nanoseconds must not be assumed equal to perf time.
-Offset bounds assume a constant relationship, exclude uncertain boundaries and
+Offset bounds assume a constant relationship, exclude uncertain boundaries, and
 fail on incompatible anchors. Native-image samples include stubs/checkpoints
-and TLB guards: they are not instruction/dispatch coverage. Keep these runs
+and TLB guards, so they are not instruction/dispatch coverage. Keep these runs
 separate from uninstrumented timing/RSS series. The
 [fresh-profile report](legacy/reports/audits/AOT_PHASE_PROFILE_2026-11-16.md) records
-full/selected observations through count64, mixed block-hash gains and the
+full/selected observations through count 64, mixed block-hash gains, and the
 rejected RSS-regressing page-invalidation candidate.
 
 ## Troubleshoot
@@ -302,7 +303,7 @@ rejected RSS-regressing page-invalidation candidate.
 | `refusing existing output` | Keep the failed run; select a new output path. |
 | Missing Python/soname | Run the inventory command above in the selected guest. |
 | Recorder timeout | Inspect the module log and guest command before increasing `AOT_TIMEOUT_S`. |
-| Image rejected | Compare module hashes, recorded ABI, entry offset and pinned-register settings. |
+| Image rejected | Compare module hashes, recorded ABI, entry offset, and pinned-register settings. |
 | Four images accepted but little benefit | Measure lookup/fallback cost and representative workloads; acceptance alone gives no speed estimate. |
 | Unexpected emitter mappings | Check `meson configure BUILD` and `ISH_JIT_NO_EMIT=1` in compile commands. |
 | Clang/GCC or frame-layout build error | Use fresh directories and consistent compiler/backend defines. |

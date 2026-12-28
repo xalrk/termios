@@ -1,25 +1,24 @@
 # Getting started
 
-Part of the [Termios manual](README.md). The terminal features below are
-built and checked in CI and in the simulator.
+Part of the [Termios manual](README.md).
 
 ## Installing
 
-Termios is not in the App Store or TestFlight, and no release has been
-published yet. Until one is, the way to get the app is to build it:
+Termios is installed by sideloading. Until the first release is out, you
+build the app yourself:
 
 1. Run the `IPA build` workflow from the repository's Actions tab, or build
    the `iSH-ARM64` scheme in Xcode (see the [README](../../README.md#building)).
-2. Download the `Termios.ipa` artifact. `Termios-probe.ipa` is the same app
-   with a diagnostic program, `native-probe`, which the self-test uses; take
-   that one for a first test on a new device.
+2. Download the `Termios.ipa` artifact. For a first test on a new device,
+   take `Termios-probe.ipa` instead: it is the same app with a diagnostic
+   program, `native-probe`, which the self-test uses.
 3. Install it with a sideloading app such as SideStore or AltStore, which
    signs it with your Apple ID.
 
 The app needs iOS or iPadOS 15.0 or later. With a free Apple ID the signature
 lasts seven days and has to be refreshed; the files inside Termios are kept
 when it expires. [Installing](../INSTALLING.md) describes release packages and
-the update source as they will work once the first release is out.
+the update source, which start with the first release.
 
 ## Updating Termios
 
@@ -34,15 +33,17 @@ never replaces the existing one.
 
 An update replaces only Termios's own helper files, listed in
 [Files](../FILES.md#updating-termios), and only when the new build brings a
-newer set of them. An edit to `/etc/motd` is then lost; an update that
-brings no new set keeps it. `/etc/resolv.conf` is written again at every
-launch from the device's DNS servers, update or not.
+newer set of them. An edit to `/etc/motd` (the message shown at login) is
+then lost; an update that brings no new set keeps the edit.
+`/etc/resolv.conf`, the list of name servers, is written again at every launch
+from the device's DNS servers, update or not.
 
 The files are lost when the app is deleted, and when a build is installed
 under another signing identity: another Apple ID or developer account, or a
-tool that gives the app another bundle identifier. iOS then installs a
-second app with empty storage next to the first. An expired signature keeps
-the files; the app opens with them again once it is signed again.
+tool that gives the app another bundle identifier. In the second case, iOS
+installs a second app with empty storage next to the first. An expired
+signature keeps the files; the app opens with them again once it is signed
+again.
 
 ## First launch
 
@@ -52,9 +53,9 @@ first terminal session:
 
 | Field | What it does |
 |---|---|
-| User name | The user every new session logs in as. Prefilled with `mobile`. Lower-case letters, digits, `-` and `_`, at most 32 characters, starting with a letter or `_`; `root` and the names the system keeps for itself are refused. |
+| User name | The user every new session logs in as. Prefilled with `mobile`. Lower-case letters, digits, `-`, and `_`, at most 32 characters, starting with a letter or `_`; `root` and the names the system keeps for itself are refused. |
 | Password, twice | The user's Linux password. Termios turns it into a SHA-512 hash on the device and passes only the hash to the Linux system. |
-| Use Face ID for sudo | On: `sudo` asks for Face ID, Touch ID or the device passcode. Off: `sudo` asks for the password. Shown only on a device with Face ID or Touch ID. |
+| Use Face ID for sudo | On: `sudo` (which runs one command as administrator) asks for Face ID, Touch ID, or the device passcode. Off: `sudo` asks for the password. Shown only on a device with Face ID or Touch ID. |
 | Install | Essentials (the `base` profile, always), Coding agents (`agent-cli` and `node`), Python, Node.js, and the other profiles under **More Tools**. Nothing here is final: any profile can be installed later with `sudo termios setup apply NAME` (`termios setup list` shows them all), and packages can be removed with `sudo apk del`. |
 
 **Set Up** creates the user as a member of the `wheel` group, with
@@ -64,10 +65,11 @@ their progress. Without a network connection the user is created anyway; the
 tools install at the next session start that has a network connection, and
 the session says so.
 
-**Skip** keeps the previous behaviour: sessions log in as `root` and nothing
-is installed. The screen does not come back after Set Up or Skip. A system
-imported from an archive, and a system that was already set up, never shows
-it. **Reset Rootfs** in Settings unpacks a fresh system, which shows the screen again.
+**Skip** creates no user: sessions log in as `root`, and nothing is
+installed. The setup screen does not come back after Set Up or Skip, and it
+is never shown for a system imported from an archive or one that was already
+set up. **Reset Rootfs** in Settings unpacks a fresh system, which shows the
+screen again.
 
 Commands that change the system run as administrator with `sudo`
 ([Users and administrator commands](linux.md#users-and-administrator-commands)):
@@ -109,8 +111,8 @@ ripgrep, `less`, the OpenSSH client, `curl`, tmux, the ncurses tools,
 `node` profile for tools distributed through npm. `termios setup doctor
 agent` checks what those tools rely on: the home and temporary directories,
 the terminal and its colours, HTTPS to `api.github.com`, at least 1 GiB of
-free memory, file change notifications and `rg`. Every run prints its plan
-and asks once before changing anything; `--dry-run` only prints it.
+free memory, file change notifications, and `rg`. Every run prints its plan
+and asks once before changing anything; `--dry-run` only prints the plan.
 
 To keep such a tool running between visits, start it with `termios keep`
 ([Kept programs](background.md#kept-programs)).
@@ -118,23 +120,24 @@ To keep such a tool running between visits, start it with `termios keep`
 ## The terminal
 
 The terminal is xterm.js in a web view. It supports 256 colours and true
-colour, mouse reporting, bracketed paste, window titles, OSC 8 hyperlinks,
-OSC 133 shell integration and the kitty keyboard protocol. Scrollback holds
-10,000 lines.
+colour, mouse reporting, bracketed paste (pasted text is marked as such for
+the program), window titles, OSC 8 hyperlinks, OSC 133 shell integration
+(the shell marks its prompts and command output), and the kitty keyboard
+protocol. Scrollback holds 10,000 lines.
 
-A swipe scrolls the scrollback; in a full-screen program (one on the
-alternate screen or with mouse reporting on) it goes to the program as arrow
-keys or wheel reports. A sideways swipe goes to the session on that side
-([Sessions and tabs](#sessions-and-tabs)). A tap brings up the keyboard; the
-end of a swipe does not.
+A swipe scrolls the scrollback. In a full-screen program (one on the
+alternate screen or with mouse reporting on), the swipe goes to the program
+as arrow keys or wheel reports. A sideways swipe goes to the session on that
+side ([Sessions and tabs](#sessions-and-tabs)). A tap brings up the keyboard;
+the end of a swipe does not.
 
 To copy text, touch and hold a word until it is selected. Keep the finger
 down and move it to select more, or lift it and drag the handle at either end.
 **Copy** in the menu puts the text on the clipboard and ends the selection;
 **Select All** takes the whole scrollback. Scrolling keeps the selection, so
-one can be longer than the screen: scroll, then drag the handle on. A tap
-ends the selection. This works in full-screen programs too, on what the screen
-shows.
+a selection can be longer than the screen: scroll, then drag the handle on. A
+tap ends the selection. Copying works in full-screen programs too, on what
+the screen shows.
 
 ### The key bar
 
@@ -154,7 +157,7 @@ right:
 
 The strip of your own keys starts with the **Agents** preset: compose ✎,
 sessions ⧉, Shift-Tab ⇤, ⌥ (Alt, used like ⌃), Shift-Return ⇧↵, ^C, the
-characters `~ | / \ ` and `-`, and Home, End, Page Up and Page Down. Two other
+characters `~ | / \ ` and `-`, and Home, End, Page Up, and Page Down. Two other
 presets exist: **Shell** (^C ^D ^Z ^R ^A ^E and shell punctuation) and
 **Editors** (control keys used by nano and Emacs-style editors).
 
@@ -170,18 +173,18 @@ What a key can send:
 | Form | Example | Sends |
 |---|---|---|
 | A key name, with modifiers | `ctrl+c`, `shift+tab`, `alt+left`, `f5`, `pgup` | That key. Names: `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `insert`, `delete`, `tab`, `enter`, `esc`, `backspace`, `f1` to `f12`. |
-| `text:` | `text:ls -la\n` | The text, with `\e`, `\n`, `\r`, `\t`, `\xHH` and `\uHHHH` escapes, up to 256 bytes. |
+| `text:` | `text:ls -la\n` | The text, with `\e`, `\n`, `\r`, `\t`, `\xHH`, and `\uHHHH` escapes, up to 256 bytes. |
 | `modifier:` | `modifier:alt` | A sticky Control or Alt key. |
 | An action | `paste`, `compose`, `sessions`, `find`, `prompt-prev`, `prompt-next` | Pastes, opens the compose box, lists the sessions, opens the find bar, or moves to the previous or next shell prompt. |
 
 The bar holds at most 48 keys. The layout is stored as JSON, which Linux
 programs can read and write as `/proc/ish/defaults/key_bar`; the app checks
-it when it loads it.
+the layout when loading it.
 
 ### A hardware keyboard
 
 With a hardware keyboard, programs receive Control and Alt combinations,
-function keys and modified arrow keys. Shortcuts handled by Termios:
+function keys, and modified arrow keys. Shortcuts handled by Termios:
 
 | Shortcut | Effect |
 |---|---|
@@ -210,20 +213,21 @@ command or message with the normal iOS keyboard, including autocorrection
 and dictation. Open it with the ✎ key or ⌘E. Return starts a new line;
 **Send** (or ⌘Return) sends the whole text at once, as one paste, then
 presses Enter unless the return-symbol button is switched off. Esc or the
-close button closes it. The clock button (Recent Prompts) lists the last 30 texts sent. The
-compose box needs iOS 15.
+close button closes the box. The clock button (Recent Prompts) lists the last
+30 texts sent. The compose box needs iOS 15.
 
 ### Sessions and tabs
 
 Each session is a separate shell. Start one with ⌘T, the **+** in the tab
 strip, or the sessions key ⧉; touch and hold **+**, or press ⌘⇧T, for **New
 Session Here**, which starts in the directory the current shell last
-reported. The tab strip appears once there are two sessions; tap a tab to
-switch, or swipe sideways on the terminal for the next or previous one, and touch and hold it to rename or close it.
-Swiping left past the last session starts a new one. The ⧉ key opens a list
-of all sessions with the last line of each and its state, such as "waiting
-at the prompt", "running a command" or "output 2 min ago"; swipe a row to
-close or rename it. A bell badge marks a session that rang the bell or posted
+reported. The tab strip appears once there are two sessions. Tap a tab to
+switch to it, and touch and hold a tab to rename or close it. A sideways
+swipe on the terminal goes to the next or previous session; swiping left past
+the last session starts a new one. The ⧉ key opens a list of all sessions
+with the last line of each and its state, such as "waiting at the prompt",
+"running a command", or "output 2 min ago"; swipe a row to close or rename
+that session. A bell badge marks a session that rang the bell or posted
 a notification while it was not on screen. A window holds up to nine
 sessions.
 
@@ -241,37 +245,37 @@ setting off, the first launch after the app was closed shows a hint with a
 **Settings** button.
 
 **Wrap at Words** (Settings > Terminal, on by default) moves a word that
-does not fit at the end of a row to the next row in the output of commands;
-editors, pagers, the line being typed and other text a program places itself
-wrap where the row ends, and copying gives the original lines.
+does not fit at the end of a row to the next row in the output of commands.
+Editors, pagers, the line being typed, and other text a program places itself
+wrap where the row ends. Copying gives the original lines.
 
 ### Search
 
 ⌘F, or **Find** in the menu that appears after selecting text, opens a find
 bar at the top of the terminal. It searches the scrollback as you type and
 shows "n of m". **Aa** makes the search case-sensitive. The arrows, Return,
-⌘G and ⌘⇧G move between matches; Esc closes the bar. Regular expressions are
+⌘G, and ⌘⇧G move between matches; Esc closes the bar. Regular expressions are
 not supported.
 
 ### Copy and paste
 
 Touch and hold to start a selection and drag to extend it; a tap clears it.
-The menu offers **Copy**, **Select All** and **Find**, and **Open Link** on a
+The menu offers **Copy**, **Select All**, and **Find**, and **Open Link** on a
 link. When the shell marks its prompts and command output with the OSC 133
 sequences, the menu also offers **Copy Last Output**,
-**Previous Prompt** and **Next Prompt**.
+**Previous Prompt**, and **Next Prompt**.
 
 Paste with the Paste key, a `paste` key in the key bar, or ⌘V. Programs that
 ask for bracketed paste receive the text marked as a paste. When the program
 has not asked for that, pasting text with line breaks or control characters
-first asks **Paste N Lines?**, with **Paste**, **Paste as One Line** and
+first asks **Paste N Lines?**, with **Paste**, **Paste as One Line**, and
 **Cancel**, because each line break would act as Enter. **Confirm Multi-line
 Paste** in Settings > Terminal turns the question off. A long paste is fed in
 gradually; Ctrl-C stops the rest.
 
 Programs can also use the clipboard: see
 [The clipboard](files.md#the-clipboard). A program writing the OSC 52
-sequence can always set the clipboard; reading it that way needs
+sequence can always set the clipboard; reading the clipboard that way needs
 **Programs Can Read Clipboard** in Settings > Terminal, which is off.
 
 ### Links
@@ -286,27 +290,29 @@ browser.
 
 Pinch to change the font size of a window (6 to 36 points) for the current
 launch; ⌘0 returns to the size set in Settings > Appearance. The Appearance
-screen also sets the theme, font, accent, colour scheme (light, dark or the
+screen also sets the theme, font, accent, colour scheme (light, dark, or the
 system's), cursor style and blinking, and whether the status bar is hidden.
 Themes can be imported. The preview at the top shows the 16 colours, a
-selection and the cursor.
+selection, and the cursor.
 
 The default theme, **Termios**, is a pair: **Termios Dark** (`#ebeef0` on
-`#12141a`) and **Termios Light** (`#12141a` on `#f0f0ec`). It follows the
+`#12141a`) and **Termios Light** (`#12141a` on `#f0f0ec`). The pair follows the
 system appearance unless the colour scheme is set to Light or Dark; picking
 Termios Dark or Termios Light keeps one. Two classic looks sit beside it:
 **phosphor-green** (`#3dff7a` on `#060d05`) and **phosphor-amber** (`#ffb000`
 on `#110a02`), after the monochrome terminals of old. Their 16 colours stay
 in the phosphor's hue family but differ in lightness and tint, so red and
-green, blue and cyan and the other pairs programs use stay distinguishable,
+green, blue and cyan, and the other pairs programs use stay distinguishable,
 and each colour meets the same contrast minimums as Termios Dark. The other
-built-in themes (xterm, tango, dracula and the rest) keep their names. An install that never picked
-a theme moves from xterm, the earlier default, to Termios; an install that
-picked another theme keeps it. Earlier versions recorded xterm even when it
-was not picked, so someone who did pick xterm picks it again once.
+built-in themes (xterm, tango, dracula, and the rest) keep their names.
+
+An install that never picked a theme moves from xterm, the earlier default,
+to Termios; an install that picked another theme keeps that theme. Earlier
+versions recorded xterm even when it was not picked, so someone who did pick
+xterm picks it again once.
 
 The 16 colours are built from the brand hues: verdigris as green, sodium as
-yellow, cyanotype as blue and plum as magenta, with an iron-oxide red and a
+yellow, cyanotype as blue, and plum as magenta, with an iron-oxide red and a
 teal cyan. Where a hue is too faint on a background, that slot holds a
 lighter (dark theme) or darker (light theme) version of it. Contrast against
 the background (WCAG 2), checked by `tests/terminal/colors_test.c`, which
@@ -331,17 +337,17 @@ prints this table:
 | 14 bright cyan | `#85cde0` | 10.35 | `#3b91b0` | 3.13 |
 | 15 bright white | `#ebeef0` | 15.80 | `#ebeef0` | 1.02 |
 
-The test requires at least 4.5:1 for every colour on Termios Dark except
-black (the background ink) and bright black (3:1), and on Termios Light at
-least 4.5:1 for black and the six normal hues and 3:1 for white, bright black
-and the bright hues; bright white on Termios Light is the paper's own ink.
-It also simulates protanopia, deuteranopia and tritanopia and requires green
-and cyan, blue and magenta, red and green, red and yellow, and blue and cyan
-to stay apart.
+On Termios Dark, the test requires at least 4.5:1 for every colour except
+black (the background ink) and bright black (3:1). Termios Light needs at
+least 4.5:1 for black and the six normal hues, and 3:1 for white, bright
+black, and the bright hues; bright white there is the paper's own ink. The
+test also simulates protanopia, deuteranopia, and tritanopia (three kinds of
+colour blindness) and requires green and cyan, blue and magenta, red and
+green, red and yellow, and blue and cyan to stay apart.
 
 **Accent.** Settings > Appearance > Accent picks one of five: **Monochrome**
 (the default: the foreground ink, no hue), **Verdigris** `#3e8f7f`,
-**Sodium** `#b8860b`, **Cyanotype** `#4a78b0` and **Plum** `#a0608f`. The
+**Sodium** `#b8860b`, **Cyanotype** `#4a78b0`, and **Plum** `#a0608f`. The
 accent colours:
 
 - the cursor: a block of the accent with the character under it in the
@@ -356,16 +362,18 @@ accent colours:
 
 Programs' colours stay the theme's: the accent never changes the 16 colours
 or colours a program sets. Links keep their text colour; the terminal marks
-them only while a pointer hovers over them. When an accent has less than 3:1
-against a background, a darker version is used on light backgrounds and a
-lighter one on dark backgrounds, and the foreground ink if that also falls
-short. On the default backgrounds only Sodium on Termios Light needs this: it
+them only while a pointer hovers over them.
+
+When an accent has less than 3:1 contrast against a background, a darker
+version is used on light backgrounds and a lighter one on dark backgrounds,
+and the foreground ink if that version also falls short. On the default
+backgrounds only Sodium on Termios Light needs a different version: it
 becomes `#a47708` (3.52:1). Every accent keeps the default foreground at least
 4.5:1 against its selection fill.
 
 Linux programs read the theme and accent from `/proc/ish/defaults/theme` and
 `/proc/ish/defaults/accent` (JSON strings, for example `"monochrome"`), and
-`color_scheme` gives 0 for the system's, 1 for light and 2 for dark. A program
+`color_scheme` gives 0 for the system's, 1 for light, and 2 for dark. A program
 may write `accent` with one of the five names and `theme` with the name of an
 installed theme; any other value fails with `EIO` and leaves the setting as
 it was:
@@ -379,14 +387,13 @@ printf '"verdigris"' > /proc/ish/defaults/accent
 
 A program that writes the OSC 9 or OSC 777 notification sequence, as some
 build tools and agent programs do, shows a notification when its session is
-not on screen. These appear only if notifications were already allowed, for
-example by running `termios notify` once. A program can also show progress
-with OSC 9;4, which draws a thin bar on its tab. With **Notify on Bell** on
-(Settings > Terminal, off by default), a session that is not on screen and
-rings the bell posts a notification, at most one every 30 seconds. With
-**Haptic on Bell** on (also off by default), the session on screen ringing
-the bell plays a light haptic tap instead of staying silent, at most two a
-second.
+not on screen. These notifications appear only if notifications were already
+allowed, for example by running `termios notify` once. A program can also
+show progress with OSC 9;4, which draws a thin bar on its tab. With **Notify
+on Bell** on (Settings > Terminal, off by default), a session that is not on
+screen and rings the bell posts a notification, at most one every 30 seconds.
+With **Haptic on Bell** on (also off by default), a bell in the session on screen
+plays a light haptic tap instead of staying silent, at most two a second.
 
 ## Settings
 
@@ -405,11 +412,12 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Send Feedback | Opens the issue tracker. Below it, after the app ended on an error in its own code, a **Last Fault** row with the time and one line, to copy into a report ([troubleshooting](troubleshooting.md#the-app)). |
 
 At the bottom, under the version, a sideloaded build shows when its signing
-expires: the date its provisioning profile ends, after which iOS no longer
-opens the app until it is signed again (seven days after signing with a free
-Apple ID). Builds without a profile, such as simulator builds, show no date.
-When notifications are allowed, Termios posts one notification two days
-before that date; it never asks for the permission just for this.
+expires: the date its provisioning profile (the signing file inside the app)
+ends, seven days after signing with a free Apple ID. After that date iOS no
+longer opens the app until it is signed again. Builds without a profile, such
+as simulator builds, show no date. When notifications are allowed, Termios
+posts one notification two days before the date; it never asks for the
+permission just for this notification.
 `termios doctor` prints the same date as `signature.profile-expiry`, and
 `termios facts` as `profile_expires`.
 
@@ -417,10 +425,10 @@ before that date; it never asks for the permission just for this.
 
 **Full Screen** (Settings > Terminal, off by default) hides the key bar and
 the status bar, so that the terminal fills the screen; programs see the
-larger terminal size. With it on, the Settings button on the key bar is
-hidden too, and on an iPhone the keyboard hides only by dragging down from the
-terminal onto it. Three ways turn it off, none of which needs a hardware
-keyboard:
+larger terminal size. With full screen on, the Settings button on the key bar
+is hidden too, and on an iPhone the keyboard hides only by dragging down from
+the terminal onto it. Three ways turn full screen off, none of which needs a
+hardware keyboard:
 
 - a two-finger double tap on the terminal, which also turns it on (with
   VoiceOver on, the same gesture, the Magic Tap, only turns it off);
@@ -431,16 +439,17 @@ keyboard:
 A start in full screen shows the way out for a moment.
 
 Holding the Settings button for five seconds adds an advanced section:
-**Launch cmd** (default `/bin/login -f root`; on a system set up with a user,
-sessions run `/usr/local/libexec/termios/login-as USER` while it is left at the
-default), **Boot cmd** (default `/sbin/init`), **Export container** and
-**Reset ios mounts**. A changed launch command is used as it is, and the
-setup screen is not shown while it is changed. A wrong launch
-or boot command can stop the terminal from starting. Each command, with its
+**Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
+`/sbin/init`), **Export container**, and **Reset ios mounts**. On a system set
+up with a user, sessions run `/usr/local/libexec/termios/login-as USER` while
+Launch cmd is left at the default. A changed launch command is used as it is,
+and the setup screen is not shown while it is changed. Each command, with its
 arguments, must fit in 4096 bytes; a longer one is never run shortened:
 Termios shows "could not start session" (launch command) or "could not
-boot" (boot command) with a note to shorten it. The iOS Settings app
-has two switches for Termios. **Recovery Mode**: with it on, Termios opens
-straight into its Settings without starting Linux, so such a change can be
-undone. **Full Screen**: the same setting as in Settings > Terminal (see
-[Full screen](#full-screen)).
+boot" (boot command) with a note to shorten it.
+
+A wrong launch or boot command can stop the terminal from starting. To undo
+such a change, turn on **Recovery Mode**, one of the two switches for Termios
+in the iOS Settings app: with it on, Termios opens straight into its Settings
+without starting Linux. The other switch, **Full Screen**, is the same setting
+as in Settings > Terminal (see [Full screen](#full-screen)).

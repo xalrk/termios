@@ -1,8 +1,7 @@
 # Versioning and releases
 
-No Termios release has been published yet: the repository has no release tags
-and no GitHub releases. The only builds are the workflow artifacts of the
-`IPA build` workflow (`Termios.ipa` and `Termios-probe.ipa`, described in the
+Until the first release, builds come from the `IPA build` workflow
+(`Termios.ipa` and `Termios-probe.ipa`, described in the
 [README](../README.md)).
 
 ## Version numbers
@@ -14,7 +13,7 @@ and no GitHub releases. The only builds are the workflow artifacts of the
 | Release tag | `termios-v<version>` | Created when a release is published. |
 
 Each release must have a higher version than every earlier one: SideStore and
-AltStore use the version to recognise an update. Without a requested version
+AltStore use the version to recognise an update. Without a requested version,
 the workflow takes the current month and one above the highest release of that
 month.
 

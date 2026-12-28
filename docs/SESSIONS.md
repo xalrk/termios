@@ -1,11 +1,11 @@
 # Sessions dashboard
 
-Coding agents and other long jobs run in the guest for hours, several at
-once: in terminal sessions, as [kept programs](KEEP.md), as queued
-[jobs](JOB_SPOOL.md), or as [busy work](BACKGROUND.md) that holds the app
-in the background. The sessions dashboard shows all of them on one screen,
-with the questions programs are waiting on, and acts on them with a tap.
-`termios sessions` gives programs the same list.
+The sessions dashboard shows the long-running work in the guest on one screen,
+with the questions programs are waiting on, and acts on both with a tap.
+Coding agents and other long jobs run for hours, several at once: in terminal
+sessions, as [kept programs](KEEP.md), as queued [jobs](JOB_SPOOL.md), or as
+[busy work](BACKGROUND.md) that holds the app in the background. The dashboard
+lists all of them, and `termios sessions` gives programs the same list.
 
 ## The screen
 
@@ -30,12 +30,12 @@ installed.
 The screen refreshes while it is shown and stops when it is closed or the
 app goes to the background. The app's own state (sessions, busy jobs,
 questions, the footer) is read every 2 seconds; kept programs and jobs come
-from running `termios sessions --json` in the guest, which starts Python for
-`termios job`, so that runs again 6 seconds after the previous run ended.
-Pull down to refresh at once.
+from running `termios sessions --json` in the guest. That command starts Python
+for `termios job`, so it runs again 6 seconds after the previous run
+ended. Pull down to refresh at once.
 
 Every action needs a tap on the screen; nothing a guest program prints can
-start one. Stopping, cancelling and closing a session with a program in it
+start one. Stopping, cancelling, and closing a session with a program in it
 ask first, and the confirmation names the program by its checked name.
 
 ### Home Screen quick actions
@@ -56,8 +56,8 @@ termios sessions --json           # one JSON object, for programs
 termios sessions --timeout 3      # give each guest tool at most 3 seconds
 ```
 
-It is read-only and always allowed: it shows only what a guest program can
-already learn in the guest (it runs as root there), and nothing about the
+The command is read-only and always allowed: it shows only what a guest program
+can already learn in the guest (it runs as root there), and nothing about the
 phone, such as memory figures or paths outside the guest.
 
 The command gathers four sources, each where it is cheapest and most
@@ -80,8 +80,8 @@ time. The app's own part waits at most 3 seconds for the app.
 `termios-sessions`, the app's part, lists only the sessions and busy jobs
 when run by itself.
 
-Exit status: 0 with a listing, even when a source failed (the listing says
-which); 2 for a usage error.
+The exit status is 0 with a listing, even when a source failed (the listing
+says which), and 2 for a usage error.
 
 ### The JSON report
 
@@ -113,20 +113,21 @@ which); 2 for a usage error.
 | `sessions[].active` | The session shown in its window. |
 | `kept[]` | As `termios keep list --json` gives it (see [Kept programs](KEEP.md#all-commands)); `last_output` is the last output in its tmux window. |
 | `jobs[]` | As `termios job list --json` gives it (see [Job spool](JOB_SPOOL.md)), for jobs in `incoming/` and `running/`. |
-| `busy[]` | Busy jobs: ID, label, seconds since they began, progress and process when known. |
-| `sources.keep`, `sources.jobs` | `state` is `ok`, `timeout`, `missing` (the tool is not installed or cannot start, for example without Python), `failed` (it exited with an error; `detail` has its last message), `invalid` (its output was not what it should be) or `absent`. |
+| `busy[]` | Busy jobs: ID, label, seconds since they began, and progress and process when known. |
+| `sources.keep`, `sources.jobs` | `state` is `ok`, `timeout`, `missing` (the tool is not installed or cannot start, for example without Python), `failed` (it exited with an error; `detail` has its last message), `invalid` (its output was not what it should be), or `absent`. |
 
 Times are seconds since 1970. Optional fields are left out when unknown.
 
 ### Text from the guest
 
-Titles, program names, directories, commands, labels and the text of
+Titles, program names, directories, commands, labels, and the text of
 questions come from guest programs, which could try to make a row lie about
-itself. Before the app or the command shows them, and in the JSON report:
+itself. The app and the command therefore clean this text before they show it,
+and in the JSON report:
 
 - each control character (C0 and C1, escape sequences included), each
   bidirectional control and isolate, each zero-width and other invisible
-  format character, the line and paragraph separators and the tag
+  format character, the line and paragraph separators, and the tag
   characters become U+FFFD, so they show instead of acting; a zero-width
   joiner inside an emoji sequence stays;
 - text is cut to a fixed length (80 characters for titles, 160 for
@@ -153,7 +154,7 @@ guest program could replace any of the tools it runs.
 
 The screen costs nothing while it is closed. While it is open, the app reads
 its own state every 2 seconds, and every 6 seconds after the previous run it
-runs `termios sessions` in the guest: one `sh`, one `tmux` call and one
+runs `termios sessions` in the guest: one `sh`, one `tmux` call, and one
 Python start for `termios job`, about a second of processor time under the
 interpreter. `termios sessions` run by hand costs the same once.
 
@@ -161,7 +162,7 @@ interpreter. `termios sessions` run by hand costs the same once.
 
 - `tests/guest-commands/unit.m` (the `Guest command tests` workflow, macOS):
   the cleaning of guest text, the source framing, the checks on each row,
-  the report, the table and the job output lines (`app/SessionsPure.m`).
+  the report, the table, and the job output lines (`app/SessionsPure.m`).
 - `tests/selftest-script/dispatch.sh` (the `Guest scripts` workflow): the
   guest side of `termios sessions` with stand-ins for its tools, including
   one that never answers.

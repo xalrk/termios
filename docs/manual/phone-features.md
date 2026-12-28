@@ -29,8 +29,8 @@ termios SUBCOMMAND -h        # the options of one subcommand
 | 3 | Termios was not in the foreground. |
 | 4 | Timed out. |
 | 5 | Denied by the permission policy or by the person at the prompt (see [Permissions and safe mode](permissions.md)). |
-| 7 | A rate limit; the message says how long to wait. |
 | 6 | Another command is already showing a sheet or alert. |
+| 7 | A rate limit; the message says how long to wait. |
 
 A script can therefore tell "the user said no" (1) from "try again when
 Termios is in front" (3) or "wait for the other sheet" (6).
@@ -45,16 +45,16 @@ Termios is in front" (3) or "wait for the other sheet" (6).
 | A line of text from the user | `name=$(termios dialog input -d main "Branch to deploy")` |
 | One choice from a list | `termios dialog choose "Environment" staging production` |
 | Several choices, one per line | `termios dialog checkbox "Run which checks?" lint unit e2e` |
-| A date, a time or a number | `termios dialog date -d 2027-01-15 "Start date"`, `termios dialog time "Alarm"`, `termios dialog counter -r 1,20 "Copies"` |
+| A date, a time, or a number | `termios dialog date -d 2027-01-15 "Start date"`, `termios dialog time "Alarm"`, `termios dialog counter -r 1,20 "Copies"` |
 | Speak | `termios say -l en-GB "The build has finished"` |
 | A vibration | `termios haptic success` |
 | Confirm it is the owner | `termios auth "Deploy to production?" && ./deploy.sh` |
 
 Dialogs are always titled "A Linux program asks", so they cannot pass for a
-question from iOS or from Termios itself. `checkbox`, `date`, `time` and
-`counter` show a sheet that cannot be swiped away, whose OK takes taps only a
-moment after it appears; dates are printed as `YYYY-MM-DD` in the Gregorian
-calendar and times as `HH:MM` on the 24-hour clock
+question from iOS or from Termios itself. `checkbox`, `date`, `time`, and
+`counter` show a sheet that cannot be swiped away, whose OK button takes taps
+only a moment after the sheet appears. Dates are printed as `YYYY-MM-DD`
+in the Gregorian calendar and times as `HH:MM` on the 24-hour clock
 ([Dialogs](../guest-commands/dialogs.md)). Questions and notifications are
 described in [Keeping work alive](background.md#notifications-and-questions).
 
@@ -70,13 +70,13 @@ described in [Keeping work alive](background.md#notifications-and-questions).
 | Install an app built in the guest | `termios install-ipa build/MyApp.ipa` |
 
 `termios open` opens only `http` and `https` links unless `-a` is given, and
-never opens links that run Shortcuts, install apps, change settings or reach
+never opens links that run Shortcuts, install apps, change settings, or reach
 Termios itself. `xdg-open` is the same command, so programs that open a
 sign-in page in a browser work unchanged. `termios shortcut` switches to the
 Shortcuts app and back; only text comes back.
 
 The other way round, Shortcuts and automations run Linux commands with the
-Run Command, Run Script File and Open Terminal with Command actions that
+Run Command, Run Script File, and Open Terminal with Command actions that
 Termios adds to the Shortcuts app, once "Allow Shortcuts to run commands" is
 on in Settings > Permissions. A command run in the background is stopped
 after at most 15 seconds. For longer work, the Queue Job action queues a job
@@ -114,10 +114,10 @@ See [Files in and out](files.md).
 | Pick contacts | `termios contacts -m` |
 
 Text recognition runs on the phone. `termios ocr` prints the text, one line
-for each line in the image; `--json` adds each line's confidence and
+for each line in the image. `--json` adds each line's confidence and
 position, `--lang en-US,de-DE` names the languages, `--fast` trades accuracy
 for speed, and `-` reads the image from standard input, as in
-`curl -s URL | termios ocr -`. The photo, contact and document pickers run
+`curl -s URL | termios ocr -`. The photo, contact, and document pickers run
 outside Termios and hand over only what the user picks.
 
 ## Sound and speech
@@ -129,7 +129,7 @@ outside Termios and hand over only what the user picks.
 | Transcribe a recording | `termios listen memo.m4a` |
 | List voices for `say` | `termios voices -l en-GB` |
 | Play an audio file | `termios media play song.mp3` |
-| Pause, continue or stop it | `termios media pause`, `resume`, `stop`; `termios media info` |
+| Pause, continue, or stop it | `termios media pause`, `resume`, `stop`; `termios media info` |
 
 While the microphone is open, an alert titled "A Linux program is recording"
 with a Stop button stays on screen. Speech recognition uses only the phone
@@ -138,8 +138,8 @@ unless `-n` allows Apple's servers for a language the phone cannot handle.
 `termios media` (also `termux-media-player`) plays one file at a time, even
 with the silent switch on. Playback pauses when Termios goes to the
 background or a call comes in, and `termios media resume` continues it once
-Termios is in front again; it never keeps Termios running in the background
-by itself ([termios media](../guest-commands/media.md#termios-media)).
+Termios is in front again. Playing a file never keeps Termios running in the
+background by itself ([termios media](../guest-commands/media.md#termios-media)).
 
 ## MIDI instruments
 
@@ -150,12 +150,12 @@ by itself ([termios media](../guest-commands/media.md#termios-media)).
 | Play a note | `termios midi send 0 --note 60 --velocity 80 --ms 250` |
 | Send raw MIDI bytes | `termios midi send "Launchkey Mini" b0 07 64` |
 
-Instruments connected over USB, and Bluetooth instruments already connected
-in another app such as GarageBand, can be reached. Each use asks for the
-**MIDI instruments** permission, every time by default; with nothing
-connected, `list` prints nothing and asks nothing. A monitor allowed only
+`termios midi` reaches instruments connected over USB, and Bluetooth
+instruments already connected in another app such as GarageBand. Each use
+asks for the **MIDI instruments** permission, every time by default; with
+nothing connected, `list` prints nothing and asks nothing. A monitor allowed only
 for now ends with exit status 5 when that permission ends. Pairing Bluetooth
-instruments, MIDI network sessions and MIDI 2.0 are not provided
+instruments, MIDI network sessions, and MIDI 2.0 are not provided
 ([termios midi](../guest-commands/media.md#termios-midi)).
 
 ## The device
@@ -164,11 +164,11 @@ instruments, MIDI network sessions and MIDI 2.0 are not provided
 |---|---|
 | Battery, memory, disk, thermal state | `termios info` |
 | App version | `termios version` |
-| Signature, entitlements and permission states | `termios facts` |
+| Signature, entitlements, and permission states | `termios facts` |
 | Torch | `termios torch on` |
 | Screen brightness | `termios brightness 0.3` |
 | Volume and audio route | `termios audio` |
-| Motion, heading and pressure | `termios sensor -p` |
+| Motion, heading, and pressure | `termios sensor -p` |
 | Network interfaces and connection type | `termios network` |
 
 `termios info` includes `features`, which lists the options each subcommand
@@ -183,26 +183,26 @@ termios secret list
 ```
 
 `termios secret` keeps small secrets in the iOS Keychain of this phone. Every
-`get` asks for Face ID, Touch ID or the passcode. It protects against other
-apps, backups and someone holding the unlocked phone; it does not protect
-against a malicious Linux program, which can ask for the secret and receive it
-if the owner approves without reading.
+`get` asks for Face ID, Touch ID, or the passcode. The Keychain storage
+protects against other apps, backups, and someone holding the unlocked phone.
+It does not protect against a malicious Linux program, which can ask for the
+secret and receive it if the owner approves without reading.
 
 ## Working with an agent program on the phone
 
 Agent programs, such as a coding assistant that runs in the terminal, read
-files, run commands and ask questions while they work. These parts of
+files, run commands, and ask questions while they work. These parts of
 Termios make that comfortable on a phone:
 
 - **Photos a program can read.** iPhone photos are usually HEIC, which many
   programs cannot open, and carry the place they were taken.
   `termios pick --jpeg --max-edge 2048 --strip-location DIR` hands over an
-  upright JPEG of a sensible size without the location;
+  upright JPEG of a sensible size without the location, and
   `termios convert-image` does the same for a file already in Linux. Photos
   and videos shared to Termios land in `~/Inbox` without their location
-  where it can be removed without re-encoding (the import notice names any
-  file it could not be removed from), and photos as JPEG when Settings >
-  Shared Photos says so
+  where it can be removed without re-encoding; the import notice names any
+  file the location could not be removed from. Shared photos arrive as JPEG when
+  Settings > Shared Photos says so
   ([shared photos and videos](../guest-commands/media.md#shared-photos-and-videos)).
 - **Pasting a screenshot.** Programs that paste an image by running
   `wl-paste --type image/png` or `xclip -selection clipboard -t image/png -o`
@@ -225,7 +225,7 @@ Termios make that comfortable on a phone:
   after the app was stopped, starts it again in the same directory with its
   own option to continue ([Kept programs](background.md#kept-programs)).
 - **What such programs expect.** `termios setup apply agent-cli` installs
-  the GNU tools, `bash`, Git, ripgrep, tmux and the other programs these
+  the GNU tools, `bash`, Git, ripgrep, tmux, and the other programs these
   tools call, and `termios setup doctor agent` checks the rest
   ([Getting started](getting-started.md#setting-up-for-development)).
 - **Fast searches.** `rg` runs as a native program at the phone's own speed,
@@ -247,7 +247,8 @@ Termios make that comfortable on a phone:
 
 ## From programs that speak MCP
 
-`termios mcp` is a Model Context Protocol server that offers many of these
-commands as tools to MCP clients running in the guest. It is not installed
+`termios mcp` is a server for the Model Context Protocol (MCP), which agent
+programs use to call outside tools. It offers many of these commands as tools
+to MCP clients running in the guest. The server is not installed
 by default; [its README](../../tools/termios-mcp/README.md) shows how to copy
 it into the guest and register it.

@@ -1,7 +1,7 @@
 # Links, sharing and other apps
 
 Part of the [guest commands](../GUEST_COMMANDS.md), where the shared conventions,
-exit statuses and cancellation rules are described.
+exit statuses, and cancellation rules are described.
 
 ## termios open, xdg-open
 
@@ -13,22 +13,25 @@ xdg-open [-a] URL
 Opens an `http` or `https` URL in the system browser. Programs that open a
 sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
 another app's scheme, such as `mailto:`, is opened as well, in the app
-registered for it. Some schemes are always refused, with or without `-a`,
-because they run actions or install software, or reach settings or Termios
-itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
+registered for it.
+
+Some schemes are always refused, with or without `-a`, because they run
+actions or install software, or reach settings or Termios itself:
+`shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
 `livecontainer3`, `sidestore`, `altstore`, `altstore-classic`,
 `itms-services`, `itms-beta`, `apple-magnifier` (TrollStore), `esign`,
 `scarlet`, `feather`, `ksign`, `gbox`, `prefs`, `app-prefs`, `termios`,
-`ictrl`, `file`, `javascript`, `data`, `blob` and `about`, the same list the
-permission core refuses. The list of installers is
-necessarily incomplete; a permission policy that allows only chosen schemes
-is the complete answer.
-Shortcuts and installers are reached only through `termios shortcut` and
-`termios install-ipa`. Refused schemes, other schemes without `-a`, file paths
-and malformed URLs exit with status 2. Links tapped in the terminal follow the
-same rules as `termios open` without `-a`. The command returns 0 when the system opens the URL, 1 when it
-declines (for example when no app handles the scheme), and 0 with a message
-when the system gives no answer within 10 seconds.
+`ictrl`, `file`, `javascript`, `data`, `blob`, and `about`. The app's
+permission check refuses the same list. No list of installers can be
+complete; to close the gap, use a permission policy that allows only chosen
+schemes. Shortcuts and installers are reached only through `termios shortcut`
+and `termios install-ipa`.
+
+Refused schemes, other schemes without `-a`, file paths, and malformed URLs
+exit with status 2. The command returns 0 when the system opens the URL, 1
+when the system declines (for example when no app handles the scheme), and 0
+with a message when the system gives no answer within 10 seconds. Links tapped
+in the terminal follow the same rules as `termios open` without `-a`.
 
 ## termios sms
 
@@ -40,14 +43,15 @@ Opens the Messages sheet with the numbers and `TEXT` (or, without `TEXT`,
 standard input) filled in, for the user to send or cancel. The numbers follow
 the rules of `termux-telephony-call`: digits with an optional leading `+`,
 spaces and hyphens dropped, at most 32 digits each, no `*` or `#` (service
-codes), at most 10 numbers; the text loses control characters except
-newlines and tabs and has at most 2000 characters. Anything else is a usage
-error (2). It needs the same permission as opening an `sms:` link with
+codes), at most 10 numbers. The text loses control characters except newlines
+and tabs, and has at most 2000 characters. Anything else is a usage error (2).
+
+The command needs the same permission as opening an `sms:` link with
 `termios open -a`: `open.scheme` with `sms` in its list, which is off until
-the user adds it; refused, it exits 5 before anything is shown. Exit 0 when
-the message was sent, 1 when it was cancelled, could not be sent, or the
-device cannot send text messages (as in the simulator), with one line on
-standard error saying which.
+the user adds it. When refused, the command exits 5 before anything is shown.
+It exits 0 when the message was sent, and 1 when the message was cancelled or
+could not be sent, or the device cannot send text messages (as in the
+simulator), with one line on standard error saying which.
 
 ## termios share
 
@@ -77,7 +81,7 @@ Presents the system menu of apps that can open the file, and hands a copy of
 it to the app the user picks. The command returns 0 once the file is being
 sent to an app, 1 when the menu was dismissed, no installed app can open the
 file, or the user chose an action that is not an app (such as saving to
-Files), 2 for a missing file and 3 when Termios was not in the foreground. The
+Files), 2 for a missing file, and 3 when Termios was not in the foreground. The
 temporary copy is kept for a minute after the menu closes so the receiving app
 can read it.
 
@@ -98,7 +102,7 @@ Runs the shortcut called `NAME` in the Shortcuts app with the documented
 | `-w SECONDS` | Waits this long for the result (default 120). |
 | `--` | Ends the options, for a name that starts with `-`. |
 
-At most one of `-i`, `-f` and `-p` can be given, and exactly one name; options
+At most one of `-i`, `-f`, and `-p` can be given, and exactly one name; options
 may come before or after it. Input travels inside the URL and is limited to
 64 KiB; for more, write it to the clipboard and pass `-p`:
 
@@ -121,12 +125,12 @@ permission, per shortcut name ([permission policy](../GUEST_POLICY.md)).
 | 3 | Termios was not in the foreground. |
 | 4 | No callback within `SECONDS` (default 120). |
 
-Only text output comes back. It is limited to 1 MiB, cut at a character
-boundary, and when the guest's
-stdout is a terminal, control characters other than newline and tab are
-removed, since the output can come from anywhere the shortcut fetched it.
-Callbacks with an outcome other than success, cancel or error are ignored. A shortcut that should return a result has to end
-with an action that outputs text, such as Stop and Output. While Shortcuts is
+Only text output comes back, so a shortcut that should return a result has to
+end with an action that outputs text, such as Stop and Output. The output is
+limited to 1 MiB, cut at a character boundary. When the guest's stdout is a
+terminal, control characters other than newline and tab are removed, since the
+output can come from anywhere the shortcut fetched it. Callbacks with an
+outcome other than success, cancel, or error are ignored. While Shortcuts is
 in front, Termios keeps running only if `termios keepalive` is on; otherwise
 the waiting command resumes when Termios returns.
 
@@ -142,12 +146,12 @@ termios install-ipa [--via share|livecontainer|sidestore] [--launch] FILE
 Hands an app package (`.ipa`) built in the guest to an installer app. The
 command first copies `FILE` through the guest filesystem, checks that it is a
 zip archive containing `Payload/NAME.app/Info.plist`, and reads the bundle
-identifier, name and version from it natively. It refuses (status 2) an
+identifier, name, and version from it natively. It refuses (status 2) an
 archive an installer might read differently from this check: a ZIP64
 archive, entries listed twice, more than one app folder under `Payload/`,
-entry names with `..`, a leading `/` or a backslash, data after the end of
+entry names with `..`, a leading `/`, or a backslash, data after the end of
 the archive, an Info.plist over 4 MiB (64 KiB compressed), and a bundle
-identifier that is not plain letters, digits, `.` and `-`.
+identifier that is not plain letters, digits, `.`, and `-`.
 
 With `--via share`, the default, it presents the system open-in menu for
 that same checked copy, as `termios open-in` does; choosing an installer
@@ -158,20 +162,21 @@ install link, `SCHEME://install?url=URL`, which lets the installer download
 the package without asking (LiveContainer) or with its own question
 (SideStore). Because that installs native code, the command first shows a
 native confirmation every time, titled "Install with LiveContainer?" (or
-SideStore), listing the bundle identifier first, then the name, version, size
-and the first 16 hexadecimal digits of the SHA-256 of the copy, each on one
-line (line breaks and control characters in the package's text are removed),
-and saying when `--launch` will start the app afterwards. Cancel is the
-preferred button, and Install only becomes enabled after a moment. The copy
-is opened once and its path removed before the confirmation, so the bytes
-served are exactly the bytes checked and hashed. After confirmation it
-serves them:
+SideStore). The confirmation lists the bundle identifier first, then the name,
+version, size, and the first 16 hexadecimal digits of the SHA-256 of the copy,
+each on one line (line breaks and control characters in the package's text are
+removed), and says when `--launch` will start the app afterwards. Cancel is
+the preferred button, and Install only becomes enabled after a moment.
+
+The copy is opened once and its path removed before the confirmation, so the
+bytes served are exactly the bytes checked and hashed. After confirmation the
+command serves them:
 
 - on `127.0.0.1` only, on a port chosen by the system;
 - under a path with 128 random bits, answering only `GET` for that path; the
   random path is what keeps web pages out;
 - only to requests whose `Host` header is exactly `127.0.0.1:PORT` and that
-  carry none of the `Origin`, `Referer` and `Sec-Fetch-*` headers browsers add
+  carry none of the `Origin`, `Referer`, and `Sec-Fetch-*` headers browsers add
   to requests a page starts;
 - with each request header due within 5 seconds, so a client trickling bytes
   cannot hold the listener;
@@ -186,9 +191,9 @@ back in the foreground, the command opens the launch link
 
 The command prints one JSON object with `bundle_id`, `app_folder`, `name`,
 `version`, `size`, `sha256`, `via`, `installers` (which of `livecontainer`,
-`livecontainer2`, `livecontainer3` and `sidestore` can be opened), `confirmed`,
+`livecontainer2`, `livecontainer3`, and `sidestore` can be opened), `confirmed`,
 `opened`, `launch_url`, `bytes_served`, `requests`, `download_complete`,
-`first_request_s`, `download_s` and `launch_opened`, as far as they apply.
+`first_request_s`, `download_s`, and `launch_opened`, as far as they apply.
 
 | Status | Meaning |
 |---|---|

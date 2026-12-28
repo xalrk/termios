@@ -4,7 +4,7 @@ The Xcode project contains two reference ARM64 application schemes and an isolat
 
 ## Requirements
 
-Use macOS with Xcode and the command-line tools. Meson and Ninja must be visible to Xcode's build scripts. The project also invokes Python 3, `curl`, `tar` and `file` while preparing generated files and the rootfs.
+Use macOS with Xcode and the command-line tools. Meson and Ninja must be visible to Xcode's build scripts. The project also invokes Python 3, `curl`, `tar`, and `file` while preparing generated files and the rootfs.
 
 Install the independent build tools with Homebrew if they are absent:
 
@@ -18,7 +18,7 @@ Initialise submodules before opening the project:
 git submodule update --init --recursive
 ```
 
-`ROOT_BUNDLE_IDENTIFIER` in `app/iSH.xcconfig` defaults to `io.github.xalrk.termios`, the identifier the workflow builds use. The main `iSH-ARM64` target uses that root identifier and the app group `group.io.github.xalrk.termios`; the FFmpeg target adds `.arm64.ffmpeg` to its bundle and app-group identifiers. To sign a build for a device, change it to an identifier owned by your team, then select an Apple development team. This repository does not contain credentials or provisioning profiles. This repository does not contain credentials or provisioning profiles.
+`ROOT_BUNDLE_IDENTIFIER` in `app/iSH.xcconfig` defaults to `io.github.xalrk.termios`, the identifier the workflow builds use. The main `iSH-ARM64` target uses that root identifier and the app group `group.io.github.xalrk.termios`; the FFmpeg target adds `.arm64.ffmpeg` to its bundle and app-group identifiers. To sign a build for a device, change the root identifier to one owned by your team, then select an Apple development team. This repository does not contain credentials or provisioning profiles.
 
 ## Schemes
 
@@ -29,7 +29,7 @@ git submodule update --init --recursive
 | `iSH-ARM64-AOT-Bootstrap` | `LinuxKit AOT Bootstrap.app` | Experimental acceleration using static translations, with runtime code generation disabled. |
 
 The main product name, `Termios`, comes from `app/AppARM64.xcconfig`; `app/App.xcconfig` keeps the upstream `LinuxKit` default for other targets. Packaging must use the evaluated
-`PRODUCT_NAME`, `EXECUTABLE_NAME` and bundle identifiers from Xcode build settings.
+`PRODUCT_NAME`, `EXECUTABLE_NAME`, and bundle identifiers from Xcode build settings.
 
 Build from Xcode, or use `xcodebuild` with a configured destination and signing identity:
 
@@ -50,8 +50,9 @@ commands use iOS 15 APIs, and Xcode 27 requires at least 15.0.
 There is no supported `make ipa`/`ldid` fakesigning workflow in this repository.
 Fakesigning alone does not provide the provisioning or app-group entitlements
 required for installation on an ordinary non-jailbroken device. App and embedded
-extension identifiers, entitlements and signing must agree with the installation
-method. No prebuilt IPA or sideloading support is promised.
+extension identifiers, entitlements, and signing must agree with the installation
+method. [Installing](INSTALLING.md) describes
+sideloading a workflow build or a release package.
 
 The GitHub Actions build also requests `com.apple.developer.kernel.increased-memory-limit`
 and `com.apple.developer.kernel.extended-virtual-addressing`. Whether a re-signed
@@ -76,8 +77,8 @@ to expose the POSIX/Darwin declarations used by host-context code. Other host
 combinations do not receive these flags. `make test-darwin-feature-macros` checks
 that scope using Meson and a local compiler; it is not an Apple SDK build.
 
-The bridge resets all three native/image settings together in fresh and reused
-build directories. `app/xcode-build-arm64.sh` stops the Xcode phase on Meson or
+`app/xcode-meson.sh` resets all three native/image settings together in fresh and
+reused build directories. `app/xcode-build-arm64.sh` stops the Xcode phase on Meson or
 Ninja failure and checks each archive before publishing its linker symlink.
 An environment override cannot turn a reference scheme into an AOT target.
 Only the guarded bootstrap target uses `jit=true`, still with `jit_emit=false`
@@ -85,14 +86,14 @@ and empty CLI images, in its separate `meson-aot-bootstrap` directory. Ninja
 then builds and links:
 
 - `libish.a` — userspace kernel and filesystems;
-- `libish_emu.a` — ARM64 decoder, gadgets and TLB;
+- `libish_emu.a` — ARM64 decoder, gadgets, and TLB;
 - `libfakefs.a` — fakefs metadata handling.
 
-`app/AppARM64.xcconfig` includes `app/App.xcconfig` and `app/GuestARM64.xcconfig`. The latter supplies `GUEST_ARM64=1`, the guest architecture and the rootfs URL.
+`app/AppARM64.xcconfig` includes `app/App.xcconfig` and `app/GuestARM64.xcconfig`. The latter supplies `GUEST_ARM64=1`, the guest architecture, and the rootfs URL.
 
 ## Rootfs packaging
 
-`app/download-root.sh` downloads the URL in `ROOTFS_URL` into a temporary file, verifies the required `ROOTFS_SHA256`, then extracts `bin/busybox`, runs `file`, and verifies an AArch64 executable before atomically installing `root.tar.gz`. Failed fetches or validation leave an existing bundle archive unchanged. A changed URL must still point to the architecture named by `ROOTFS_ARCH` and needs a reviewed checksum. The 2.3.0 source release pins Alpine 3.24.2; it does not automatically upgrade existing installed userlands.
+`app/download-root.sh` downloads the URL in `ROOTFS_URL` into a temporary file and verifies the required `ROOTFS_SHA256`. It then extracts `bin/busybox` and uses `file` to verify that it is an AArch64 executable before atomically installing `root.tar.gz`. Failed fetches or validation leave an existing bundle archive unchanged. A changed URL must still point to the architecture named by `ROOTFS_ARCH` and needs a reviewed checksum. The 2.3.0 source release pins Alpine 3.24.2; it does not automatically upgrade existing installed userlands.
 
 The build downloads from the network. Pin and review a new rootfs URL in `app/GuestARM64.xcconfig`; update package-version statements only after testing the packaged image.
 
@@ -102,24 +103,28 @@ The build downloads from the network. Pin and review a new rootfs URL in `app/Gu
 
 Ghostty Web 0.9.3 is also bundled and available as an alternative JavaScript/Wasm frontend. To select it, pass `TERMINAL_RENDERER_DEFINES=USE_XTERM_RENDERER=0` to `xcodebuild`; this loads `app/terminal/term.html`. Both renderers use the same native bridge.
 
-Terminal preferences pass the palette, font family, font size, cursor colour, blink setting and cursor shape into the web frontend. The bundle includes JetBrains Mono and Fira Code Nerd Font Mono files.
+Terminal preferences pass the palette, font family, font size, cursor colour, blink setting, and cursor shape into the web frontend. The bundle includes JetBrains Mono and Fira Code Nerd Font Mono files.
 
 Settings > Appearance > Font > **Import Font…** adds a TrueType or OpenType
-font (`.ttf`, `.otf` or `.ttc`, at most 20 MB) from the Files app. Termios
+font (`.ttf`, `.otf`, or `.ttc`, at most 20 MB) from the Files app. Termios
 copies the file into its own storage (Application Support/Fonts, which guest
 programs cannot reach), registers it for the app's process with
-`CTFontManagerRegisterFontsForURL` at each launch and lists it with the
-built-in fonts; swiping it removes it, and a terminal set to it goes back to
-the default font. A file that iOS cannot read as a font, whose family name
-the terminal cannot name (quotes, commas, a generic name such as
-`monospace`), whose family is already imported, or that does not register is
-refused with a message and deleted. The web view's process does not see
-fonts registered in the app's process, so the app serves the file to its
-terminal pages from the `termios-font` URL scheme, mapped from its file, and
-hands the page that URL once per page load (`exports.addFontFace`), which
-adds it as a `FontFace` before the style that names the family. Only the
-imported fonts' files are served there, and only to terminal pages. The terminal uses the
-file's first face for all text, and draws bold text by emboldening it. The native bridge registers `load`, `log`, `sendInput`, `resize` and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
+`CTFontManagerRegisterFontsForURL` at each launch, and lists it with the
+built-in fonts. Swiping a font removes it, and a terminal set to that font goes
+back to the default font. A file is refused with a message and deleted when iOS
+cannot read it as a font, when the terminal cannot name its family (quotes,
+commas, a generic name such as `monospace`), when its family is already
+imported, or when it does not register.
+
+The web view's process does not see fonts registered in the app's process, so
+the app serves the file to its terminal pages from the `termios-font` URL scheme,
+mapped from its file. It hands the page that URL once per page load
+(`exports.addFontFace`), and the page adds it as a `FontFace` before the style
+that names the family. Only the imported fonts' files are served there, and only
+to terminal pages. The terminal uses the file's first face for all text, and draws
+bold text by emboldening it.
+
+The native bridge registers `load`, `log`, `sendInput`, `resize`, and `propUpdate` message handlers; changes to its JavaScript messages must be checked against the corresponding Objective-C handler.
 
 `app/DebugServer.c` currently implements `debug_server_start()` as a no-op. Port 1234 is not a JSON-RPC or remote-debug interface in this revision.
 
@@ -137,7 +142,7 @@ int fakefs_bind_mount(const char *linux_path,
 
 Validate both paths before accepting them from an external caller. A bind mount bypasses ordinary fakefs storage boundaries for the selected host directory.
 
-[Files](FILES.md) describes the folders the app mounts from the Files app and the commands that mount, import and export files.
+[Files](FILES.md) describes the folders the app mounts from the Files app and the commands that mount, import, and export files.
 
 ### Native offload
 
@@ -147,26 +152,26 @@ Validate both paths before accepting them from an external caller. A bind mount 
 native_offload_add_handler("ffmpeg", fake_ffmpeg_main);
 ```
 
-Generic `ffmpeg`/`ffprobe` handlers select only exact `/bin`, `/usr/bin` or
+Generic `ffmpeg`/`ffprobe` handlers select only exact `/bin`, `/usr/bin`, or
 `/usr/local/bin` paths. Relative paths and private binaries fall through to
 emulated exec; readable shebang wrappers are not replaced. Set `NO_OFFLOAD=1`
 (or upstream-compatible `MINIS_NO_FFMPEG_OFFLOAD=1`) in the guest environment to
 disable these generic offloads. Synthetic Apple-only commands are unaffected.
-The safeguard controls exec selection. Host path validation and sandbox controls
+This safeguard controls exec selection; host path validation and sandbox controls
 are still required.
 
-The FFmpeg scheme uses this legacy path for its fake test handler. It retains
-host-path translation, process-wide CWD and pipe-backed output; its terminal
-writes have no bounded cancellation guarantee. It has not been converted to the
-cooperative API. The test-only local-copy handler is never linked or registered
-by the app. See [offload contracts](NATIVE_OFFLOAD.md) for the separate raw-argv,
-VFS, token and restricted TCP contract.
+The FFmpeg scheme uses this legacy path for its fake test handler, which has not
+been converted to the cooperative API. It retains host-path translation,
+process-wide CWD, and pipe-backed output, and its terminal writes have no bounded
+cancellation guarantee. The test-only local-copy handler is never linked or
+registered by the app. See [offload contracts](NATIVE_OFFLOAD.md) for the separate
+raw-argv, VFS, token, and restricted TCP contract.
 
 Darwin builds can also map a guest command to a host executable through the `-n NAME=PATH` command-line form used by the shared launcher code. Native handlers execute with the app's host privileges and must not treat guest arguments or paths as trusted.
 
 ## Fastlane status
 
-The Fastlane lanes and configuration inherited from upstream iSH were removed, with the `Gemfile` that pinned their Ruby dependencies: they built scheme `iSH` and published to upstream's identifiers and repository, and nothing in this fork ran them. Builds come from the `IPA build` workflow (`.github/workflows/unsigned-ipa.yml`).
+The Fastlane lanes and configuration inherited from upstream iSH were removed, together with the `Gemfile` that pinned their Ruby dependencies. The lanes built scheme `iSH` and published to upstream's identifiers and repository, and nothing in this fork ran them. Builds come from the `IPA build` workflow (`.github/workflows/unsigned-ipa.yml`).
 
 Fastlane's screenshot helper, `app/UITests/SnapshotHelper.swift`, remains next to the screenshot test of the inherited `iSHUITests` target (`app/UITests/Screenshots.m`), which compiles it. No shared scheme or workflow builds that target.
 
@@ -179,7 +184,7 @@ executable code at runtime. Reference schemes use the normal interpreter.
 
 `sh scripts/build-ios-aot-bootstrap.sh DERIVED_DATA CODE_SIGNING_ALLOWED=NO`
 builds an unsigned device binary and inspects its actual SDK/platform, native
-compiler definitions, required symbols and absence of known emitter primitives.
+compiler definitions, required symbols, and absence of known emitter primitives.
 Signing is also required. The
 [Apple AOT instructions](NATIVE_AOT_IOS.md) cover generating matching
-translations, building the app and checking it on a device.
+translations, building the app, and checking it on a device.

@@ -1,12 +1,12 @@
 # Remote execution
 
 `termios remote` runs selected commands on a faster Linux or macOS machine over
-SSH while the project files, the editor or agent session and the terminal stay in
-the Termios guest. The guest interprets AArch64 code without a JIT, so compilers,
-bundlers and test runners are many times slower there than on a laptop, home
-server or cloud VM. When that machine answers, `termios remote run -- make`
-mirrors the project to it, runs `make` there and copies the outputs back. When it
-does not answer, the same command runs locally.
+SSH while the project files, the editor or agent session, and the terminal stay in
+the Termios guest. The guest interprets AArch64 code without a JIT (just-in-time
+compiler), so compilers, bundlers, and test runners are many times slower there
+than on a laptop, home server, or cloud VM. When that machine answers,
+`termios remote run -- make` mirrors the project to it, runs `make` there, and
+copies the outputs back. If it does not answer, the same command runs locally.
 
 The tool lives in [`tools/remote-run`](../tools/remote-run): a Python 3 client
 (the `termios remote` launcher and `termios_remote.py`, standard library only)
@@ -17,12 +17,12 @@ host.
 
 | Side | Needs |
 |---|---|
-| Guest (phone) | Python 3.11 or newer, `openssh-client`, `rsync`. Install with `apk add python3 openssh-client rsync`. No daemon and no root. |
-| Build host | `sshd` with key login, POSIX `sh`, `awk`, `ps`, rsync 3.x. Optional: `tmux` for attachable jobs, `docker` or `podman` for container builds. |
+| Guest (phone) | Python 3.11 or newer, `openssh-client`, and `rsync`. Install with `apk add python3 openssh-client rsync`. No daemon and no root. |
+| Build host | `sshd` with key login, POSIX `sh`, `awk`, `ps`, and rsync 3.x. Optional: `tmux` for attachable jobs, `docker` or `podman` for container builds. |
 
 macOS ships an old or reduced `rsync`; install rsync 3 (for example with Homebrew)
 and set `rsync_path` in the host entry. The login shell of the build host can be
-sh, bash, zsh, fish or csh: every command line the client sends uses only
+sh, bash, zsh, fish, or csh: every command line the client sends uses only
 `[A-Za-z0-9._/-]` and spaces.
 
 ## Install
@@ -45,7 +45,7 @@ import), which saves about one second per start in the guest.
 ## Set up a build host
 
 Key login must work without a prompt. Give the host a short alias in
-`~/.ssh/config` (LAN address, Tailscale name or similar):
+`~/.ssh/config` (LAN address, Tailscale name, or similar):
 
 ```text
 Host builder
@@ -61,13 +61,13 @@ termios remote setup builder
 ```
 
 `setup` connects with `BatchMode=yes`, so it never asks for or handles a
-password. When key login or the host key is missing it prints the exact
-`ssh-keygen`, `ssh-copy-id` and `ssh builder true` commands to run by hand, then
-stops. On success it creates the base directory (`~/.termios-remote` by default),
-installs the helper, records the remote operating system, architecture, C
+password. When key login or the host key is missing, it prints the exact
+`ssh-keygen`, `ssh-copy-id`, and `ssh builder true` commands to run by hand, then
+stops. On success it creates the base directory (`~/.termios-remote` by default)
+and installs the helper. It records the remote operating system, architecture, C
 library, core count, home directory, rsync version, `tmux`/`docker`/`podman`
-availability and whether `binfmt_misc` can run AArch64 binaries, measures the
-command round trip and writes the entry to `~/.config/termios-remote/hosts.toml`.
+availability, and whether `binfmt_misc` can run AArch64 binaries, measures the
+command round trip, and writes the entry to `~/.config/termios-remote/hosts.toml`.
 The first host becomes the default.
 
 Options: `--name NAME`, `--port N`, `--user USER`, `--identity FILE`,
@@ -78,7 +78,7 @@ Options: `--name NAME`, `--port N`, `--user USER`, `--identity FILE`,
 
 | Command | Effect |
 |---|---|
-| `run [OPTIONS] -- CMD [ARG...]` | Mirror the project, run `CMD` on the build host in the mirrored working directory, copy outputs back. Runs locally when the host is unreachable. |
+| `run [OPTIONS] -- CMD [ARG...]` | Mirror the project, run `CMD` on the build host in the mirrored working directory, and copy outputs back. Runs locally when the host is unreachable. |
 | `start [--name JOB] [--backend auto\|tmux\|nohup] [--notify ARG]... -- CMD...` | Mirror the project and start `CMD` as a job that survives the phone sleeping or disconnecting. |
 | `attach JOB` | Attach to the job's tmux session (detach with the tmux prefix, then `d`), or follow its log when the job runs without tmux or has finished. |
 | `logs [-f] JOB` | Print the job log; `-f` follows it until the job ends. |
@@ -88,11 +88,11 @@ Options: `--name NAME`, `--port N`, `--user USER`, `--identity FILE`,
 | `sync [--dry-run]` | Mirror the project now. |
 | `pull [--back PATTERN]... [--dry-run]` | Copy remote changes back now (after a job, for example). |
 | `setup DEST [OPTIONS]` | Add or refresh a build host. |
-| `hosts [--default NAME] [--remove NAME]` | List hosts, change the default, remove one. |
+| `hosts [--default NAME] [--remove NAME]` | List hosts, change the default, or remove one. |
 | `wrap [--dir DIR] NAME...` | Create shims for commands. |
 | `unwrap [--dir DIR] [NAME...]` | Remove shims (all when no name is given). |
-| `status` | Project root, host, reachability, last sync and jobs. |
-| `doctor` | Check local tools, PATH order, the connection, the remote helper, rsync, container runtime and emulation. |
+| `status` | Project root, host, reachability, last sync, and jobs. |
+| `doctor` | Check local tools, PATH order, the connection, the remote helper, rsync, container runtime, and emulation. |
 | `clean [--all]` | Delete the project's mirror on the build host (`--all`: every mirror this device created). |
 
 `run` options:
@@ -117,7 +117,7 @@ Environment: `TERMIOS_REMOTE_QUIET=1` (same as `-q`), `TERMIOS_REMOTE_HOST`,
 `TERMIOS_REMOTE_OFF=1` (shims run the local command), `TERMIOS_REMOTE_TTY=1`
 (shims allocate a terminal), `TERMIOS_REMOTE_LOCAL_FALLBACK=0`,
 `TERMIOS_REMOTE_TIMINGS=1`, and `TERMIOS_REMOTE_CONFIG`, `TERMIOS_REMOTE_STATE`,
-`TERMIOS_REMOTE_SHIMS` for the configuration, state and shim directories.
+`TERMIOS_REMOTE_SHIMS` for the configuration, state, and shim directories.
 
 Exit status: the remote command's status; 128+N when it died from signal N;
 125 for configuration errors and failed transfers; 255 when the connection
@@ -164,7 +164,7 @@ notify = ["curl", "-fsS", "-d", "build finished", "https://ntfy.example/topic"]
 
 Patterns follow rsync filter syntax, which matches `.gitignore` for common
 cases: a leading `/` anchors to the project root, a trailing `/` matches a
-directory, `*` stays within one path component and `**` crosses components.
+directory, `*` stays within one path component, and `**` crosses components.
 `.termios-remote-ignore` files work like `.gitignore` files and apply even with
 `gitignore = false`.
 
@@ -173,9 +173,9 @@ Host entries in `hosts.toml` accept `ssh`, `port`, `user`, `identity`,
 of remote directories put first on `PATH`), `compress` (rsync `-z`, for slow
 links), `connect_timeout` (seconds, default 4), `persist` (control connection
 lifetime, default 600), `io_timeout` (rsync, default 120), `down_cache`
-(seconds an unreachable result is remembered, default 20), `notify` and a
+(seconds an unreachable result is remembered, default 20), `notify`, and a
 `container` table. `ssh_options` refuses `StrictHostKeyChecking=no`,
-`UserKnownHostsFile=/dev/null`, `ProxyCommand` and `LocalCommand`; put those in
+`UserKnownHostsFile=/dev/null`, `ProxyCommand`, and `LocalCommand`; put those in
 `~/.ssh/config` if they are really needed.
 
 ## How a run works
@@ -197,13 +197,13 @@ lifetime, default 600), `io_timeout` (rsync, default 120), `down_cache`
    sync writes a generation token to `tree/.termios-remote-gen`; a skipped sync
    asks the helper to verify the token, and a missing or different token (the
    mirror was deleted or edited) triggers a full sync and a retry.
-3. **Run.** The command line, working directory, environment and container
-   settings form a short sh script in which every value is single-quoted. It is
-   hex-encoded and passed as one argument to `/bin/sh BASE/lib/helper-ID.sh run`,
-   so no part of it is ever parsed by the login shell. The helper decodes it,
-   changes to the mirrored directory, exports the forwarded variables and runs
-   the command with its arguments exactly as given. Standard input, output and
-   error pass through ssh unchanged.
+3. **Run.** The command line, working directory, environment, and container
+   settings form a short sh script in which every value is single-quoted. This
+   script is hex-encoded and passed as one argument to
+   `/bin/sh BASE/lib/helper-ID.sh run`, so no part of it is ever parsed by the
+   login shell. The helper decodes the script, changes to the mirrored
+   directory, exports the forwarded variables, and runs the command with its
+   arguments exactly as given. Standard input, output, and error pass through ssh unchanged.
 4. **Copy back.** A dry-run rsync from the mirror lists every file that differs
    from the local tree, with size and modification time. A file counts as
    changed on the remote when it differs from what step 2 sent. It is copied
@@ -239,12 +239,12 @@ Only variables on an allow-list reach the build host: common build settings
 `NODE_ENV`, `PYTEST_ADDOPTS`, `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`,
 `CI`, `FORCE_COLOR`, `NO_COLOR`, `TZ`) plus `env.forward` and `--env`. Names
 that look like credentials (`*TOKEN*`, `*SECRET*`, `*PASSW*`, `*AUTH*`,
-`*API_KEY*`, `*_KEY`, `AWS_*`, `SSH_*`, `GH_*`, `GITHUB_*`, `NPM_*`, `DOCKER_*`
-and similar) are dropped unless listed by exact name. `PATH`, `HOME` and locale
+`*API_KEY*`, `*_KEY`, `AWS_*`, `SSH_*`, `GH_*`, `GITHUB_*`, `NPM_*`, `DOCKER_*`,
+and similar) are dropped unless listed by exact name. `PATH`, `HOME`, and locale
 variables come from the build host. The remote command sees
 `TERMIOS_REMOTE=1`. Nothing is written to disk on either side except the
 project files, the request of a persistent job (its command line and forwarded
-variables, in `BASE/p/.../meta/jobs/JOB/request`) and logs.
+variables, in `BASE/p/.../meta/jobs/JOB/request`), and logs.
 
 Arguments that are absolute paths inside the project, alone or after `--opt=`,
 are rewritten to the mirror's path; `[paths]` adds more prefixes. Other
@@ -253,16 +253,16 @@ not have them. Compiler messages name the remote paths. In container mode the
 project is mounted at its local absolute path (outside `/root`), so paths in
 output match the device.
 
-The build host can differ from the device in architecture, C library and
+The build host can differ from the device in architecture, C library, and
 operating system. `setup` records the host platform and prints a note when
 binaries built there will not run in the guest (AArch64 Linux with musl).
 After each copy-back, ELF and Mach-O executables are inspected and a warning
-names any whose architecture, operating system or dynamic C library differs
+names any whose architecture, operating system, or dynamic C library differs
 from the local one.
 
 ## Containers
 
-With `container.image` set (policy, host entry or `--image`), the helper runs
+With `container.image` set (policy, host entry, or `--image`), the helper runs
 `docker run --rm -i --init` (or `podman run`) with the mirror bind-mounted at
 the project's local absolute path (`container.mount` overrides it), the
 mirrored working directory, forwarded
@@ -286,7 +286,7 @@ AArch64 handler exists; `termios remote` does not install or change it.
 ## Signals, terminals and exit status
 
 Without `--tty`, the ssh process runs in its own session. Ctrl-C, SIGTERM,
-SIGHUP and SIGQUIT received by the client are sent to the remote command's
+SIGHUP, and SIGQUIT received by the client are sent to the remote command's
 process tree through a second channel on the shared connection; a second
 Ctrl-C sends SIGTERM and a third SIGKILL. The remote helper keeps running to
 report the exit status, then the client copies outputs back and, when the
@@ -325,12 +325,12 @@ separate output and error streams. Commands that only read the project (`git`,
 
 `start` mirrors the project and starts the command under `tmux` on the build
 host (or `nohup` when tmux is missing or `--backend nohup` is given). The job
-keeps running while the phone sleeps, loses the network or closes the app.
+keeps running while the phone sleeps, loses the network, or closes the app.
 Output goes to `BASE/p/.../meta/jobs/JOB/log`, the exit status to `status`.
 `attach` joins the tmux session with a real terminal; `logs -f` follows the log
 and ends with the job. When the job finishes, the notify command from
-`jobs.notify` (policy), the host entry's `notify` or `--notify` runs on the build
-host with `TERMIOS_REMOTE_JOB`, `TERMIOS_REMOTE_STATUS` and
+`jobs.notify` (policy), the host entry's `notify`, or `--notify` runs on the build
+host with `TERMIOS_REMOTE_JOB`, `TERMIOS_REMOTE_STATUS`, and
 `TERMIOS_REMOTE_PROJECT` set, so a push service can reach the phone while it is
 asleep. `wait --notify-local CMD` runs a command on the device instead. Outputs
 come back with `pull` or `wait --pull`, which apply the rules above.
@@ -341,10 +341,10 @@ from a quiet tree or use a separate checkout.
 ## Concurrency, interruption and recovery
 
 Each project has a lock file in the state directory. Syncing to the host takes
-it exclusively; running the command and copying its outputs back take it
-shared, so several commands of one project can run on the build host at the
-same time, as they could locally, and a sync waits until every running command's
-outputs are back (otherwise `--delete` could remove them from the mirror first).
+the lock exclusively, while running the command and copying its outputs back
+take it shared. Several commands of one project can therefore run on the build
+host at the same time, as they could locally, and a sync waits until every
+running command's outputs are back (otherwise `--delete` could remove them from the mirror first).
 A second lock serialises the copy-backs. State written by one run is reloaded
 by the next lock holder.
 
@@ -352,15 +352,16 @@ An interrupted upload leaves completed files in place and partial files in
 `.termios-remote-partial`; `--delay-updates` keeps the visible mirror
 consistent, and the next run resumes the transfer. Because the state file is
 only updated after a successful sync, an interrupted sync is always repeated.
+
 Each remote command line starts with `test -r HELPER && exec ... || exit 199`,
-so a missing helper is detected before anything runs; it is reinstalled and the
-command retried; a stale mirror (generation mismatch, helper exit status
-254 with a mismatching token) is resynced and retried. Neither retry happens
+so a missing helper is detected before anything runs; the client then reinstalls
+it and retries the command. A stale mirror (generation mismatch, helper exit
+status 254 with a mismatching token) is resynced and the command retried. Neither retry happens
 after the command started. With piped input, the token is checked before the
 command starts, since a retry cannot replay data already sent.
 
 When the host stops answering between the reachability check and the upload,
-the command runs locally (rsync exit status 12, 30, 35 or 255); once the command
+the command runs locally (rsync exit status 12, 30, 35, or 255); once the command
 has started remotely, a lost connection ends the run with status 255.
 
 ## Security model
@@ -370,9 +371,9 @@ has started remotely, a lost connection ends the run with status 255.
 - Key login only, `BatchMode=yes`, host keys checked by the user's
   `known_hosts`. The client never disables host key checking and refuses host
   entries that try to.
-- Arguments, file names and environment values cross the connection as data
+- Arguments, file names, and environment values cross the connection as data
   inside a single-quoted script, decoded by the helper; the tests pass bytes
-  1 to 255, quotes, newlines, leading dashes, globs and `$(...)` through
+  1 to 255, quotes, newlines, leading dashes, globs, and `$(...)` through
   unchanged.
 - Only the project root is mirrored. Symbolic links are copied as links and
   never followed, so a link to a file outside the project transfers no data;
@@ -433,7 +434,7 @@ The mirror model above is implemented. Three alternatives cover cases it fits
 poorly.
 
 **Remote build caches.** Tools with content-addressed caches (sccache, ccache,
-Turborepo, Nx, Bazel remote execution) can point at a cache server on the build
+Turborepo, Nx, and Bazel remote execution) can point at a cache server on the build
 host through an SSH tunnel (`ssh -L 8080:localhost:8080 builder`). Compilation
 still happens in the guest, so this helps only when most results are cache hits
 (CI and teammates already built the same inputs). Artefacts stay native to the
@@ -444,11 +445,11 @@ control connection works with these tools.
 phone (an SSH server in the guest, then `sshfs` or `rsync` from the host). This
 avoids copying outputs back but needs inbound access to the phone, which mobile
 networks and iOS background limits make unreliable, and builds over a network
-file system pay a round trip for every `stat`. Inbound access is a separate
-component; once it exists, a `reverse` backend could pull instead of push.
+file system pay a round trip for every `stat`. [Inbound access](INBOUND_ACCESS.md) is a
+separate component; with it, a `reverse` backend could pull instead of push.
 
 **Persistent sessions.** Long jobs that must outlive the phone's sleep are
-implemented as `start`, `attach`, `logs`, `stop`, `wait` and `jobs` above.
+implemented as `start`, `attach`, `logs`, `stop`, `wait`, and `jobs` above.
 
 ## Tests
 
@@ -457,19 +458,19 @@ implemented as `start`, `attach`, `logs`, `stop`, `wait` and `jobs` above.
 on `ubuntu-latest` (bash and fish login shells) and `ubuntu-24.04-arm`. Each
 job starts a second sshd on 127.0.0.1:2222 for a separate user with a throwaway
 key pair ([`start-sshd.sh`](../tools/remote-run/tests/start-sshd.sh)) and an
-Alpine minirootfs imported into docker. The suite covers C, Python and Node
+Alpine minirootfs imported into docker. The suite covers C, Python, and Node
 round trips, exit status and signal propagation, terminal mode, binary-safe
 standard streams, argument and file name quoting, copy-back rules and
 conflicts, the policy file, path mapping, the unreachable-host fallback,
 wrappers, concurrent runs, interrupted sync recovery, helper and mirror
-recovery, container mode, persistent jobs with both backends and the
+recovery, container mode, persistent jobs with both backends, and the
 diagnostics commands, and it measures the no-change overhead.
 
 The guest job builds the Linux CLI, creates the Alpine fakefs from the
 minirootfs pinned in `app/GuestARM64.xcconfig`, installs `openssh-client`,
-`rsync` and `python3` in the guest, and runs
+`rsync`, and `python3` in the guest, and runs
 [`guest-e2e.sh`](../tools/remote-run/tests/guest-e2e.sh): the client runs under
-the interpreter against the runner's sshd, repeats a subset of the suite and
+the interpreter against the runner's sshd, repeats a subset of the suite, and
 compares a Lua 5.4.7 build in the guest with the same build sent through
 `termios remote`, both directly and in an Alpine AArch64 container.
 

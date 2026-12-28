@@ -1,13 +1,13 @@
 # Session journal
 
-iOS can end Termios at any moment: memory pressure, a long suspension or a swipe in the app switcher all end every guest process without warning. The session journal records what each shell was doing, so that after such an end the next shell can say which command was cut off, where it ran and for how long, and can start it again.
+iOS can end Termios at any moment: memory pressure, a long suspension, or a swipe in the app switcher all end every guest process without warning. The session journal records what each shell was doing, so that after such an end the next shell can say which command was cut off, where it ran, and for how long, and can start it again.
 
-It has two parts in `tools/session-journal/`:
+The journal has two parts in `tools/session-journal/`:
 
 | File | Role |
 |---|---|
-| `journal.sh` | Shell integration for BusyBox `ash`, `bash` and `zsh`. Sourced from the shell's start-up file; writes one or two records per command. |
-| `termios journal` | The command: start and end markers, the report after a cut-off session, resume helpers, export and rotation. POSIX `sh` and `awk`; BusyBox is enough. |
+| `journal.sh` | Shell integration for BusyBox `ash`, `bash`, and `zsh`. Sourced from the shell's start-up file; writes one or two records per command. |
+| `termios journal` | The command: start and end markers, the report after a cut-off session, resume helpers, export, and rotation. POSIX `sh` and `awk`; BusyBox is enough. |
 
 Neither needs Python or any package beyond the shell itself.
 
@@ -33,16 +33,16 @@ The hooks act only in interactive shells. `TERMIOS_JOURNAL=off` in the environme
 
 The journal lives in `${XDG_STATE_HOME:-~/.local/state}/termios/journal/` (override with `TERMIOS_JOURNAL_DIR`). The directory has mode 0700 and every file in it 0600.
 
-For each session: when it started, the shell, its process ID, terminal and starting directory, and how it ended (`exit`, `hangup`, `terminated`, or cut off). For each top-level command: the command line, the working directory, the start time, the exit status and the duration.
+For each session, the journal records when it started, the shell, its process ID, terminal, and starting directory, and how the session ended (`exit`, `hangup`, `terminated`, or cut off). Each top-level command is recorded with its command line, working directory, start time, exit status, and duration.
 
-Command output is never recorded. Nothing is recorded for commands run inside scripts or functions; only lines typed at the prompt.
+Command output is never recorded. Nothing is recorded for commands run inside scripts or functions, only for lines typed at the prompt.
 
 ### Privacy
 
-- A command line that starts with a space is recorded as `(private)`: its time, directory and status are kept, its text is not. In `bash`, a line that `HISTCONTROL` keeps out of the history (`ignorespace`, `ignoredups`) is recorded as `(not in the shell history)`.
+- A command line that starts with a space is recorded as `(private)`: its time, directory, and status are kept, but its text is not. In `bash`, a line that `HISTCONTROL` keeps out of the history (`ignorespace`, `ignoredups`) is recorded as `(not in the shell history)`.
 - Words that look like secrets are replaced by `<redacted>` before anything is written:
-  - the value after `--password`, `--passwd`, `--pass`, `--token`, `--secret`, `--api-key`, `--apikey`, `--access-token`, `--auth-token`, `--client-secret`, `--private-key`, `-u`, `--user`, `Bearer`, `Basic`, `Token` and an `Authorization:` header;
-  - the value of `NAME=value` when `NAME` contains `pass`, `token`, `secret`, `key`, `auth` or `cred` (any case), which covers `--password=…`, `GITHUB_TOKEN=…` and `?api_key=…` in URLs;
+  - the value after `--password`, `--passwd`, `--pass`, `--token`, `--secret`, `--api-key`, `--apikey`, `--access-token`, `--auth-token`, `--client-secret`, `--private-key`, `-u`, `--user`, `Bearer`, `Basic`, `Token`, and an `Authorization:` header;
+  - the value of `NAME=value` when `NAME` contains `pass`, `token`, `secret`, `key`, `auth`, or `cred` (any case), which covers `--password=…`, `GITHUB_TOKEN=…`, and `?api_key=…` in URLs;
   - the password in `scheme://user:password@host`;
   - words that start like common credentials: `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxb-` and the other Slack prefixes, `sk-`, `AKIA` followed by 16 characters, `AIza`, and three-part tokens that start with `eyJ`;
   - everything after `-----BEGIN`.
@@ -52,7 +52,7 @@ A line that had something redacted is stored with its words joined by single spa
 
 ### Record format
 
-`journal.log` is a text file with one tab-separated record per line. Fields are escaped: `\\`, `\t`, `\n` and `\r`.
+`journal.log` is a text file with one tab-separated record per line. Fields are escaped: `\\`, `\t`, `\n`, and `\r`.
 
 | Record | Fields after the type |
 |---|---|
@@ -65,7 +65,7 @@ A line that had something redacted is stored with its words joined by single spa
 
 Times are seconds since the epoch, with microseconds in `bash` and `zsh`. A session ID is `PID-STARTTIME`.
 
-Each record is written with one `printf` to a file opened for appending, so concurrent shells do not interleave within a line. A record reaches the host's page cache as soon as it is written, which survives the app being killed; the shells do not call `fsync` per command. `termios journal` calls BusyBox `fsync` on the log at session start, session end and rotation, so a power loss or a kernel panic of the host can lose at most the records since the last of those.
+Each record is written with one `printf` to a file opened for appending, so concurrent shells do not interleave within a line. A record reaches the host's page cache as soon as it is written, which survives the app being killed; the shells do not call `fsync` per command. `termios journal` calls BusyBox `fsync` on the log at session start, session end, and rotation, so a power loss or a kernel panic of the host can lose at most the records since the last of those.
 
 ### Rotation
 
@@ -92,13 +92,13 @@ The suspension count and the reason come from the app's files, `/run/termios/gap
 | Command | Effect |
 |---|---|
 | `termios journal report [SESSION...]` | Reports sessions that ended without exiting and have not been reported, or the sessions given. |
-| `termios journal sessions` | Lists sessions with shell, start, length, command count and how they ended. |
-| `termios journal show [SESSION]` | The commands of a session (default: the newest), with time, duration, status and directory. |
+| `termios journal sessions` | Lists sessions with shell, start, length, command count, and how they ended. |
+| `termios journal show [SESSION]` | The commands of a session (default: the newest), with time, duration, status, and directory. |
 | `termios journal resume [SESSION]` | Prints the command the session was running when it was cut off, with a `cd` into its directory. |
 | `termios journal resume [SESSION] --run` | Runs it, through `$SHELL -c`, in that directory. |
 | `termios journal resume --attach` | Reattaches a `tmux` or `screen` session if one is still running. |
 | `termios journal export [--session ID] [--since EPOCH]` | JSON lines for programs (below). |
-| `termios journal status` | Location, size, live sessions and unreported cut-off ones. |
+| `termios journal status` | Location, size, live sessions, and unreported cut-off ones. |
 | `termios journal rotate [--if-needed]` | Rotates now, or only when the log is over the limit. |
 | `termios journal project init [DIR]` | Creates `DIR/.termios-journal/`: commands run in `DIR` or below are also recorded in `DIR/.termios-journal/journal.log`. |
 
@@ -140,7 +140,7 @@ A `tmux` or `screen` server is itself a guest process, so it ends with the app; 
 ### Limits of the ash integration
 
 - The start time of an `ash` command is the time of the previous prompt, so its duration includes the time spent typing it.
-- By default `ash` records keep time, directory and status, and the text is `(command text not recorded)`: reading the text costs a `tail` process per prompt, about 4 ms under the interpreter (see [Cost per prompt](#cost-per-prompt)), above the budget. The report after a cut-off session still names the running command, from the last line of `$HISTFILE` (default `~/.ash_history`), which BusyBox writes before it runs each line.
+- By default `ash` records keep time, directory, and status, and the text is `(command text not recorded)`: reading the text costs a `tail` process per prompt, about 4 ms under the interpreter (see [Cost per prompt](#cost-per-prompt)), above the budget. The report after a cut-off session still names the running command, from the last line of `$HISTFILE` (default `~/.ash_history`), which BusyBox writes before it runs each line.
 - `TERMIOS_JOURNAL_ASH_TEXT=tail` records the text of each command from that last line. Concurrent `ash` sessions share the history file, so a line typed in one can be attributed to another. A command repeated verbatim within the same second as the prompt that preceded it, with the same status and directory, is counted once: the history file's time has a resolution of one second.
 - The time comes from `/proc/uptime`, which the Termios guest reports to the hundredth of a second, as Linux does. Older builds of the emulator never reported a `/proc` descriptor ready to `poll`, so BusyBox's `read` of a `/proc` file blocked for good; the current one does. `termios journal start` still checks this with a one-second test, and `ash` records carry no time where the read blocks. `termios journal` itself reads `/proc` with `awk`.
 - A BusyBox built without history saving (Ubuntu's, for example) writes no history file; then no text is available in either mode.
@@ -148,11 +148,7 @@ A `tmux` or `screen` server is itself a guest process, so it ends with the app; 
 
 ## Cost per prompt
 
-The integration must cost a few milliseconds per prompt at most under the interpreter. The table records the measurement of `tools/session-journal/tests/test_journal.py`, which sends 60 empty commands to an interactive shell on a pseudo-terminal, with and without the journal, and takes the best of three runs.
-
-| Shell | Host | Without journal (ms per prompt) | With journal | Added |
-|---|---|---|---|---|
-| _filled in from the CI run_ | | | | |
+The integration must cost a few milliseconds per prompt at most under the interpreter. `tools/session-journal/tests/test_journal.py` measures this cost: it sends 60 empty commands to an interactive shell on a pseudo-terminal, with and without the journal, and takes the best of three runs.
 
 ## Tests
 
@@ -161,4 +157,4 @@ cd tools/session-journal/tests
 python3 -m unittest -v test_journal
 ```
 
-The tests start real interactive shells on a pseudo-terminal: recording, exit statuses, durations, redaction of the secrets listed above, private lines, file modes, a shell killed in the middle of `sleep 300` together with a fake suspension and exit reason from the app, the report in the next session, `resume`, rotation into a ring of files, per-project journals and the cost per prompt. `TJ_ASH` names the BusyBox shell (`busybox sh` on Ubuntu), `TJ_REPORT` a Markdown file for the measurements. The workflow `.github/workflows/snapshot-tests.yml` runs them on `ubuntu-latest` and inside the Termios guest (the `journal` and `repeat` steps) on every push; see [Snapshots](SNAPSHOTS.md#tests) for the guest runner. The cost per prompt is wall-clock time, so the 5 ms limit (`TJ_MAX_OVERHEAD_MS`) applies to the native job; in the guest, under the interpreter on a shared runner, it is measured and reported against a limit of 40 ms.
+The tests start real interactive shells on a pseudo-terminal: recording, exit statuses, durations, redaction of the secrets listed above, private lines, file modes, a shell killed in the middle of `sleep 300` together with a fake suspension and exit reason from the app, the report in the next session, `resume`, rotation into a ring of files, per-project journals, and the cost per prompt. `TJ_ASH` names the BusyBox shell (`busybox sh` on Ubuntu), `TJ_REPORT` a Markdown file for the measurements. The workflow `.github/workflows/snapshot-tests.yml` runs them on `ubuntu-latest` and inside the Termios guest (the `journal` and `repeat` steps) on every push; see [Snapshots](SNAPSHOTS.md#tests) for the guest runner. The cost per prompt is wall-clock time, so the 5 ms limit (`TJ_MAX_OVERHEAD_MS`) applies to the native job; in the guest, under the interpreter on a shared runner, it is measured and reported against a limit of 40 ms.
