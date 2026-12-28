@@ -79,7 +79,7 @@ int __wrap_do_execve(const char *file, size_t argc, const char *argv, const char
     return exec_result;
 }
 
-static bool as_root, ask;
+static bool as_root, ask, talk;
 // A process of the user sharing the handler's fs state and descriptor table
 // (CLONE_FS, CLONE_FILES), which acts while the handler asks.
 static struct fs_info *peer_fs;
@@ -95,6 +95,10 @@ static int handler(void *context, const char *file, int argc, char **argv, int i
         assert(!IS_ERR(elsewhere));
         fs_chdir(peer_fs, elsewhere);
         peer_fs->umask = 0;
+    }
+    if (talk) {
+        assert(write(out, "output", 6) == 6);
+        return 0;
     }
     if (!ask)
         return 3;
@@ -250,6 +254,32 @@ int main(int argc, char **argv) {
         native_offload_exec("[builtin]", "/bin/hostprog", 2, host_packed, "");
     assert(host_calls == 1 && exit_status == 0);
     current->euid = 1000;
+
+    // Its output into a set-user-ID file: a user's takes the bit away, as a
+    // write of the user's would; root's leaves it. Either run is a new
+    // program for whatever counts them.
+    talk = true;
+    for (int root = 0; root < 2; root++) {
+        user_ids();
+        current->euid = current->fsuid = 0;
+        struct fd *tool = generic_open("/tool", O_RDWR_ | O_CREAT_ | O_TRUNC_, 0755);
+        assert(!IS_ERR(tool));
+        struct attr mode = make_attr(mode, 04755);
+        fs_priv_changed(&mode);
+        assert(tool->mount->fs->fsetattr(tool, mode) == 0);
+        f_close(1);
+        assert(f_install(fd_retain(tool), 0) == 1);
+        if (!root)
+            user_ids();
+        unsigned programs = current->group->exec_count;
+        assert(run() == -1000 && exit_status == 0);
+        assert(current->group->exec_count == programs + 1);
+        struct statbuf stat;
+        assert(tool->mount->fs->fstat(tool, &stat) == 0 && stat.size == 6);
+        soft((stat.mode & 07777) == (root ? 04755 : 0755), root ? "native-output-root: root's output took the set-user-ID bit" :
+                "native-output-user: a user's output left the set-user-ID bit");
+        fd_close(tool);
+    }
 
     if (soft_failures > 0) {
         printf("offload-then-exec: %d failure(s)\n", soft_failures);
