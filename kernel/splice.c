@@ -25,14 +25,17 @@
 // The most one call moves between a pipe and something else.
 #define SPLICE_MAX_ 0x7ffff000u
 
-// The access mode and status flags of a file. A socket's and a host stdio's
-// are the host's; those of a file opened by path are kept in the descriptor.
+// The access mode and status flags of a file. The host may keep the status
+// flags; the access a file was opened by path with is in the descriptor.
 static int splice_flags(struct fd *fd) {
-    if (fd->ops == &socket_fdops)
-        return O_RDWR_ | (fd_getflags(fd) & O_NONBLOCK_);
-    if (fd->ops == &realfs_fdops && is_adhoc_fd(fd))
-        return fd_getflags(fd);
-    return fd->flags;
+    int flags = fd_getflags(fd);
+    if (flags < 0)
+        flags = 0;
+    if (fd_pipe(fd) != NULL || !is_adhoc_fd(fd))
+        return (flags & ~O_ACCMODE_) | (fd->flags & O_ACCMODE_);
+    // The app's standard input or output, or else a socket, an eventfd and
+    // their like, which are read and written alike.
+    return fd->ops == &realfs_fdops ? flags : flags | O_RDWR_;
 }
 
 static bool may_read(struct fd *fd) {
