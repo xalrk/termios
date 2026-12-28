@@ -21,7 +21,7 @@ timed() { # NAME LABEL SECONDS SCRIPT
 modes=${MODES:-"yield:1 yield:60 usleep0:60 mmap64k:1 mmap64k:60 mmap1m:1 mmap1m:60 mmap64m:1 mmap64m:60 mmap1g:1 mmap1g:60 touchone:1 touchone:60 touch256k:1 touch256k:60 touch16m:1 touch16m:4 touch16m:60 mutex:1 mutex:4 mutex:60 malloc:1 malloc:4 malloc:60 compute:1 compute:4 computemmap:4 protect:1 protect:60 dontneed:1 dontneed:60 thread:1 thread:32"}
 for rep in $(seq "$reps"); do
   for name in "$@"; do
-    timed "$name" mallocstress "${STRESS_LIMIT:-150}" 'mallocstress'
+    timed "$name" mallocstress "${STRESS_LIMIT:-150}" 'mallocstress; rc=$?; exit $rc'
     timed "$name" cpuloop 60 'i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done'
     timed "$name" spawn 90 'i=0; while [ $i -lt 300 ]; do /bin/true; i=$((i+1)); done'
     timed "$name" pipes 90 'i=0; while [ $i -lt 100 ]; do echo a | cat | cat > /dev/null; i=$((i+1)); done'
