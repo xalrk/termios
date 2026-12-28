@@ -1,1 +1,7 @@
-none
+fcntl*
+mq_notify*
+kill*
+signal0*
+sigaction*
+signalfd*
+inotify*
