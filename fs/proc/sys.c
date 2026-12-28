@@ -157,6 +157,8 @@ static struct sysctl sysctls[] = {
     {"nr_open", 1048576},
     {"overflowgid", 65534},
     {"overflowuid", 65534},
+    {"pipe-user-pages-hard", 0},
+    {"pipe-user-pages-soft", .var = &pipe_pages_soft, .min = 0, .max = INT_MAX},
     {"pipe-max-size", .var = &pipe_size_max, .min = 4096, .max = PIPE_SIZE_MAX_},
     // fs/mqueue
     {"msg_default", .var = &mq_msg_default, .min = 1, .max = MQ_HARD_MAXMSG},
@@ -296,6 +298,8 @@ static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
     SYSCTL("overflowgid"),
     SYSCTL("overflowuid"),
     SYSCTL("pipe-max-size"),
+    SYSCTL("pipe-user-pages-hard"),
+    SYSCTL("pipe-user-pages-soft"),
 });
 
 struct proc_children proc_sys_children = PROC_CHILDREN({

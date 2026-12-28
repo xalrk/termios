@@ -1,6 +1,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include "kernel/calls.h"
 #include "fs/path.h"
 #include "misc.h"
@@ -100,10 +101,30 @@ static bool same_mount(const char *a, const char *b) {
     return same;
 }
 
+__thread int path_link_pid, path_link_fd;
+
+// Whether a link of /proc, the last of a path, names a file that cannot be
+// found by the link's text; then says which in path_link_pid.
+static bool ends_at_open_file(struct mount *mount, const char *path, const char *target) {
+    if (mount->fs != &procfs || (target[0] == '/' && strncmp(target, "/memfd:", 7) != 0))
+        return false;
+    int pid, tid, n, end = 0;
+    if (sscanf(path, "/%d/task/%d/fd/%d%n", &pid, &tid, &n, &end) == 3)
+        pid = tid;
+    else if (sscanf(path, "/%d/fd/%d%n", &pid, &n, &end) != 2)
+        return false;
+    if (path[end] != '\0')
+        return false;
+    path_link_pid = pid;
+    path_link_fd = n;
+    return true;
+}
+
 static int __path_normalize(const char *at_path, const char *path, char *out,
         int flags, const char *root_path) {
     char expanded[MAX_PATH];
     int levels = 0;
+    path_link_pid = 0;
     const char *start = at_path != NULL ? at_path : "";
 restart:;
     // you must choose one
@@ -212,9 +233,16 @@ restart:;
                 if ((flags & N_NO_SYMLINKS) ||
                         ((flags & N_NO_MAGICLINKS) && is_magic_link(mount, possible_symlink)))
                     denied = _ELOOP;
+                bool open_file = false;
+                if (denied == 0 && last && !wants_dir && (size_t) res < MAX_PATH - (size_t) (c - out)) {
+                    c[res] = '\0';
+                    open_file = ends_at_open_file(mount, possible_symlink, c);
+                }
                 mount_release(mount);
                 if (denied < 0)
                     return denied;
+                if (open_file)
+                    return _ENOENT;
                 if (levels++ >= MAX_SYMLINKS)
                     return _ELOOP;
                 // readlink does not null terminate. A full-buffer result leaves

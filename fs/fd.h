@@ -54,6 +54,11 @@ struct fd {
         struct {
             struct poll *poll;
         } epollfd;
+        // an end of a pipe (fs/pipe.c)
+        struct {
+            struct pipe *pipe;
+            struct list link; // among the pipe's descriptions
+        } pipe;
         struct {
             uint64_t val;
             bool semaphore; // each read takes one
@@ -317,13 +322,12 @@ fd_t f_install(struct fd *fd, int flags);
 int fd_check_free(void);
 int f_close(fd_t f);
 
-// The largest pipe the host gives (/proc/sys/fs/pipe-max-size).
-#if defined(__linux__)
+// The most a process without CAP_SYS_RESOURCE may ask for a pipe
+// (/proc/sys/fs/pipe-max-size), and the most that limit can be set to.
 #define PIPE_SIZE_MAX_ 1048576
-#else
-#define PIPE_SIZE_MAX_ 65536
-#endif
-// The most a process other than root's may ask for (/proc/sys/fs/pipe-max-size).
 extern _Atomic int pipe_size_max;
+// Pages all pipes may have before a new one gets two only
+// (/proc/sys/fs/pipe-user-pages-soft); 0 for no limit.
+extern _Atomic int pipe_pages_soft;
 
 #endif
