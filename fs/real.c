@@ -569,6 +569,9 @@ int realfs_poll(struct fd *fd) {
         p.events |= POLLIN;
     if ((flags & O_ACCMODE) != O_RDONLY)
         p.events |= POLLOUT;
+#if defined(__linux__)
+    p.events |= POLLRDHUP;
+#endif
     if (poll(&p, 1, 0) <= 0)
         return 0;
 
@@ -578,6 +581,9 @@ int realfs_poll(struct fd *fd) {
     // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
     if (p.revents & POLLHUP)
         p.revents |= POLLOUT;
+    // The hang-up of a socket is the end of what its peer sends.
+    if (p.revents & POLLHUP && fd->ops == &socket_fdops)
+        p.revents |= 0x2000; // POLL_RDHUP (fs/poll.h)
     // An empty pipe whose writers are gone is POLLIN|POLLHUP here but only
     // POLLHUP on Linux. CoreCLR's PAL worker waits for exactly that bare
     // POLLHUP at shutdown; given POLLIN it spun in ppoll until the 2 s

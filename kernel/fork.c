@@ -70,13 +70,6 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     // A new process starts at no CPU time, and with no children's.
     group->ended_cpu_time = (struct cpu_time) {0};
     group->children_cpu_time = (struct cpu_time) {0};
-    {
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        atomic_store_explicit(&group->last_progress_ns,
-            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
-            memory_order_relaxed);
-    }
     cond_init(&group->child_exit);
     cond_init(&group->thread_left);
     group->exec_ending_threads = false;

@@ -1020,17 +1020,6 @@ retry:
         err = _EINTR;
         goto error;
     }
-    {
-        // Update last_progress_ns: waitpid is actively polling for a child,
-        // this is real work (not a stuck thread). Prevents the poll_wait
-        // safety valve from killing a parent waiting for a long-running child.
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-        current->last_unblocked_ns = now;
-        atomic_store_explicit(&current->group->last_progress_ns, now,
-                              memory_order_relaxed);
-    }
     goto retry;
 
     info->sig = SIGCHLD_;

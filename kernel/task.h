@@ -90,9 +90,6 @@ struct task {
     // Per-thread pipe for futex_wait wakeup (reused across calls to avoid
     // pipe creation overhead in Go runtime spin loops)
     int futex_pipe[2]; // [0]=read, [1]=write; -1 if not yet created
-    // Timestamp (CLOCK_MONOTONIC ns) of last time blocking became false.
-    // Used by deadlock detector to check how long ALL threads have been stuck.
-    uint64_t last_unblocked_ns;
 
     struct {
         // Locks all ptrace-related things
@@ -337,14 +334,6 @@ struct tgroup {
     bool exec_ending_threads;
 
     dword_t personality;
-
-    // Monotonically increasing syscall counter for deadlock detection.
-    atomic_uint syscall_count;
-
-    // Timestamp of last real progress (non-blocking syscall completion).
-    // Updated atomically. Used by futex/poll safety valves to detect
-    // process-wide hangs where all threads are idle.
-    _Atomic uint64_t last_progress_ns;
 
     // for everything in this struct not locked by something else
     lock_t lock;

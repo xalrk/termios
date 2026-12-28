@@ -29,6 +29,10 @@ struct poll {
     struct list pollfd_freelist;
 
     lock_t lock;
+
+    // The epoll descriptor this is the set of, or NULL for a poll or select.
+    // Never retained: closing it takes the set apart first.
+    struct fd *owner;
 };
 
 struct poll_fd {
@@ -85,6 +89,7 @@ struct poll_fd {
 #define POLL_ERR 8
 #define POLL_HUP 16
 #define POLL_NVAL 32
+#define POLL_RDHUP 0x2000 // the peer sends no more
 // epoll's EPOLLEXCLUSIVE: kept on the registration, so that a later
 // EPOLL_CTL_MOD fails as on Linux, and never given to the host. Every waiter
 // is woken; Linux promises one or more.
@@ -108,6 +113,11 @@ int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
 int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info, int flags);
 int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
 int poll_del_fd(struct poll *poll, struct fd *fd, int fd_no);
+// The poll operation of an epoll descriptor: readable when a member is ready.
+int poll_nested_poll(struct fd *fd);
+// poll_add_fd of one epoll descriptor to another's set: ELOOP when that would
+// close a circle or make a chain of more than five.
+int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
 // Indicates that the specified events have been triggered. Each call will
 // generate a new edge-triggered notification.
 // please do not call this while holding any locks you would acquire in your poll operation

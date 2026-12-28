@@ -152,9 +152,8 @@ static void clean(void) {
 static void deadline(uint64_t ns, uint64_t step) {
     reset(); requested_ns = ns; advance_ns = step;
     struct timespec ts = {.tv_sec = ns / 1000000000ULL, .tv_nsec = ns % 1000000000ULL};
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
     assert(poll_wait(poller, callback, NULL, &ts) == 0);
-    assert(now_ns == 10000000000ULL + ns && atomic_load(&saved_group->last_progress_ns) == progress);
+    assert(now_ns == 10000000000ULL + ns);
     if (ns == 0) assert(calls == 1 && begins == 1 && sleeps == 0);
     else assert(calls >= 64 && sleeps > 0 && begins == calls);
     clean();
@@ -171,24 +170,17 @@ static void wake_cleanup(int kind, int result, int orphan_mode) {
     assert(poll_wait(poller, callback, NULL, NULL) == _EINTR);
     assert(calls == 1 && begins == 1 && ends == 1); clean();
 }
-static void deferred_kill(void) {
-    struct task *parent = current, local = *current;
-    assert(list_size(&saved_group->threads) == 1);
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
+// A process with no terminal may wait as long as it likes.
+static void idle_wait(void) {
     struct tty *tty = saved_group->tty;
-    // Model an orphan host waiter not on the live group's thread list. Its
-    // remaining live member is blocked, satisfying the existing idle valve.
-    parent->blocking = true; local.pid = 2; local.blocking = false;
-    local.sockrestart.count = 0; list_init(&local.sockrestart.listen); current = &local;
-    saved_group->tty = NULL; atomic_store(&saved_group->last_progress_ns, 0);
-    reset(); now_ns = 70000000000ULL; requested_ns = 0; advance_ns = 100000; wake_result = 0;
+    saved_group->tty = NULL;
+    reset(); requested_ns = 70000000000ULL; advance_ns = 1000000000; wake_result = 0;
+    struct timespec ts = {.tv_sec = 70};
     kill_probe = true; kill_requests = 0;
-    assert(poll_wait(poller, callback, NULL, NULL) == _EINTR);
+    assert(poll_wait(poller, callback, NULL, &ts) == 0);
     kill_probe = false;
-    assert(kill_requests == 1 && calls == 1 && begins == 1 && ends == 1 && !local.exiting);
-    clean(); current = parent; parent->blocking = false;
-    saved_group->tty = tty; atomic_store(&saved_group->last_progress_ns, progress);
-    assert(!trylock(&pids_lock)); unlock(&pids_lock);
+    assert(kill_requests == 0 && now_ns == 80000000000ULL && begins == 70 && ends == 70);
+    clean(); saved_group->tty = tty;
 }
 static void *deadline_worker(void *arg) {
     struct deadline_slot *s = arg; deadline_slot = s; current = &s->task;
@@ -322,7 +314,7 @@ int main(void) {
         wake_cleanup(2, result, 1); // NULL group after every backend result
         wake_cleanup(2, result, 2); // exiting task with inaccessible dead group
     }
-    deferred_kill(); simultaneous_deadlines();
+    idle_wait(); simultaneous_deadlines();
     poll_destroy(poller); assert(!f_close(pair[0]) && !f_close(pair[1]));
     socket_member_cleanup(false); socket_member_cleanup(true);
     struct task *parent = current; assert(!become_new_init_child()); pid_t_ child = current->pid; current = parent;

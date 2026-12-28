@@ -39,6 +39,8 @@ struct real_poll_event {
 };
 static void *rpe_data(struct real_poll_event *rpe);
 static int rpe_events(struct real_poll_event *rpe);
+static void *rpe_data(struct real_poll_event *rpe);
+static int rpe_events(struct real_poll_event *rpe);
 static int real_poll_wait(struct real_poll *real, struct real_poll_event *events, int max, struct timespec *timeout);
 static int real_poll_update(struct real_poll *real, int fd, int types, void *data);
 
@@ -64,12 +66,34 @@ struct poll *poll_create() {
         return ERR_PTR(saved);
     }
     poll->waiters = 0;
+    poll->owner = NULL;
     poll->notify_pipe[0] = -1;
     poll->notify_pipe[1] = -1;
     list_init(&poll->poll_fds);
     list_init(&poll->pollfd_freelist);
     lock_init(&poll->lock);
     return poll;
+}
+
+static inline bool poll_fd_is_nested(struct fd *fd) {
+    return fd->ops->poll == poll_nested_poll;
+}
+
+// The descriptor the host poller watches for fd. An epoll in another epoll is
+// watched through its own host poller, which nests the same way.
+static inline int poll_host_fd(struct fd *fd) {
+    return poll_fd_is_nested(fd) ? fd->epollfd.poll->real.fd : fd->real_fd;
+}
+
+// Wakes the waiters of poll for another look at its members (poll->lock held).
+// The pipe does not block: when it is full a wake is already on its way.
+static void poll_notify_locked(struct poll *poll) {
+    if (poll->notify_pipe[1] == -1)
+        return;
+    ssize_t written;
+    do {
+        written = write(poll->notify_pipe[1], "", 1);
+    } while (written < 0 && errno == EINTR);
 }
 
 static inline bool poll_fd_is_real(struct poll_fd *pollfd) {
@@ -79,6 +103,8 @@ static inline bool poll_fd_is_real(struct poll_fd *pollfd) {
     // own explicit regular-file/directory rejection and remains unchanged.
     if (pollfd->always_ready)
         return false;
+    if (poll_fd_is_nested(pollfd->fd))
+        return true;
     mode_t_ type = pollfd->fd->type;
     return pollfd->fd->ops->poll == realfs_poll && type != S_IFREG && type != S_IFDIR;
 }
@@ -150,7 +176,7 @@ static int poll_real_refresh(struct poll *poll, struct fd *fd) {
     // empty union read as "delete" and the guest got the host's ENOENT.
     if (armed)
         types |= POLL_ERR | POLL_HUP;
-    return real_poll_update(&poll->real, fd->real_fd, types, first);
+    return real_poll_update(&poll->real, poll_host_fd(fd), types, first);
 }
 
 // See comment on pollfd_freelist for context
@@ -216,7 +242,7 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
         poll_fd->always_ready = true;
 
     if (poll_fd_is_real(poll_fd)) {
-        bool unpollable = host_fd_unpollable_by_type(fd->real_fd);
+        bool unpollable = !poll_fd_is_nested(fd) && host_fd_unpollable_by_type(fd->real_fd);
         if (!unpollable) {
             err = poll_real_refresh(poll, fd);
             if (err < 0) {
@@ -236,6 +262,8 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
         }
     }
 
+    // It may be ready already, which no host event tells a waiter.
+    poll_notify_locked(poll);
     err = 0;
     goto out;
 unlink:
@@ -313,14 +341,8 @@ int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     // MOD re-arms the userspace readiness state even when the shared host
     // union is unchanged. Wake a waiter already past its readiness scan via
     // the notify pipe, NOT a host MOD (which would duplicate a ready dup's
-    // edge). The poll lock pins the nonblocking pipe; EAGAIN means a wake is
-    // already queued. Notifying every successful MOD also covers emulated fds.
-    if (poll->notify_pipe[1] != -1) {
-        ssize_t written;
-        do {
-            written = write(poll->notify_pipe[1], "", 1);
-        } while (written < 0 && errno == EINTR);
-    }
+    // edge). Notifying every successful MOD also covers emulated fds.
+    poll_notify_locked(poll);
 
     err = 0;
 out:
@@ -335,7 +357,7 @@ void poll_cleanup_fd(struct fd *fd) {
     list_for_each_entry_safe(&fd->poll_fds, poll_fd, tmp, polls) {
         lock(&poll_fd->poll->lock);
         if (poll_fd_is_real(poll_fd))
-            real_poll_update(&poll_fd->poll->real, fd->real_fd, 0, poll_fd);
+            real_poll_update(&poll_fd->poll->real, poll_host_fd(fd), 0, poll_fd);
         list_remove(&poll_fd->polls);
         list_remove(&poll_fd->fds);
         struct poll *poll = poll_fd->poll;
@@ -370,10 +392,13 @@ void poll_wakeup(struct fd *fd, int events) {
         }
         if (poll_fd->types & POLL_EDGETRIGGERED)
             poll_fd->triggered_types &= ~events;
-        if (poll->notify_pipe[1] != -1)
-            write(poll->notify_pipe[1], "", 1);
+        poll_notify_locked(poll);
         unlock(&poll->lock);
-        // oneshot?
+        // An epoll in another epoll became readable. fd->poll_lock keeps this
+        // set, and so its descriptor, from being closed; the locks go from
+        // the inner to the outer descriptor, and there are no circles.
+        if (poll->owner != NULL && !list_empty(&poll->owner->poll_fds))
+            poll_wakeup(poll->owner, POLL_READ);
     }
     unlock(&fd->poll_lock);
 }
@@ -391,6 +416,131 @@ static int poll_shut_listener_types(struct fd *fd) {
     return types;
 }
 
+// What a member is ready for, of what it was registered with, less the edges
+// already told. poll->lock is held.
+static int poll_fd_ready_types(struct poll_fd *poll_fd) {
+    if (poll_fd->oneshot_fired)
+        return 0;
+    struct fd *fd = poll_fd->fd;
+    int types = 0;
+    if (poll_fd->always_ready)
+        types = POLL_READ | POLL_WRITE;
+    else if (fd->ops == &socket_fdops && fd->socket.listen_shut)
+        types = poll_shut_listener_types(fd);
+    // Cut off when net.listen was switched off (fs/sock.c): its calls fail
+    // at once, as for a socket with an error pending.
+    else if (fd->ops == &socket_fdops && __atomic_load_n(&fd->socket.net_revoked, __ATOMIC_ACQUIRE))
+        types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
+    else if (fd->ops->poll)
+        types = fd->ops->poll(fd);
+    types &= poll_fd->types | POLL_HUP | POLL_ERR;
+    if (poll_fd->types & POLL_EDGETRIGGERED)
+        types &= ~poll_fd->triggered_types;
+    return types;
+}
+
+// Host events are new edges for every member they are about: one host
+// registration stands for all guest registrations of a description. poll->lock
+// is held.
+static void poll_take_edges(struct poll *poll, struct real_poll_event *events, int count) {
+    for (int i = 0; i < count; i++) {
+        struct poll_fd *triggered = rpe_data(&events[i]);
+        if (triggered == NULL || triggered->poll != poll)
+            continue;
+        struct poll_fd *member;
+        list_for_each_entry(&poll->poll_fds, member, fds) {
+            if (member->fd == triggered->fd && !member->oneshot_fired &&
+                    member->types & POLL_EDGETRIGGERED)
+                member->triggered_types &= ~rpe_events(&events[i]);
+        }
+    }
+}
+
+int poll_nested_poll(struct fd *fd) {
+    struct poll *poll = fd->epollfd.poll;
+    lock(&poll->lock);
+    // Nobody may be waiting on this set to collect the host's edges.
+    unsigned edges = 0;
+    struct poll_fd *member;
+    list_for_each_entry(&poll->poll_fds, member, fds) {
+        if (member->types & POLL_EDGETRIGGERED && poll_fd_is_real(member))
+            edges++;
+    }
+    bool taken = false;
+    while (edges > 0) {
+        struct real_poll_event e[4];
+        struct timespec now = {0};
+        int count = real_poll_wait(&poll->real, e, 4, &now);
+        if (count <= 0)
+            break;
+        poll_take_edges(poll, e, count);
+        taken = true;
+        edges -= edges < 4 ? edges : 4;
+    }
+    // A waiter of this set may have slept through an edge taken here.
+    if (taken)
+        poll_notify_locked(poll);
+    int types = 0;
+    list_for_each_entry(&poll->poll_fds, member, fds) {
+        if (poll_fd_ready_types(member)) {
+            types = POLL_READ;
+            break;
+        }
+    }
+    unlock(&poll->lock);
+    return types;
+}
+
+// Linux's limit (EP_MAX_NESTS): epolls in a chain.
+#define NEST_MAX 5
+// Held while an epoll goes into another, so that two at once cannot make a
+// circle neither sees.
+static lock_t nest_lock = LOCK_INITIALIZER;
+
+// How many epolls the longest chain from fd down has; more than NEST_MAX when
+// target is among them.
+static int nest_depth_below(struct fd *fd, struct poll *target, int above) {
+    struct poll *poll = fd->epollfd.poll;
+    if (poll == target || above >= NEST_MAX)
+        return NEST_MAX + 1;
+    int most = 0;
+    lock(&poll->lock);
+    struct poll_fd *member;
+    list_for_each_entry(&poll->poll_fds, member, fds) {
+        if (!poll_fd_is_nested(member->fd))
+            continue;
+        int depth = nest_depth_below(member->fd, target, above + 1);
+        if (depth > most)
+            most = depth;
+    }
+    unlock(&poll->lock);
+    return most + 1;
+}
+
+static int nest_depth_above(struct fd *fd) {
+    int most = 0;
+    lock(&fd->poll_lock);
+    struct poll_fd *member;
+    list_for_each_entry(&fd->poll_fds, member, polls) {
+        if (member->poll->owner == NULL)
+            continue;
+        int depth = nest_depth_above(member->poll->owner);
+        if (depth > most)
+            most = depth;
+    }
+    unlock(&fd->poll_lock);
+    return most + 1;
+}
+
+int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info) {
+    lock(&nest_lock);
+    int err = _ELOOP;
+    if (nest_depth_below(fd, poll, 0) + nest_depth_above(poll->owner) <= NEST_MAX)
+        err = poll_add_fd(poll, fd, fd_no, types, info);
+    unlock(&nest_lock);
+    return err;
+}
+
 static uint64_t poll_now_ns(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -400,7 +550,7 @@ static uint64_t poll_now_ns(void) {
 // Never take pids_lock while holding the poll lock: exit can close fds.
 // The exit safety valve may orphan this thread and reap its group while a
 // host wait or readiness callback runs. A pre-check alone cannot pin a group.
-static int poll_task_status(bool idle_check, bool *pending) {
+static int poll_task_status(bool *pending) {
     int res = 0;
     lock(&pids_lock);
     if (current->exiting || current->group == NULL) { res = _EINTR; goto out; }
@@ -412,38 +562,6 @@ static int poll_task_status(bool idle_check, bool *pending) {
             lock(&current->sighand->lock);
             *pending = task_signal_pending(current);
             unlock(&current->sighand->lock);
-        }
-    }
-    if (idle_check && current->pid != 1 && group->tty == NULL) {
-        uint64_t now = poll_now_ns();
-        uint64_t last = atomic_load_explicit(&group->last_progress_ns, memory_order_relaxed);
-        int64_t idle_s = (int64_t)(now - last) / 1000000000LL;
-        if (idle_s >= 60) {
-            bool children = false;
-            unsigned threads = 0, nonblocking = 0;
-            lock(&group->lock);
-            // Do not form an over-aligned task pointer from the list-head
-            // sentinel: UBSan rightly diagnoses that container_of expression.
-            struct list *link;
-            list_for_each(&group->threads, link) {
-                struct task *t = list_entry(link, struct task, group_links);
-                threads++;
-                if (!t->blocking) nonblocking++;
-                struct list *child_link;
-                list_for_each(&t->children, child_link) {
-                    struct task *child = list_entry(child_link, struct task, siblings);
-                    if (child->group != group && !child->zombie) children = true;
-                }
-            }
-            unlock(&group->lock);
-            if (!children && !nonblocking) {
-                printk("SAFETY-VALVE[poll]: pid=%d idle %llds, %u threads -> SIGKILL\n",
-                       current->pid, (long long)idle_s, threads);
-                // Defer exit until the syscall has released its retained fds
-                // and notify pipe. Never exit with poll/pids locks held.
-                send_signal(current, SIGKILL_, SIGINFO_NIL);
-                res = _EINTR;
-            }
         }
     }
 out:
@@ -504,36 +622,22 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
     while (true) {
         bool signal_pending = false;
         unlock(&poll_->lock);
-        int task_status = poll_task_status(false, &signal_pending);
+        int task_status = poll_task_status(&signal_pending);
         lock(&poll_->lock);
         if (task_status) { res = task_status; break; }
         if (harvesting)
             goto wait_backend;
         // check if any fds are ready
         struct poll_fd *poll_fd, *tmp;
+        struct poll_fd *last_told = NULL;
         list_for_each_entry_safe(&poll_->poll_fds, poll_fd, tmp, fds) {
-            if (poll_fd->oneshot_fired)
-                continue;
             struct fd *fd = poll_fd->fd;
-            int poll_types = 0;
-            if (poll_fd->always_ready)
-                poll_types = POLL_READ | POLL_WRITE;
-            else if (fd->ops == &socket_fdops && fd->socket.listen_shut)
-                poll_types = poll_shut_listener_types(fd);
-            // Cut off when net.listen was switched off (fs/sock.c): its
-            // calls fail at once, as for a socket with an error pending.
-            else if (fd->ops == &socket_fdops && __atomic_load_n(&fd->socket.net_revoked, __ATOMIC_ACQUIRE))
-                poll_types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
-            else if (fd->ops->poll)
-                poll_types = fd->ops->poll(fd);
-            poll_types &= poll_fd->types | POLL_HUP | POLL_ERR;
-            if (poll_fd->types & POLL_EDGETRIGGERED) {
-                poll_types &= ~poll_fd->triggered_types;
-            }
+            int poll_types = poll_fd_ready_types(poll_fd);
             if (poll_types) {
                 if (callback(context, poll_types, poll_fd->info) != 1)
                     continue; // A full result buffer must not consume an edge.
                 res++;
+                last_told = poll_fd;
 
                 // The real poll does not actually get the FDs set as oneshot.
                 // But this loop is done while holding the lock, so only one
@@ -565,11 +669,14 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
                 }
             }
         }
-        if (res > 0) {
-            uint64_t now = poll_now_ns();
-            current->last_unblocked_ns = now;
-            break;
+        // The next scan starts after the last one told: with more ready than
+        // asked for, each gets its turn.
+        if (last_told != NULL) {
+            list_remove(&poll_->poll_fds);
+            list_add_after(&last_told->fds, &poll_->poll_fds);
         }
+        if (res > 0)
+            break;
 
         if (signal_pending) {
             res = _EINTR;
@@ -627,7 +734,7 @@ wait_backend:;
         // Balance the snapshot, not the possibly modified member list. A
         // socket can be removed/final-closed while the backend is sleeping.
         sockrestart_end_listen_wait_count(listen_count);
-        task_status = poll_task_status(err == 0, NULL);
+        task_status = poll_task_status(NULL);
         lock(&poll_->lock);
         if (task_status) { res = task_status; break; }
         waited = true;
@@ -644,18 +751,7 @@ wait_backend:;
             break;
         }
 
-        // One host registration represents ALL guest dup registrations.
-        for (int i = 0; i < err; i++) {
-            struct poll_fd *triggered_poll_fd = rpe_data(&e[i]);
-            if (triggered_poll_fd != NULL && triggered_poll_fd->poll == poll_) {
-                struct fd *fd = triggered_poll_fd->fd;
-                list_for_each_entry(&poll_->poll_fds, member, fds) {
-                    if (member->fd == fd && !member->oneshot_fired &&
-                            member->types & POLL_EDGETRIGGERED)
-                        member->triggered_types &= ~rpe_events(&e[i]);
-                }
-            }
-        }
+        poll_take_edges(poll_, e, err);
 
         char notify_byte;
         if (read(poll_->notify_pipe[0], &notify_byte, 1) < 0 && errno != EAGAIN) {
