@@ -1228,6 +1228,27 @@ static int tmpfs_mount(struct mount *mount) {
     return 0;
 }
 
+// The limits only, as on Linux, and none below what is in use.
+static int tmpfs_remount(struct mount *mount, const char *info) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct platform_sysinfo sys = platform_get_sysinfo();
+    uint64_t ram = sys.totalram * (sys.mem_unit ? sys.mem_unit : 1);
+    struct tmp_fs wanted = {.size_limit = fs->size_limit, .inode_limit = fs->inode_limit};
+    struct tmp_inode root = {};
+    int err = parse_options(&wanted, info, tmpfs_memory(ram ? ram : 1ull << 32), &root);
+    if (err < 0)
+        return err;
+    lock(&fs->lock);
+    if (wanted.size_limit / TMPFS_BLOCK < fs->blocks_used || wanted.inode_limit < fs->inodes) {
+        err = _EINVAL;
+    } else {
+        fs->size_limit = wanted.size_limit;
+        fs->inode_limit = wanted.inode_limit;
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
 // Frees the whole tree. Only called once nothing refers to the mount, so no
 // descriptor holds an inode or a directory position: every reference left is
 // the tree's own.
@@ -2251,7 +2272,7 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
         return NULL;
     if ((flags & O_CREAT_) && (flags & O_EXCL_))
         return ERR_PTR(_EEXIST);
-    if (writes && (old->mount->flags & MS_READONLY_))
+    if (writes && !mount_writable(fd_mount(old)))
         return ERR_PTR(_EROFS);
     if ((flags & O_NOATIME_) && !fs_superuser() && current->fsuid != stat.uid)
         return ERR_PTR(_EPERM);
@@ -2281,14 +2302,20 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     unlock(&fs->lock);
     mount_retain(old->mount);
     fd->mount = old->mount;
+    if (old->bind != NULL) {
+        mount_retain(old->bind);
+        fd->bind = old->bind;
+    }
     fd->type = S_IFREG;
     fd->flags = flags;
     inode_retain(old->inode);
     fd->inode = old->inode;
+    if (err == 0 && writes)
+        err = fd_write_hold(fd);
     // As in generic_openat: opened for writing by someone other than root,
     // it loses its set-user-ID and set-group-ID bits.
     if (err == 0 && writes && !fs_superuser() && setattr_chown_mode(stat.mode) != stat.mode)
-        err = tmpfs_fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777));
+        err = tmpfs_fsetattr(fd, make_kill_priv_attr());
     if (err < 0) {
         fd_close(fd);
         return ERR_PTR(err);
@@ -2300,6 +2327,7 @@ const struct fs_ops tmpfs = {
     .name = "tmpfs", .magic = TMPFS_MAGIC,
     .mount = tmpfs_mount,
     .umount = tmpfs_umount,
+    .remount = tmpfs_remount,
     .statfs = tmpfs_statfs,
     .open = tmpfs_open,
     .readlink = tmpfs_readlink,

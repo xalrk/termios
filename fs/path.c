@@ -11,31 +11,44 @@
 // which answers EEXIST or ENOENT (or opens the existing file). In a sticky
 // directory (S_ISVTX, such as /tmp) only the owner of the entry or of the
 // directory may remove it or rename it, or replace it by a rename.
+// On a read-only mount nobody creates or removes anything: EROFS, which Linux
+// finds before it looks at write permission on the directory, for root too.
 static int check_parent_write(const char *path, int flags) {
-    if (fs_superuser())
-        return 0;
     const char *slash = strrchr(path, '/');
     if (slash == NULL)
         return 0; // the root itself
+    char parent[MAX_PATH];
+    size_t len = slash - path;
+    memcpy(parent, path, len);
+    parent[len] = '\0';
+    struct mount *at, *mount = mount_lookup(parent, &at);
+    bool writable = mount_writable(at);
+    mount_release(at);
+    if (writable && fs_superuser()) {
+        mount_release(mount);
+        return 0;
+    }
     int want = flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE);
     char buf[MAX_PATH];
     struct statbuf stat, entry;
-    struct mount *mount;
     strcpy(buf, path);
-    mount = find_mount_and_trim_path(buf);
-    bool exists = mount->fs->stat(mount, buf, &entry) >= 0;
-    mount_release(mount);
-    if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE))
+    struct mount *entry_mount = find_mount_and_trim_path(buf);
+    bool exists = entry_mount->fs->stat(entry_mount, buf, &entry) >= 0;
+    mount_release(entry_mount);
+    if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE)) {
+        mount_release(mount);
         return 0;
-    size_t len = slash - path;
-    memcpy(buf, path, len);
-    buf[len] = '\0';
-    mount = find_mount_and_trim_path(buf);
-    int err = mount->fs->stat(mount, buf, &stat);
+    }
+    int err = mount->fs->stat(mount, parent, &stat);
     mount_release(mount);
     if (err < 0)
         return err;
-    err = access_check(&stat, AC_W | AC_X);
+    err = access_check(&stat, AC_X);
+    if (err < 0)
+        return err;
+    if (!writable)
+        return _EROFS;
+    err = access_check(&stat, AC_W);
     if (err < 0)
         return err;
     if ((want & N_PARENT_DIR_REMOVE) && exists && (stat.mode & S_ISVTX) &&
@@ -202,14 +215,16 @@ restart:;
             char possible_symlink[MAX_PATH];
             *o = '\0';
             strcpy(possible_symlink, out);
-            struct mount *mount = find_mount_and_trim_path(possible_symlink);
+            int mount_flags;
+            bool mount_point;
+            struct mount *mount = mount_lookup_step(possible_symlink, &mount_flags, &mount_point);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
-            if (mount->fs->readlink && !keep_link)
+            if (mount->fs->readlink && !keep_link && !mount_point)
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
             if (res >= 0) {
                 int denied = may_follow_link(mount, possible_symlink);
-                if ((flags & N_NO_SYMLINKS) ||
+                if ((flags & N_NO_SYMLINKS) || (mount_flags & MS_NOSYMFOLLOW_) ||
                         ((flags & N_NO_MAGICLINKS) && is_magic_link(mount, possible_symlink)))
                     denied = _ELOOP;
                 mount_release(mount);

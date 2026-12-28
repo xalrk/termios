@@ -6,32 +6,12 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/path.h"
+#include "fs/real.h"
 #include "fs/dev.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fsnotify.h"
-
-struct mount *find_mount_and_trim_path(char *path) {
-    struct mount *mount = mount_find(path);
-    char *dst = path;
-    const char *src = path + strlen(mount->point);
-    while (*src != '\0')
-        *dst++ = *src++;
-    *dst = '\0';
-    return mount;
-}
-
-bool contains_mount_point(const char *path) {
-    struct mount *mount;
-    list_for_each_entry(&mounts, mount, mounts) {
-        int n = strlen(path);
-        if (strncmp(path, mount->point, n) == 0 &&
-                (mount->point[n] == '\0' || mount->point[n] == '/'))
-            return true;
-    }
-    return false;
-}
 
 // Root, or the app's own code running with no guest task.
 static bool fs_privileged(void) {
@@ -46,7 +26,7 @@ static bool mode_has_priv(mode_t_ mode) {
 
 // Goes up when any file gets one of those bits, so that a write need not look
 // at its file's mode unless that happened since the descriptor's last look.
-static atomic_uint priv_changes = 1;
+static _Atomic uint64_t priv_changes = 1;
 
 void fs_priv_changed(struct attr *attr) {
     if (attr->type == attr_mode && (attr->mode & (S_ISUID | S_ISGID)))
@@ -54,7 +34,7 @@ void fs_priv_changed(struct attr *attr) {
 }
 
 void fd_priv_written(struct fd *fd) {
-    unsigned changes = atomic_load(&priv_changes);
+    uint64_t changes = atomic_load(&priv_changes);
     if (atomic_load(&fd->priv_checked) == changes || fs_privileged())
         return;
     struct mount *mount = fd->mount;
@@ -65,9 +45,98 @@ void fd_priv_written(struct fd *fd) {
     if (mount->fs->fstat(fd, &stat) < 0)
         return;
     if (mode_has_priv(stat.mode) &&
-            mount->fs->fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777)) < 0)
+            mount->fs->fsetattr(fd, make_kill_priv_attr()) < 0)
         return;
     atomic_store(&fd->priv_checked, changes);
+}
+
+// The mount a path is on (at) and the one that serves it (mount), with the
+// path made relative to it, ready to be changed: EROFS on a read-only mount.
+// The path is made relative either way.
+struct change {
+    struct mount *mount, *at;
+};
+
+static int change_begin(struct change *change, char *path) {
+    change->mount = mount_lookup(path, &change->at);
+    int err = mount_write_begin(change->at);
+    if (err < 0) {
+        mount_release(change->at);
+        mount_release(change->mount);
+    }
+    return err;
+}
+
+static void change_end(struct change *change) {
+    mount_write_end(change->at);
+    mount_release(change->at);
+    mount_release(change->mount);
+}
+
+// Whether open descriptors are counted in the inode, so that a program is not
+// started while it is written: where an inode number names one file for as
+// long as it is open, whatever happens to its name.
+static bool counts_writers(struct mount *mount) {
+    return mount->fs == &fakefs || mount->fs == &tmpfs;
+}
+
+static int inode_write_begin(struct inode_data *inode) {
+    lock(&inodes_lock);
+    int err = inode->executing != 0 ? _ETXTBSY : 0;
+    if (err == 0)
+        inode->writers++;
+    unlock(&inodes_lock);
+    return err;
+}
+
+static void inode_write_end(struct inode_data *inode) {
+    lock(&inodes_lock);
+    inode->writers--;
+    unlock(&inodes_lock);
+}
+
+int fd_exec_begin(struct fd *fd) {
+    if (fd->inode == NULL)
+        return 0;
+    lock(&inodes_lock);
+    int err = fd->inode->writers != 0 ? _ETXTBSY : 0;
+    if (err == 0)
+        fd->inode->executing++;
+    unlock(&inodes_lock);
+    return err;
+}
+
+void fd_exec_end(struct fd *fd) {
+    if (fd->inode != NULL)
+        inode_executing_add(fd->inode, -1);
+}
+
+int fd_write_hold(struct fd *fd) {
+    if (fd->writes || fd->mount == NULL)
+        return 0;
+    int err = mount_write_begin(fd_mount(fd));
+    fd->writes = err == 0;
+    return err;
+}
+
+void fd_mount_put(struct fd *fd) {
+    if (fd->writes_inode)
+        inode_write_end(fd->inode);
+    if (fd->writes)
+        mount_write_end(fd_mount(fd));
+    if (fd->bind != NULL)
+        mount_release(fd->bind);
+    fd->writes = fd->writes_inode = false;
+    fd->bind = NULL;
+}
+
+// Gives a new descriptor the mounts found by mount_lookup, references and all.
+static void fd_set_mount(struct fd *fd, struct mount *mount, struct mount *at) {
+    fd->mount = mount;
+    if (at != mount)
+        fd->bind = at;
+    else
+        mount_release(at);
 }
 
 static bool ends_with_slash(const char *path) {
@@ -109,53 +178,67 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         path_normalize(at, path_raw, path, normalize_flags);
     if (err < 0)
         return ERR_PTR(err);
-    struct mount *mount = find_mount_and_trim_path(path);
-    if (exclusive && mount->fs->stat != NULL) {
-        struct statbuf existing;
-        if (mount->fs->stat(mount, path, &existing) == 0 && S_ISLNK(existing.mode)) {
-            mount_release(mount);
-            return ERR_PTR(_EEXIST);
+    bool path_only = flags & O_PATH_;
+    bool for_writing = (flags & (O_WRONLY_ | O_RDWR_)) && !path_only;
+    bool truncates = (flags & O_TRUNC_) && !path_only;
+    struct mount *at_mount, *mount = mount_lookup(path, &at_mount);
+    // What opening may change is checked before the open that changes it.
+    struct statbuf existing;
+    bool creates = false; // makes the file
+    bool held = false; // the mount stays writable until the open is done
+    struct inode_data *truncated = NULL; // counted as being written
+    int open_flags = flags;
+    if (((flags & O_CREAT_) || truncates) && mount->fs->stat != NULL) {
+        err = mount->fs->stat(mount, path, &existing);
+        bool exists = err == 0;
+        if (exists && exclusive) {
+            err = _EEXIST;
+            goto error_no_fd;
         }
-    }
-    // A running program's file is not truncated on open (ETXTBSY). Checked
-    // before the open, which would truncate it; other opens for writing are
-    // checked below, once the inode is known.
-    bool for_writing = (flags & (O_WRONLY_ | O_RDWR_)) && !(flags & O_PATH_);
-    if (for_writing && (flags & O_TRUNC_) && mount->fs->stat != NULL) {
-        struct statbuf existing;
-        if (mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
-                inode_is_executing(mount, existing.inode)) {
-            mount_release(mount);
-            return ERR_PTR(_ETXTBSY);
+        creates = !exists;
+        held = mount_write_begin(at_mount) == 0;
+        if (!held) {
+            // Devices, FIFOs and sockets open as they would without the
+            // flags; a file is neither made nor truncated.
+            if (exists)
+                err = S_ISDIR(existing.mode) ? _EISDIR : S_ISREG(existing.mode) && truncates ? _EROFS : 0;
+            else if (err == _ENOENT && (flags & O_CREAT_))
+                err = _EROFS;
+            if (err < 0)
+                goto error_no_fd;
+            open_flags &= ~(O_CREAT_ | O_EXCL_ | O_TRUNC_);
         }
-    }
-    // A file this open creates is opened with the access asked for, whatever
-    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
-    // O_TRUNC needs write permission whatever the access mode, and it is
-    // checked before the open, which truncates.
-    bool creates = false;
-    bool truncates = (flags & O_TRUNC_) && !(flags & O_PATH_);
-    if (((flags & O_CREAT_) || truncates) && !fs_privileged() && mount->fs->stat != NULL) {
-        struct statbuf existing;
-        creates = mount->fs->stat(mount, path, &existing) < 0;
-        if (!creates && truncates && S_ISREG(existing.mode) && access_check(&existing, AC_W) < 0) {
-            mount_release(mount);
-            return ERR_PTR(_EACCES);
+        if (exists && truncates && S_ISREG(existing.mode)) {
+            // O_TRUNC needs write permission whatever the access mode.
+            err = fs_privileged() ? 0 : access_check(&existing, AC_W);
+            // A running program's file is not truncated (ETXTBSY).
+            if (err == 0 && counts_writers(mount)) {
+                truncated = inode_get(mount, existing.inode);
+                err = truncated == NULL ? _ENOMEM : inode_write_begin(truncated);
+                if (err < 0 && truncated != NULL) {
+                    inode_release(truncated);
+                    truncated = NULL;
+                }
+            } else if (err == 0 && inode_is_executing(mount, existing.inode)) {
+                err = _ETXTBSY;
+            }
+            if (err < 0)
+                goto error_no_fd;
         }
     }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
         fsnotify_lookup(mount, path, &before);
-    unsigned changes = atomic_load(&priv_changes);
-    struct fd *fd = mount->fs->open(mount, path, flags, mode);
+    uint64_t changes = atomic_load(&priv_changes);
+    struct fd *fd = mount->fs->open(mount, path, open_flags, mode);
     if (IS_ERR(fd)) {
         // if an error happens after this point, fd_close will release the
-        // mount, but right now we need to do it manually
-        mount_release(mount);
-        return fd;
+        // mounts, but right now we need to do it manually
+        err = PTR_ERR(fd);
+        goto error_no_fd;
     }
-    fd->mount = mount;
+    fd_set_mount(fd, mount, at_mount);
 
     struct statbuf stat;
     // Filesystem callbacks must not run under the global inode lock. Procfs
@@ -185,7 +268,12 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // O_PATH names a file without opening it: no permission is needed, and
     // a link (left unresolved by O_NOFOLLOW), a device or a socket is the
     // object itself.
-    bool path_only = flags & O_PATH_;
+    // A file this open creates is opened with the access asked for, whatever
+    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
+    if (for_writing && S_ISREG(stat.mode) && mount->sb_readonly) {
+        err = _EROFS;
+        goto error;
+    }
     if (!path_only && !creates) {
         err = access_check(&stat, accmode);
         if (err < 0)
@@ -212,7 +300,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
             type = DEV_CHAR;
         // Device nodes on a nodev mount do not open, as on Linux.
         err = _EACCES;
-        if (mount->flags & MS_NODEV_)
+        if (fd_mount(fd)->flags & MS_NODEV_)
             goto error;
         err = dev_open(dev_major(stat.rdev), dev_minor(stat.rdev), type, fd);
         if (err < 0)
@@ -224,15 +312,26 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = _EISDIR;
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
         goto error;
-    err = _ETXTBSY;
-    if (for_writing && S_ISREG(fd->type) && inode_is_executing(mount, stat.inode))
-        goto error;
+    if (for_writing && S_ISREG(fd->type)) {
+        err = fd_write_hold(fd);
+        if (err < 0)
+            goto error;
+        if (counts_writers(mount)) {
+            err = inode_write_begin(fd->inode);
+            if (err < 0)
+                goto error;
+            fd->writes_inode = true;
+        } else if (inode_is_executing(mount, stat.inode)) {
+            err = _ETXTBSY;
+            goto error;
+        }
+    }
     // Opened for writing by someone other than root: a set-user-ID or
     // set-group-ID program loses those bits now, before any write, mapping
     // or copy into it (Linux clears them at the first write).
     if (for_writing && !creates && !fs_privileged() && mode_has_priv(stat.mode) &&
             mount->fs->fsetattr != NULL) {
-        err = mount->fs->fsetattr(fd, make_forced_attr(mode, setattr_chown_mode(stat.mode) & 07777));
+        err = mount->fs->fsetattr(fd, make_kill_priv_attr());
         if (err < 0)
             goto error;
         stat.mode = setattr_chown_mode(stat.mode);
@@ -247,10 +346,29 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         if (before.has_ino && flags & O_TRUNC_ && flags & (O_WRONLY_ | O_RDWR_) && S_ISREG(fd->type))
             fd->fsnotify_flags |= FSNOTIFY_FD_TRUNCATED; // reported after IN_OPEN
     }
-    return fd;
+    err = 0;
 
 error:
+    if (truncated != NULL) {
+        inode_write_end(truncated);
+        inode_release(truncated);
+    }
+    if (held)
+        mount_write_end(fd_mount(fd));
+    if (err == 0)
+        return fd;
     fd_close(fd);
+    return ERR_PTR(err);
+
+error_no_fd:
+    if (truncated != NULL) {
+        inode_write_end(truncated);
+        inode_release(truncated);
+    }
+    if (held)
+        mount_write_end(at_mount);
+    mount_release(at_mount);
+    mount_release(mount);
     return ERR_PTR(err);
 }
 
@@ -270,20 +388,99 @@ struct fd *generic_open(const char *path, int flags, int mode) {
     return generic_openat(AT_PWD, path, flags, mode);
 }
 
+// The rest of generic_openat for a program: path is relative to mount.
+static struct fd *open_exec(struct mount *mount, struct mount *at_mount, const char *path) {
+    struct statbuf stat;
+    int err = mount->fs->stat != NULL ? mount->fs->stat(mount, path, &stat) : _EACCES;
+    // Looked at before the open too: opening a FIFO or a device would wait or
+    // have an effect.
+    if (err == 0)
+        err = S_ISLNK(stat.mode) ? _ELOOP : !S_ISREG(stat.mode) ? _EACCES : access_check(&stat, AC_X);
+    struct fd *fd = err < 0 ? ERR_PTR(err) : mount->fs->open(mount, path, O_RDONLY_, 0);
+    if (IS_ERR(fd)) {
+        mount_release(at_mount);
+        mount_release(mount);
+        return fd;
+    }
+    fd_set_mount(fd, mount, at_mount);
+    err = mount->fs->fstat(fd, &stat);
+    if (err == 0 && !S_ISREG(stat.mode))
+        err = _EACCES;
+    if (err == 0)
+        err = access_check(&stat, AC_X);
+    if (err == 0 && fd->inode == NULL) {
+        fd->inode = inode_get(mount, stat.inode);
+        if (fd->inode == NULL)
+            err = _ENOMEM;
+    }
+    if (err < 0) {
+        fd_close(fd);
+        return ERR_PTR(err);
+    }
+    fd->type = S_IFREG;
+    fd->flags = O_RDONLY_;
+    return fd;
+}
+
+struct fd *generic_open_exec(struct fd *at, const char *path_raw, int flags) {
+    char path[MAX_PATH];
+    int err = path_normalize(at, path_raw, path, flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW);
+    if (err < 0)
+        return ERR_PTR(err);
+    struct mount *at_mount, *mount = mount_lookup(path, &at_mount);
+    return open_exec(mount, at_mount, path);
+}
+
+struct fd *generic_open_exec_fd(struct fd *named) {
+    struct mount *mount = named->mount;
+    if (S_ISLNK(named->type))
+        return ERR_PTR(_ELOOP);
+    if (!S_ISREG(named->type) || is_adhoc_fd(named))
+        return ERR_PTR(_EACCES);
+    // These hold the file itself open, also with O_PATH and once its name is
+    // gone.
+    if (named->ops == &realfs_fdops || mount->fs == &fakefs || mount->fs == &tmpfs)
+        return fd_retain(named);
+    char path[MAX_PATH];
+    int err = mount->fs->getpath != NULL ? mount->fs->getpath(named, path) : _EACCES;
+    if (err < 0)
+        return ERR_PTR(err);
+    mount_retain(mount);
+    mount_retain(fd_mount(named));
+    struct fd *fd = open_exec(mount, fd_mount(named), path);
+    if (!IS_ERR(fd) && (named->inode == NULL || fd->inode->number != named->inode->number)) {
+        fd_close(fd); // another file has the name now
+        return ERR_PTR(_ENOENT);
+    }
+    return fd;
+}
+
 int generic_getpath(struct fd *fd, char *buf) {
+    int err = fd->mount->fs->getpath(fd, buf);
+    if (err < 0)
+        return err;
     // Paths are resolved as strings. A lazily unmounted mount no longer has
     // a path: one built from its old mount point would name whatever is
     // there now, so a working directory or directory descriptor left inside
     // it resolves nothing (Linux would resolve inside the detached tree).
-    if (fd->mount != NULL && fd->mount->detached)
-        return _ENOENT;
-    int err = fd->mount->fs->getpath(fd, buf);
+    // What a bind mount does not show has no path through it either.
+    struct mount *mount = fd_mount(fd);
+    lock(&mounts_lock);
+    const char *point = mount->point, *root = mount->root != NULL ? mount->root : "";
+    size_t root_len = strlen(root), point_len = strlen(point), len = strlen(buf);
+    if (mount->detached || strncmp(buf, root, root_len) != 0 ||
+            (root_len != 0 && buf[root_len] != '/' && buf[root_len] != '\0' &&
+             strcmp(buf + root_len, " (deleted)") != 0)) {
+        err = _ENOENT;
+    } else if (len - root_len + point_len >= MAX_PATH) {
+        err = _ENAMETOOLONG;
+    } else {
+        memmove(buf + point_len, buf + root_len, len - root_len + 1);
+        memcpy(buf, point, point_len);
+    }
+    unlock(&mounts_lock);
     if (err < 0)
         return err;
-    if (strlen(buf) + strlen(fd->mount->point) >= MAX_PATH)
-        return _ENAMETOOLONG;
-    memmove(buf + strlen(fd->mount->point), buf, strlen(buf) + 1);
-    memcpy(buf, fd->mount->point, strlen(fd->mount->point));
     if (buf[0] == '\0')
         strcpy(buf, "/");
     return 0;
@@ -349,19 +546,42 @@ static bool path_exists(const char *path) {
     return exists;
 }
 
+int mount_access_check(struct mount *at, struct statbuf *stat, int mode) {
+    if ((mode & AC_X) && S_ISREG(stat->mode) && (at->flags & MS_NOEXEC_))
+        return _EACCES;
+    // Devices, FIFOs and sockets are written to without a change of the file
+    // system. One that is read-only itself comes before the permissions, a
+    // mount of it that is, after them.
+    bool changes = (mode & AC_W) && (S_ISREG(stat->mode) || S_ISDIR(stat->mode) || S_ISLNK(stat->mode));
+    if (changes && (at->origin != NULL ? at->origin : at)->sb_readonly)
+        return _EROFS;
+    int err = access_check(stat, mode);
+    return err == 0 && changes && !mount_writable(at) ? _EROFS : err;
+}
+
 int generic_accessat(struct fd *dirfd, const char *path_raw, int mode, bool follow_links) {
     char path[MAX_PATH];
     int err = path_normalize(dirfd, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
 
-    struct mount *mount = find_mount_and_trim_path(path);
+    struct mount *at, *mount = mount_lookup(path, &at);
     struct statbuf stat = {};
     err = mount->fs->stat(mount, path, &stat);
+    if (err >= 0)
+        err = mount_access_check(at, &stat, mode);
+    mount_release(at);
     mount_release(mount);
-    if (err < 0)
+    return err;
+}
+
+// The error of a call that makes path_raw (path normalized) and got err: on a
+// read-only mount a name that is taken is EEXIST, and one with a slash at the
+// end that is not there ENOENT, before EROFS.
+static int create_error(int err, const char *path_raw, const char *path) {
+    if (err != _EROFS)
         return err;
-    return access_check(&stat, mode);
+    return path_exists(path) ? _EEXIST : ends_with_slash(path_raw) ? _ENOENT : _EROFS;
 }
 
 int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow_links) {
@@ -372,11 +592,17 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
     char dst[MAX_PATH];
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
-        return err;
+        return create_error(err, dst_raw, dst);
     if (ends_with_slash(dst_raw) && !path_exists(dst))
         return _ENOENT;
-    struct mount *mount = find_mount_and_trim_path(src);
-    struct mount *dst_mount = find_mount_and_trim_path(dst);
+    char dst_full[MAX_PATH];
+    strcpy(dst_full, dst);
+    struct change change;
+    err = change_begin(&change, dst);
+    if (err < 0)
+        return create_error(err, dst_raw, dst_full);
+    struct mount *dst_mount = change.mount;
+    struct mount *src_at_mount, *mount = mount_lookup(src, &src_at_mount);
     struct fsnotify_obj before;
     bool notify = fsnotify_active();
     if (notify)
@@ -392,7 +618,7 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
              (src_stat.mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) ||
              access_check(&src_stat, AC_R | AC_W) < 0))
         err = _EPERM;
-    else if (mount != dst_mount)
+    else if (src_at_mount != change.at)
         err = _EXDEV;
     else if (mount->fs->link == NULL)
         err = _EPERM;
@@ -400,8 +626,9 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
         err = mount->fs->link(mount, src, dst);
     if (notify && err >= 0)
         fsnotify_linked(&before, dst_mount, dst);
+    mount_release(src_at_mount);
     mount_release(mount);
-    mount_release(dst_mount);
+    change_end(&change);
     return err;
 }
 
@@ -414,7 +641,15 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_REMOVE);
     if (err < 0)
         return err;
-    struct mount *mount = find_mount_and_trim_path(path);
+    if (contains_mount_point(path)) {
+        struct statbuf stat;
+        return generic_statat(at, path_raw, &stat, false) == 0 && S_ISDIR(stat.mode) ? _EISDIR : _EBUSY;
+    }
+    struct change change;
+    err = change_begin(&change, path);
+    if (err < 0)
+        return err;
+    struct mount *mount = change.mount;
     struct fsnotify_obj before;
     bool notify = fsnotify_active();
     if (notify)
@@ -433,7 +668,55 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     }
     if (notify && err >= 0)
         fsnotify_unlinked(&before);
-    mount_release(mount);
+    change_end(&change);
+    return err;
+}
+
+// rename on one mount: src and dst are relative to it, src_full and dst_full
+// are not.
+static int rename_in_mount(struct mount *mount, const char *src, const char *dst, const char *src_full,
+        const char *dst_full, int flags) {
+    bool dst_exists = path_exists(dst_full);
+    if (((flags & (RENAME_NOREPLACE_ | RENAME_EXCHANGE_)) && !path_exists(src_full)) ||
+            ((flags & RENAME_EXCHANGE_) && !dst_exists))
+        return _ENOENT;
+    if ((flags & RENAME_NOREPLACE_) && dst_exists)
+        return _EEXIST;
+    if (flags & RENAME_EXCHANGE_) {
+        // Neither may go below the other.
+        size_t src_len = strlen(src), dst_len = strlen(dst);
+        if ((strncmp(src, dst, dst_len) == 0 && src[dst_len] == '/') ||
+                (strncmp(dst, src, src_len) == 0 && dst[src_len] == '/'))
+            return _EINVAL;
+    }
+    // Moving a directory to another directory rewrites its "..": that
+    // needs write permission on the directory itself, as on Linux.
+    struct statbuf src_stat;
+    if (!fs_privileged() && mount->fs->stat != NULL &&
+            mount->fs->stat(mount, src, &src_stat) == 0 && S_ISDIR(src_stat.mode)) {
+        const char *src_slash = strrchr(src, '/'), *dst_slash = strrchr(dst, '/');
+        size_t src_dir = src_slash ? (size_t) (src_slash - src) : 0;
+        size_t dst_dir = dst_slash ? (size_t) (dst_slash - dst) : 0;
+        if ((src_dir != dst_dir || strncmp(src, dst, src_dir) != 0) && access_check(&src_stat, AC_W) < 0)
+            return _EACCES;
+    }
+    struct fsnotify_obj before_src, before_dst;
+    bool notify = fsnotify_active();
+    if (notify) {
+        fsnotify_lookup(mount, src, &before_src);
+        fsnotify_lookup(mount, dst, &before_dst);
+    }
+    int err;
+    if (mount->fs->rename == NULL)
+        err = _EPERM;
+    else if (flags != 0)
+        err = mount->fs->rename2 != NULL ? mount->fs->rename2(mount, src, dst, flags) : _EINVAL;
+    else
+        err = mount->fs->rename(mount, src, dst);
+    if (err >= 0)
+        mounts_renamed(mount, src, dst, flags & RENAME_EXCHANGE_);
+    if (notify && err >= 0)
+        fsnotify_renamed(&before_src, &before_dst);
     return err;
 }
 
@@ -444,61 +727,29 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
 int generic_renameat2(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, int flags) {
     char src[MAX_PATH];
     /* Rename removes the src from its parent directory, so we also need
-     * write permission on src's parent — not just dst's. */
+     * write permission on src's parent — not just dst's. EROFS waits: the
+     * two may be on different mounts, which Linux finds first. */
     int err = path_normalize(src_at, src_raw, src, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_REMOVE);
-    if (err < 0)
+    if (err < 0 && err != _EROFS)
         return err;
     char dst[MAX_PATH];
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE);
-    if (err < 0)
+    if (err < 0 && err != _EROFS)
         return err;
-    if (contains_mount_point(src))
+    if (contains_mount_point(src) || contains_mount_point(dst))
         return _EBUSY;
-    if ((flags & RENAME_NOREPLACE_) && path_exists(src) && path_exists(dst))
-        return _EEXIST;
-    if (flags & RENAME_EXCHANGE_) {
-        if (!path_exists(src) || !path_exists(dst))
-            return _ENOENT;
-        if (contains_mount_point(dst))
-            return _EBUSY;
-        // Neither may go below the other.
-        size_t src_len = strlen(src), dst_len = strlen(dst);
-        if ((strncmp(src, dst, dst_len) == 0 && src[dst_len] == '/') ||
-                (strncmp(dst, src, src_len) == 0 && dst[src_len] == '/'))
-            return _EINVAL;
+    char src_full[MAX_PATH], dst_full[MAX_PATH];
+    strcpy(src_full, src);
+    strcpy(dst_full, dst);
+    struct mount *src_at_mount, *dst_at_mount;
+    struct mount *mount = mount_lookup(src, &src_at_mount), *dst_mount = mount_lookup(dst, &dst_at_mount);
+    err = src_at_mount != dst_at_mount ? _EXDEV : mount_write_begin(src_at_mount);
+    if (err == 0) {
+        err = rename_in_mount(mount, src, dst, src_full, dst_full, flags);
+        mount_write_end(src_at_mount);
     }
-    struct mount *mount = find_mount_and_trim_path(src);
-    struct mount *dst_mount = find_mount_and_trim_path(dst);
-    // Moving a directory to another directory rewrites its "..": that
-    // needs write permission on the directory itself, as on Linux.
-    struct statbuf src_stat;
-    if (!fs_privileged() && mount == dst_mount && mount->fs->stat != NULL &&
-            mount->fs->stat(mount, src, &src_stat) == 0 && S_ISDIR(src_stat.mode)) {
-        const char *src_slash = strrchr(src, '/'), *dst_slash = strrchr(dst, '/');
-        size_t src_dir = src_slash ? (size_t) (src_slash - src) : 0;
-        size_t dst_dir = dst_slash ? (size_t) (dst_slash - dst) : 0;
-        if ((src_dir != dst_dir || strncmp(src, dst, src_dir) != 0) && access_check(&src_stat, AC_W) < 0) {
-            mount_release(mount);
-            mount_release(dst_mount);
-            return _EACCES;
-        }
-    }
-    struct fsnotify_obj before_src, before_dst;
-    bool notify = fsnotify_active() && mount == dst_mount;
-    if (notify) {
-        fsnotify_lookup(mount, src, &before_src);
-        fsnotify_lookup(mount, dst, &before_dst);
-    }
-    if (mount != dst_mount)
-        err = _EXDEV;
-    else if (mount->fs->rename == NULL)
-        err = _EPERM;
-    else if (flags != 0)
-        err = mount->fs->rename2 != NULL ? mount->fs->rename2(mount, src, dst, flags) : _EINVAL;
-    else
-        err = mount->fs->rename(mount, src, dst);
-    if (notify && err >= 0)
-        fsnotify_renamed(&before_src, &before_dst);
+    mount_release(src_at_mount);
+    mount_release(dst_at_mount);
     mount_release(mount);
     mount_release(dst_mount);
     return err;
@@ -510,16 +761,22 @@ int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
         return _ENOENT;
     int err = path_normalize(at, link_raw, link, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
-        return err;
+        return create_error(err, link_raw, link);
     if (ends_with_slash(link_raw) && !path_exists(link))
         return _ENOENT;
-    struct mount *mount = find_mount_and_trim_path(link);
+    char full[MAX_PATH];
+    strcpy(full, link);
+    struct change change;
+    err = change_begin(&change, link);
+    if (err < 0)
+        return create_error(err, link_raw, full);
+    struct mount *mount = change.mount;
     err = _EPERM;
     if (mount->fs->symlink)
         err = mount->fs->symlink(mount, target, link);
     if (err >= 0 && fsnotify_active())
         fsnotify_created(mount, link);
-    mount_release(mount);
+    change_end(&change);
     return err;
 }
 
@@ -536,16 +793,22 @@ int generic_mknodat_excl(struct fd *at, const char *path_raw, mode_t_ mode, dev_
     char path[MAX_PATH];
     int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
-        return err;
+        return create_error(err, path_raw, path);
     if (ends_with_slash(path_raw) && !path_exists(path))
         return _ENOENT;
-    struct mount *mount = find_mount_and_trim_path(path);
+    char full[MAX_PATH];
+    strcpy(full, path);
+    struct change change;
+    err = change_begin(&change, path);
+    if (err < 0)
+        return create_error(err, path_raw, full);
+    struct mount *mount = change.mount;
     err = _EPERM;
     if (mount->fs->mknod)
         err = mount->fs->mknod(mount, path, mode, dev);
     if (err >= 0 && fsnotify_active())
         fsnotify_created(mount, path);
-    mount_release(mount);
+    change_end(&change);
     return err;
 }
 
@@ -584,28 +847,26 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
     int err = path_normalize(at, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
-    struct mount *mount = find_mount_and_trim_path(path);
-    err = _EPERM;
+    struct mount *at_mount, *mount = mount_lookup(path, &at_mount);
     struct statbuf existing;
-    bool have = mount->fs->stat != NULL && mount->fs->stat(mount, path, &existing) == 0;
+    int stat_err = mount->fs->stat != NULL ? mount->fs->stat(mount, path, &existing) : _EPERM;
+    bool have = stat_err == 0;
+    // Nothing there, or nothing a size can be set of, comes before EROFS.
+    int held = !have ? stat_err :
+        attr.type == attr_size && S_ISDIR(existing.mode) ? _EISDIR :
+        attr.type == attr_size && (attr.size < 0 || !S_ISREG(existing.mode)) ? _EINVAL :
+        mount_write_begin(at_mount);
+    err = _EPERM;
     // Linux's permission rules (the file systems that keep owners check
     // again where the change is made, against a file swapped in meanwhile).
-    int denied = 0;
-    if (have && attr.type == attr_size) {
-        if (S_ISDIR(existing.mode))
-            denied = _EISDIR;
-        else if (!fs_privileged() && access_check(&existing, AC_W) < 0)
-            denied = _EACCES;
-        else if (attr.size < 0)
-            denied = _EINVAL;
-        else if (!S_ISREG(existing.mode))
-            denied = _EINVAL;
-    } else if (have) {
+    int denied = held;
+    if (denied == 0 && attr.type == attr_size)
+        denied = fs_privileged() ? 0 : access_check(&existing, AC_W);
+    else if (denied == 0)
         denied = setattr_check(existing.uid, existing.gid, &attr);
-    }
     if (denied < 0)
         err = denied;
-    else if (attr.type == attr_size && have && S_ISREG(existing.mode) &&
+    else if (attr.type == attr_size &&
             inode_is_executing(mount, existing.inode))
         err = _ETXTBSY; // truncate() of a running program's file
     else if (mount->fs->setattr)
@@ -614,10 +875,13 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         fs_priv_changed(&attr);
     // truncate() by someone other than root clears set-user-ID and
     // set-group-ID, as a write does.
-    if (err >= 0 && attr.type == attr_size && have && !fs_privileged() && mode_has_priv(existing.mode))
-        mount->fs->setattr(mount, path, make_forced_attr(mode, setattr_chown_mode(existing.mode) & 07777));
+    if (err >= 0 && attr.type == attr_size && !fs_privileged() && mode_has_priv(existing.mode))
+        mount->fs->setattr(mount, path, make_kill_priv_attr());
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
+    if (held == 0)
+        mount_write_end(at_mount);
+    mount_release(at_mount);
     mount_release(mount);
     return err;
 }
@@ -627,13 +891,17 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
     int err = path_normalize(at, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
-    struct mount *mount = find_mount_and_trim_path(path);
+    struct change change;
+    err = change_begin(&change, path);
+    if (err < 0)
+        return err;
+    struct mount *mount = change.mount;
     err = _EPERM;
     if (mount->fs->utime)
         err = mount->fs->utime(mount, path, atime, mtime);
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, IN_ATTRIB_);
-    mount_release(mount);
+    change_end(&change);
     return err;
 }
 
@@ -642,17 +910,19 @@ int generic_futime(struct fd *fd, struct timespec atime, struct timespec mtime) 
     if (is_adhoc_fd(fd))
         return S_ISFIFO(fd->stat.mode) || S_ISSOCK(fd->stat.mode) ? 0 : _EPERM;
     const struct fs_ops *fs = fd->mount->fs;
-    int err;
+    int err = mount_write_begin(fd_mount(fd));
+    if (err < 0)
+        return err;
     if (fs->futime != NULL && !(fd->flags & O_PATH_) && (S_ISREG(fd->type) || S_ISDIR(fd->type))) {
         err = fs->futime(fd, atime, mtime);
     } else {
         // A device, a FIFO, or a file only named (O_PATH): by its path.
         char path[MAX_PATH];
         err = fs->getpath(fd, path);
-        if (err < 0)
-            return err;
-        err = fs->utime != NULL ? fs->utime(fd->mount, path, atime, mtime) : _EPERM;
+        if (err >= 0)
+            err = fs->utime != NULL ? fs->utime(fd->mount, path, atime, mtime) : _EPERM;
     }
+    mount_write_end(fd_mount(fd));
     if (err >= 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_ATTRIB_);
     return err;
@@ -675,14 +945,20 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
     char path[MAX_PATH];
     int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
-        return err;
-    struct mount *mount = find_mount_and_trim_path(path);
+        return err == _EROFS && path_exists(path) ? _EEXIST : err;
+    char full[MAX_PATH];
+    strcpy(full, path);
+    struct change change;
+    err = change_begin(&change, path);
+    if (err < 0)
+        return path_exists(full) ? _EEXIST : err;
+    struct mount *mount = change.mount;
     err = _EPERM;
     if (mount->fs->mkdir)
         err = mount->fs->mkdir(mount, path, mode);
     if (err >= 0 && fsnotify_active())
         fsnotify_created(mount, path);
-    mount_release(mount);
+    change_end(&change);
     return err;
 }
 
@@ -704,7 +980,11 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
         return err;
     if (contains_mount_point(path))
         return _EBUSY;
-    struct mount *mount = find_mount_and_trim_path(path);
+    struct change change;
+    err = change_begin(&change, path);
+    if (err < 0)
+        return err;
+    struct mount *mount = change.mount;
     struct fsnotify_obj before;
     bool notify = fsnotify_active();
     if (notify)
@@ -714,7 +994,7 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
         err = mount->fs->rmdir(mount, path);
     if (notify && err >= 0)
         fsnotify_unlinked(&before);
-    mount_release(mount);
+    change_end(&change);
     return err;
 }
 

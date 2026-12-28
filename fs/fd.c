@@ -60,6 +60,7 @@ int fd_close(struct fd *fd) {
         }
 
         free(fd->fsnotify_cache);
+        fd_mount_put(fd);
         if (fd->inode)
             inode_release(fd->inode);
         if (fd->mount)

@@ -22,7 +22,7 @@ struct fd {
     unsigned flags;
     // fcntl F_SETOWN: a process ID, or minus a process group ID; 0 for none.
     atomic_int owner;
-    atomic_uint priv_checked; // fd_priv_written (fs/generic.c)
+    _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
     bool owner_is_thread; // F_SETOWN_EX with F_OWNER_TID
     int owner_signal;     // F_SETSIG
     mode_t_ type; // just the S_IFMT part, it can't change
@@ -152,6 +152,8 @@ struct fd {
 
     // fs/inode data
     struct mount *mount;
+    struct mount *bind; // the bind mount it was opened through, if one
+    bool writes, writes_inode; // counted as open for writing (fs/generic.c)
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
     DIR *dir;
     struct inode_data *inode;
@@ -277,6 +279,10 @@ struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, 
 // A write through fd by someone other than root: the file loses its set-user-ID
 // and set-group-ID bits, as on Linux. Called before the write and after it.
 void fd_priv_written(struct fd *fd);
+// Counts a descriptor as open for writing on the mount it was reached through,
+// until its last close: EROFS if that is read-only. fd_mount_put is that end.
+int fd_write_hold(struct fd *fd);
+void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;
 void fs_priv_changed(struct attr *attr);

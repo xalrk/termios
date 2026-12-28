@@ -120,7 +120,7 @@ mode_t_ setattr_chown_mode(mode_t_ mode) {
 static int fd_access(struct fd *fd, int mode) {
     struct statbuf stat = {};
     int err = fd->mount->fs->fstat(fd, &stat);
-    return err < 0 ? err : access_check(&stat, mode);
+    return err < 0 ? err : mount_access_check(fd_mount(fd), &stat, mode);
 }
 
 dword_t sys_access(addr_t path_addr, dword_t mode) {
@@ -1226,12 +1226,25 @@ dword_t sys_umask(dword_t mask) {
     return old_umask;
 }
 
-static int mount_statfs(struct mount *mount, struct statfsbuf *stat) {
+#define ST_VALID_ 0x20
+
+// at: the mount asked about, which may be a bind mount.
+static int mount_statfs(struct mount *at, struct statfsbuf *stat) {
+    static const struct { int ms; int st; } flags[] = {
+        {MS_READONLY_, 1}, {MS_NOSUID_, 2}, {MS_NODEV_, 4}, {MS_NOEXEC_, 8}, {MS_NOATIME_, 0x400},
+        {MS_NODIRATIME_, 0x800}, {MS_RELATIME_, 0x1000}, {MS_NOSYMFOLLOW_, 0x2000},
+    };
+    struct mount *mount = at->origin != NULL ? at->origin : at;
     int err = 0;
     if (mount->fs->statfs)
         err = mount->fs->statfs(mount, stat);
     if (stat->type == 0)
         stat->type = mount->fs->magic;
+    stat->flags |= ST_VALID_;
+    for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+        if ((at->flags & flags[i].ms) || (flags[i].ms == MS_READONLY_ && mount->sb_readonly))
+            stat->flags |= flags[i].st;
+    }
     return err;
 }
 
@@ -1327,14 +1340,14 @@ dword_t sys_fstatfs(fd_t f, addr_t buf_addr) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
-    return statfs_mount(fd->mount, buf_addr);
+    return statfs_mount(fd_mount(fd), buf_addr);
 }
 
 dword_t sys_fstatfs64(fd_t f, addr_t buf_addr) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
-    return statfs64_mount(fd->mount, buf_addr);
+    return statfs64_mount(fd_mount(fd), buf_addr);
 }
 
 #if defined(GUEST_ARM64)
@@ -1388,7 +1401,7 @@ dword_t sys_fstatfs_arm64(fd_t f, addr_t buf_addr) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
-    return statfs_arm64_mount(fd->mount, buf_addr);
+    return statfs_arm64_mount(fd_mount(fd), buf_addr);
 }
 #endif
 
@@ -1411,8 +1424,21 @@ dword_t sys_flock(fd_t f, dword_t operation) {
 #define UTIME_NOW_ ((1l << 30) - 1l)
 #define UTIME_OMIT_ ((1l << 30) - 2l)
 
+// Whether what a path names is on a mount that may be changed.
+static bool path_writable(struct fd *at, const char *path_raw, bool follow_links) {
+    char path[MAX_PATH];
+    if (path_normalize(at, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW) < 0)
+        return true; // the call finds that error itself
+    struct mount *mount = mount_find(path);
+    bool writable = mount_writable(mount);
+    mount_release(mount);
+    return writable;
+}
+
 static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime,
         dword_t flags, bool now) {
+    if (atime.tv_nsec == UTIME_OMIT_ && mtime.tv_nsec == UTIME_OMIT_)
+        return 0;
     char path[MAX_PATH] = "";
     if (path_addr != 0) {
         int path_err = user_read_path(path_addr, path, sizeof(path));
@@ -1447,10 +1473,9 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
         if (err < 0)
             return err;
         if (current->fsuid != stat.uid) {
-            if (!now)
-                return _EPERM;
-            if (access_check(&stat, AC_W) < 0)
-                return _EACCES;
+            err = !now ? _EPERM : access_check(&stat, AC_W) < 0 ? _EACCES : 0;
+            if (err < 0)
+                return (by_fd ? mount_writable(fd_mount(at)) : path_writable(at, target, follow_links)) ? err : _EROFS;
         }
     }
     if (by_fd)
@@ -1517,20 +1542,26 @@ static int generic_fsetattr(struct fd *fd, struct attr attr) {
     // descriptor open for writing, checked by the callers.
     struct statbuf existing;
     bool have = fd->mount->fs->fstat != NULL && fd->mount->fs->fstat(fd, &existing) == 0;
+    int err = mount_write_begin(fd_mount(fd));
+    if (err < 0)
+        return err;
     if (have && attr.type != attr_size) {
         int denied = setattr_check(existing.uid, existing.gid, &attr);
-        if (denied < 0)
+        if (denied < 0) {
+            mount_write_end(fd_mount(fd));
             return denied;
+        }
     }
     if (attr.type == attr_size)
         fd_priv_written(fd);
-    int err = fd->mount->fs->fsetattr(fd, attr);
+    err = fd->mount->fs->fsetattr(fd, attr);
     if (err >= 0 && attr.type == attr_size)
         fd_priv_written(fd);
     else if (err >= 0)
         fs_priv_changed(&attr);
     if (err >= 0 && fsnotify_active())
         fsnotify_fd_event(fd, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
+    mount_write_end(fd_mount(fd));
     return err;
 }
 
@@ -1590,7 +1621,7 @@ static dword_t do_fchown(fd_t f, uid_t_ owner, uid_t_ group, bool path_ok) {
         return _EBADF;
     // realfs can't change ownership on host, silently succeed
     if (fd->mount->fs == &realfs)
-        return 0;
+        return mount_writable(fd_mount(fd)) ? 0 : _EROFS;
     int err;
     if (owner != (uid_t) -1) {
         err = generic_fsetattr(fd, make_attr(uid, owner));
@@ -1627,7 +1658,7 @@ dword_t sys_fchownat(fd_t at_f, addr_t path_addr, dword_t owner, dword_t group, 
         return _EBADF;
     // realfs can't change ownership on host, silently succeed
     if (at != AT_PWD && at->mount->fs == &realfs)
-        return 0;
+        return mount_writable(fd_mount(at)) ? 0 : _EROFS;
     int err;
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
     if (owner != (uid_t) -1) {

@@ -66,6 +66,16 @@ struct open_walk {
 };
 struct fd *generic_openat_how(struct fd *at, const char *path, int flags, int mode, const struct open_walk *how);
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode);
+// Opens a program or an interpreter to run it: a regular file, with execute
+// permission in place of read permission. For exec only: what comes back must
+// never reach the guest.
+struct fd *generic_open_exec(struct fd *at, const char *path, int flags);
+// The same for the file an O_PATH descriptor names.
+struct fd *generic_open_exec_fd(struct fd *named);
+// While a program is started from the file, it is not opened for writing.
+// ETXTBSY if it is open for writing now. Each success needs one end.
+int fd_exec_begin(struct fd *fd);
+void fd_exec_end(struct fd *fd);
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode);
 int generic_getpath(struct fd *fd, char *buf);
 // Paths as a process inside a chroot sees them. generic_getpath gives the
@@ -124,9 +134,11 @@ int setattr_check(uid_t_ uid, uid_t_ gid, struct attr *attr);
 mode_t_ setattr_chown_mode(mode_t_ mode);
 
 struct mount {
+    // The path it is mounted on, "" for the root. MS_MOVE changes it: read
+    // it with mounts_lock held.
     const char *point;
     const char *source;
-    const char *info;
+    const char *info; // changed by a remount: with mounts_lock held too
     int flags;
     const struct fs_ops *fs;
     unsigned refcount;
@@ -140,19 +152,61 @@ struct mount {
         void *data;
         struct fakefs_db fakefs;
     };
+
+    // A bind mount (MS_BIND) shows a part of a file system mounted already.
+    // The file system's operations are always called with that first mount,
+    // origin, never with the bind mount, which has the flags, the mount
+    // point, and in root the path in the file system it shows ("" for all of
+    // it, NULL as well). mounts_lock guards root and the counts.
+    struct mount *origin;
+    const char *root;
+    unsigned binds; // references held by bind mounts of it
+    // The file system itself is read-only, through every mount of it (a
+    // mount or remount without MS_BIND). Kept in origin.
+    bool sb_readonly;
+    // Flags no remount takes away: those the file system set for itself (a
+    // FUSE mount of a user) and those the app mounted it with.
+    int locked_flags;
+    // Files open for writing and changes under way, through this mount and,
+    // in origin, through every mount of the file system.
+    unsigned writers, sb_writers;
 };
 extern lock_t mounts_lock;
 
-// returns a reference, which must be released
+// The mount a path is on, with a reference, which must be released.
 struct mount *mount_find(char *path);
 void mount_retain(struct mount *mount);
 void mount_release(struct mount *mount);
+// Makes a normalized path relative to its file system, in place, and returns
+// the mount to call the file system with; *at gets the mount the path is on
+// (the same one, or a bind mount of it). Both are references. at may be NULL.
+struct mount *mount_lookup(char *path, struct mount **at);
+// The same for one step of a path walk: the flags of the mount the path is on,
+// and whether the path is the mount point itself, which never is a link.
+struct mount *mount_lookup_step(char *path, int *flags, bool *is_root);
+// The mount an open file was reached through, whose flags count for it.
+struct mount *fd_mount(struct fd *fd);
+
+// Whether anything on the mount may be changed. For permission checks; a
+// change is made between mount_write_begin, which fails with EROFS on a
+// read-only mount and else keeps it from becoming one, and mount_write_end.
+bool mount_writable(struct mount *mount);
+// access_check for a file on the mount, which may be read-only or noexec.
+int mount_access_check(struct mount *mount, struct statbuf *stat, int mode);
+int mount_write_begin(struct mount *mount);
+void mount_write_end(struct mount *mount);
+// The name src became dst (exchange: and dst src): bind mounts follow.
+void mounts_renamed(struct mount *origin, const char *src, const char *dst, bool exchange);
+// Whether a mount is mounted on the path or below it.
+bool contains_mount_point(const char *path);
 
 // must hold mounts_lock while calling these, or traversing mounts
 int do_mount(const struct fs_ops *fs, const char *source, const char *point, const char *info, int flags);
 // flags are umount2's MNT_DETACH and MNT_FORCE
 int do_umount(const char *point, int flags);
 int mount_remove(struct mount *mount);
+// Newest first: the first mount in the list that covers a path is the one the
+// path is on, since a mount hides whatever was mounted there or below before.
 extern struct list mounts;
 
 bool mount_param_flag(const char *info, const char *flag);
@@ -196,6 +250,8 @@ struct fs_ops {
     int (*mount)(struct mount *mount);
     int (*umount)(struct mount *mount);
     int (*statfs)(struct mount *mount, struct statfsbuf *stat);
+    // Optional: takes the options of a remount. Without it they are ignored.
+    int (*remount)(struct mount *mount, const char *info);
     // Optional: the device number stat reports for files of the mount, for
     // /proc/PID/mountinfo without a call that may wait (a FUSE daemon).
     dev_t_ (*dev)(struct mount *mount);

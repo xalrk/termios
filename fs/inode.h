@@ -22,6 +22,7 @@ struct inode_data {
     // protected by inodes_lock. While it is not zero, the file cannot be
     // opened for writing or truncated by name (ETXTBSY), as on Linux.
     unsigned executing;
+    unsigned writers; // descriptors open for writing (fs/generic.c), same lock
 
     lock_t lock;
 };

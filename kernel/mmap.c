@@ -279,7 +279,7 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
             return _EACCES;
         if ((flags & MMAP_SHARED) && (prot & P_WRITE) && (fd->flags & O_ACCMODE_) == O_RDONLY_)
             return _EACCES;
-        if ((prot & P_EXEC) && fd->mount != NULL && (fd->mount->flags & MS_NOEXEC_))
+        if ((prot & P_EXEC) && fd->mount != NULL && (fd_mount(fd)->flags & MS_NOEXEC_))
             return _EPERM;
         if (fd->ops->mmap == NULL)
             return _ENODEV;
@@ -565,7 +565,7 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
             continue;
         checked = pt->data;
         if ((prot & P_EXEC) && pt->data->fd != NULL && pt->data->fd->mount != NULL &&
-                (pt->data->fd->mount->flags & MS_NOEXEC_))
+                (fd_mount(pt->data->fd)->flags & MS_NOEXEC_))
             err = _EACCES;
         if (!(prot & P_WRITE))
             continue;

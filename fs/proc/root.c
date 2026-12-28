@@ -128,25 +128,23 @@ static void proc_print_escaped(struct proc_data *buf, const char *str) {
     }
 }
 
-#define proc_printf_comma(buf, at_start, format, ...) do { \
-    proc_printf((buf), "%s" format, *(at_start) ? "" : ",", ##__VA_ARGS__); \
-    *(at_start) = false; \
-} while (0)
-
-static void proc_print_mount_flags(struct proc_data *buf, struct mount *mount) {
-    bool at_start = true;
-    proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
-    if (mount->flags & MS_NOSUID_)
-        proc_printf_comma(buf, &at_start, "nosuid");
-    if (mount->flags & MS_NODEV_)
-        proc_printf_comma(buf, &at_start, "nodev");
-    if (mount->flags & MS_NOEXEC_)
-        proc_printf_comma(buf, &at_start, "noexec");
+// The flags of the mount itself. For /proc/mounts, which has one list for the
+// mount and its file system, readonly is that of either.
+static void proc_print_mount_flags(struct proc_data *buf, int flags, bool readonly) {
+    static const struct { int flag; const char *name; } names[] = {
+        {MS_NOSUID_, "nosuid"}, {MS_NODEV_, "nodev"}, {MS_NOEXEC_, "noexec"}, {MS_NOATIME_, "noatime"},
+        {MS_NODIRATIME_, "nodiratime"}, {MS_RELATIME_, "relatime"}, {MS_NOSYMFOLLOW_, "nosymfollow"},
+    };
+    proc_printf(buf, "%s", readonly ? "ro" : "rw");
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (flags & names[i].flag)
+            proc_printf(buf, ",%s", names[i].name);
+    }
 }
 
-// The mount a mount point lies in: the next mount in the list (which is
-// sorted by decreasing length of mount point, newest first among equals)
-// whose mount point is the same path or one of its parent directories.
+// The mount a mount point lies in: the next mount in the list (which has the
+// newest first) whose mount point is the same path or one of its parent
+// directories.
 static struct mount *proc_mount_parent(struct mount *mount) {
     const char *point = mount->point;
     for (struct list *l = mount->mounts.next; l != &mounts; l = l->next) {
@@ -161,11 +159,25 @@ static struct mount *proc_mount_parent(struct mount *mount) {
 struct proc_mount_row {
     struct mount *mount;
     unsigned id, parent;
+    int flags;
+    bool fs_readonly;
+    const char *source; // the mount's own, or a constant
+    char *point, *root, *info; // copies: these change while it is mounted
 };
 
 static int proc_mount_row_compare(const void *a, const void *b) {
     unsigned x = ((const struct proc_mount_row *) a)->id, y = ((const struct proc_mount_row *) b)->id;
     return x < y ? -1 : x > y;
+}
+
+static void proc_mount_rows_free(struct proc_mount_row *rows, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        mount_release(rows[i].mount);
+        free(rows[i].point);
+        free(rows[i].root);
+        free(rows[i].info);
+    }
+    free(rows);
 }
 
 // The mount table in the order the mounts were made, as Linux lists it. Each
@@ -177,34 +189,36 @@ static struct proc_mount_row *proc_mount_rows(size_t *count) {
     size_t capacity = list_size(&mounts);
     struct proc_mount_row *rows = calloc(capacity ? capacity : 1, sizeof(*rows));
     *count = 0;
+    bool complete = rows != NULL;
     if (rows != NULL) {
         struct mount *mount;
         list_for_each_entry(&mounts, mount, mounts) {
-            rows[*count].mount = mount;
-            rows[*count].id = mount->id;
-            rows[*count].parent = proc_mount_parent(mount)->id;
+            struct proc_mount_row *row = &rows[(*count)++];
+            struct mount *origin = mount->origin != NULL ? mount->origin : mount;
+            row->mount = mount;
             mount->refcount++;
-            (*count)++;
+            row->id = mount->id;
+            row->parent = proc_mount_parent(mount)->id;
+            row->flags = mount->flags;
+            row->fs_readonly = origin->sb_readonly;
+            // The root file system's source is the app's own path on the
+            // host: name it "rootfs" instead.
+            row->source = origin->point[0] == '\0' && strcmp(origin->fs->name, "fake") == 0 ? "rootfs" :
+                mount->source[0] != '\0' ? mount->source : "none";
+            row->point = strdup(mount->point[0] == '\0' ? "/" : mount->point);
+            row->root = strdup(mount->root != NULL && mount->root[0] != '\0' ? mount->root : "/");
+            row->info = strdup(origin->info);
+            if (row->point == NULL || row->root == NULL || row->info == NULL)
+                complete = false;
         }
     }
     unlock(&mounts_lock);
-    if (rows != NULL)
-        qsort(rows, *count, sizeof(*rows), proc_mount_row_compare);
+    if (!complete) {
+        proc_mount_rows_free(rows, *count);
+        return NULL;
+    }
+    qsort(rows, *count, sizeof(*rows), proc_mount_row_compare);
     return rows;
-}
-
-static void proc_mount_rows_free(struct proc_mount_row *rows, size_t count) {
-    for (size_t i = 0; i < count; i++)
-        mount_release(rows[i].mount);
-    free(rows);
-}
-
-// The root file system's source is the app's own path on the host: name it
-// "rootfs" instead.
-static const char *proc_mount_source(struct mount *mount) {
-    if (mount->point[0] == '\0' && strcmp(mount->fs->name, "fake") == 0)
-        return "rootfs";
-    return mount->source[0] != '\0' ? mount->source : "none";
 }
 
 int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -213,15 +227,14 @@ int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     if (rows == NULL)
         return _ENOMEM;
     for (size_t i = 0; i < count; i++) {
-        struct mount *mount = rows[i].mount;
-        proc_print_escaped(buf, proc_mount_source(mount));
+        proc_print_escaped(buf, rows[i].source);
         proc_printf(buf, " ");
-        proc_print_escaped(buf, mount->point[0] == '\0' ? "/" : mount->point);
-        proc_printf(buf, " %s ", mount->fs->name);
-        proc_print_mount_flags(buf, mount);
-        if (strcmp(mount->info, "") != 0) {
+        proc_print_escaped(buf, rows[i].point);
+        proc_printf(buf, " %s ", rows[i].mount->fs->name);
+        proc_print_mount_flags(buf, rows[i].flags, (rows[i].flags & MS_READONLY_) || rows[i].fs_readonly);
+        if (rows[i].info[0] != '\0') {
             proc_printf(buf, ",");
-            proc_print_escaped(buf, mount->info);
+            proc_print_escaped(buf, rows[i].info);
         }
         proc_printf(buf, " 0 0\n");
     }
@@ -239,24 +252,25 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
     if (rows == NULL)
         return _ENOMEM;
     for (size_t i = 0; i < count; i++) {
-        struct mount *mount = rows[i].mount;
+        struct mount *mount = rows[i].mount->origin != NULL ? rows[i].mount->origin : rows[i].mount;
         struct statbuf stat = {0};
         if (mount->fs->dev != NULL)
             stat.dev = mount->fs->dev(mount);
         else if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
             stat.dev = 0;
-        const char *point = mount->point[0] == '\0' ? "/" : mount->point;
-        proc_printf(buf, "%u %u %d:%d / ", rows[i].id, rows[i].parent,
+        proc_printf(buf, "%u %u %d:%d ", rows[i].id, rows[i].parent,
                 dev_major(stat.dev), dev_minor(stat.dev));
-        proc_print_escaped(buf, point);
+        proc_print_escaped(buf, rows[i].root);
         proc_printf(buf, " ");
-        proc_print_mount_flags(buf, mount);
+        proc_print_escaped(buf, rows[i].point);
+        proc_printf(buf, " ");
+        proc_print_mount_flags(buf, rows[i].flags, rows[i].flags & MS_READONLY_);
         proc_printf(buf, " - %s ", mount->fs->name);
-        proc_print_escaped(buf, proc_mount_source(mount));
-        proc_printf(buf, " %s", mount->flags & MS_READONLY_ ? "ro" : "rw");
-        if (strcmp(mount->info, "") != 0) {
+        proc_print_escaped(buf, rows[i].source);
+        proc_printf(buf, " %s", rows[i].fs_readonly ? "ro" : "rw");
+        if (rows[i].info[0] != '\0') {
             proc_printf(buf, ",");
-            proc_print_escaped(buf, mount->info);
+            proc_print_escaped(buf, rows[i].info);
         }
         proc_printf(buf, "\n");
     }

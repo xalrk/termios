@@ -1023,7 +1023,7 @@ static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf)
     if (flags < 0)
         flags = fd->flags;
     proc_printf(buf, "pos:\t%lld\nflags:\t0%o\nmnt_id:\t%u\n", pos < 0 ? 0 : (long long) pos,
-            (flags & ~O_CLOEXEC_) | (cloexec ? O_CLOEXEC_ : 0), fd->mount != NULL ? fd->mount->id : 0);
+            (flags & ~O_CLOEXEC_) | (cloexec ? O_CLOEXEC_ : 0), fd->mount != NULL ? fd_mount(fd)->id : 0);
     if (fd->inode != NULL)
         proc_printf(buf, "ino:\t%llu\n", (unsigned long long) fd->inode->number);
     struct fsnotify_group *group = inotify_group(fd);
