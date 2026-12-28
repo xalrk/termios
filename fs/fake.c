@@ -1237,6 +1237,93 @@ static int fakefs_utime(struct mount *mount, const char *path, struct timespec a
     return realfs_utime(mount, path, atime, mtime);
 }
 
+// ===== extended attributes =====
+//
+// Kept in meta.db by inode (fs/fake-db.c), next to the owner and the mode, so
+// they follow hard links and renames and go when the inode does. The same
+// holds under a bind mount: the attributes a guest sets on a file of a
+// mounted folder are the guest's own, like the mode it sets there. The host's
+// attributes of such a file (Finder's, iCloud's, quarantine marks) are never
+// shown, changed or copied, and other apps never see the guest's.
+
+// Begins a section and finds the file's inode: 0, or an error with the
+// section begun all the same.
+static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, bool write, inode_t *inode) {
+    struct fakefs_db *fs = &mount->fakefs;
+    if (write)
+        db_begin_write(fs);
+    else
+        db_begin_read(fs);
+    // The caller's stat has made the entry of a file under a bind mount.
+    *inode = fd != NULL ? fd->fake_inode : path_get_inode(fs, path);
+    struct ish_stat ishstat;
+    return *inode != 0 && inode_read_stat_if_exist(fs, *inode, &ishstat) ? 0 : _ENOENT;
+}
+
+static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
+        size_t size) {
+    inode_t inode;
+    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    if (res == 0)
+        res = inode_xattr_get(&mount->fakefs, inode, name, value, size);
+    return db_finish(&mount->fakefs, res);
+}
+
+static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
+    inode_t inode;
+    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    if (res == 0)
+        res = inode_xattr_list(&mount->fakefs, inode, list, size, xattr_listed);
+    return db_finish(&mount->fakefs, res);
+}
+
+// The change time is the host file's, which a chmod to the mode it has moves.
+// A file of a mounted folder keeps its own: the change is not one to the
+// user's file, and must not look like one to iCloud or a backup.
+static void xattr_changed(struct mount *mount, const char *path, struct fd *fd, bool bound) {
+    struct stat host;
+    if (bound)
+        return;
+    if (fd != NULL) {
+        if (fstat(fd->real_fd, &host) == 0)
+            fchmod(fd->real_fd, host.st_mode & 07777);
+    } else if (realfs_host_lstat(mount, path, &host) == 0) {
+        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
+    }
+}
+
+// Sets name to value, or removes it when value is NULL.
+static int xattr_change(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    bool bound = false;
+    if (!bind_none() && mount == g_fakefs_mount) {
+        char fd_path[MAX_PATH];
+        if (fd != NULL)
+            path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
+        bound = path != NULL && is_under_bind_mount(path);
+        if (bound && is_under_readonly_bind_mount(path))
+            return _EROFS;
+    }
+    inode_t inode;
+    int err = xattr_begin(mount, path, fd, true, &inode);
+    if (err == 0)
+        err = value != NULL ? inode_xattr_set(&mount->fakefs, inode, name, value, size, flags) :
+                inode_xattr_remove(&mount->fakefs, inode, name);
+    err = (int) db_finish(&mount->fakefs, err);
+    if (err == 0)
+        xattr_changed(mount, path, fd, bound);
+    return err;
+}
+
+static int fakefs_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    return xattr_change(mount, path, fd, name, value, size, flags);
+}
+
+static int fakefs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
+    return xattr_change(mount, path, fd, name, NULL, 0, 0);
+}
+
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
@@ -1642,6 +1729,10 @@ const struct fs_ops fakefs = {
     .getpath = realfs_getpath,
     .utime = fakefs_utime,
     .futime = fakefs_futime,
+    .getxattr = fakefs_getxattr,
+    .setxattr = fakefs_setxattr,
+    .listxattr = fakefs_listxattr,
+    .removexattr = fakefs_removexattr,
 
     .mkdir = fakefs_mkdir,
     .rmdir = fakefs_rmdir,

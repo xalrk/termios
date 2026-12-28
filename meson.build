@@ -142,6 +142,7 @@ if get_option('kernel') == 'ish'
         'kernel/pidfd.c',
         'kernel/inotify.c',
         'kernel/fsnotify.c',
+        'kernel/xattr.c',
         'kernel/ipc.c',
         'kernel/ptrace.c',
         'kernel/native_offload.c',
