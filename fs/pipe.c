@@ -238,15 +238,16 @@ static ssize_t broken_pipe(void) {
 }
 
 // The waits below are entered and left with the pipe's lock held. Until
-// there is something to take: 1, or 0 at the end of file.
+// there is something to take: 1, or 0 at the end of file. As on Linux, what
+// came together with a signal goes before the signal.
 static int wait_readable(struct pipe *pipe, bool nonblock) {
+    int err = nonblock ? _EAGAIN : 0;
     while (pipe->taking || pipe->used == 0) {
         if (pipe->used == 0 && pipe->writers == 0)
             return 0;
-        if (nonblock)
-            return _EAGAIN;
-        if (wait_for(&pipe->readable, &pipe->lock, NULL) < 0)
-            return _EINTR;
+        if (err < 0)
+            return err;
+        err = wait_for(&pipe->readable, &pipe->lock, NULL);
     }
     return 1;
 }
@@ -254,15 +255,15 @@ static int wait_readable(struct pipe *pipe, bool nonblock) {
 // Until a slot is free: 0. The caller sends the signal that goes with EPIPE,
 // once it has dropped the lock.
 static int wait_writable(struct pipe *pipe, bool nonblock) {
+    int err = nonblock ? _EAGAIN : 0;
     for (;;) {
         if (pipe->readers == 0)
             return _EPIPE;
         if (!pipe->giving && has_room(pipe))
             return 0;
-        if (nonblock)
-            return _EAGAIN;
-        if (wait_for(&pipe->writable, &pipe->lock, NULL) < 0)
-            return _EINTR;
+        if (err < 0)
+            return err;
+        err = wait_for(&pipe->writable, &pipe->lock, NULL);
     }
 }
 
