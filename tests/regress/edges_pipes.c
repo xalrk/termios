@@ -604,6 +604,7 @@ static void fifos(void) {
     CHECK(r >= 0 && w >= 0 && pipe(p) == 0, "both its ends");
     CHECK(write(p[1], "fifo", 4) == 4 && splice(p[0], NULL, w, NULL, 10, 0) == 4 && read(r, back, 10) == 4, "splice into a FIFO");
     CHECK(write(w, "ofif", 4) == 4 && splice(r, NULL, p[1], NULL, 10, 0) == 4 && read(p[0], back, 10) == 4 && !memcmp(back, "ofif", 4), "and from it");
+    CHECK(fcntl(r, F_GETPIPE_SZ) == 65536, "the size of a FIFO");
     int again = open(fd_name(0, r), O_WRONLY | O_NONBLOCK);
     CHECK(again >= 0 && write(again, "z", 1) == 1 && read(r, back, 10) == 1, "a FIFO opened again");
     close(again); close(r); close(w); close(p[0]); close(p[1]);
