@@ -123,6 +123,7 @@ struct task *task_create_(struct task *parent) {
     task->blocking = false;
     // A new thread starts in user code, not in its parent's clone().
     task->in_syscall = false;
+    task->in_handler = false;
     list_init(&task->children);
     list_init(&task->siblings);
     if (parent != NULL) {

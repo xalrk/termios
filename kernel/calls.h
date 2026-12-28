@@ -22,6 +22,7 @@ int must_check user_read_task(struct task *task, addr_t addr, void *buf, size_t 
 // As user_read_task, from an address space the caller holds a reference on
 // (an mm_retain), with no task lock held.
 int must_check user_read_mm_mem(struct mem *mem, addr_t addr, void *buf, size_t count);
+int must_check user_write_mm_mem(struct mem *mem, addr_t addr, const void *buf, size_t count);
 // Also from pages mapped without access, as a debugger reads them (/proc/PID/mem).
 int must_check user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count);
 int must_check user_write_task(struct task *task, addr_t addr, const void *buf, size_t count);

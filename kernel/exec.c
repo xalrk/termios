@@ -198,12 +198,24 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
     exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
 }
 
+// Whether another task has this one's descriptor table. Its count also takes
+// in readers that hold it for a moment (/proc), and a needless copy would
+// drop the record locks, which belong to the table.
+static bool files_shared(void) {
+    bool shared = false;
+    lock(&pids_lock);
+    for (pid_t_ pid = 1; pid <= MAX_PID && !shared; pid++) {
+        struct task *task = pid_get_task(pid);
+        shared = task != NULL && task != current && task->files == current->files;
+    }
+    unlock(&pids_lock);
+    return shared;
+}
+
 int task_unshare(bool files, bool fs) {
     struct fdtable *old_files = NULL, *new_files = NULL;
     struct fs_info *old_fs = NULL, *new_fs = NULL;
-    // The count also takes in readers holding the table for a moment
-    // (/proc): a copy then is harmless.
-    if (files && current->files != NULL && current->files->refcount > 1) {
+    if (files && current->files != NULL && current->files->refcount > 1 && files_shared()) {
         new_files = fdtable_copy(current->files);
         if (IS_ERR(new_files))
             return PTR_ERR(new_files);
@@ -322,6 +334,15 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     struct mm *new_mm = mm_new();
     if (new_mm == NULL)
         return _ENOMEM;
+    // A program that raises its ids is closed to its user before its memory
+    // exists, not once it has the ids: who opened it while it loads could
+    // change it. Who checks task_may_access holds pids_lock and takes the
+    // address space with it.
+    if (exec_ids.secure || exec_ids.euid != current->euid || exec_ids.egid != current->egid) {
+        lock(&pids_lock);
+        current->group->not_dumpable = true;
+        unlock(&pids_lock);
+    }
     futex_exit_robust_list(); // while the old memory is there
     lock(&current->general_lock);
     struct mm *old_mm = current->mm;
@@ -756,8 +777,9 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     current->cap_perm_dropped = current->cap_bset_dropped;
     current->cap_eff_dropped = 0;
     current->keep_caps = false;
-    // A new program is dumpable again, as on Linux, unless it raised its ids.
-    current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_force_secure;
+    // A new program is dumpable again, as on Linux, unless it raised its ids
+    // or runs with other effective ids than its real ones.
+    current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_ids.secure;
 
     // save current->comm
     lock(&current->general_lock);

@@ -180,6 +180,11 @@ static void dropped_ids(void) {
         if (setgid(1000) != 0 || setuid(1000) != 0)
             c = 0;
         c = c && prctl(PR_GET_DUMPABLE) != 1;
+        char name[64];
+        snprintf(name, sizeof(name), "/proc/self/fd/%d", ready[1]);
+        int again = open(name, O_WRONLY); // its own descriptors stay open to it
+        c = c && again >= 0;
+        close(again);
         write(ready[1], &c, 1);
         read(done[0], &c, 1);
         _exit(0);

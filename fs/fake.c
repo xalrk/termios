@@ -1224,6 +1224,13 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     return 0;
 }
 
+static int fakefs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    char path[MAX_PATH];
+    if (fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+        return _EROFS;
+    return realfs_futime(fd, atime, mtime);
+}
+
 static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
@@ -1634,6 +1641,7 @@ const struct fs_ops fakefs = {
     .fsetattr = fakefs_fsetattr,
     .getpath = realfs_getpath,
     .utime = fakefs_utime,
+    .futime = fakefs_futime,
 
     .mkdir = fakefs_mkdir,
     .rmdir = fakefs_rmdir,

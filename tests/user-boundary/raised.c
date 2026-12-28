@@ -1,7 +1,7 @@
 // The program a test raises to root: installed set-user-ID root by run.sh.
 // "mem": prints the address of a string and its effective uid, waits for a
 // byte on standard input, then prints the string (which nobody may have
-// changed). "share FILE IN OUT": opens a file only root may read and writes
+// changed). "env": the same with the environment string CANARY. "share FILE IN OUT": opens a file only root may read and writes
 // its descriptor, working directory and umask to descriptor OUT; after a
 // byte on descriptor IN, writes them again.
 #define _GNU_SOURCE
@@ -17,11 +17,12 @@ static volatile char target[32] = "untouched";
 int main(int argc, char **argv) {
     char c, cwd[256] = "";
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 1 && strcmp(argv[1], "mem") == 0) {
-        printf("%p %d\n", (void *) target, (int) geteuid());
+    if (argc > 1 && (strcmp(argv[1], "mem") == 0 || strcmp(argv[1], "env") == 0)) {
+        const volatile char *text = argv[1][0] == 'm' ? target : getenv("CANARY");
+        printf("%p %d\n", (void *) text, (int) geteuid());
         if (read(0, &c, 1) != 1)
             return 1;
-        printf("%s\n", (const char *) target);
+        printf("%s\n", (const char *) text);
         return 0;
     }
     if (argc == 5 && strcmp(argv[1], "share") == 0) {

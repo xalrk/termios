@@ -608,14 +608,19 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
 int generic_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
     // A pipe or a socket has no place in a file system, and no times to keep.
     if (is_adhoc_fd(fd))
-        return S_ISFIFO(fd->type) || S_ISSOCK(fd->type) ? 0 : _EPERM;
-    char path[MAX_PATH];
-    int err = fd->mount->fs->getpath(fd, path);
-    if (err < 0)
-        return err;
-    if (fd->mount->fs->utime == NULL)
-        return _EPERM;
-    err = fd->mount->fs->utime(fd->mount, path, atime, mtime);
+        return S_ISFIFO(fd->stat.mode) || S_ISSOCK(fd->stat.mode) ? 0 : _EPERM;
+    const struct fs_ops *fs = fd->mount->fs;
+    int err;
+    if (fs->futime != NULL && !(fd->flags & O_PATH_) && (S_ISREG(fd->type) || S_ISDIR(fd->type))) {
+        err = fs->futime(fd, atime, mtime);
+    } else {
+        // A device, a FIFO, or a file only named (O_PATH): by its path.
+        char path[MAX_PATH];
+        err = fs->getpath(fd, path);
+        if (err < 0)
+            return err;
+        err = fs->utime != NULL ? fs->utime(fd->mount, path, atime, mtime) : _EPERM;
+    }
     if (err >= 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_ATTRIB_);
     return err;

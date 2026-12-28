@@ -930,21 +930,33 @@ static ssize_t process_vm_copy(pid_t_ pid, addr_t local_iov_addr, dword_t local_
         return PTR_ERR(remote);
     }
 
+    // A process that raised its ids (a set-user-ID program started by this
+    // user) is not this user's to read or change. The whole copy goes to the
+    // address space checked here: the process may run another program, raise
+    // its ids or end before the copy is done.
+    struct mm *mm = NULL;
+    int err = 0;
     lock(&pids_lock);
     struct task *task = pid_get_task(pid);
-    bool allowed = task != NULL && task_may_access(task);
-    unlock(&pids_lock);
     if (task == NULL) {
-        free(local);
-        free(remote);
-        return _ESRCH;
+        err = _ESRCH;
+    } else if (!task_may_access(task)) {
+        err = _EPERM;
+    } else {
+        lock(&task->general_lock);
+        if (task->mm != NULL && task->mem != NULL) {
+            mm = task->mm;
+            mm_retain(mm);
+        } else {
+            err = _ESRCH;
+        }
+        unlock(&task->general_lock);
     }
-    // A process that raised its ids (a set-user-ID program started by this
-    // user) is not this user's to read or change.
-    if (!allowed) {
+    unlock(&pids_lock);
+    if (err < 0) {
         free(local);
         free(remote);
-        return _EPERM;
+        return err;
     }
 
     char buf[4096];
@@ -964,10 +976,10 @@ static ssize_t process_vm_copy(pid_t_ pid, addr_t local_iov_addr, dword_t local_
         if (write_remote) {
             if (user_read(local[li].base + lo, buf, chunk))
                 break;
-            if (user_write_task(task, remote[ri].base + ro, buf, chunk))
+            if (user_write_mm_mem(&mm->mem, remote[ri].base + ro, buf, chunk))
                 break;
         } else {
-            if (user_read_task(task, remote[ri].base + ro, buf, chunk))
+            if (user_read_mm_mem(&mm->mem, remote[ri].base + ro, buf, chunk))
                 break;
             if (user_write(local[li].base + lo, buf, chunk))
                 break;
@@ -979,6 +991,7 @@ static ssize_t process_vm_copy(pid_t_ pid, addr_t local_iov_addr, dword_t local_
         if (ro == remote[ri].len) { ri++; ro = 0; }
     }
 
+    mm_release(mm);
     free(local);
     free(remote);
     return done > 0 ? done : _EFAULT;

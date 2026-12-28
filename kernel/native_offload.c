@@ -1686,12 +1686,14 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     handler_envp = envp;
     for (unsigned i = 0; i < 3; i++)
         handler_tty[i] = guest_fd_isatty(stdio[i]);
+    current->in_handler = true;
     handler_running = entry->context_handler != NULL;
     int ret = entry->context_handler ?
         entry->context_handler(entry->context, guest_file, (int)argc, handler_argv,
             stdin_fd, output[0].ends[1], output[1].ends[1]) :
         handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
     handler_envp = NULL;
+    current->in_handler = false;
     handler_running = false;
     struct handler_next_exec *next = handler_next;
     handler_next = NULL;

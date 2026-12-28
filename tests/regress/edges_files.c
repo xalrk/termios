@@ -69,6 +69,15 @@ static void files(void) {
     CHECK(futimens(reader, times) == 0 && fstat(fd, &st) == 0 && st.st_mtime == 1100000001, "opened for reading");
     CHECK(futimens(folder, times) == 0 && stat(dir, &st) == 0 && st.st_mtime == 1100000001, "of a directory");
     FAILS(futimens(named, times), EBADF, "through O_PATH");
+    struct timespec partly[2] = {{0, UTIME_OMIT}, {0, UTIME_NOW}};
+    CHECK(futimens(fd, partly) == 0 && fstat(fd, &st) == 0 && st.st_atime == 1000000000 &&
+            st.st_mtime > 1500000000, "one time now, the other left");
+    CHECK(utimensat(AT_FDCWD, path, partly, 0) == 0, "the same by name");
+    int nameless = syscall(SYS_memfd_create, "times", 0), ends[2];
+    CHECK(futimens(nameless, times) == 0 && fstat(nameless, &st) == 0 && st.st_mtime == 1100000001,
+            "of a file without a name");
+    CHECK(pipe(ends) == 0 && futimens(ends[0], times) == 0, "of a pipe");
+    close(nameless), close(ends[0]), close(ends[1]);
     FAILS(syscall(SYS_utimensat, AT_FDCWD, NULL, times, 0), EFAULT, "without a file");
     FAILS(syscall(SYS_utimensat, fd, NULL, times, AT_SYMLINK_NOFOLLOW), EINVAL, "a flag without a name");
     close(reader), close(folder), close(named);

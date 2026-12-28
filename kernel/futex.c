@@ -295,15 +295,15 @@ static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset
                 unlock(&current->sighand->lock);
                 if (sig_pending) { err = _EINTR; break; }
             }
-            // Check value periodically (every ~100ms instead of every 10ms)
-            dword_t now;
-            if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
-            if (now != val) {
-                // Unless it was moved to another futex, whose word this is not.
-                lock(&futex_lock);
-                bool moved = wait.futex != futex;
-                unlock(&futex_lock);
-                if (!moved) { err = 0; break; }
+            // Check value periodically (every ~100ms instead of every 10ms),
+            // unless moved to another futex, whose word this is not.
+            lock(&futex_lock);
+            bool moved = wait.futex != futex;
+            unlock(&futex_lock);
+            if (!moved) {
+                dword_t now;
+                if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
+                if (now != val) { err = 0; break; }
             }
         }
         current->blocking = false;

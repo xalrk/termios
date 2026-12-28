@@ -182,13 +182,14 @@ static bool proc_task_vm(struct proc_entry *entry, struct mem_vm_counts *vm) {
 // the host. Any other is only passing through its call: shown as sleeping, it
 // would be sent a signal before the wait that the signal is meant to end.
 bool proc_task_waits(struct task *task) {
-    if (task->blocking)
+    if (task->blocking || task->in_handler)
         return true;
     if (!task->in_syscall)
         return false;
     switch (task->cpu.regs[8]) {
         case 25: case 32: // fcntl, flock
         case 56: case 63: case 64: case 65: case 66: // openat, read, write, readv, writev
+        case 67: case 68: case 69: case 70: // pread64, pwrite64, preadv, pwritev
         case 71: case 82: case 83: // sendfile, fsync, fdatasync
         case 101: case 115: case 133: case 137: // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
         case 182: case 183: case 188: case 189: case 192: case 193: // message queues, semaphores

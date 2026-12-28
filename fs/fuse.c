@@ -1430,26 +1430,30 @@ static int fuse_fsetattr(struct fd *fd, struct attr attr) {
     return setattr_request(conn, ff->node, &in);
 }
 
+static void utime_to_setattr(struct timespec atime, struct timespec mtime, struct fuse_setattr_in *in) {
+    if (atime.tv_nsec == UTIME_NOW_) {
+        in->valid |= FATTR_ATIME | FATTR_ATIME_NOW;
+    } else if (atime.tv_nsec != UTIME_OMIT_) {
+        in->valid |= FATTR_ATIME;
+        in->atime = (uint64_t) atime.tv_sec;
+        in->atimensec = (uint32_t) atime.tv_nsec;
+    }
+    if (mtime.tv_nsec == UTIME_NOW_) {
+        in->valid |= FATTR_MTIME | FATTR_MTIME_NOW;
+    } else if (mtime.tv_nsec != UTIME_OMIT_) {
+        in->valid |= FATTR_MTIME;
+        in->mtime = (uint64_t) mtime.tv_sec;
+        in->mtimensec = (uint32_t) mtime.tv_nsec;
+    }
+}
+
 static int fuse_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
     struct fuse_conn *conn = mount_conn(mount);
     int err = check_allow(conn);
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
-    if (atime.tv_nsec == UTIME_NOW_) {
-        in.valid |= FATTR_ATIME | FATTR_ATIME_NOW;
-    } else if (atime.tv_nsec != UTIME_OMIT_) {
-        in.valid |= FATTR_ATIME;
-        in.atime = (uint64_t) atime.tv_sec;
-        in.atimensec = (uint32_t) atime.tv_nsec;
-    }
-    if (mtime.tv_nsec == UTIME_NOW_) {
-        in.valid |= FATTR_MTIME | FATTR_MTIME_NOW;
-    } else if (mtime.tv_nsec != UTIME_OMIT_) {
-        in.valid |= FATTR_MTIME;
-        in.mtime = (uint64_t) mtime.tv_sec;
-        in.mtimensec = (uint32_t) mtime.tv_nsec;
-    }
+    utime_to_setattr(atime, mtime, &in);
     struct fuse_node *n;
     err = resolve(conn, path, &n);
     if (err < 0)
@@ -1458,6 +1462,19 @@ static int fuse_utime(struct mount *mount, const char *path, struct timespec ati
         err = setattr_request(conn, n, &in);
     node_put(conn, n);
     return err;
+}
+
+static int fuse_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    struct fuse_file *ff = fd->fs_data;
+    if (ff == NULL)
+        return _EBADF;
+    struct fuse_conn *conn = fd_conn(fd);
+    int err = check_allow(conn);
+    if (err < 0)
+        return err;
+    struct fuse_setattr_in in = {};
+    utime_to_setattr(atime, mtime, &in);
+    return in.valid != 0 ? setattr_request(conn, ff->node, &in) : 0;
 }
 
 static int fuse_statfs(struct mount *mount, struct statfsbuf *st) {
@@ -1708,6 +1725,7 @@ const struct fs_ops fusefs = {
     .setattr = fuse_setattr,
     .fsetattr = fuse_fsetattr,
     .utime = fuse_utime,
+    .futime = fuse_futime,
     .getpath = fuse_getpath,
     .flock = fuse_flock,
 };

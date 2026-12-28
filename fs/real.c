@@ -1029,8 +1029,22 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
     return err;
 }
 
+// "Now" and "leave it" are other numbers on Darwin.
+static struct timespec host_utime(struct timespec t) {
+    if (t.tv_nsec == (1l << 30) - 1)
+        t.tv_nsec = UTIME_NOW;
+    else if (t.tv_nsec == (1l << 30) - 2)
+        t.tv_nsec = UTIME_OMIT;
+    return t;
+}
+
+int realfs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    struct timespec times[2] = {host_utime(atime), host_utime(mtime)};
+    return futimens(fd->real_fd, times) < 0 ? errno_map() : 0;
+}
+
 int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
-    struct timespec times[2] = {atime, mtime};
+    struct timespec times[2] = {host_utime(atime), host_utime(mtime)};
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
     if (err < 0)
@@ -1205,6 +1219,7 @@ const struct fs_ops realfs = {
     .setattr = realfs_setattr,
     .fsetattr = realfs_fsetattr,
     .utime = realfs_utime,
+    .futime = realfs_futime,
     .getpath = realfs_getpath,
     .flock = realfs_flock,
 

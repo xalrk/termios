@@ -1856,15 +1856,8 @@ static void set_time(dword_t *sec, dword_t *nsec, struct timespec t) {
     *nsec = (dword_t) t.tv_nsec;
 }
 
-static int tmpfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
-    struct tmp_fs *fs = tmp_fs_of(mount);
-    lock(&fs->lock);
-    struct tmp_inode *inode = walk(fs, path);
+static int inode_utime(struct tmp_inode *inode, struct timespec atime, struct timespec mtime) {
     int err = 0;
-    if (IS_ERR(inode)) {
-        err = PTR_ERR(inode);
-        goto out;
-    }
     lock(&inode->lock);
     // Setting times to now needs write access; any other time, ownership.
     bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
@@ -1878,7 +1871,22 @@ static int tmpfs_utime(struct mount *mount, const char *path, struct timespec at
         inode_touch_locked(inode, TOUCH_C);
     }
     unlock(&inode->lock);
-out:
+    return err;
+}
+
+static int tmpfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : inode_utime(inode, atime, mtime);
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    struct tmp_fs *fs = tmp_fs_of(fd->mount);
+    lock(&fs->lock);
+    int err = inode_utime(fd->tmpfs.inode, atime, mtime);
     unlock(&fs->lock);
     return err;
 }
@@ -2305,6 +2313,7 @@ const struct fs_ops tmpfs = {
     .setattr = tmpfs_setattr,
     .fsetattr = tmpfs_fsetattr,
     .utime = tmpfs_utime,
+    .futime = tmpfs_futime,
     .getpath = tmpfs_getpath,
     .flock = tmpfs_flock,
 };

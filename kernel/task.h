@@ -84,9 +84,12 @@ struct task {
     // Set when thread is in a blocking syscall (futex_wait, poll_wait, etc.)
     // Used for deadlock detection: if all threads are blocking, it's a hang.
     bool blocking;
-    // Set while the thread runs a system call; /proc shows it as sleeping,
-    // since a call that takes long enough to be seen is waiting for something.
+    // Set while the thread runs a system call; /proc shows it as sleeping in
+    // one that can wait (proc_task_waits).
     bool in_syscall;
+    // Set while a native handler runs in the place of a program, which is
+    // one long execve.
+    bool in_handler;
     // Per-thread pipe for futex_wait wakeup (reused across calls to avoid
     // pipe creation overhead in Go runtime spin loops)
     int futex_pipe[2]; // [0]=read, [1]=write; -1 if not yet created

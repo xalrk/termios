@@ -39,7 +39,7 @@ fi
 
 stage=$TMP/stage
 mkdir -p "$stage/ub/bin" "$stage/ub/src/tools" "$stage/ub/src/app/RootfsPatch.bundle/files/etc/profile.d"
-for f in attacks raised raise-mem raise-share runas race; do
+for f in attacks raised raise-mem raise-race raise-share runas race; do
     "$GUEST_CC" -O1 -static -Wall -Wextra -Werror -Wno-unused-function "$HERE/$f.c" -o "$stage/ub/bin/$f"
 done
 cp "$HERE/guest.sh" "$HERE/work.sh" "$stage/ub/"
