@@ -120,6 +120,13 @@ void fsnotify_mount_unmounting(struct mount *mount);
 // deferred IN_DELETE_SELF for a file that was unlinked while open.
 void fsnotify_inode_released(struct mount *mount, ino_t ino);
 
+// fcntl F_NOTIFY on the descriptor f of fd, with the DN_* bits what.
+int dnotify_set(struct fd *fd, int f, uint32_t what);
+// Ends it when the program with that descriptor table asked for it, or
+// whoever did with table NULL.
+struct fdtable;
+void dnotify_forget(struct fd *fd, struct fdtable *table);
+
 // ---------------------------------------------------------------------------
 // Host-watch backend
 //

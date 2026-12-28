@@ -45,6 +45,8 @@ int fd_close(struct fd *fd) {
     if (left == 0) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
             fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
+        dnotify_forget(fd, NULL);
+        fd_async_forget(fd);
         poll_cleanup_fd(fd);
         // The last reference to the open file description: its OFD locks go.
         if (fd->inode)
@@ -417,6 +419,8 @@ static int fdtable_close(struct fdtable *table, fd_t f) {
         return _EBADF;
     if (fd->inode != NULL) // temporary hack for files like sockets that right now don't have inodes but will eventually
         file_lock_remove_owned_by(fd, table);
+    // Asked for by a program that has now closed it, whoever else has it open.
+    dnotify_forget(fd, table);
     int err = fd_close(fd);
     table->files[f] = NULL;
     bit_clear(f, table->cloexec);
@@ -515,6 +519,7 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_GETSIG_ 11
 #define F_SETPIPE_SZ_ 1031
 #define F_GETPIPE_SZ_ 1032
+#define F_NOTIFY_ 1026
 #define F_ADD_SEALS_ 1033
 #define F_GET_SEALS_ 1034
 
@@ -631,9 +636,12 @@ int fd_getflags(struct fd *fd) {
     // a host O_PATH one whose flags cannot be changed): report the guest's.
     if (fd->flags & O_PATH_)
         return fd->flags & ~O_CLOEXEC_;
-    if (fd->ops->getflags)
-        return fd->ops->getflags(fd);
-    return fd->flags;
+    int async = fd->async_on ? O_ASYNC_ : 0;
+    if (fd->ops->getflags) {
+        int flags = fd->ops->getflags(fd);
+        return flags < 0 ? flags : flags | async;
+    }
+    return fd->flags | async;
 }
 
 #define FD_ALLOWED_FLAGS (O_APPEND_ | O_NONBLOCK_)
@@ -702,35 +710,26 @@ dup_out:
             return fd_getflags(fd);
         case F_SETFL_:
             STRACE("fcntl(%d, F_SETFL, %#x)", f, arg);
-            return fd_setflags(fd, arg);
+            err = fd_setflags(fd, arg);
+            // Without an error on a file that cannot tell, as on Linux.
+            if (err >= 0 && fd_takes_async(fd))
+                err = fd_async_set(fd, f, arg & O_ASYNC_);
+            return err;
 
-        // The owner that SIGIO and SIGURG would go to. It is kept and
-        // reported, and those signals are not sent for it (O_ASYNC is not
-        // kept either), as nginx needs for the channel to its workers. An
-        // O_PATH descriptor has no owner: EBADF, as on Linux.
+        // The owner that SIGIO and SIGURG go to (fs/poll.c). An O_PATH
+        // descriptor has none: EBADF, as on Linux.
         case F_GETOWN_:
             STRACE("fcntl(%d, F_GETOWN)", f);
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            return atomic_load(&fd->owner);
-        case F_SETOWN_: {
+            return fd_owner_get(fd).id;
+        case F_SETOWN_:
             STRACE("fcntl(%d, F_SETOWN, %d)", f, (int) arg);
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            int who = (int) arg;
-            if (who == INT_MIN)
+            if ((int) arg == INT_MIN)
                 return _EINVAL;
-            if (who != 0) {
-                lock(&pids_lock);
-                bool found = pid_get(who < 0 ? -who : who) != NULL;
-                unlock(&pids_lock);
-                if (!found)
-                    return _ESRCH;
-            }
-            atomic_store(&fd->owner, who);
-            fd->owner_is_thread = false;
-            return 0;
-        }
+            return fd_owner_set(fd, (int) arg, false, true);
         case F_SETOWN_EX_: {
             STRACE("fcntl(%d, F_SETOWN_EX)", f);
             if (fd->flags & O_PATH_)
@@ -742,25 +741,16 @@ dup_out:
                 return _EINVAL;
             if (ex.pid < 0)
                 return _EINVAL;
-            if (ex.pid != 0) {
-                lock(&pids_lock);
-                bool found = pid_get(ex.pid) != NULL;
-                unlock(&pids_lock);
-                if (!found)
-                    return _ESRCH;
-            }
-            atomic_store(&fd->owner, ex.type == F_OWNER_PGRP_ ? -ex.pid : ex.pid);
-            fd->owner_is_thread = ex.type == F_OWNER_TID_;
-            return 0;
+            return fd_owner_set(fd, ex.type == F_OWNER_PGRP_ ? -ex.pid : ex.pid, ex.type == F_OWNER_TID_, true);
         }
         case F_GETOWN_EX_: {
             STRACE("fcntl(%d, F_GETOWN_EX)", f);
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            int who = atomic_load(&fd->owner);
+            struct fd_owner owner = fd_owner_get(fd);
             struct f_owner_ex_ ex = {
-                .type = who < 0 ? F_OWNER_PGRP_ : fd->owner_is_thread ? F_OWNER_TID_ : F_OWNER_PID_,
-                .pid = who < 0 ? -who : who,
+                .type = owner.id < 0 ? F_OWNER_PGRP_ : owner.is_thread ? F_OWNER_TID_ : F_OWNER_PID_,
+                .pid = owner.id < 0 ? -owner.id : owner.id,
             };
             return user_put(arg, ex) ? _EFAULT : 0;
         }
@@ -769,10 +759,14 @@ dup_out:
                 return _EBADF;
             if (arg >= NUM_SIGS)
                 return _EINVAL;
-            fd->owner_signal = (int) arg;
+            fd_owner_set_signal(fd, (int) arg);
             return 0;
         case F_GETSIG_:
-            return fd->flags & O_PATH_ ? _EBADF : fd->owner_signal;
+            return fd->flags & O_PATH_ ? _EBADF : fd_owner_get(fd).signal;
+
+        case F_NOTIFY_:
+            STRACE("fcntl(%d, F_NOTIFY, %#x)", f, (dword_t) arg);
+            return fd->flags & O_PATH_ ? _EBADF : dnotify_set(fd, f, (dword_t) arg);
 
         case F_SETPIPE_SZ_:
             STRACE("fcntl(%d, F_SETPIPE_SZ, %#x)", f, arg);

@@ -1,4 +1,5 @@
 #include "debug.h"
+#include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -8,6 +9,8 @@
 #include "kernel/fs.h"
 #include "kernel/fsnotify.h"
 #include "fs/fd.h"
+#include "fs/fuse.h"
+#include "fs/poll.h"
 #include "fs/inode.h"
 #include "fs/path.h"
 #include "fs/dev.h"
@@ -1052,9 +1055,9 @@ static int set_nonblock(struct fd *fd, addr_t nb_addr) {
 }
 
 // The files whose Linux driver has an fasync operation, among those this
-// kernel has: sockets, pipes and FIFOs, terminals.
-static bool fd_takes_async(struct fd *fd) {
-    if (fd->ops == &socket_fdops || fd->ops == &tty_dev.fd)
+// kernel has: sockets, pipes and FIFOs, terminals, inotify and /dev/fuse.
+bool fd_takes_async(struct fd *fd) {
+    if (fd->ops == &socket_fdops || fd->ops == &tty_dev.fd || inotify_group(fd) != NULL || fuse_dev_is(fd))
         return true;
     if (S_ISFIFO(fd->type))
         return true;
@@ -1064,16 +1067,31 @@ static bool fd_takes_async(struct fd *fd) {
 
 // FIOASYNC turns O_ASYNC on or off. Linux accepts it on a file whose driver
 // has an fasync operation and fails it with ENOTTY on others when it would
-// change the flag. O_ASYNC is not kept and SIGIO is not sent for it here,
-// as with fcntl F_SETFL: a program that uses the descriptor with poll or
-// epoll (nginx's channel to its workers) gets on.
-static int set_async(struct fd *fd, addr_t on_addr) {
+// change the flag.
+static int set_async(struct fd *fd, fd_t f, addr_t on_addr) {
     dword_t on;
     if (user_get(on_addr, on))
         return _EFAULT;
-    if (on && !fd_takes_async(fd))
-        return _ENOTTY;
-    return 0;
+    if (!fd_takes_async(fd))
+        return on ? _ENOTTY : 0;
+    return fd_async_set(fd, f, on != 0);
+}
+
+// The socket ioctls that do what F_SETOWN and F_GETOWN do.
+#define FIOSETOWN_ 0x8901
+#define SIOCSPGRP_ 0x8902
+#define FIOGETOWN_ 0x8903
+#define SIOCGPGRP_ 0x8904
+
+static int socket_owner_ioctl(struct fd *fd, dword_t cmd, addr_t arg) {
+    sdword_t who = 0;
+    if (cmd == FIOGETOWN_ || cmd == SIOCGPGRP_) {
+        who = fd_owner_get(fd).id;
+        return user_put(arg, who) ? _EFAULT : 0;
+    }
+    if (user_get(arg, who))
+        return _EFAULT;
+    return who == INT_MIN ? _EINVAL : fd_owner_set(fd, who, false, true);
 }
 
 dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
@@ -1088,7 +1106,14 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
         case FIONBIO_:
             return set_nonblock(fd, arg);
         case FIOASYNC_:
-            return set_async(fd, arg);
+            return set_async(fd, f, arg);
+        case FIOSETOWN_:
+        case SIOCSPGRP_:
+        case FIOGETOWN_:
+        case SIOCGPGRP_:
+            if (fd->ops == &socket_fdops)
+                return socket_owner_ioctl(fd, cmd, arg);
+            break;
         // Under the table lock: growing the table frees the old cloexec bits.
         case FIOCLEX_:
             lock(&current->files->lock);

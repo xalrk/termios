@@ -362,6 +362,8 @@ static int sock_missing(fd_t fd_no) {
 // A call that sent data failed: errno_map, but the signal a broken pipe
 // brings goes only to the sender on a stream that did not turn it off.
 static int sock_send_errno(struct fd *sock, dword_t flags) {
+    if (errno == EAGAIN)
+        sock->async_full = true;
     if ((flags & MSG_NOSIGNAL_) || sock->socket.type == SOCK_DGRAM_)
         return err_map(errno);
     return errno_map();
@@ -1228,6 +1230,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             printk("NETDIAG connect(pid=%d comm=%s fd=%d) errno=%d\n",
                    current->pid, current->comm, sock_fd, ce);
         }
+        // That the connection is made is told like room to write.
+        if (ce == EINPROGRESS)
+            sock->async_full = true;
         // The name is there but no socket of ours is behind it.
         if (ce == ENOENT && sock->socket.domain == AF_LOCAL_)
             ce = ECONNREFUSED;
@@ -3368,6 +3373,7 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
     for (;;) {
         ssize_t res = write(fd->real_fd, buf, size);
         if (res >= 0) { err = (int)res; break; }
+        if (errno == EAGAIN) fd->async_full = true;
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;
         if (current->sighand != NULL) {

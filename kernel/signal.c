@@ -126,8 +126,7 @@ static int signal_is_blockable(int sig) {
 
 static int signal_default_action(int sig) {
     switch (sig) {
-        case SIGURG_: case SIGCONT_: case SIGCHLD_:
-        case SIGIO_: case SIGWINCH_:
+        case SIGURG_: case SIGCONT_: case SIGCHLD_: case SIGWINCH_:
             return SIGNAL_IGNORE;
 
         case SIGSTOP_: case SIGTSTP_: case SIGTTIN_: case SIGTTOU_:
@@ -136,6 +135,12 @@ static int signal_default_action(int sig) {
         default:
             return SIGNAL_KILL;
     }
+}
+
+// Signals whose positive si_code values have a meaning of their own.
+static bool signal_has_codes(int sig) {
+    return sig == SIGILL_ || sig == SIGFPE_ || sig == SIGSEGV_ || sig == SIGBUS_ || sig == SIGTRAP_ ||
+        sig == SIGCHLD_ || sig == SIGSYS_;
 }
 
 static int signal_action(struct sighand *sighand, int sig) {
@@ -797,6 +802,66 @@ int send_group_signal(dword_t pgid, int sig, struct siginfo_ info) {
     return err;
 }
 
+// Linux's sigio_perm: the ids the owner was named with, against those the
+// process has now. pids_lock held, as below.
+static bool io_signal_permitted(const struct fd_owner *owner, struct task *task) {
+    return owner->euid == 0 || owner->euid == task->suid || owner->euid == task->uid ||
+        owner->uid == task->suid || owner->uid == task->uid;
+}
+
+static void io_signal_task(const struct fd_owner *owner, struct task *task, int sig, struct siginfo_ info) {
+    if (!io_signal_permitted(owner, task))
+        return;
+    int err = 0;
+    if (sig != 0)
+        err = owner->is_thread ? send_signal_status(task, sig, info, sig >= SIGRTMIN_) :
+            send_process_signal_status(task, sig, info, sig >= SIGRTMIN_, true);
+    // No signal chosen, or no room for another of it: plain SIGIO, which
+    // says less and is not lost.
+    if (sig == 0 || err < 0) {
+        if (owner->is_thread)
+            send_signal(task, SIGIO_, SIGINFO_NIL);
+        else
+            send_process_signal_locked(task, SIGIO_, SIGINFO_NIL);
+    }
+}
+
+static void io_signal_owner(const struct fd_owner *owner, int sig, struct siginfo_ info) {
+    if (owner->id == 0)
+        return;
+    lock(&pids_lock);
+    struct pid *pid = pid_get(owner->id < 0 ? -owner->id : owner->id);
+    // The number may have gone to another process since.
+    if (pid != NULL && pid->serial == owner->serial) {
+        if (owner->id > 0) {
+            if (pid->task != NULL)
+                io_signal_task(owner, pid->task, sig, info);
+        } else {
+            struct tgroup *group;
+            list_for_each_entry(&pid->pgroup, group, pgroup)
+                io_signal_task(owner, group->leader, sig, info);
+        }
+    }
+    unlock(&pids_lock);
+}
+
+void send_io_signal(const struct fd_owner *owner, int_t number, int reason) {
+    // As poll's events, with the bits only Linux's own table has.
+    static const int bands[] = {
+        [IO_IN_] = 0x041, [IO_OUT_] = 0x304, [IO_MSG_] = 0x441,
+        [IO_ERR_] = 0x008, [IO_PRI_] = 0x082, [IO_HUP_] = 0x018,
+    };
+    int sig = owner->signal;
+    struct siginfo_ info = {.code = reason, .io.band = bands[reason], .io.fd = number};
+    if (signal_has_codes(sig))
+        info.code = SI_SIGIO_;
+    io_signal_owner(owner, sig, info);
+}
+
+void send_urgent_signal(const struct fd_owner *owner) {
+    io_signal_owner(owner, SIGURG_, SIGINFO_NIL);
+}
+
 static addr_t sigreturn_trampoline(const char *name) {
     addr_t sigreturn_addr = vdso_symbol(name);
     if (sigreturn_addr == 0) {
@@ -1251,6 +1316,11 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
 }
 
 void receive_signals() {
+    // What the last call made ready for the process's own descriptors is
+    // signalled before the call returns, as on Linux.
+    if (atomic_load_explicit(&current->group->uses_async, memory_order_relaxed))
+        fd_async_deliver();
+
     lock(&current->group->lock);
     bool was_stopped = current->group->stopped;
     unlock(&current->group->lock);
@@ -1715,6 +1785,12 @@ static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct si
         out->overrun = in->timer.overrun;
         out->int_ = in->timer.value.sv_int;
         out->ptr = in->timer.value.sv_ptr;
+    } else if (in->code == SI_SIGIO_ || (in->code >= IO_IN_ && in->code <= IO_HUP_ &&
+                (in->sig == SIGIO_ || !signal_has_codes(in->sig)))) {
+        // Linux's SIL_POLL: what is ready, and on which descriptor.
+        out->band = in->io.band;
+        out->fd = in->io.fd;
+        return;
     } else if (in->code < 0) {
         // Linux's SIL_RT layout for another negative si_code (tkill's
         // SI_TKILL, sigqueue's SI_QUEUE, a forged one sent to the caller's

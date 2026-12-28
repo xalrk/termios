@@ -37,6 +37,7 @@
 #include "kernel/errno.h"
 #include "kernel/fs.h"
 #include "kernel/fsnotify.h"
+#include "kernel/task.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/poll.h"
@@ -52,6 +53,7 @@ atomic_uint fsnotify_max_queued_events = FSNOTIFY_DEFAULT_MAX_QUEUED_EVENTS;
 atomic_uint fsnotify_max_user_instances = FSNOTIFY_DEFAULT_MAX_USER_INSTANCES;
 atomic_uint fsnotify_max_user_watches = FSNOTIFY_DEFAULT_MAX_USER_WATCHES;
 static atomic_uint group_count;
+static atomic_bool dnotify_used; // F_NOTIFY has been, ever
 static atomic_uint cookie_counter;
 // Changes whenever a cached parent entry of an open file may have become
 // stale: any rename or unlink while watches exist, any outside change seen by
@@ -71,7 +73,11 @@ struct fsnotify_fd_cache {
 };
 
 // Bits a watch keeps from the mask given to inotify_add_watch().
-#define WATCH_KEEP (IN_ALL_EVENTS_ | IN_EXCL_UNLINK_ | IN_ONESHOT_)
+#define WATCH_KEEP (IN_ALL_EVENTS_ | IN_EXCL_UNLINK_ | IN_ONESHOT_ | IN_RENAMED_WITHIN_)
+// Only for F_NOTIFY's DN_RENAME: an entry got another name in the directory.
+// Not a bit inotify_add_watch takes.
+#define IN_RENAMED_WITHIN_ 0x00010000u
+#define EVENT_BITS (IN_ALL_EVENTS_ | IN_RENAMED_WITHIN_)
 
 // ---------------------------------------------------------------------------
 // Data structures
@@ -107,6 +113,12 @@ struct fsnotify_group {
     // wake_lock: the guest fd, cleared before the fd is freed
     lock_t wake_lock;
     struct fd *fd;
+
+    // F_NOTIFY on a directory: a signal for each event and no queue. The
+    // table is the one of the program that asked, to compare with only.
+    bool dnotify;
+    bool dnotify_multishot; // registry_lock
+    struct fdtable *dnotify_table; // dnotify_lock
 };
 
 struct fsn_mount {
@@ -239,7 +251,9 @@ static void after_run(struct fsn_after *a) {
     for (unsigned i = 0; i < a->groups.n; i++) {
         struct fsnotify_group *g = a->groups.v[i];
         lock(&g->wake_lock);
-        if (g->fd != NULL)
+        if (g->fd != NULL && g->dnotify)
+            fd_async_note(g->fd, ASYNC_DIRECTORY);
+        else if (g->fd != NULL)
             poll_wakeup(g->fd, POLL_READ);
         unlock(&g->wake_lock);
         group_release(g);
@@ -282,6 +296,8 @@ static void queue_overflow_locked(struct fsnotify_group *g) {
 // Returns true if something was added to the queue.
 static bool group_queue(struct fsnotify_group *g, int wd, uint32_t mask,
         uint32_t cookie, const char *name) {
+    if (g->dnotify)
+        return (mask & EVENT_BITS & ~IN_DELETE_SELF_) != 0; // the watch may be going
     size_t name_len = name ? strlen(name) : 0;
     lock(&g->lock);
     if (g->dead) {
@@ -498,7 +514,7 @@ static void deliver_locked(struct fsn_inode *in, uint32_t mask, uint32_t cookie,
     // allocation, lock or host stat.
     if (from_guest && (mask & IN_ALL_EVENTS_ & ~(IN_ACCESS_ | IN_OPEN_ | IN_CLOSE_NOWRITE_)))
         note_host_refresh(a, in, name);
-    uint32_t ev = mask & IN_ALL_EVENTS_;
+    uint32_t ev = mask & EVENT_BITS;
     struct fsn_watch *w, *tmp;
     list_for_each_entry_safe(&in->watches, w, tmp, inode_link) {
         if (!(w->mask & ev))
@@ -584,6 +600,8 @@ struct fsnotify_group *fsnotify_group_new(void) {
     return g;
 }
 
+static struct fsn_watch *group_find_wd_locked(struct fsnotify_group *g, int wd);
+
 void fsnotify_group_attach_fd(struct fsnotify_group *g, struct fd *fd) {
     lock(&g->wake_lock);
     g->fd = fd;
@@ -629,6 +647,94 @@ void fsnotify_group_each(struct fsnotify_group *g,
     list_for_each_entry(&g->watches, w, group_link)
         show(data, w->wd, w->inode->ino, w->mask);
     unlock(&registry_lock);
+}
+
+// fcntl F_NOTIFY: a signal to the owner of a directory's descriptor when
+// something in the directory changes. It is a group with one watch, whose
+// events go to fs/poll.c instead of a queue.
+#define DN_ACCESS_ 0x01
+#define DN_MODIFY_ 0x02
+#define DN_CREATE_ 0x04
+#define DN_DELETE_ 0x08
+#define DN_RENAME_ 0x10
+#define DN_ATTRIB_ 0x20
+#define DN_MULTISHOT_ 0x80000000u
+
+static lock_t dnotify_lock = LOCK_INITIALIZER;
+
+void dnotify_forget(struct fd *fd, struct fdtable *table) {
+    if (fd->dnotify == NULL)
+        return;
+    lock(&dnotify_lock);
+    struct fsnotify_group *g = fd->dnotify;
+    if (g != NULL && table != NULL && g->dnotify_table != table)
+        g = NULL;
+    if (g != NULL)
+        fd->dnotify = NULL;
+    unlock(&dnotify_lock);
+    if (g == NULL)
+        return;
+    fsnotify_group_close(g);
+    fd_async_set_directory(fd, -1, false);
+}
+
+int dnotify_set(struct fd *fd, int f, uint32_t what) {
+    if ((what & ~DN_MULTISHOT_) == 0) {
+        dnotify_forget(fd, current->files);
+        return 0;
+    }
+    if (fd->inode == NULL || fd->mount == NULL || is_adhoc_fd(fd))
+        return _ENOTDIR;
+    struct statbuf stat;
+    int err = fd->mount->fs->fstat(fd, &stat);
+    if (err < 0)
+        return err;
+    if (!S_ISDIR(stat.mode))
+        return _ENOTDIR;
+    uint32_t mask = 0;
+    if (what & DN_ACCESS_) mask |= IN_ACCESS_;
+    if (what & DN_MODIFY_) mask |= IN_MODIFY_;
+    if (what & DN_ATTRIB_) mask |= IN_ATTRIB_;
+    if (what & DN_CREATE_) mask |= IN_CREATE_ | IN_MOVED_TO_;
+    if (what & DN_DELETE_) mask |= IN_DELETE_ | IN_MOVED_FROM_;
+    if (what & DN_RENAME_) mask |= IN_RENAMED_WITHIN_;
+
+    // The program that asks, unless the descriptor has an owner.
+    fd_owner_set(fd, current->tgid, false, false);
+    err = fd_async_set_directory(fd, f, true);
+    if (err < 0)
+        return err;
+    lock(&dnotify_lock);
+    struct fsnotify_group *g = fd->dnotify;
+    if (g == NULL) {
+        g = fsnotify_group_new();
+        if (!IS_ERR(g)) {
+            g->dnotify = true;
+            g->fd = fd;
+            fd->dnotify = g;
+            atomic_store(&dnotify_used, true);
+        }
+    }
+    if (IS_ERR(g)) {
+        unlock(&dnotify_lock);
+        fd_async_set_directory(fd, f, false);
+        return PTR_ERR(g);
+    }
+    g->dnotify_table = current->files;
+    // Asked again, it adds to what was asked before, as on Linux.
+    mount_retain(fd->inode->mount);
+    int wd = fsnotify_group_add_watch(g, fd->inode->mount, fd->inode->number, true, mask | IN_MASK_ADD_, NULL);
+    lock(&registry_lock);
+    struct fsn_watch *w = wd > 0 ? group_find_wd_locked(g, wd) : NULL;
+    if (w != NULL) {
+        // Without DN_MULTISHOT one signal is all.
+        if (what & DN_MULTISHOT_)
+            g->dnotify_multishot = true;
+        w->mask = g->dnotify_multishot ? w->mask & ~IN_ONESHOT_ : w->mask | IN_ONESHOT_;
+    }
+    unlock(&registry_lock);
+    unlock(&dnotify_lock);
+    return wd < 0 ? wd : 0;
 }
 
 static struct fsn_watch *group_find_wd_locked(struct fsnotify_group *g, int wd) {
@@ -728,8 +834,9 @@ int fsnotify_group_add_watch(struct fsnotify_group *g, struct mount *mount,
         if (isdir)
             m->dirs++;
         keep_mount = true;
-        want_host = host_path != NULL;
     }
+    // Watched so far only by F_NOTIFY, which gives no host path.
+    want_host = host_path != NULL && in->host == NULL;
     w->group = g;
     w->inode = in;
     w->wd = group_alloc_wd_locked(g);
@@ -1029,6 +1136,8 @@ void fsnotify_renamed(const struct fsnotify_obj *src, const struct fsnotify_obj 
         deliver_common(mount, true, src->dir, src->name, false, 0, IN_MOVED_FROM_ | isdir, cookie, true);
     if (dst->has_dir)
         deliver_common(mount, true, dst->dir, dst->name, false, 0, IN_MOVED_TO_ | isdir, cookie, true);
+    if (src->has_dir && dst->has_dir && src->dir == dst->dir && atomic_load(&dnotify_used))
+        deliver_common(mount, true, src->dir, src->name, false, 0, IN_RENAMED_WITHIN_ | isdir, cookie, true);
     if (dst->has_ino)
         deliver_common(mount, false, 0, NULL, true, dst->ino, IN_ATTRIB_ | isdir_bit(dst->isdir), 0, true);
     if (src->has_ino)
