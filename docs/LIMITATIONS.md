@@ -53,8 +53,8 @@ The runtime implements Linux interfaces in user space. The following classes are
 
 Some calls that exist answer less than Linux does:
 
-- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE`, file leases, and directory notification (`F_NOTIFY`) are refused;
-- `SIGIO` is never sent for a descriptor, and `mq_notify` cannot start a thread;
+- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
+- a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - no file system has extended attributes;
 - no core file is written, and the status of a crashed process never has the core dump bit;
