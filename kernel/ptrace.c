@@ -274,6 +274,15 @@ dword_t sys_ptrace(dword_t request, dword_t pid, addr_t addr, addr_t data) {
     if (request == PTRACE_SETOPTIONS_ && (data & ~(addr_t) PTRACE_O_EXITKILL_))
         return _EINVAL;
 
+    // Tracing starts with the child asking for it: attaching to a process is
+    // not permitted, as where Linux restricts it (Yama's ptrace_scope).
+    if (request == PTRACE_ATTACH_ || request == PTRACE_SEIZE_) {
+        lock(&pids_lock);
+        bool there = pid_get_task(pid) != NULL;
+        unlock(&pids_lock);
+        return there ? _EPERM : _ESRCH;
+    }
+
     struct task *child = find_child(pid);
     if (child == NULL)
         return _ESRCH;

@@ -1,0 +1,136 @@
+// Files, sockets, polling and descriptors at the edges.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/sendfile.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int failures;
+#define CHECK(ok, what) do { if (!(ok)) { printf("FAIL %s (errno %d)\n", what, errno); failures++; } } while (0)
+#define FAILS(call, code, what) do { errno = 0; long r_ = (long) (call); \
+    CHECK(r_ == -1 && errno == (code), what); } while (0)
+
+static void files(void) {
+    char dir[] = "/tmp/edges-XXXXXX", path[64], other[64];
+    if (mkdtemp(dir) == NULL)
+        return;
+    snprintf(path, sizeof(path), "%s/file", dir);
+    snprintf(other, sizeof(other), "%s/loop", dir);
+    int fd = open(path, O_RDWR | O_CREAT, 0600);
+    CHECK(write(fd, "0123456789", 10) == 10, "write");
+    FAILS(lseek(fd, -1, SEEK_SET), EINVAL, "seek before the start");
+    FAILS(ftruncate(fd, -1), EINVAL, "a negative size");
+    FAILS(fallocate(fd, 0, 0, 0), EINVAL, "allocate nothing");
+    FAILS(mkdir(path, 0700), EEXIST, "a directory in the place of a file");
+    FAILS(rmdir(path), ENOTDIR, "rmdir of a file");
+    char below[80];
+    snprintf(below, sizeof(below), "%s/x", path);
+    FAILS(open(below, O_RDONLY), ENOTDIR, "a name below a file");
+    if (symlink(other, other) == 0)
+        FAILS(open(other, O_RDONLY), ELOOP, "a link to itself");
+
+    // sendfile moves the position of the file it reads, unless told one.
+    int pipes[2];
+    char text[16];
+    if (pipe(pipes) < 0)
+        return;
+    lseek(fd, 2, SEEK_SET);
+    CHECK(sendfile(pipes[1], fd, NULL, 3) == 3 && lseek(fd, 0, SEEK_CUR) == 5, "sendfile moves the position");
+    off_t from = 7;
+    CHECK(sendfile(pipes[1], fd, &from, 99) == 3 && from == 10 && lseek(fd, 0, SEEK_CUR) == 5,
+            "sendfile from a place of its own");
+    CHECK(read(pipes[0], text, sizeof(text)) == 6 && memcmp(text, "234789", 6) == 0, "what it sent");
+
+    char info[256], name[64];
+    snprintf(name, sizeof(name), "/proc/self/fdinfo/%d", fd);
+    int in = open(name, O_RDONLY);
+    ssize_t n = read(in, info, sizeof(info) - 1);
+    info[n < 0 ? 0 : n] = 0;
+    CHECK(strncmp(info, "pos:\t5\n", 7) == 0, "the position in /proc/self/fdinfo");
+    close(in);
+    close(fd);
+    unlink(path);
+    unlink(other);
+    rmdir(dir);
+}
+
+static void polling(void) {
+    // One epoll inside another passes readiness on.
+    int inner = epoll_create1(0), outer = epoll_create1(0), counter = eventfd(0, EFD_SEMAPHORE);
+    struct epoll_event event = {.events = EPOLLIN}, got;
+    epoll_ctl(inner, EPOLL_CTL_ADD, counter, &event);
+    CHECK(epoll_ctl(outer, EPOLL_CTL_ADD, inner, &event) == 0, "an epoll in an epoll");
+    FAILS(epoll_ctl(inner, EPOLL_CTL_ADD, outer, &event), ELOOP, "a circle of them");
+    CHECK(epoll_wait(outer, &got, 1, 0) == 0, "nothing ready");
+    uint64_t value = 2;
+    CHECK(write(counter, &value, 8) == 8 && epoll_wait(outer, &got, 1, 2000) == 1, "ready through both");
+    CHECK(read(counter, &value, 8) == 8 && value == 1, "an eventfd that counts down by one");
+    FAILS(epoll_wait(outer, &got, 0, 0), EINVAL, "room for no events");
+    close(inner), close(outer), close(counter);
+}
+
+static void sockets(void) {
+    FAILS(bind(0x7fff, NULL, 0), EBADF, "bind of no descriptor");
+    int null = open("/dev/null", O_RDWR);
+    FAILS(listen(null, 1), ENOTSOCK, "listen on a file");
+    FAILS(socket(AF_INET, SOCK_STREAM, IPPROTO_UDP), EPROTONOSUPPORT, "a stream of UDP");
+    int stream = socket(AF_INET, SOCK_STREAM, 0), datagram = socket(AF_INET, SOCK_DGRAM, 0);
+    FAILS(accept(datagram, NULL, NULL), EOPNOTSUPP, "accept on datagrams");
+    FAILS(accept(stream, NULL, NULL), EINVAL, "accept without listen");
+    FAILS(send(stream, "x", 1, MSG_NOSIGNAL), EPIPE, "send without a peer");
+    close(stream), close(datagram), close(null);
+
+    // An abstract name is all of its bytes, and free once closed.
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    int size = snprintf(address.sun_path + 1, 60, "edges-%d", getpid());
+    socklen_t length = offsetof(struct sockaddr_un, sun_path) + 1 + size;
+    for (int i = 0; i < 2; i++) {
+        int a = socket(AF_UNIX, SOCK_STREAM, 0), b = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK(bind(a, (void *) &address, length) == 0, "bind an abstract name");
+        CHECK(bind(b, (void *) &address, length + 1) == 0, "and one with another zero at its end");
+        close(b);
+        b = socket(AF_UNIX, SOCK_STREAM, 0);
+        FAILS(bind(b, (void *) &address, length), EADDRINUSE, "bind it twice");
+        close(a), close(b);
+    }
+
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0)
+        return;
+    if (fork() == 0) {
+        for (int i = 0; i < 4; i++) {
+            if (write(pair[1], "abcd", 4) != 4)
+                _exit(1);
+            usleep(20000);
+        }
+        _exit(0);
+    }
+    char text[16];
+    CHECK(recv(pair[0], text, 16, MSG_WAITALL) == 16, "MSG_WAITALL waits for all of it");
+    wait(NULL);
+    CHECK(recv(pair[0], text, 16, MSG_DONTWAIT) == -1 && errno == EAGAIN, "and leaves nothing");
+    close(pair[0]), close(pair[1]);
+}
+
+int main(void) {
+    files();
+    polling();
+    sockets();
+    if (failures == 0)
+        printf("edges_files: ok\n");
+    return failures != 0;
+}

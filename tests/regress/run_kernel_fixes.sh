@@ -689,6 +689,11 @@ host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# What Linux answers at the edges of its calls: processes, memory, files.
+for edges in process memory files; do
+    build "edges_$edges"
+    LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
+done
 # With no folder mounted, fakefs operations skip the mounted-folder table.
 host_check host_fakefs_nobind fakefs-nobind-ok pthread_rwlock_rdlock
 # A mount point is mounted, for the guest, from the moment its link exists.
