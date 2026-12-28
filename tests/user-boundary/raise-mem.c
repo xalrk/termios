@@ -3,6 +3,7 @@
 // not reach the raised program. Started as root; becomes uid 1000.
 //   raise-mem RAISED-PROGRAM
 #include "common.h"
+#include <sys/prctl.h>
 #include <sys/wait.h>
 
 int main(int argc, char **argv) {
@@ -11,6 +12,9 @@ int main(int argc, char **argv) {
         return 2;
     gid_t groups[] = {1000};
     become(1000, 1000, 1, groups);
+    // Giving root up closed it to others, as on Linux; a program the user
+    // starts is open to them.
+    prctl(PR_SET_DUMPABLE, 1);
     int go[2], out[2];
     if (pipe(go) < 0 || pipe(out) < 0)
         return 2;

@@ -298,12 +298,22 @@ static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset
             // Check value periodically (every ~100ms instead of every 10ms)
             dword_t now;
             if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
-            if (now != val) { err = 0; break; }
+            if (now != val) {
+                // Unless it was moved to another futex, whose word this is not.
+                lock(&futex_lock);
+                bool moved = wait.futex != futex;
+                unlock(&futex_lock);
+                if (!moved) { err = 0; break; }
+            }
         }
         current->blocking = false;
 
         // Remove from queue (pipe stays open for reuse)
         lock(&futex_lock);
+        // Woken after all, as the wait ended for another reason: the waker
+        // counted this thread, so the wake may not be lost.
+        if (list_null(&wait.queue))
+            err = 0;
         list_remove_safe(&wait.queue);
         futex_put_unlocked(wait.futex);
         unlock(&futex_lock);
