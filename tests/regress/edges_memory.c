@@ -38,7 +38,8 @@ static void mappings(void) {
     munmap(map + page, page);
     FAILS(madvise(map, 4 * page, MADV_NORMAL), ENOMEM, "advice about a hole");
     FAILS(mlock(map, 4 * page), ENOMEM, "lock with a hole");
-    FAILS(mprotect(map + 1, page, PROT_READ), EINVAL, "mprotect of an address inside a page");
+    // (A C library may round the address down.)
+    FAILS(syscall(SYS_mprotect, map + 1, page, PROT_READ), EINVAL, "mprotect of an address inside a page");
     CHECK(mlock(map, page) == 0, "lock a page");
     FAILS(madvise(map, page, MADV_DONTNEED), EINVAL, "drop a locked page");
     CHECK(munlock(map, page) == 0 && madvise(map, page, MADV_DONTNEED) == 0 && map[0] == 0, "drop it once unlocked");

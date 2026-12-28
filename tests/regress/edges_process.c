@@ -186,8 +186,8 @@ static void dropped_ids(void) {
             c = 0;
         c = c && prctl(PR_GET_DUMPABLE) != 1 && prctl(PR_GET_PDEATHSIG, &death) == 0 && death == 0;
         char name[64];
-        snprintf(name, sizeof(name), "/proc/self/fd/%d", ready[1]);
-        int again = open(name, O_WRONLY); // its own descriptors stay open to it
+        snprintf(name, sizeof(name), "/proc/self/fd/%d", open("/dev/null", O_RDONLY));
+        int again = open(name, O_RDONLY); // its own descriptors stay open to it
         c = c && again >= 0;
         close(again);
         write(ready[1], &c, 1);
