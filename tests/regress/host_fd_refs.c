@@ -59,7 +59,7 @@ int main(void) {
     addr_t buf = mem + 0x8000, s_file = put_string(mem, "file"), s_dir = put_string(mem + 64, "dir"),
         s_sub = put_string(mem + 128, "sub"), s_root = put_string(mem + 192, "/"),
         s_missing = put_string(mem + 256, "missing"), s_empty = put_string(mem + 320, ""),
-        s_mq = put_string(mem + 384, "/host-fd-refs");
+        s_mq = put_string(mem + 384, "host-fd-refs");
     unsigned start = table_used();
 
     fd_t file = sys_openat(AT_FDCWD_, s_file, O_RDWR_ | O_CREAT_, 0644);

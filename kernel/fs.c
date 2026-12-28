@@ -161,6 +161,22 @@ dword_t sys_faccessat2(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags)
     return err;
 }
 
+// /proc/self/fd/N names the open file itself: one without a path, which
+// reading the link could not find again, is opened from its descriptor.
+static struct fd *reopen_own_fd(const char *path, int flags) {
+    int n, end = 0;
+    if ((sscanf(path, "/proc/self/fd/%d%n", &n, &end) != 1 || path[end] != '\0') &&
+            (sscanf(path, "/dev/fd/%d%n", &n, &end) != 1 || path[end] != '\0')) {
+        int pid;
+        if (sscanf(path, "/proc/%d/fd/%d%n", &pid, &n, &end) != 2 || path[end] != '\0' || pid != current->tgid)
+            return NULL;
+    }
+    if (flags & O_NOFOLLOW_)
+        return NULL;
+    struct fd *old FD_REF = f_get_retained(n);
+    return old == NULL ? NULL : tmpfs_reopen(old, flags);
+}
+
 static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, const struct open_walk *how) {
     char path[MAX_PATH];
     int path_err = user_read_path(path_addr, path, sizeof(path));
@@ -180,7 +196,9 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
         if (err < 0)
             return err;
     }
-    struct fd *fd = generic_openat_how(at, path, flags, mode, how);
+    struct fd *fd = how == NULL && (path[1] == 'p' || path[1] == 'd') ? reopen_own_fd(path, flags) : NULL;
+    if (fd == NULL)
+        fd = generic_openat_how(at, path, flags, mode, how);
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);
     }

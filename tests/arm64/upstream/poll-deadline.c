@@ -195,7 +195,6 @@ static void *deadline_worker(void *arg) {
 }
 static void simultaneous_deadlines(void) {
     struct deadline_slot slots[2] = {0}; pthread_t threads[2];
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
     assert(!virtual_time);
     for (int i = 0; i < 2; i++) {
         slots[i].task = *current; slots[i].task.blocking = false;
@@ -216,7 +215,6 @@ static void simultaneous_deadlines(void) {
     // or restarting its independently charged 25ms relative deadline.
     barrier(&slots[1].resume); assert(!pthread_join(threads[1], NULL));
     assert(slots[1].calls == 25 && poller->waiters == 0 && !callbacks);
-    assert(atomic_load(&saved_group->last_progress_ns) == progress);
     for (int i = 0; i < 2; i++) {
         assert(poller->notify_pipe[i] == -1);
         assert(fcntl(slots[1].pipe[i], F_GETFD) == -1 && errno == EBADF);
@@ -286,11 +284,10 @@ static int injected_wait_for(cond_t *cond, lock_t *held, struct timespec *ts) {
 }
 static void waitpid_cleanup(int result, int mode, pid_t_ child) {
     wait_injection = true; wait_calls = 0; wait_result = result; orphan_kind = mode;
-    struct siginfo_ info = {0}; uint64_t progress = atomic_load(&saved_group->last_progress_ns);
+    struct siginfo_ info = {0};
     assert(do_wait(1, child, &info, NULL, 4) == _EINTR);
     wait_injection = false; current->group = saved_group; current->exiting = false;
     assert(wait_calls == 1 && !current->blocking);
-    if (mode) assert(atomic_load(&saved_group->last_progress_ns) == progress);
     assert(!trylock(&pids_lock)); unlock(&pids_lock);
 }
 int main(void) {

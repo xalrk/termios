@@ -188,10 +188,10 @@ int_t sys_arch_prctl(int_t code, addr_t addr) {
 
 int_t sys_membarrier(int_t cmd, dword_t flags, int_t cpu_id) {
     STRACE("membarrier(%#x, %#x, %d)", cmd, flags, cpu_id);
-    if (cmd == MEMBARRIER_CMD_QUERY)
-        return MEMBARRIER_SUPPORTED_CMDS;
     if (flags != 0)
         return _EINVAL;
+    if (cmd == MEMBARRIER_CMD_QUERY)
+        return MEMBARRIER_SUPPORTED_CMDS;
     if (!(cmd & MEMBARRIER_SUPPORTED_CMDS) || (cmd & ~MEMBARRIER_SUPPORTED_CMDS))
         return _EINVAL;
     if (cmd & (cmd - 1))

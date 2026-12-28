@@ -177,8 +177,31 @@ static bool proc_task_vm(struct proc_entry *entry, struct mem_vm_counts *vm) {
     return true;
 }
 
+// Whether a thread in a system call is waiting: the waits for polls, futexes,
+// and children say so themselves (blocking), and the calls below can wait in
+// the host. Any other is only passing through its call: shown as sleeping, it
+// would be sent a signal before the wait that the signal is meant to end.
+bool proc_task_waits(struct task *task) {
+    if (task->blocking)
+        return true;
+    if (!task->in_syscall)
+        return false;
+    switch (task->cpu.regs[8]) {
+        case 25: case 32: // fcntl, flock
+        case 56: case 63: case 64: case 65: case 66: // openat, read, write, readv, writev
+        case 71: case 82: case 83: // sendfile, fsync, fdatasync
+        case 101: case 115: case 133: case 137: // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
+        case 182: case 183: case 188: case 189: case 192: case 193: // message queues, semaphores
+        case 202: case 203: case 206: case 207: case 211: case 212: // accept, connect, send and receive
+        case 220: case 435: // clone, clone3: vfork
+        case 242: case 243: case 269: // accept4, recvmmsg, sendmmsg
+            return true;
+    }
+    return false;
+}
+
 // The state letter and name of /proc/PID/stat and status. Called with
-// group->lock held. A thread is sleeping while it waits or runs a system call.
+// group->lock held. A thread is sleeping while it waits.
 static const char *proc_task_state(struct task *task) {
     if (task->zombie)
         return "Z (zombie)";
@@ -187,7 +210,7 @@ static const char *proc_task_state(struct task *task) {
     if (task->ptrace.stopped)
         return "t (tracing stop)";
     // A signal it is about to take has woken it already, as on Linux.
-    if ((task->blocking || task->in_syscall) && !task_signal_pending(task))
+    if (proc_task_waits(task) && !task_signal_pending(task))
         return "S (sleeping)";
     return "R (running)";
 }
@@ -733,7 +756,7 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
             if (pt == NULL)
                 break;
             unsigned flags = pt_entry_flags(pt);
-            if ((flags & (P_RWX | P_LOCKED)) != (start_flags & (P_RWX | P_LOCKED)))
+            if ((flags & (P_RWX | P_SHARED | P_LOCKED)) != (start_flags & (P_RWX | P_SHARED | P_LOCKED)))
                 break;
             // region continues if data is the same or both are anonymous
             if (!(pt->data == data || (flags & P_ANONYMOUS && start_flags & P_ANONYMOUS)))

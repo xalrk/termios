@@ -82,6 +82,17 @@ static void seals(void) {
     FAILS(ftruncate(fd, 4096), EPERM, "shrink it");
     FAILS(ftruncate(fd, 16384), EPERM, "grow it");
     FAILS(fallocate(fd, 3 /* PUNCH_HOLE | KEEP_SIZE */, 0, 4096), EPERM, "punch a hole into it");
+    // Opened again by its descriptor, though it has no name.
+    int plain = syscall(SYS_memfd_create, "plain", 0), again;
+    char link[40], text[8] = "";
+    CHECK(write(plain, "memory", 6) == 6, "write to a memfd");
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", plain);
+    again = open(link, O_RDONLY);
+    CHECK(again >= 0 && read(again, text, 7) == 6 && strcmp(text, "memory") == 0, "open it again from the start");
+    close(again);
+    again = open(link, O_RDWR | O_TRUNC);
+    CHECK(again >= 0 && lseek(plain, 0, SEEK_END) == 0, "and empty it");
+    close(again), close(plain);
     char name[300];
     memset(name, 'n', sizeof(name) - 1);
     name[sizeof(name) - 1] = 0;

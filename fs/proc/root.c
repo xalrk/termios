@@ -281,7 +281,7 @@ static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data 
         if (task == NULL)
             continue;
         threads++;
-        if (!task->blocking && !task->in_syscall)
+        if (!proc_task_waits(task))
             running++;
     }
     int last = pid_last;

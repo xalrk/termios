@@ -2227,6 +2227,48 @@ struct fd *tmpfs_memfd_create(const char *name, bool allow_sealing) {
     return fd;
 }
 
+struct fd *tmpfs_reopen(struct fd *old, int flags) {
+    if (old->ops != &tmpfs_fdops || !S_ISREG(old->tmpfs.inode->stat.mode) || (flags & (O_PATH_ | O_DIRECTORY_)))
+        return NULL;
+    struct tmp_inode *inode = old->tmpfs.inode;
+    bool writes = flags & (O_WRONLY_ | O_RDWR_);
+    struct statbuf stat;
+    stat_copy(inode, &stat);
+    int err = access_check(&stat, ((flags & O_WRONLY_) ? 0 : AC_R) | (writes || (flags & O_TRUNC_) ? AC_W : 0));
+    if (err < 0)
+        return ERR_PTR(err);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    struct tmp_fs *fs = tmp_fs_of(old->mount);
+    lock(&fs->lock);
+    fd->tmpfs.inode = tmp_inode_get(inode);
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    if (writes && (flags & O_TRUNC_)) {
+        lock(&inode->lock);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        unlock(&inode->lock);
+    }
+    unlock(&fs->lock);
+    mount_retain(old->mount);
+    fd->mount = old->mount;
+    fd->type = S_IFREG;
+    fd->flags = flags;
+    inode_retain(old->inode);
+    fd->inode = old->inode;
+    if (err < 0) {
+        fd_close(fd);
+        return ERR_PTR(err);
+    }
+    return fd;
+}
+
 const struct fs_ops tmpfs = {
     .name = "tmpfs", .magic = TMPFS_MAGIC,
     .mount = tmpfs_mount,
