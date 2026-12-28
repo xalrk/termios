@@ -1331,7 +1331,12 @@ int fd_owner_set(struct fd *fd, int who, bool is_thread, bool force) {
                     fd->socket.domain != AF_LOCAL_ && async_get(fd, &async) == 0))
             async_update(async);
     }
+    bool on = fd->async_on;
     unlock(&async_lock);
+    // A child that takes over the descriptor its parent turned this on for:
+    // its own signals come before its calls return, too.
+    if (on && who != 0)
+        atomic_store(&current->group->uses_async, true);
     return 0;
 }
 
