@@ -114,15 +114,17 @@ Memory: the protocol, not the daemon, bounds every buffer that the kernel side h
 | 1 | `INIT`, abort, unmount, daemon death | Connection lifetime |
 | 2 | `LOOKUP`, `FORGET`, `BATCH_FORGET`, `GETATTR`, `OPEN`, `RELEASE`, `READ`, `OPENDIR`, `READDIR`, `RELEASEDIR`, `READLINK`, `STATFS` | Read-only use |
 | 3 | `CREATE` (with `MKNOD` + `OPEN` fallback on `ENOSYS`), `MKNOD`, `MKDIR`, `WRITE`, `SETATTR` (size, mode, owner, times including `UTIME_NOW`/`UTIME_OMIT`, with `FATTR_FH` from a descriptor), `UNLINK`, `RMDIR`, `RENAME`, `SYMLINK`, `LINK`, `FLUSH`, `FSYNC`, `FSYNCDIR` | Read-write use |
-| 4 | `INTERRUPT`, notifications `INVAL_INODE`, `INVAL_ENTRY`, `DELETE`, `POLL` (accepted) | Robustness |
+| 4 | `GETXATTR`, `SETXATTR`, `LISTXATTR`, `REMOVEXATTR` | Extended attributes |
+| 5 | `INTERRUPT`, notifications `INVAL_INODE`, `INVAL_ENTRY`, `DELETE`, `POLL` (accepted) | Robustness |
 
-Not sent: `ACCESS`, `GETXATTR`, and the other extended-attribute requests, `GETLK`/`SETLK`/`SETLKW`, `FLOCK`-type locks, `FALLOCATE`, `LSEEK`, `READDIRPLUS`, `RENAME2` with flags, `IOCTL`, `POLL`, `COPY_FILE_RANGE`, `BMAP`, `TMPFILE`, `STATX`, `SETUPMAPPING`. The reasons follow from the VFS:
+Not sent: `ACCESS`, `GETLK`/`SETLK`/`SETLKW`, `FLOCK`-type locks, `FALLOCATE`, `LSEEK`, `READDIRPLUS`, `RENAME2` with flags, `IOCTL`, `POLL`, `COPY_FILE_RANGE`, `BMAP`, `TMPFILE`, `STATX`, `SETUPMAPPING`. The reasons follow from the VFS:
 
 - `access(2)` and permission checks are evaluated by the generic VFS from the file's attributes, which is what `default_permissions` asks for. There is no VFS hook that would forward `access(2)`, so a daemon's `access` handler is not consulted.
 - `fallocate(2)` is implemented generically by extending the file with `SETATTR` size.
 - `flock(2)` locks are kept in this kernel, per node; `fcntl` record locks use the generic inode lock table. Both work between guest processes, as Linux does when the daemon does not implement lock requests.
 - `SEEK_DATA`/`SEEK_HOLE` treat files as having no holes.
-- The VFS has no extended-attribute operations.
+
+Extended attributes go to the daemon under every name except `security.capability`, which cannot be set, and those of access control lists. `SETXATTR` has the short header (`FUSE_SETXATTR_EXT` is not offered). A daemon that answers a request with `ENOSYS` is not sent it again, and the call fails with `ENOTSUP`, as on Linux.
 
 ### Paths, nodes and the VFS
 
@@ -203,7 +205,7 @@ fusermount3 -u /mnt/remote
 | Interrupts, fatal signals, forgets, several mounts, threaded daemons, `poll(2)` on `/dev/fuse` | Works |
 | Private and read-only shared `mmap`, executing binaries from a mount | Works |
 | Writable shared `mmap` | Refused with `ENODEV` |
-| `access(2)` forwarding, extended attributes, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
+| `access(2)` forwarding, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
 | libfuse 3.18.3 `hello`, `hello_ll`, `passthrough` | Work (built with the guest's gcc) |
 | libfuse 3.18.3 `passthrough_ll` | Works: its `fstatat(fd, "", AT_EMPTY_PATH \| AT_SYMLINK_NOFOLLOW)` on `O_PATH` descriptors is answered from the descriptor |
 | git on sshfs | Works: clone (`--no-hardlinks`), build with `make`, run the built binary, commit, push to a bare repository |
