@@ -222,7 +222,10 @@ static void binds_and_moves(void) {
     WORKS(mount("m/f", "target", NULL, MS_BIND, NULL), "bind a file");
     CHECK(holds("target", "text"), "the file shows the other");
     FAILS(unlink("target"), EBUSY, "unlink a mount point");
-    FAILS(rename("m/f", "target"), EBUSY, "rename over a mount point");
+    put("other", "", 0644);
+    FAILS(rename("other", "target"), EBUSY, "rename over a mount point");
+    FAILS(rename("target", "other"), EBUSY, "rename a mount point");
+    FAILS(rename("m/f", "target"), EXDEV, "rename over a mount point on another mount");
     WORKS(umount("target"), "umount the file");
     CHECK(holds("target", "under"), "the file is back");
     FAILS(mount("m/f", "b", NULL, MS_BIND, NULL), ENOTDIR, "bind a file on a directory");
@@ -400,13 +403,18 @@ static void open_for_writing(void) {
     CHECK(run("w", -1, "exit") == -7, "run that one");
     close(fd);
     fd = open("w", O_RDWR);
+    void *map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
+    CHECK(run("w", -1, "exit") == ETXTBSY, "run it while mapped for writing");
+    munmap(map, 4096);
+    CHECK(run("w", -1, "exit") == -7, "run it once unmapped");
     for (int i = 0; i < 50; i++) {
         // A writer that ended is gone when its parent knows.
         pid_t pid = fork();
         if (pid == 0) {
-            open("w", O_WRONLY);
-            _exit(0);
+            int own = open("w", O_RDWR);
+            char *map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, own, 0);
+            _exit(map == MAP_FAILED);
         }
         waitpid(pid, NULL, 0);
         if (run("w", -1, "exit") != -7) {
