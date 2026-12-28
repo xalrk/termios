@@ -218,30 +218,46 @@ static void dropped_ids(void) {
 
 // A clone given a bad address for the child's id, while another process looks
 // at the child: it is there or it is not. (Linux makes the child all the
-// same, so it has to end at once.)
+// same, so it has to end at once.) The clones wait for the first look, and the
+// looks end with the last clone, so the two run at the same time.
 static void failing_clones(void) {
     const unsigned long parent_settid = 0x00100000;
+    int *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shared == MAP_FAILED)
+        return;
+    int *looks = &shared[0], *over = &shared[1];
     pid_t looker = fork();
     if (looker == 0) {
+        alarm(60);
         pid_t next = getpid() + 1;
-        for (int i = 0; i < 20000; i++) {
+        for (unsigned i = 0; !__atomic_load_n(over, __ATOMIC_SEQ_CST); i++) {
             char name[64], text[256];
-            snprintf(name, sizeof(name), "/proc/%d/%s", next + i % 120, i & 1 ? "cwd" : "fd/0");
-            if (readlink(name, text, sizeof(text)) < 0)
-                continue;
+            snprintf(name, sizeof(name), "/proc/%d/%s", next + (int) (i % 120), i & 1 ? "cwd" : "fd/0");
+            if (readlink(name, text, sizeof(text)) > 0)
+                text[0] = 0;
+            __atomic_add_fetch(looks, 1, __ATOMIC_SEQ_CST);
         }
         _exit(0);
     }
-    for (int i = 0; i < 100; i++) {
+    if (looker < 0)
+        return;
+    for (int i = 0; i < 5000 && __atomic_load_n(looks, __ATOMIC_SEQ_CST) == 0; i++)
+        usleep(1000);
+    int before = __atomic_load_n(looks, __ATOMIC_SEQ_CST);
+    // Until each number has been looked at many times over, too.
+    for (int i = 0; i < 20000 && (i < 100 || __atomic_load_n(looks, __ATOMIC_SEQ_CST) - before < 5000); i++) {
         long child = syscall(SYS_clone, parent_settid | SIGCHLD, 0, (void *) 8, 0, 0);
         if (child == 0)
             _exit(0);
         if (child > 0)
             waitpid(child, NULL, 0);
     }
+    int during = __atomic_load_n(looks, __ATOMIC_SEQ_CST) - before;
+    __atomic_store_n(over, 1, __ATOMIC_SEQ_CST);
     int status = -1;
     waitpid(looker, &status, 0);
-    CHECK(status == 0, "clones that fail while others look");
+    CHECK(before > 0 && during > 0 && status == 0, "clones that fail while others look");
+    munmap(shared, 4096);
 }
 
 // The end of a child sends the signal it chose only to the program that made
