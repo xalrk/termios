@@ -124,3 +124,23 @@ jobs:
       - name: Fixes
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
+  before:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config libsqlite3-dev libarchive-dev
+          git worktree add --detach "$RUNNER_TEMP/new" "$(cat rig/ref)"
+          git worktree add --detach "$RUNNER_TEMP/old" c659f58f02839fd678a82fe776f1a96c30b3904d
+          make -C "$RUNNER_TEMP/old" build-arm64-linux CC=clang
+      - name: Native output test without the fix
+        run: |
+          ! SRC="$RUNNER_TEMP/old" BUILD_DIR="$RUNNER_TEMP/old/build-arm64-linux" CC=clang \
+            bash "$RUNNER_TEMP/new/tests/arm64/upstream/run-offload-then-exec.sh" > old.log 2>&1
+          cat old.log
+          grep -q 'FAIL native-output-user' old.log
+          grep -q 'FAIL native-new-program' old.log
+          ! grep -q 'FAIL native-output-root' old.log
