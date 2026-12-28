@@ -22,11 +22,6 @@ for f in files:
             continue
         seen.add(tag)
         tests.append((tag, cmd))
-if only: # a closer look: each of them three times on every machine
-    for n in range(3):
-        for tag, cmd in tests:
-            print("%s.%d\t%s" % (tag, n, cmd))
-    sys.exit()
 for i, (tag, cmd) in enumerate(tests):
     if i % shards == shard:
         print(tag + "\t" + cmd)
