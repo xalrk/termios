@@ -53,6 +53,13 @@ int main(void) {
     unsigned before=translate_count;
     assert(tlb_handle_miss(b,0x5000,MEM_WRITE)==backing[0]);
     assert(translate_count==before+2 && b->stale==0);
+    // A change that says which pages it was about drops only their entries.
+    assert(__tlb_read_ptr(b,0x4000) && __tlb_read_ptr(b,0x5000) && __tlb_read_ptr(b,0x7000));
+    mmu.changed[(mmu.changes+1)%MMU_CHANGES_KEPT]=(struct mmu_change){mmu.changes+1,5,2};
+    changed(&mmu); before=translate_count;
+    assert(__tlb_read_ptr(b,0x4000) && translate_count==before+1);
+    assert(__tlb_read_ptr(b,0x7000) && translate_count==before+1);
+    assert(__tlb_read_ptr(b,0x5000) && translate_count==before+2);
     // At the cap, never leave an older page valid at the new generation.
     race_budget=20; before=translate_count;
     assert(tlb_handle_miss(b,0x6000,MEM_READ)!=NULL);
@@ -67,7 +74,8 @@ int main(void) {
     }
     assert(!pthread_join(marker,NULL));
     tlb_free(b); assert(list_empty(&mmu.tlbs)); tlb_free(a);
-    // Refresh must retain local frame/cache invalidation on mapping/exec changes.
+    // A mapping change keeps the frame and the caches of blocks, which are
+    // checked when used; another address space drops them.
     struct mmu other = {.ops=&ops};
     lock_init(&other.tlbs_lock); list_init(&other.tlbs);
     a=calloc(1,sizeof(*a)); assert(a); tlb_refresh(a,&mmu);
@@ -76,10 +84,14 @@ int main(void) {
     a->frame->last_block=(void *)1; a->frame->ret_cache[0]=1;
     a->block_cache[0]=(void *)1; a->block_cache_gen=17;
     changed(&mmu); tlb_refresh(a,&mmu);
-    assert(a->frame==saved && !a->frame->last_block);
-    assert(!a->frame->ret_cache[0] && !a->block_cache[0] && !a->block_cache_gen);
+    assert(a->frame==saved && a->frame->ret_cache[0]==1);
+    assert(a->block_cache[0]==(void *)1 && a->block_cache_gen==17);
     tlb_attach(a,&mmu); tlb_detach(a); tlb_attach(a,&other); tlb_refresh(a,&other);
     assert(!a->frame && list_empty(&mmu.tlbs) && list_size(&other.tlbs)==1);
+    assert(!a->block_cache[0] && !a->block_cache_gen);
+    // The same for a new address space at the address of one that is gone.
+    a->block_cache[0]=(void *)1; other.serial++; tlb_refresh(a,&other);
+    assert(!a->block_cache[0]);
     tlb_free(a); assert(list_empty(&other.tlbs));
     assert(!pthread_mutex_destroy(&other.tlbs_lock.m));
     assert(!pthread_mutex_destroy(&mmu.tlbs_lock.m));

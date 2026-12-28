@@ -102,12 +102,13 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
     }
     page_t page = 0, stretch_end = 0;
     bool reserved = false;
-    if (mem_pt(mem, page) == NULL)
-        mem_next_page(mem, &page);
+    mem_count_deferred(mem, vm); // never written, so in size and data only
+    if (mem_pt_present(mem, page) == NULL)
+        mem_next_present(mem, &page);
     while (page < MEM_PAGES) {
         if (page >= stretch_end)
             stretch_end = proc_vm_stretch_end(mem, page, &reserved);
-        struct pt_entry *pt = mem_pt(mem, page);
+        struct pt_entry *pt = mem_pt_present(mem, page);
         // Pages mapped inside a reservation are counted with it above.
         if (pt != NULL) {
             unsigned flags = pt_entry_flags(pt);
@@ -124,7 +125,7 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
             else if (proc_vm_data_flags(flags))
                 vm->data++;
         }
-        mem_next_page(mem, &page);
+        mem_next_present(mem, &page);
     }
 }
 
@@ -134,7 +135,7 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
 // status of every process again and again, so the last counts are kept and
 // used again while mmu.changes has not moved: every change they follow is
 // made under the write lock and moves it (struct mem), but for first writes
-// to anonymous pages, which move first_writes.
+// to anonymous pages and mappings in free places, which move first_writes.
 static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
     read_wrlock(&mem->lock);
     uint64_t changes = __atomic_load_n(&mem->mmu.changes, __ATOMIC_ACQUIRE);

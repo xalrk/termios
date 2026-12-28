@@ -305,6 +305,19 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
 #define MMAP_SHARED_VALIDATE 3
 #define PROT_SEM_ 8
 
+// The page an mmap without MAP_FIXED asks for, or 0 for anywhere. A hint is
+// rounded up to a page, as on Linux, and must leave the stack's place below
+// 4 GiB alone, as in do_mmap.
+static page_t mmap_hint_page(addr_t addr, pages_t pages) {
+    if (addr > (addr_t) -PAGE_SIZE)
+        return 0;
+    page_t page = PAGE_ROUND_UP(addr);
+    if (page > USER_ADDR_MAX_PAGE || pages > USER_ADDR_MAX_PAGE - page ||
+            (page < 0x100000 && page + pages > STACK_TOP_PAGE))
+        return 0;
+    return page;
+}
+
 static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd_t fd_no, off_t_ offset) {
     STRACE("mmap(0x%llx, 0x%llx, 0x%x, 0x%x, %d, %lld)", (unsigned long long) addr, (unsigned long long) len,
             prot, flags, fd_no, (long long) offset);
@@ -331,6 +344,24 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
         return _EOVERFLOW;
     if (flags & MMAP_FIXED_NOREPLACE)
         flags |= MMAP_FIXED;
+
+    // The common case, private zeros wherever there is room: nothing mapped
+    // is touched, so the other threads need not stop for it.
+    if ((flags & (MMAP_ANONYMOUS | MMAP_PRIVATE | MMAP_FIXED | MMAP_NORESERVE | MMAP_LOCKED)) ==
+            (MMAP_ANONYMOUS | MMAP_PRIVATE) &&
+            !__atomic_load_n(&current->mm->lock_future, __ATOMIC_RELAXED)) {
+        if (len > (USER_ADDR_MAX_PAGE << PAGE_BITS))
+            return _ENOMEM;
+        pages_t pages = PAGE_ROUND_UP(len);
+        if ((prot & P_WRITE) && !anon_range_can_fit(pages))
+            return _ENOMEM;
+        int64_t page = mem_map_anywhere(current->mem, mmap_hint_page(addr, pages), pages, prot);
+        if (page >= 0)
+            return (addr_t) page << PAGE_BITS;
+        // do_mmap has another way for memory without access.
+        if (page != _ENOMEM || (prot & P_RWX))
+            return page;
+    }
 
     write_wrlock(&current->mem->lock);
 #ifdef ISH_PROFILE_COUNTERS
@@ -502,7 +533,10 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
             return _ENOMEM;
         }
     }
-    pt_move(mem, start, new_start, moved);
+    if (pt_move(mem, start, new_start, moved) < 0) {
+        pt_unmap_always(mem, new_start, new_pages);
+        return _ENOMEM;
+    }
     if (keep_old) {
         int err = pt_map_nothing(mem, start, old_pages, prot & P_RWX);
         if (err < 0)
@@ -559,8 +593,9 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
     // file of a noexec mount: EACCES.
     struct data *checked = NULL;
     for (page_t page = PAGE(addr); (prot & (P_WRITE | P_EXEC)) && err == 0 && page < PAGE(addr) + pages;
-            mem_next_page(current->mem, &page)) {
-        struct pt_entry *pt = mem_pt(current->mem, page);
+            mem_next_present(current->mem, &page)) {
+        // Deferred pages are private and have no file.
+        struct pt_entry *pt = mem_pt_present(current->mem, page);
         if (pt == NULL || pt->data == checked)
             continue;
         checked = pt->data;
@@ -599,8 +634,8 @@ static int madvise_fork(page_t start, pages_t pages, dword_t advice) {
     write_wrlock(&mem->lock);
     if (advice == MADV_WIPEONFORK_) {
         // Private anonymous memory only, as on Linux.
-        for (page_t page = start; page < start + pages && err == 0; mem_next_page(mem, &page)) {
-            struct pt_entry *entry = mem_pt(mem, page);
+        for (page_t page = start; page < start + pages && err == 0; mem_next_present(mem, &page)) {
+            struct pt_entry *entry = mem_pt_present(mem, page);
             if (entry != NULL && ((entry->flags & P_SHARED) || entry->data->fd != NULL))
                 err = _EINVAL;
         }
@@ -644,11 +679,11 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
     // pages, then fails with ENOMEM.
     int result = mem_range_is_mapped(current->mem, start, end - start) ? 0 : _ENOMEM;
     // Only written anonymous pages (and writable pages without a file) can
-    // hold anything that MADV_DONTNEED must drop. Empty page-table subtrees
-    // (untouched reservations) are stepped over.
+    // hold anything that MADV_DONTNEED must drop. Untouched reservations and
+    // deferred pages, which have no entries, are stepped over.
     bool locked = false;
-    for (page_t page = start; page < end && !written && !locked; mem_next_page(current->mem, &page)) {
-        struct pt_entry *pt = mem_pt(current->mem, page);
+    for (page_t page = start; page < end && !written && !locked; mem_next_present(current->mem, &page)) {
+        struct pt_entry *pt = mem_pt_present(current->mem, page);
         unsigned flags = pt != NULL ? pt_entry_flags(pt) : 0;
         locked = (flags & P_LOCKED) && advice == MADV_DONTNEED_ && !drop_locked;
         if (pt != NULL && (anon_page_is_charged(flags) ||
@@ -751,7 +786,7 @@ int_t sys_mlockall(dword_t flags) {
                 size += PAGE_SIZE;
     bool fits = any || size <= limit;
     if (fits) {
-        current->mm->lock_future = flags & MCL_FUTURE_;
+        __atomic_store_n(&current->mm->lock_future, (flags & MCL_FUTURE_) != 0, __ATOMIC_RELAXED);
         if (flags & MCL_CURRENT_) {
             pt_change_flags(current->mem, 0, MEM_PAGES, P_LOCKED, 0);
             mem_changed_pub(current->mem);
@@ -764,7 +799,7 @@ int_t sys_mlockall(dword_t flags) {
 int_t sys_munlockall(void) {
     STRACE("munlockall()");
     write_wrlock(&current->mem->lock);
-    current->mm->lock_future = false;
+    __atomic_store_n(&current->mm->lock_future, false, __ATOMIC_RELAXED);
     pt_change_flags(current->mem, 0, MEM_PAGES, 0, P_LOCKED);
     mem_changed_pub(current->mem);
     write_wrunlock(&current->mem->lock);
@@ -789,17 +824,17 @@ int_t sys_msync(addr_t addr, addr_t len, dword_t flags) {
     read_wrlock(&mem->lock);
     if (!mem_range_is_mapped(mem, start, end - start))
         err = _ENOMEM;
-    for (page_t page = start; (flags & MS_INVALIDATE_) && page < end && err == 0; mem_next_page(mem, &page)) {
-        struct pt_entry *entry = mem_pt(mem, page);
+    for (page_t page = start; (flags & MS_INVALIDATE_) && page < end && err == 0; mem_next_present(mem, &page)) {
+        struct pt_entry *entry = mem_pt_present(mem, page);
         if (entry != NULL && (pt_entry_flags(entry) & P_LOCKED))
             err = _EBUSY;
     }
     // The host sees what the guest wrote as soon as it is written; MS_SYNC
     // also wants it on the disk. One host call for each run of one backing.
     for (page_t page = start; (flags & MS_SYNC_) && err != _EBUSY && page < end; ) {
-        struct pt_entry *entry = mem_pt(mem, page);
+        struct pt_entry *entry = mem_pt_present(mem, page);
         if (entry == NULL || !(pt_entry_flags(entry) & P_SHARED) || entry->data->fd == NULL) {
-            mem_next_page(mem, &page);
+            mem_next_present(mem, &page);
             continue;
         }
         page_t run_end = page + 1;

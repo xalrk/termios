@@ -1704,11 +1704,9 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // Check if page table changed (mmap/munmap by another thread) EVERY BLOCK.
         if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
             PROF_ADD(PROF_CACHE_RESET_MEM_CHANGES, 1);
-            tlb_flush(tlb);
-            memset(cache, 0, sizeof(tlb->block_cache));
-            tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
-            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
-            frame->last_block = NULL;
+            // Blocks that went with a mapping are retired, which every use
+            // of the caches checks (rule 2 in asbestos.h).
+            tlb_catch_up(tlb);
         }
 
         // Most block boundaries have no pending poke. Avoid an exclusive
