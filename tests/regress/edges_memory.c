@@ -124,6 +124,7 @@ static void system_v(void) {
     struct shmid_ds state;
     CHECK(strcmp(map, "still here") == 0 && shmctl(segment, IPC_STAT, &state) == 0 && state.shm_nattch == 1,
             "a removed segment lives until it is detached");
+    CHECK(shmctl(segment, IPC_RMID, NULL) == 0, "and can be removed again");
     shmdt(map);
     FAILS(shmctl(segment, IPC_STAT, &state), EINVAL, "and is gone then");
 }

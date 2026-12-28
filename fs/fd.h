@@ -290,6 +290,9 @@ void f_install_release(struct fd_install_token *token);
 // steals a reference to the fd, gives it to the table on success and destroys it on error
 // flags is checked for O_CLOEXEC and O_NONBLOCK
 fd_t f_install(struct fd *fd, int flags);
+// 0 if a descriptor is free, else _EMFILE: asked before a call that would
+// create or empty a file, which must not happen when the call then fails.
+int fd_check_free(void);
 int f_close(fd_t f);
 
 // The largest pipe the host gives (/proc/sys/fs/pipe-max-size).

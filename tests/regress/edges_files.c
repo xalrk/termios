@@ -12,6 +12,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -62,6 +63,16 @@ static void files(void) {
     info[n < 0 ? 0 : n] = 0;
     CHECK(strncmp(info, "pos:\t5\n", 7) == 0, "the position in /proc/self/fdinfo");
     close(in);
+
+    // With no descriptor free, open leaves the file as it is.
+    struct rlimit old, low;
+    getrlimit(RLIMIT_NOFILE, &old);
+    low = old;
+    low.rlim_cur = 0;
+    setrlimit(RLIMIT_NOFILE, &low);
+    FAILS(open(path, O_WRONLY | O_TRUNC), EMFILE, "open without a free descriptor");
+    setrlimit(RLIMIT_NOFILE, &old);
+    CHECK(lseek(fd, 0, SEEK_END) == 10, "and the file keeps its contents");
     close(fd);
     unlink(path);
     unlink(other);

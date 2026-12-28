@@ -385,9 +385,11 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
     struct mq_attr_ attr = {.maxmsg = mq_msg_default, .msgsize = mq_msgsize_default};
     if (attr_addr != 0 && user_get(attr_addr, attr))
         return _EFAULT;
+    int err = fd_check_free();
+    if (err < 0)
+        return err;
     lock(&shm_lock);
     struct mq_queue *queue = mq_find_name(name);
-    int err = 0;
     if (queue == NULL) {
         if (!(oflag & O_CREAT_))
             err = _ENOENT;
@@ -674,11 +676,12 @@ static int64_t ipc_time(void) {
     return time(NULL);
 }
 
+// A removed segment is found by its id until its last attachment goes.
 static struct ipc_object *ipc_find_id(struct ipc_table *table, int id) {
     if (id < 0)
         return NULL;
     for (struct ipc_object *obj = table->objects; obj != NULL; obj = obj->next)
-        if (obj->id == id && !obj->removed)
+        if (obj->id == id && (!obj->removed || table == &shm_table))
             return obj;
     return NULL;
 }
@@ -1838,7 +1841,7 @@ int ipc_show_msg(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     lock(&shm_lock);
     for (struct ipc_object *obj = msg_table.objects; obj != NULL; obj = obj->next) {
         struct msg_queue *q = (struct msg_queue *) obj;
-        if (obj->removed || !ipc_allowed(obj, 0444))
+        if (obj->removed)
             continue;
         proc_printf(buf, "%10d %10d  %4o  %10llu %10llu %5d %5d %5u %5u %5u %5u %10lld %10lld %10lld\n",
                 obj->key, obj->id, obj->mode, (unsigned long long) q->bytes, (unsigned long long) q->count,
@@ -1854,7 +1857,7 @@ int ipc_show_sem(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     lock(&shm_lock);
     for (struct ipc_object *obj = sem_table.objects; obj != NULL; obj = obj->next) {
         struct sem_set *set = (struct sem_set *) obj;
-        if (obj->removed || !ipc_allowed(obj, 0444))
+        if (obj->removed)
             continue;
         proc_printf(buf, "%10d %10d  %4o %10d %5u %5u %5u %5u %10lld %10lld\n",
                 obj->key, obj->id, obj->mode, set->nsems, obj->uid, obj->gid, obj->cuid, obj->cgid,
@@ -1869,8 +1872,6 @@ int ipc_show_shm(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     lock(&shm_lock);
     for (struct ipc_object *obj = shm_table.objects; obj != NULL; obj = obj->next) {
         struct shm_segment *seg = (struct shm_segment *) obj;
-        if (!ipc_allowed(obj, 0444))
-            continue;
         proc_printf(buf, "%10d %10d  %4o %21llu %5d %5d  %5llu %5u %5u %5u %5u %10lld %10lld %10lld %21llu %21llu\n",
                 obj->key, obj->id, obj->mode, (unsigned long long) seg->size, seg->creator, seg->last_pid,
                 (unsigned long long) seg->attached, obj->uid, obj->gid, obj->cuid, obj->cgid,

@@ -175,6 +175,11 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
     if (at == NULL) {
         return _EBADF;
     }
+    if (flags & (O_CREAT_ | O_TRUNC_)) {
+        int err = fd_check_free();
+        if (err < 0)
+            return err;
+    }
     struct fd *fd = generic_openat_how(at, path, flags, mode, how);
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);

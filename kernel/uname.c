@@ -108,8 +108,8 @@ static void sysinfo_specific(struct sys_info *info) {
         total_bytes = GUEST_MAX_RAM;
     info->totalram = total_bytes;
     info->sharedram = host_info.sharedram * host_mem_unit;
-    info->totalswap = host_info.totalswap * host_mem_unit;
-    info->freeswap = host_info.freeswap * host_mem_unit;
+    // No swap, as /proc/meminfo says.
+    info->totalswap = info->freeswap = 0;
     info->totalhigh = host_info.totalhigh * host_mem_unit;
     info->freehigh = host_info.freehigh * host_mem_unit;
     info->mem_unit = 1;

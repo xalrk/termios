@@ -256,6 +256,18 @@ static fd_t f_install_start(struct fdtable *table, struct fd *fd, fd_t start) {
     return f;
 }
 
+int fd_check_free(void) {
+    struct fdtable *table = current->files;
+    rlim_t_ limit = rlimit(RLIMIT_NOFILE_);
+    lock(&table->lock);
+    unsigned size = limit < table->size ? limit : table->size;
+    bool room = limit > table->size;
+    for (unsigned f = 0; !room && f < size; f++)
+        room = table->files[f] == NULL;
+    unlock(&table->lock);
+    return room ? 0 : _EMFILE;
+}
+
 static fd_t f_install_common(struct fd *fd, int flags, struct fd_install_token *token) {
     struct fdtable *table = current->files;
     if (token)
