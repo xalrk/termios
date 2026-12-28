@@ -5,6 +5,7 @@
 #include <net/if.h>
 #include <poll.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -25,6 +26,7 @@ const struct fd_ops socket_fdops;
 // socketpair so existing poll/epoll readiness follows the receive queue. Never
 // block the sending guest waiting for itself to drain that queue.
 #include "fs/netlink.h"
+#include "fs/netif.h"
 #include "fs/net_policy.h"
 #include <ifaddrs.h>
 #include <stdatomic.h>
@@ -273,6 +275,33 @@ static fd_t sock_fd_create(int sock_fd, int domain, int type, int protocol) {
     return f_install(fd, type & ~SOCKET_TYPE_MASK);
 }
 
+// The kind of socket asked for, as Linux checks it: *type and *protocol are
+// changed to what is asked of the host.
+static int sock_kind_check(dword_t domain, dword_t *type, dword_t *protocol) {
+    if (*type & ~(SOCKET_TYPE_MASK | SOCK_NONBLOCK_ | SOCK_CLOEXEC_))
+        return _EINVAL;
+    dword_t kind = *type & SOCKET_TYPE_MASK;
+    if (kind == 0 || kind > 10)
+        return _EINVAL;
+    if (domain == AF_LOCAL_) {
+        if (*protocol != 0 && *protocol != PF_LOCAL_)
+            return _EPROTONOSUPPORT;
+        *protocol = 0;
+        if (kind == SOCK_RAW_) {
+            kind = SOCK_DGRAM_;
+            *type = (*type & ~SOCKET_TYPE_MASK) | kind;
+        }
+        return kind == SOCK_STREAM_ || kind == SOCK_DGRAM_ || kind == SOCK_SEQPACKET_ ? 0 : _ESOCKTNOSUPPORT;
+    }
+    if (kind != SOCK_STREAM_ && kind != SOCK_DGRAM_ && kind != SOCK_RAW_)
+        return _ESOCKTNOSUPPORT;
+    if (kind == SOCK_RAW_ && *protocol == 0)
+        return _EPROTONOSUPPORT;
+    if (sock_type_to_real(kind, *protocol) < 0)
+        return _EPROTONOSUPPORT;
+    return 0;
+}
+
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
     STRACE("socket(%d, %d, %d)", domain, type, protocol);
     if (domain == AF_NETLINK_ && ish_netlink_stub_enabled())
@@ -280,12 +309,15 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
     int real_domain = sock_family_to_real(domain);
     if (real_domain < 0)
         return _EAFNOSUPPORT;
+    int kind_err = sock_kind_check(domain, &type, &protocol);
+    if (kind_err < 0)
+        return kind_err;
     int real_type = sock_type_to_real(type, protocol);
     if (real_type < 0)
         return _EINVAL;
 
     // this hack makes mtr work
-    if (type == SOCK_RAW_ && protocol == IPPROTO_RAW)
+    if ((type & SOCKET_TYPE_MASK) == SOCK_RAW_ && protocol == IPPROTO_RAW)
         protocol = IPPROTO_ICMP;
 
     int sock = socket(real_domain, real_type, protocol);
@@ -293,7 +325,7 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
         return errno_map();
 
 #ifdef __APPLE__
-    if (domain == AF_INET_ && type == SOCK_DGRAM_) {
+    if (domain == AF_INET_ && (type & SOCKET_TYPE_MASK) == SOCK_DGRAM_) {
         // in some cases, such as ICMP, datagram sockets on mac can default to
         // including the IP header like raw sockets
         int one = 1;
@@ -319,6 +351,41 @@ static struct fd *sock_getfd(fd_t sock_fd) {
         return NULL;
     }
     return sock;
+}
+
+// Why sock_getfd found nothing.
+static int sock_missing(fd_t fd_no) {
+    struct fd *fd FD_REF = f_get_retained(fd_no);
+    return fd == NULL || (fd->flags & O_PATH_) ? _EBADF : _ENOTSOCK;
+}
+
+// A call that sent data failed: errno_map, but the signal a broken pipe
+// brings goes only to the sender on a stream that did not turn it off.
+static int sock_send_errno(struct fd *sock, dword_t flags) {
+    if ((flags & MSG_NOSIGNAL_) || sock->socket.type == SOCK_DGRAM_)
+        return err_map(errno);
+    return errno_map();
+}
+
+// Bound AF_LOCAL sockets, by the number in their host socket's name: a peer's
+// address from the host is turned back into the name the guest knows.
+static struct list unix_bound = {&unix_bound, &unix_bound};
+static lock_t unix_bound_lock = LOCK_INITIALIZER;
+
+static void unix_bound_add(struct fd *sock, uint32_t id) {
+    lock(&unix_bound_lock);
+    sock->socket.unix_id = id;
+    list_add(&unix_bound, &sock->socket.unix_bound_link);
+    unlock(&unix_bound_lock);
+}
+
+static void unix_bound_remove(struct fd *sock) {
+    lock(&unix_bound_lock);
+    if (sock->socket.unix_id != 0) {
+        list_remove(&sock->socket.unix_bound_link);
+        sock->socket.unix_id = 0;
+    }
+    unlock(&unix_bound_lock);
 }
 
 static uint32_t unix_socket_next_id() {
@@ -348,6 +415,11 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
         }
         // If the file can't be found, try to create it as a socket.
         if (err < 0) {
+            // Only in a directory the caller may write to.
+            char checked[MAX_PATH];
+            err = path_normalize(AT_PWD, path_raw, checked, N_SYMLINK_FOLLOW | N_PARENT_DIR_WRITE);
+            if (err < 0)
+                goto out;
             mode_t_ mode = 0777;
             struct fs_info *fs = current->fs;
             lock(&fs->lock);
@@ -370,8 +442,11 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
     if (bind_fd == NULL && err < 0)
         goto out;
 
+    // Connecting and sending take write permission on the socket.
+    if (bind_fd == NULL && (err = access_check(&stat, AC_W)) < 0)
+        goto out;
     if (!S_ISSOCK(stat.mode)) {
-        err = _ENOTSOCK;
+        err = _ECONNREFUSED;
         goto out;
     }
 
@@ -399,83 +474,112 @@ out:
     return err;
 }
 
-// Dan Bernstein's simple and decently effective hash function
-static uint32_t str_hash(const char *str) {
-    uint32_t hash = 5381;
-    for (int i = 0; str[i] != '\0'; i++) {
-        hash = 33 * hash ^ str[i];
-    }
-    return hash;
-}
+const char *sock_tmp_prefix = "/tmp/ishsock";
 
 // The abstract socket namespace is a lot simpler than it sounds: if the first
-// byte of the path is a null byte, then it gets looked up in this hashtable
-// instead of the filesystem.
+// byte of the path is a null byte, then the bytes after it, all of them, are
+// looked up in this hashtable instead of the filesystem. The name is taken by
+// the socket bound to it, until that is closed.
 
 struct unix_abstract {
-    unsigned refcount;
     uint32_t hash;
     uint32_t socket_id;
     struct list links;
+    size_t len;
+    char name[SOCKADDR_DATA_MAX];
 };
 #define ABSTRACT_HASH_SIZE 1024
 static struct list abstract_hash[ABSTRACT_HASH_SIZE];
 static lock_t unix_abstract_lock = LOCK_INITIALIZER;
 
-static int unix_abstract_get(const char *name, struct fd *bind_fd, uint32_t *socket_id) {
-    uint32_t hash = str_hash(name);
+static int unix_abstract_get(const char *name, size_t len, struct fd *bind_fd, uint32_t *socket_id) {
+    uint32_t hash = 5381; // Dan Bernstein's simple and decently effective one
+    for (size_t i = 0; i < len; i++)
+        hash = 33 * hash ^ (uint8_t) name[i];
     lock(&unix_abstract_lock);
-    struct unix_abstract *sock_tmp;
+    struct unix_abstract *tmp;
     struct unix_abstract *sock = NULL;
     struct list *bucket = &abstract_hash[hash % ABSTRACT_HASH_SIZE];
     if (list_null(bucket))
         list_init(bucket);
-    list_for_each_entry(bucket, sock_tmp, links) {
-        if (sock_tmp->hash == hash) {
-            sock = sock_tmp;
+    list_for_each_entry(bucket, tmp, links) {
+        if (tmp->hash == hash && tmp->len == len && memcmp(tmp->name, name, len) == 0) {
+            sock = tmp;
             break;
         }
     }
 
-    if (bind_fd != NULL && sock != NULL) {
-        unlock(&unix_abstract_lock);
-        return _EEXIST;
-    }
-    if (bind_fd == NULL && sock == NULL) {
-        unlock(&unix_abstract_lock);
-        return _ENOENT;
-    }
-
-    if (sock == NULL) {
+    int err = 0;
+    if (bind_fd == NULL) {
+        if (sock == NULL)
+            err = _ECONNREFUSED;
+    } else if (sock != NULL) {
+        err = _EADDRINUSE;
+    } else {
         sock = malloc(sizeof(struct unix_abstract));
         if (sock == NULL) {
-            unlock(&unix_abstract_lock);
-            return _ENOMEM;
+            err = _ENOMEM;
+        } else {
+            sock->hash = hash;
+            sock->len = len;
+            memcpy(sock->name, name, len);
+            sock->socket_id = unix_socket_next_id();
+            list_add(bucket, &sock->links);
+            bind_fd->socket.unix_name_abstract = sock;
         }
-        sock->refcount = 0;
-        sock->hash = hash;
-        sock->socket_id = unix_socket_next_id();
-        list_add(bucket, &sock->links);
     }
-
-    sock->refcount++;
+    if (err == 0)
+        *socket_id = sock->socket_id;
     unlock(&unix_abstract_lock);
-    *socket_id = sock->socket_id;
-    if (bind_fd != NULL)
-        bind_fd->socket.unix_name_abstract = sock;
-    return 0;
+    return err;
+}
+
+static int unix_host_path(char *path, size_t size, uint32_t id) {
+    int len = snprintf(path, size, "%s%d.%u", sock_tmp_prefix, getpid(), id);
+    return len < 0 || (size_t) len >= size ? _ENAMETOOLONG : len;
 }
 
 static void unix_abstract_release(struct unix_abstract *name) {
     lock(&unix_abstract_lock);
-    if (--name->refcount == 0) {
-        list_remove(&name->links);
-        free(name);
-    }
+    list_remove(&name->links);
     unlock(&unix_abstract_lock);
+    // Nothing leads to the host socket any more.
+    char path[sizeof(((struct sockaddr_un *) NULL)->sun_path)];
+    if (unix_host_path(path, sizeof(path), name->socket_id) >= 0)
+        unlink(path);
+    free(name);
 }
 
-const char *sock_tmp_prefix = "/tmp/ishsock";
+// The guest's name for the host address of an AF_LOCAL socket, into addr;
+// returns its length. Without a name that is the family alone.
+static uint_t unix_name_from_host(const struct sockaddr_un *host, uint_t host_len, struct sockaddr_max_ *addr) {
+    uint32_t id = 0;
+    if (host_len > offsetof(struct sockaddr_un, sun_path)) {
+        char path[sizeof(host->sun_path) + 1] = {0};
+        size_t path_len = host_len - offsetof(struct sockaddr_un, sun_path);
+        memcpy(path, host->sun_path, path_len < sizeof(host->sun_path) ? path_len : sizeof(host->sun_path));
+        size_t prefix = strlen(sock_tmp_prefix);
+        const char *dot = strrchr(path, '.');
+        if (strncmp(path, sock_tmp_prefix, prefix) == 0 && dot != NULL)
+            id = (uint32_t) strtoul(dot + 1, NULL, 10);
+    }
+    addr->family = PF_LOCAL_;
+    uint_t len = offsetof(struct sockaddr_max_, data);
+    if (id == 0)
+        return len;
+    lock(&unix_bound_lock);
+    struct fd *sock;
+    list_for_each_entry(&unix_bound, sock, socket.unix_bound_link) {
+        if (sock->socket.unix_id == id) {
+            memcpy(addr->data, sock->socket.unix_name, sock->socket.unix_name_len);
+            len += sock->socket.unix_name_len;
+            break;
+        }
+    }
+    unlock(&unix_bound_lock);
+    return len;
+}
+
 
 static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sockaddr_len, struct fd *bind_fd) {
     // Make sure we can read things without overflowing buffers
@@ -488,7 +592,15 @@ static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sock
         return _EFAULT;
     struct sockaddr *real_addr = sockaddr;
     struct sockaddr_ *fake_addr = sockaddr;
-    real_addr->sa_family = sock_family_to_real(fake_addr->family);
+    uint16_t family = fake_addr->family;
+    // bind() takes the wildcard address without a family.
+    if (family == 0 && bind_fd != NULL && bind_fd->socket.domain == AF_INET_ &&
+            *sockaddr_len >= sizeof(struct sockaddr_in) &&
+            ((struct sockaddr_in *) sockaddr)->sin_addr.s_addr == INADDR_ANY)
+        family = AF_INET_;
+    if (bind_fd != NULL && family != bind_fd->socket.domain)
+        return bind_fd->socket.domain == AF_LOCAL_ ? _EINVAL : _EAFNOSUPPORT;
+    real_addr->sa_family = sock_family_to_real(family);
 
     switch (real_addr->sa_family) {
         case PF_INET:
@@ -506,30 +618,44 @@ static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sock
             size_t path_size = *sockaddr_len - offsetof(struct sockaddr_, data);
             memcpy(path, fake_addr->data, path_size);
             path[path_size] = '\0';
+            // A name in the filesystem ends at its null byte.
+            if (path[0] != '\0')
+                path_size = strlen(path) < sizeof(fake_addr->data) ? strlen(path) + 1 : strlen(path);
+            // A name is given once.
+            if (bind_fd != NULL && bind_fd->socket.unix_name_len != 0)
+                return _EINVAL;
 
             uint32_t socket_id;
             int err;
-            if (path_size == 0) {
-                return _ENOENT;
+            if (path_size == 0 && bind_fd != NULL) {
+                // bind() without a name picks an abstract one.
+                static _Atomic uint32_t next_auto;
+                do {
+                    snprintf(path + 1, 6, "%05x", atomic_fetch_add(&next_auto, 1) & 0xfffff);
+                    path_size = 6;
+                    err = unix_abstract_get(path + 1, path_size - 1, bind_fd, &socket_id);
+                } while (err == _EADDRINUSE);
+            } else if (path_size == 0) {
+                return _EINVAL;
             } else if (path[0] != '\0') {
                 STRACE(" unix socket %s", path);
                 err = unix_socket_get(path, bind_fd, &socket_id);
             } else {
                 STRACE(" unix abstract socket %s", path + 1);
-                err = unix_abstract_get(path + 1, bind_fd, &socket_id);
+                err = unix_abstract_get(path + 1, path_size - 1, bind_fd, &socket_id);
             }
             if (err < 0)
                 return err;
             if (bind_fd != NULL) {
                 bind_fd->socket.unix_name_len = path_size;
                 memcpy(bind_fd->socket.unix_name, path, path_size);
+                unix_bound_add(bind_fd, socket_id);
             }
 
             struct sockaddr_un *real_addr_un = sockaddr;
-            int path_len = snprintf(real_addr_un->sun_path, sizeof(real_addr_un->sun_path),
-                                    "%s%d.%u", sock_tmp_prefix, getpid(), socket_id);
-            if (path_len < 0 || (size_t) path_len >= sizeof(real_addr_un->sun_path))
-                return _ENAMETOOLONG;
+            int path_len = unix_host_path(real_addr_un->sun_path, sizeof(real_addr_un->sun_path), socket_id);
+            if (path_len < 0)
+                return path_len;
             // The call to real bind will fail if the backing socket already
             // exists from a previous run or something. We already checked that
             // the fake file doesn't exist in unix_socket_get, so try a simple
@@ -556,17 +682,13 @@ static int sockaddr_write(addr_t sockaddr_addr, void *sockaddr, uint_t buffer_le
         return 0;
     struct sockaddr *real_addr = sockaddr;
     struct sockaddr_ *fake_addr = sockaddr;
+    struct sockaddr_max_ local;
     fake_addr->family = sock_family_from_real(real_addr->sa_family);
     switch (fake_addr->family) {
-        case PF_LOCAL_: {
-            // Most callers of sockaddr_write use it to return a peer name, and
-            // since we don't know the peer name in this case, just return the
-            // default peer name, which is the null address.
-            static struct sockaddr_ unix_domain_null = {.family = PF_LOCAL_};
-            sockaddr = &unix_domain_null;
-            *sockaddr_len = sizeof(unix_domain_null);
+        case PF_LOCAL_:
+            *sockaddr_len = unix_name_from_host(sockaddr, *sockaddr_len, &local);
+            sockaddr = &local;
             break;
-        }
         case PF_INET_:
         case PF_INET6_:
             break;
@@ -589,7 +711,7 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("bind(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (fd_is_netlink_stub(sock))
         return netlink_bind(sock, sockaddr_addr, sockaddr_len);
     struct sockaddr_max_ sockaddr;
@@ -604,12 +726,16 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
 
     err = bind(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
+        int bind_errno = errno;
         inode_release_if_exist(sock->socket.unix_name_inode);
         sock->socket.unix_name_inode = NULL;
         if (sock->socket.unix_name_abstract != NULL) {
             unix_abstract_release(sock->socket.unix_name_abstract);
             sock->socket.unix_name_abstract = NULL;
         }
+        unix_bound_remove(sock);
+        sock->socket.unix_name_len = 0;
+        errno = bind_errno;
         return errno_map();
     }
     sock_note_exposed(sock, &sockaddr, sockaddr_len, 1);
@@ -1017,12 +1143,36 @@ static bool sock_dest_loopback(const void *sockaddr, size_t len) {
     return net_policy_loopback(&dest) || net_policy_unspecified(&dest);
 }
 
+// connect() to an address without a family ends the association.
+static int sock_disconnect(struct fd *sock) {
+#if defined(__APPLE__)
+    if (disconnectx(sock->real_fd, SAE_ASSOCID_ANY, SAE_CONNID_ANY) < 0 && errno != ENOTCONN && errno != EINVAL)
+        return errno_map();
+#else
+    struct sockaddr none = {.sa_family = AF_UNSPEC};
+    if (connect(sock->real_fd, &none, sizeof(none)) < 0)
+        return errno_map();
+#endif
+    return 0;
+}
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     struct sockaddr_max_ sockaddr;
+    uint16_t family;
+    if (sockaddr_len < sizeof(family) || sockaddr_len > sizeof(sockaddr))
+        return _EINVAL;
+    if (user_get(sockaddr_addr, family))
+        return _EFAULT;
+    if (family == 0 && (sock->socket.domain != AF_LOCAL_ || sock->socket.type == SOCK_DGRAM_))
+        return sock_disconnect(sock);
+    // (An IPv6 datagram socket also goes to an IPv4 address.)
+    if (family != sock->socket.domain &&
+            !(sock->socket.domain == AF_INET6_ && family == AF_INET_ && sock->socket.type == SOCK_DGRAM_))
+        return sock->socket.domain == AF_LOCAL_ ? _EINVAL : _EAFNOSUPPORT;
     int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
     if (err < 0)
         return err;
@@ -1054,6 +1204,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             printk("NETDIAG connect(pid=%d comm=%s fd=%d) errno=%d\n",
                    current->pid, current->comm, sock_fd, ce);
         }
+        // The name is there but no socket of ours is behind it.
+        if (ce == ENOENT && sock->socket.domain == AF_LOCAL_)
+            ce = ECONNREFUSED;
         errno = ce;
         return errno_map();
     }
@@ -1083,7 +1236,7 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     STRACE("listen(%d, %d)", sock_fd, backlog);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     int err = sock_listen_unbound(sock);
     if (err < 0)
         return err;
@@ -1103,15 +1256,17 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
+    if (sock->socket.type != SOCK_STREAM_ && sock->socket.type != SOCK_SEQPACKET_)
+        return _EOPNOTSUPP;
     dword_t sockaddr_len = 0;
     dword_t sockaddr_buffer_len = 0;
     if (sockaddr_addr != 0) {
-        if (sockaddr_len_addr == 0 || user_get(sockaddr_len_addr, sockaddr_len))
+        if (sockaddr_len_addr == 0 || user_get(sockaddr_len_addr, sockaddr_buffer_len))
             return _EFAULT;
-        if (sockaddr_len > sizeof(struct sockaddr_max_))
-            sockaddr_len = sizeof(struct sockaddr_max_);
-        sockaddr_buffer_len = sockaddr_len;
+        if ((int_t) sockaddr_buffer_len < 0)
+            return _EINVAL;
+        sockaddr_len = sizeof(struct sockaddr_max_);
     }
 
     struct sockaddr_max_ sockaddr;
@@ -1136,6 +1291,11 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     }
 
     if (sockaddr_addr != 0) {
+        // Darwin gives no address at all for a peer without a name.
+        if (sockaddr_len == 0 && sock->socket.domain == AF_LOCAL_) {
+            ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
+            sockaddr_len = offsetof(struct sockaddr_un, sun_path);
+        }
         int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
         if (err < 0) {
             close(client);
@@ -1170,6 +1330,9 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
 
     if (client_fd->socket.domain == AF_LOCAL_) {
         fill_cred(&client_fd->socket.unix_cred);
+        // It has the listener's name.
+        client_fd->socket.unix_name_len = sock->socket.unix_name_len;
+        memcpy(client_fd->socket.unix_name, sock->socket.unix_name, sock->socket.unix_name_len);
         uint64_t connect_token;
         // The client writes its token just after its host connect() returns,
         // so it may not be here yet, and on Darwin the accepted socket
@@ -1246,7 +1409,7 @@ int_t sys_getsockname(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
     STRACE("getsockname(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (fd_is_netlink_stub(sock)) {
         uint32_t len;
         if (user_get(sockaddr_len_addr, len)) return _EFAULT;
@@ -1259,8 +1422,9 @@ int_t sys_getsockname(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
     if (user_get(sockaddr_len_addr, sockaddr_len))
         return _EFAULT;
     dword_t sockaddr_buffer_len = sockaddr_len;
-    if (sockaddr_len > sizeof(struct sockaddr_max_))
-        sockaddr_len = sizeof(struct sockaddr_max_);
+    if ((int_t) sockaddr_buffer_len < 0)
+        return _EINVAL;
+    sockaddr_len = sizeof(struct sockaddr_max_);
     struct sockaddr_max_ sockaddr;
 
     // if this is a unix socket, return the same string passed to bind
@@ -1292,21 +1456,23 @@ int_t sys_getpeername(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
     STRACE("getpeername(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     dword_t sockaddr_len;
     if (user_get(sockaddr_len_addr, sockaddr_len))
         return _EFAULT;
     dword_t sockaddr_buffer_len = sockaddr_len;
-    if (sockaddr_len > sizeof(struct sockaddr_max_))
-        sockaddr_len = sizeof(struct sockaddr_max_);
-
-    // TODO if this is a unix socket, return the same string the peer passed to
-    // bind once the peer pointer is available
+    if ((int_t) sockaddr_buffer_len < 0)
+        return _EINVAL;
+    sockaddr_len = sizeof(struct sockaddr_max_);
 
     struct sockaddr_max_ sockaddr;
     int res = getpeername(sock->real_fd, (void *) &sockaddr, &sockaddr_len);
     if (res < 0)
         return errno_map();
+    if (sockaddr_len == 0 && sock->socket.domain == AF_LOCAL_) {
+        ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
+        sockaddr_len = offsetof(struct sockaddr_un, sun_path);
+    }
 
     int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
     if (err < 0)
@@ -1321,6 +1487,11 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
     int real_domain = sock_family_to_real(domain);
     if (real_domain < 0)
         return _EAFNOSUPPORT;
+    int kind_err = sock_kind_check(domain, &type, &protocol);
+    if (kind_err < 0)
+        return kind_err;
+    if (domain != AF_LOCAL_)
+        return _EOPNOTSUPP;
     int real_type = sock_type_to_real(type, protocol);
     if (real_type < 0)
         return _EINVAL;
@@ -1443,7 +1614,7 @@ static size_t send_gather(const struct send_vec *v, unsigned n, unsigned *i, uin
 int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, dword_t sockaddr_len) {
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (sock_revoked(sock))
         return _ENETDOWN;
     if (fd_is_netlink_stub(sock)) {
@@ -1460,6 +1631,15 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
     if (real_flags < 0)
         return _EINVAL;
     struct sockaddr_max_ sockaddr;
+    if (sockaddr_addr && sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_) {
+        // A connection has its peer: the address must be there to read and is
+        // not looked at.
+        if (sockaddr_len > sizeof(sockaddr))
+            return _EINVAL;
+        if (user_read(sockaddr_addr, &sockaddr, sockaddr_len))
+            return _EFAULT;
+        sockaddr_addr = 0;
+    }
     if (sockaddr_addr) {
         int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
         if (err < 0)
@@ -1493,7 +1673,9 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
         ssize_t res = sendto(sock->real_fd, buffer, got, real_flags,
                 sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
         if (res < 0) {
-            err = errno_map();
+            if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
+                errno = ECONNREFUSED;
+            err = done > 0 ? 0 : sock_send_errno(sock, flags);
             break;
         }
         done += (size_t) res;
@@ -1601,11 +1783,17 @@ static int sock_wait_readable(struct fd *sock) {
     return sock_wait_for(sock, POLLIN, SO_RCVTIMEO);
 }
 
+// MSG_WAITALL on a stream: the call goes on until the buffer is full, the
+// stream ends or fails, or a signal comes.
+static bool sock_waits_for_all(struct fd *sock, dword_t flags) {
+    return (flags & MSG_WAITALL_) && !(flags & (MSG_PEEK_ | MSG_OOB_)) && sock->socket.type == SOCK_STREAM_;
+}
+
 int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("recvfrom(%d, 0x%x, %d, %d, 0x%x, 0x%x)", sock_fd, buffer_addr, len, flags, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (sock_revoked(sock))
         return _ENETDOWN;
     if (fd_is_netlink_stub(sock))
@@ -1616,12 +1804,17 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     uint_t sockaddr_len = 0;
     uint_t sockaddr_buffer_len = 0;
     if (sockaddr_len_addr != 0) {
-        if (user_get(sockaddr_len_addr, sockaddr_len))
+        if (user_get(sockaddr_len_addr, sockaddr_buffer_len))
             return _EFAULT;
-        sockaddr_buffer_len = sockaddr_len;
-        if (sockaddr_len > sizeof(struct sockaddr_max_))
-            sockaddr_len = sizeof(struct sockaddr_max_);
+        if ((int_t) sockaddr_buffer_len < 0)
+            return _EINVAL;
+        sockaddr_len = sizeof(struct sockaddr_max_);
     }
+#ifndef MSG_ERRQUEUE
+    // No such queue on the host: it is always empty.
+    if (flags & MSG_ERRQUEUE_)
+        return _EAGAIN;
+#endif
 
     char *buffer = malloc(len);
     if (len != 0 && buffer == NULL)
@@ -1642,22 +1835,35 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     int host_flags = fcntl(sock->real_fd, F_GETFL, 0);
     bool host_nonblock = (host_flags >= 0) && (host_flags & O_NONBLOCK);
     bool guest_nonblock = (sock->flags & O_NONBLOCK_) != 0;
-    bool should_wait = !(real_flags & MSG_DONTWAIT) && !guest_nonblock && !host_nonblock;
+    // Reading the error queue never waits either.
+    bool should_wait = !(real_flags & MSG_DONTWAIT) && !guest_nonblock && !host_nonblock &&
+        !(flags & MSG_ERRQUEUE_);
+    bool wait_all = should_wait && sock_waits_for_all(sock, flags);
 
     // Try a nonblock recvfrom first (fast path — no host syscall overhead
     // when data is already buffered). Only if it returns EAGAIN and we
     // should wait do we fall back to the bounded-poll wait.
     ssize_t res;
     if (should_wait) {
+        size_t got = 0;
         for (;;) {
-            res = recvfrom(sock->real_fd, buffer, len, real_flags | MSG_DONTWAIT,
+            res = recvfrom(sock->real_fd, buffer + got, len - got, real_flags | MSG_DONTWAIT,
                     sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
                     sockaddr_len_addr != 0 ? &sockaddr_len : NULL);
-            if (res >= 0)
+            if (res >= 0) {
+                got += (size_t) res;
+                if (wait_all && res > 0 && got < len)
+                    continue;
+                res = (ssize_t) got;
                 break;
+            }
             if (errno == EINTR)
                 continue;
             if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                if (got > 0) {
+                    res = (ssize_t) got;
+                    break;
+                }
                 free(buffer);
                 return errno_map();
             }
@@ -1665,6 +1871,10 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
             // guest signal, then retry.
             int wr = sock_wait_readable(sock);
             if (wr < 0) {
+                if (got > 0) {
+                    res = (ssize_t) got;
+                    break;
+                }
                 free(buffer);
                 return wr;
             }
@@ -1890,7 +2100,7 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
     STRACE("shutdown(%d, %d)", sock_fd, how);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (how > 2)
         return _EINVAL;
     if (sock_host_listening(sock->real_fd)) {
@@ -1918,8 +2128,10 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     STRACE("setsockopt(%d, %d, %d, 0x%x, %d)", sock_fd, level, option, value_addr, value_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
 
+    if ((int_t) value_len < 0 || value_len > 65536)
+        return _EINVAL;
     char *value = NULL;
     if (value_len != 0) {
         value = malloc(value_len);
@@ -2015,13 +2227,21 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         goto out;
     }
 
+    // The same limits, for those who may go past the system's.
+    if (level == SOL_SOCKET_ && (option == SO_SNDBUFFORCE_ || option == SO_RCVBUFFORCE_)) {
+        if (!superuser()) {
+            ret = _EPERM;
+            goto out;
+        }
+        option = option == SO_SNDBUFFORCE_ ? SO_SNDBUF_ : SO_RCVBUF_;
+    }
     int real_opt = sock_opt_to_real(option, level);
     if (real_opt < 0) {
-        ret = _EINVAL;
+        ret = level != SOL_SOCKET_ && sock->socket.domain == AF_LOCAL_ ? _EOPNOTSUPP : _ENOPROTOOPT;
         goto out;
     }
     int real_level = sock_level_to_real(level);
-    if (real_level < 0) {
+    if (level == SOL_SOCKET_ && value_len < sizeof(dword_t)) {
         ret = _EINVAL;
         goto out;
     }
@@ -2044,44 +2264,40 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     STRACE("getsockopt(%d, %d, %d, %#x, %#x)", sock_fd, level, option, value_addr, len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     dword_t value_len;
     if (user_get(len_addr, value_len))
         return _EFAULT;
     dword_t buffer_len = value_len;
+    if ((int_t) buffer_len < 0)
+        return _EINVAL;
 
     // Zeroed, so that bytes a host option does not fill are never heap
     // contents; no option is longer than this bound.
     if (buffer_len > 65536)
         buffer_len = 65536;
     char *value = NULL;
-    if (buffer_len != 0) {
-        value = calloc(1, buffer_len);
-        if (value == NULL)
-            return _ENOMEM;
-    }
+    // Room for any fixed answer, which is cut to the guest's length.
+    value = calloc(1, buffer_len < sizeof(struct ucred_) ? sizeof(struct ucred_) : buffer_len);
+    if (value == NULL)
+        return _ENOMEM;
 
     int ret = 0;
 
-    if (level == SOL_SOCKET_ && (option == SO_DOMAIN_ || option == SO_TYPE_ || option == SO_PROTOCOL_)) {
+    if (level == SOL_SOCKET_ && (option == SO_DOMAIN_ || option == SO_TYPE_ || option == SO_PROTOCOL_ ||
+                option == SO_ACCEPTCONN_)) {
         dword_t *value_p = (dword_t *) value;
-        if (buffer_len != sizeof(*value_p)) {
-            ret = _EINVAL;
-            goto out;
-        }
         if (option == SO_DOMAIN_)
             *value_p = sock->socket.domain;
         else if (option == SO_TYPE_)
             *value_p = sock->socket.type;
         else if (option == SO_PROTOCOL_)
             *value_p = sock->socket.protocol;
-        value_len = sizeof(*value_p);
+        else
+            *value_p = sock_host_listening(sock->real_fd);
+        value_len = buffer_len < sizeof(*value_p) ? buffer_len : sizeof(*value_p);
     } else if (level == SOL_SOCKET_ && option == SO_PEERCRED_) {
         struct ucred_ *cred = (struct ucred_ *) value;
-        if (buffer_len != sizeof(*cred)) {
-            ret = _EINVAL;
-            goto out;
-        }
         // Not paired yet (accept() has not run): no peer to report, as
         // before pairing existed; never wait here.
         lock(&peer_lock);
@@ -2092,12 +2308,8 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             *cred = sock->socket.unix_peer->socket.unix_cred;
         }
         unlock(&peer_lock);
-        value_len = sizeof(*cred);
+        value_len = buffer_len < sizeof(*cred) ? buffer_len : sizeof(*cred);
     } else if (level == SOL_SOCKET_ && option == SO_ERROR_) {
-        if (buffer_len != sizeof(dword_t)) {
-            ret = _EINVAL;
-            goto out;
-        }
         int real_error;
         socklen_t real_error_len = sizeof(real_error);
         int err = getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &real_error, &real_error_len);
@@ -2113,7 +2325,7 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         if (real_error == EBADF)
             real_error = ECONNRESET;
         *(dword_t *) value = real_error == 0 ? 0 : -err_map(real_error);
-        value_len = sizeof(dword_t);
+        value_len = buffer_len < sizeof(dword_t) ? buffer_len : sizeof(dword_t);
     } else if (level == IPPROTO_TCP && option == TCP_CORK_) {
         // Linux reports 0 or 1, in up to an int's bytes. On a Darwin host
         // the value is the one kept in the socket (sys_setsockopt).
@@ -2193,17 +2405,19 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     } else {
         int real_opt = sock_opt_to_real(option, level);
         if (real_opt < 0) {
-            ret = _EINVAL;
+            bool level_known = level == SOL_SOCKET_ || (sock->socket.domain != AF_LOCAL_ &&
+                (level == IPPROTO_IP || level == IPPROTO_IPV6 || level == IPPROTO_TCP));
+            ret = level_known ? _ENOPROTOOPT : _EOPNOTSUPP;
             goto out;
         }
         int real_level = sock_level_to_real(level);
-        if (real_level < 0) {
-            ret = _EINVAL;
-            goto out;
-        }
 
         socklen_t real_value_len = buffer_len;
-        int err = getsockopt(sock->real_fd, real_level, real_opt, value, &real_value_len);
+        int err = 0;
+        if (real_opt == 0) // accepted and ignored by setsockopt: off
+            real_value_len = buffer_len < sizeof(dword_t) ? buffer_len : sizeof(dword_t);
+        else
+            err = getsockopt(sock->real_fd, real_level, real_opt, value, &real_value_len);
         if (err < 0) {
             ret = errno_map();
             goto out;
@@ -2356,7 +2570,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     STRACE("sendmsg(%d, %#x, %d)", sock_fd, msghdr_addr, flags);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (sock_revoked(sock))
         return _ENETDOWN;
 
@@ -2381,10 +2595,14 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (user_get(msghdr_addr, msg_fake))
         return _EFAULT;
 #endif
+    if ((int_t) msg_fake.msg_namelen < 0)
+        return _EINVAL;
     if (msg_fake.msg_iovlen > 1024)
         return _EMSGSIZE;
     if (msg_fake.msg_iovlen != 0 && msg_fake.msg_iov == 0)
         return _EFAULT;
+    if (sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_)
+        msg_fake.msg_name = 0; // the connection has its peer
 
     // msg_name
     struct sockaddr_max_ msg_name;
@@ -2400,6 +2618,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         if (sock_policy_refuses_peer(sock))
             return _EPERM;
         msg.msg_name = NULL;
+        msg.msg_namelen = 0;
     }
 
     // msg_iovec: the guest's elements, then one bounded host buffer.
@@ -2576,7 +2795,9 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
 
     ssize_t sent = sendmsg(sock->real_fd, &msg, real_flags);
     if (sent < 0) {
-        err = errno_map();
+        if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
+            errno = ECONNREFUSED;
+        err = sock_send_errno(sock, flags);
         goto out_free_scm;
     }
     // Sent: the descriptors belong to the message now (the receiver or
@@ -2635,7 +2856,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     STRACE("recvmsg(%d, %#x, %d)", sock_fd, msghdr_addr, flags);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
-        return _EBADF;
+        return sock_missing(sock_fd);
     if (sock_revoked(sock))
         return _ENETDOWN;
 
@@ -2659,10 +2880,16 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (user_get(msghdr_addr, msg_fake))
         return _EFAULT;
 #endif
+    if ((int_t) msg_fake.msg_namelen < 0)
+        return _EINVAL;
     if (msg_fake.msg_iovlen > 1024)
         return _EMSGSIZE;
     if (msg_fake.msg_iovlen != 0 && msg_fake.msg_iov == 0)
         return _EFAULT;
+#ifndef MSG_ERRQUEUE
+    if (flags & MSG_ERRQUEUE_)
+        return _EAGAIN;
+#endif
 
     struct msghdr msg;
 
@@ -2671,9 +2898,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     uint_t msg_name_buffer_len = msg_fake.msg_namelen;
     if (msg_fake.msg_name != 0) {
         msg.msg_name = &msg_name;
-        msg.msg_namelen = msg_name_buffer_len;
-        if (msg.msg_namelen > sizeof(msg_name))
-            msg.msg_namelen = sizeof(msg_name);
+        msg.msg_namelen = sizeof(msg_name);
     } else {
         msg.msg_name = NULL;
         msg.msg_namelen = 0;
@@ -2748,7 +2973,8 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     int host_flags_rm = fcntl(sock->real_fd, F_GETFL, 0);
     bool host_nonblock_rm = (host_flags_rm >= 0) && (host_flags_rm & O_NONBLOCK);
     bool guest_nonblock_rm = (sock->flags & O_NONBLOCK_) != 0;
-    bool should_wait_rm = !(real_flags & MSG_DONTWAIT) && !guest_nonblock_rm && !host_nonblock_rm;
+    bool should_wait_rm = !(real_flags & MSG_DONTWAIT) && !guest_nonblock_rm && !host_nonblock_rm &&
+        !(flags & MSG_ERRQUEUE_);
 
     ssize_t res = -1;
     int err = 0;
@@ -2773,6 +2999,25 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         res = recvmsg(sock->real_fd, &msg, real_flags);
         if (res < 0)
             err = errno_map();
+    }
+    // The rest, for a caller who wants all of it.
+    if (should_wait_rm && res > 0 && sock_waits_for_all(sock, flags)) {
+        size_t skip = (size_t) res;
+        for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
+            while (skip < msg_iov[i].iov_len) {
+                ssize_t more = recv(sock->real_fd, (char *) msg_iov[i].iov_base + skip,
+                        msg_iov[i].iov_len - skip, MSG_DONTWAIT);
+                if (more > 0) {
+                    skip += (size_t) more;
+                    res += more;
+                } else if (more == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) ||
+                        (errno != EINTR && sock_wait_readable(sock) < 0)) {
+                    goto received;
+                }
+            }
+            skip -= msg_iov[i].iov_len;
+        }
+    received:;
     }
     // The shutdown that cut the socket off ended the wait (end of file).
     if (res == 0 && sock_revoked(sock)) {
@@ -2921,9 +3166,31 @@ struct mmsghdr64_ {
 };
 #endif
 
+static int sock_check(fd_t sock_fd) {
+    struct fd *sock FD_REF = sock_getfd(sock_fd);
+    return sock == NULL ? sock_missing(sock_fd) : 0;
+}
+
 int_t sys_recvmmsg(fd_t sock_fd, addr_t msg_vec, uint_t vec_len, int_t flags, addr_t timeout_addr) {
     STRACE("recvmmsg(%d, %#x, %d, %d)", sock_fd, msg_vec, vec_len, flags);
-    (void) timeout_addr;
+    // Looked at after each message: Linux does not wait less for it.
+    struct timespec deadline = {0};
+    if (timeout_addr != 0) {
+        struct timespec_ timeout;
+        if (user_get(timeout_addr, timeout))
+            return _EFAULT;
+        if ((sqword_t) timeout.sec < 0 || timeout.nsec >= 1000000000)
+            return _EINVAL;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline = timespec_add(deadline, convert_timespec(timeout));
+    }
+    int err = sock_check(sock_fd);
+    if (err < 0)
+        return err;
+    if (vec_len > 1024)
+        vec_len = 1024;
+    bool wait_for_one = (flags & MSG_WAITFORONE_) != 0;
+    flags &= ~MSG_WAITFORONE_;
     int num_recv = 0;
 #ifdef GUEST_ARM64
     size_t mmsghdr_size = sizeof(struct mmsghdr64_);
@@ -2946,14 +3213,31 @@ int_t sys_recvmmsg(fd_t sock_fd, addr_t msg_vec, uint_t vec_len, int_t flags, ad
             return res;
         }
         num_recv++;
-        if (res == 0)
-            break;
+        if (wait_for_one)
+            flags |= MSG_DONTWAIT_;
+        if (timeout_addr != 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            struct timespec left = timespec_subtract(deadline, now);
+            if (!timespec_positive(left))
+                left = (struct timespec) {0};
+            struct timespec_ timeout = {.sec = left.tv_sec, .nsec = left.tv_nsec};
+            if (user_put(timeout_addr, timeout))
+                return _EFAULT;
+            if (!timespec_positive(left))
+                break;
+        }
     }
     return num_recv;
 }
 
 int_t sys_sendmmsg(fd_t sock_fd, addr_t msg_vec, uint_t vec_len, int_t flags) {
     int num_sent = 0;
+    int err = sock_check(sock_fd);
+    if (err < 0)
+        return err;
+    if (vec_len > 1024)
+        vec_len = 1024;
 #ifdef GUEST_ARM64
     size_t mmsghdr_size = sizeof(struct mmsghdr64_);
     size_t len_offset = offsetof(struct mmsghdr64_, len);
@@ -2979,10 +3263,6 @@ int_t sys_sendmmsg(fd_t sock_fd, addr_t msg_vec, uint_t vec_len, int_t flags) {
             return res;
         }
         num_sent++;
-        if (res == 0) {
-            // This means the socket is non-blocking and can't be written to anymore.
-            break;
-        }
     }
     return num_sent;
 }
@@ -3087,7 +3367,7 @@ static int sock_close(struct fd *fd) {
 
     sockrestart_end_listen(fd);
     sock_forget_exposed(fd);
-    // FIXME next 3 lines should go in a function like release_unix_names
+    unix_bound_remove(fd);
     inode_release_if_exist(fd->socket.unix_name_inode);
     if (fd->socket.unix_name_abstract != NULL)
         unix_abstract_release(fd->socket.unix_name_abstract);
@@ -3189,6 +3469,44 @@ void sock_scm_collect(void) {
     }
 }
 
+#define SIOCATMARK_ 0x8905
+#define SIOCOUTQ_ 0x5411
+
+static ssize_t sock_ioctl_size(int cmd) {
+    if (cmd == SIOCATMARK_ || cmd == SIOCOUTQ_)
+        return sizeof(int_t);
+    ssize_t size = netif_ioctl_size(cmd);
+    return size >= 0 ? size : realfs_ioctl_size(cmd);
+}
+
+static int sock_ioctl(struct fd *fd, int cmd, void *arg) {
+    if (netif_ioctl_size(cmd) >= 0)
+        return netif_ioctl(cmd, arg);
+    if (cmd == SIOCATMARK_) {
+        if (sock_revoked(fd) || fd->socket.type != SOCK_STREAM_ || fd->socket.domain == AF_LOCAL_)
+            return _ENOTTY;
+        int mark = sockatmark(fd->real_fd);
+        if (mark < 0)
+            return errno_map();
+        *(int_t *) arg = mark;
+        return 0;
+    }
+    if (cmd == SIOCOUTQ_) {
+        int queued = 0;
+#if defined(__APPLE__)
+        socklen_t len = sizeof(queued);
+        if (getsockopt(fd->real_fd, SOL_SOCKET, SO_NWRITE, &queued, &len) < 0)
+            return errno_map();
+#else
+        if (ioctl(fd->real_fd, TIOCOUTQ, &queued) < 0)
+            return errno_map();
+#endif
+        *(int_t *) arg = queued;
+        return 0;
+    }
+    return realfs_ioctl(fd, cmd, arg);
+}
+
 const struct fd_ops socket_fdops = {
     .read = sock_read,
     .write = sock_write,
@@ -3196,8 +3514,8 @@ const struct fd_ops socket_fdops = {
     .poll = realfs_poll,
     .getflags = realfs_getflags,
     .setflags = realfs_setflags,
-    .ioctl_size = realfs_ioctl_size,
-    .ioctl = realfs_ioctl,
+    .ioctl_size = sock_ioctl_size,
+    .ioctl = sock_ioctl,
 };
 
 #if defined(__GNUC__) && __GNUC__ >= 8

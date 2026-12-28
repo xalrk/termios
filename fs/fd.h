@@ -92,6 +92,8 @@ struct fd {
             struct unix_abstract *unix_name_abstract;
             uint8_t unix_name_len;
             char unix_name[108];
+            uint32_t unix_id; // names the host socket file while bound
+            struct list unix_bound_link;
             struct fd *unix_peer; // locked by peer_lock, for simplicity
             // A connect() not yet picked up by accept(): its token, sent to
             // the listener, and its link on the pending list (peer_lock).
