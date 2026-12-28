@@ -1,0 +1,3 @@
+REPS=2
+PROF="mallocstress mmap64k:60 touch256k:60 mutex:60 malloc:60 computemmap:4 yield:60 thread:32"
+PROF_BUILD=base
