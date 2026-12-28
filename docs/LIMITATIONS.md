@@ -58,9 +58,20 @@ Some calls that exist answer less than Linux does:
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - no file system has extended attributes;
 - no core file is written, and the status of a crashed process never has the core dump bit;
-- the number of mappings is not limited (`vm.max_map_count`), and a program file that is open for writing can still be started;
+- the number of mappings is not limited (`vm.max_map_count`);
+- a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
+- a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
 - a private mapping made past the end of a file does not show what is written there later;
 - `EPOLLEXCLUSIVE` may wake more than one waiter.
+
+`mount` makes, remounts, binds (`MS_BIND`, with `MS_REC`), and moves mounts, with these differences from Linux:
+
+- there is one mount namespace, and every mount is private: `MS_SHARED` and `MS_UNBINDABLE` fail with `EINVAL`, and so does unmounting with `MNT_EXPIRE`;
+- nothing can be mounted on `/`, and a folder that the app mounted as a file system of its own cannot be moved (`EPERM`);
+- a bind mount finds what it shows by name. It follows a rename, but it is empty once the source is removed, and shows what is made there later under the same name;
+- a file open through a bind mount also keeps the file system it belongs to busy;
+- `noatime`, `nodiratime`, `relatime`, and `sync` are accepted and change nothing. A remount changes the size limits of a tmpfs; other file systems ignore new options;
+- the flags the app mounted a file system with, and `nosuid` and `nodev` of a FUSE mount that is not root's, stay through every remount and bind.
 
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.
 
