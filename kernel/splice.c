@@ -49,17 +49,12 @@ static mode_t_ splice_type(struct fd *fd) {
     return fd->type != 0 ? fd->type : fd->stat.mode & S_IFMT;
 }
 
-// A FIFO opened by path, or a pipe the app was given or made: the host's.
-static bool is_host_pipe(struct fd *fd) {
-    return fd->ops == &realfs_fdops && S_ISFIFO(splice_type(fd));
-}
-
 // What Linux can splice besides pipes: files, devices, terminals and
 // sockets, not directories, nor epoll, eventfd and their like.
 static bool can_splice(struct fd *fd) {
     if (fd->ops == &socket_fdops)
         return true;
-    if (fd_pipe(fd) != NULL || is_host_pipe(fd))
+    if (fd_pipe(fd) != NULL || fd_is_host_pipe(fd))
         return false;
     mode_t_ type = splice_type(fd);
     return S_ISREG(type) || S_ISBLK(type) || S_ISCHR(type);
@@ -71,7 +66,7 @@ static bool has_offsets(struct fd *fd) {
 }
 
 static ssize_t pipe_to_file(struct pipe *pipe, struct fd *out, size_t size, bool nonblock, off_t_ *off) {
-    bool host_pipe = is_host_pipe(out);
+    bool host_pipe = fd_is_host_pipe(out);
     size_t chunk = size < SPLICE_CHUNK ? size : SPLICE_CHUNK;
     // Ready to write means this much room, no more.
     if (host_pipe && nonblock && chunk > PIPE_BUF)
@@ -113,7 +108,7 @@ static ssize_t file_to_pipe(struct fd *in, struct pipe *pipe, size_t size, bool 
     ssize_t res;
     if (buf == NULL)
         res = _ENOMEM;
-    else if (is_host_pipe(in) && nonblock && !(in->ops->poll(in) & (POLL_READ | POLL_ERR | POLL_HUP)))
+    else if (fd_is_host_pipe(in) && nonblock && !(in->ops->poll(in) & (POLL_READ | POLL_ERR | POLL_HUP)))
         res = _EAGAIN;
     else
         res = rw_call(in, buf, room, false, off != NULL, off != NULL ? *off : 0);
@@ -171,7 +166,7 @@ static ssize_t file_to_host_pipe(struct fd *in, struct fd *out, size_t size, boo
 static ssize_t do_splice(struct fd *in, off_t_ *in_off, struct fd *out, off_t_ *out_off,
         size_t size, bool nonblock) {
     struct pipe *in_pipe = fd_pipe(in), *out_pipe = fd_pipe(out);
-    bool from_pipe = in_pipe != NULL || is_host_pipe(in), to_pipe = out_pipe != NULL || is_host_pipe(out);
+    bool from_pipe = in_pipe != NULL || fd_is_host_pipe(in), to_pipe = out_pipe != NULL || fd_is_host_pipe(out);
     if (!may_read(in) || !may_write(out))
         return _EBADF;
     if (from_pipe && to_pipe) {
@@ -240,8 +235,8 @@ dword_t sys_splice(fd_t in_f, addr_t in_off_addr, fd_t out_f, addr_t out_off_add
     struct fd *out FD_REF = f_get_retained(out_f);
     if (out == NULL || (out->flags & O_PATH_))
         return _EBADF;
-    if ((in_off_addr != 0 && (fd_pipe(in) != NULL || is_host_pipe(in))) ||
-            (out_off_addr != 0 && (fd_pipe(out) != NULL || is_host_pipe(out))))
+    if ((in_off_addr != 0 && (fd_pipe(in) != NULL || fd_is_host_pipe(in))) ||
+            (out_off_addr != 0 && (fd_pipe(out) != NULL || fd_is_host_pipe(out))))
         return _ESPIPE;
     off_t_ in_off, out_off;
     if (out_off_addr != 0 && user_get(out_off_addr, out_off))
@@ -369,7 +364,7 @@ dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags) {
     } else if (pipe != NULL) {
         res = write ? vector_to_pipe(iov, count, size, pipe, nonblock) :
             pipe_to_vector(pipe, iov, count, size, nonblock);
-    } else if (!is_host_pipe(fd)) {
+    } else if (!fd_is_host_pipe(fd)) {
         res = _EBADF;
     } else if (nonblock && !(fd->ops->poll(fd) & ((write ? POLL_WRITE : POLL_READ) | POLL_ERR | POLL_HUP))) {
         res = _EAGAIN;

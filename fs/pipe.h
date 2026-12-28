@@ -1,6 +1,8 @@
 #ifndef FS_PIPE_H
 #define FS_PIPE_H
+#include <sys/stat.h>
 #include "fs/fd.h"
+#include "fs/real.h"
 
 // Pipes made by pipe2(2). They live in this kernel (fs/pipe.c), not in the
 // host's: a host pipe on Darwin cannot be opened again by name, looked into
@@ -13,6 +15,12 @@ extern const struct fd_ops pipe_fdops;
 // The pipe fd is an end of, or NULL for anything else, a host's pipe too.
 static inline struct pipe *fd_pipe(struct fd *fd) {
     return fd->ops == &pipe_fdops ? fd->pipe.pipe : NULL;
+}
+
+// A FIFO opened by path, or a pipe the app gave a program. fakefs has its own
+// copy of the operations for host files, with the same poll.
+static inline bool fd_is_host_pipe(struct fd *fd) {
+    return fd->ops->poll == realfs_poll && fd->real_fd >= 0 && (S_ISFIFO(fd->type) || (fd->type == 0 && S_ISFIFO(fd->stat.mode)));
 }
 
 // A new open file description of the pipe fd is an end of, with the access

@@ -560,7 +560,7 @@ static int pipe_set_size(struct fd *fd, dword_t size) {
 }
 
 static bool fd_is_pipe(struct fd *fd) {
-    return fd_pipe(fd) != NULL || (fd->real_fd >= 0 && fd->ops == &realfs_fdops && (S_ISFIFO(fd->type) || (fd->type == 0 && S_ISFIFO(fd->stat.mode))));
+    return fd_pipe(fd) != NULL || fd_is_host_pipe(fd);
 }
 
 #ifdef GUEST_ARM64
