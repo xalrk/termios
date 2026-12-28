@@ -1800,6 +1800,10 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
         inode->stat.mode = (inode->stat.mode & S_IFMT) | (attr.mode & 07777);
         inode_touch_locked(inode, TOUCH_C);
         break;
+    case attr_kill_priv:
+        inode->stat.mode = setattr_chown_mode(inode->stat.mode);
+        inode_touch_locked(inode, TOUCH_C);
+        break;
     case attr_size:
         if (S_ISDIR(inode->stat.mode)) {
             err = _EISDIR;

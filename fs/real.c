@@ -957,6 +957,10 @@ int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
     return err;
 }
 
+// Held while a mode is changed, so that clearing the set-user-ID bits (reads
+// the mode and writes it back) and a chmod do not undo each other.
+static lock_t mode_lock = LOCK_INITIALIZER;
+
 int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     if (attr.type == attr_size)
         return realfs_truncate(mount, path, attr.size);
@@ -968,6 +972,18 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     path = at.leaf;
     // The guest walk has resolved every link the guest should follow: a link
     // at the leaf here is the object itself, never followed on the host.
+    lock(&mode_lock);
+    if (attr.type == attr_kill_priv) {
+        struct stat info;
+        if (fstatat(root, path, &info, AT_SYMLINK_NOFOLLOW) < 0)
+            err = errno_map();
+        attr = make_attr(mode, setattr_chown_mode(info.st_mode) & 07777);
+        if (err < 0 || attr.mode == (info.st_mode & 07777)) {
+            unlock(&mode_lock);
+            realfs_at_done(&at);
+            return err;
+        }
+    }
     switch (attr.type) {
         case attr_uid:
             err = fchownat(root, path, attr.uid, -1, AT_SYMLINK_NOFOLLOW);
@@ -998,6 +1014,7 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     }
     if (err < 0)
         err = errno_map();
+    unlock(&mode_lock);
     realfs_at_done(&at);
     return err;
 }
@@ -1017,8 +1034,18 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
                 return 0;
             break;
         case attr_mode:
-            err = fchmod(real_fd, attr.mode);
-            break;
+        case attr_kill_priv: {
+            // Locked as in realfs_setattr.
+            struct stat info;
+            lock(&mode_lock);
+            err = attr.type == attr_mode ? 0 : fstat(real_fd, &info);
+            if (err == 0)
+                err = fchmod(real_fd, attr.type == attr_mode ? attr.mode : setattr_chown_mode(info.st_mode) & 07777);
+            if (err < 0)
+                err = errno_map();
+            unlock(&mode_lock);
+            return err;
+        }
         case attr_size:
             err = ftruncate(real_fd, attr.size);
             break;

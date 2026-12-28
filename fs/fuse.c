@@ -32,6 +32,11 @@ struct fuse_node {
     struct fuse_attr attr;
     uint64_t attr_expire;
     bool have_attr;
+    // A write that clears the set-user-ID bits and a chmod under way at the
+    // same moment are two requests of which the daemon may see either first:
+    // whichever ends last puts the chmod's mode right (set_mode, kill_priv).
+    unsigned modes_set, privs_killed;
+    mode_t_ mode_set;
     int flock_state; // >0: shared holders, -1: exclusive
     struct fuse_node *hnext;
 };
@@ -1390,6 +1395,62 @@ static int attr_to_setattr(struct fuse_node *n, struct attr attr, struct fuse_se
     return 0;
 }
 
+static int set_mode(struct fuse_conn *conn, struct fuse_node *n, struct fuse_setattr_in *in, mode_t_ mode) {
+    bool again, counted = false; // once, or this and kill_priv would never end
+    int err;
+    do {
+        lock(&conn->lock);
+        unsigned killed = n->privs_killed;
+        unlock(&conn->lock);
+        err = setattr_request(conn, n, in);
+        lock(&conn->lock);
+        if (err == 0 && !counted) {
+            n->modes_set++;
+            n->mode_set = mode;
+            counted = true;
+        }
+        again = err == 0 && killed != n->privs_killed;
+        unlock(&conn->lock);
+    } while (again);
+    return err;
+}
+
+static int kill_priv(struct fuse_conn *conn, struct fuse_node *n, struct fuse_setattr_in *in) {
+    lock(&conn->lock);
+    unsigned set = n->modes_set;
+    unlock(&conn->lock);
+    struct statbuf stat;
+    int err = getattr_node(conn, n, NULL, &stat, true);
+    if (err < 0 || setattr_chown_mode(stat.mode) == stat.mode)
+        return err;
+    in->valid |= FATTR_MODE;
+    in->mode = setattr_chown_mode(stat.mode);
+    bool again;
+    do {
+        err = setattr_request(conn, n, in);
+        lock(&conn->lock);
+        n->privs_killed++;
+        again = err == 0 && set != n->modes_set;
+        set = n->modes_set;
+        if (again)
+            in->mode = (n->mode_set & 07777) | (stat.mode & S_IFMT);
+        unlock(&conn->lock);
+    } while (again);
+    return err;
+}
+
+// in: what is asked for besides the attribute (the open file).
+static int node_setattr(struct fuse_conn *conn, struct fuse_node *n, struct attr attr, struct fuse_setattr_in *in) {
+    if (attr.type == attr_kill_priv)
+        return kill_priv(conn, n, in);
+    lock(&conn->lock);
+    int err = attr_to_setattr(n, attr, in);
+    unlock(&conn->lock);
+    if (err < 0)
+        return err;
+    return attr.type == attr_mode ? set_mode(conn, n, in, attr.mode) : setattr_request(conn, n, in);
+}
+
 static int fuse_setattr(struct mount *mount, const char *path, struct attr attr) {
     struct fuse_conn *conn = mount_conn(mount);
     int err = check_allow(conn);
@@ -1400,11 +1461,7 @@ static int fuse_setattr(struct mount *mount, const char *path, struct attr attr)
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
-    lock(&conn->lock);
-    err = attr_to_setattr(n, attr, &in);
-    unlock(&conn->lock);
-    if (err == 0)
-        err = setattr_request(conn, n, &in);
+    err = node_setattr(conn, n, attr, &in);
     node_put(conn, n);
     return err;
 }
@@ -1418,16 +1475,11 @@ static int fuse_fsetattr(struct fd *fd, struct attr attr) {
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
-    lock(&conn->lock);
-    err = attr_to_setattr(ff->node, attr, &in);
-    unlock(&conn->lock);
-    if (err < 0)
-        return err;
     if (ff->opened && !ff->is_dir) {
         in.valid |= FATTR_FH;
         in.fh = ff->fh;
     }
-    return setattr_request(conn, ff->node, &in);
+    return node_setattr(conn, ff->node, attr, &in);
 }
 
 static void utime_to_setattr(struct timespec atime, struct timespec mtime, struct fuse_setattr_in *in) {

@@ -33,6 +33,10 @@ struct attr {
         attr_gid,
         attr_mode,
         attr_size,
+        // Clears S_ISUID, and S_ISGID as a write does, and nothing else: read
+        // and changed under the file system's own lock, so that a chmod made
+        // at the same moment stays.
+        attr_kill_priv,
     } type;
     union {
         uid_t_ uid;
@@ -48,6 +52,8 @@ struct attr {
     ((struct attr) {.type = attr_##_type, ._type = thing})
 #define make_forced_attr(_type, thing) \
     ((struct attr) {.type = attr_##_type, ._type = thing, .forced = true})
+
+#define make_kill_priv_attr() ((struct attr) {.type = attr_kill_priv, .forced = true})
 
 #define AT_SYMLINK_NOFOLLOW_ 0x100
 #define AT_EMPTY_PATH_ 0x1000
