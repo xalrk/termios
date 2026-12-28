@@ -373,6 +373,39 @@ static void kept_descriptor(void) {
     }
 }
 
+// The user writes to its file all the time while root changes its mode: a write
+// takes the set-user-ID bit away and never puts an older mode back.
+static void chmod_while_written(void) {
+    write_file(W "/raced", "program\n", 0755);
+    chown(W "/raced", USER, GROUP);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        gid_t group = GROUP;
+        become(USER, GROUP, 1, &group);
+        int fd = open(W "/raced", O_WRONLY);
+        alarm(60); // should root's side end without a word
+        for (;;)
+            pwrite(fd, "p", 1, 0);
+    }
+    int undone = 0;
+    for (int i = 0; i < 3000; i++) {
+        chmod(W "/raced", 04755);
+        chmod(W "/raced", 0600);
+        undone += mode_of(W "/raced") != 0600;
+        if (i % 16 == 0) {
+            usleep(100);
+            undone += mode_of(W "/raced") != 0600;
+        }
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    char detail[32];
+    snprintf(detail, sizeof(detail), "%d undone", undone);
+    check("root: a chmod is not undone by a write at the same moment", undone == 0, undone ? detail : NULL);
+    unlink(W "/raced");
+}
+
 static void root_phase(void) {
     // Protected symlinks: root does not follow a link of the user in a
     // sticky directory that all may write to.
@@ -455,6 +488,7 @@ int main(void) {
     in_child(user_phase);
     root_phase();
     kept_descriptor();
+    chmod_while_written();
     fuse_mount_of_user();
     printf("attacks: %d failure(s)\n", failures);
     return failures != 0;
