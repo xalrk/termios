@@ -949,7 +949,7 @@ static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position
 
 
 static struct proc_dir_entry proc_pid_fd;
-static struct proc_dir_entry proc_pid_fdinfo;
+
 
 static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
     struct task *task = proc_get_task(entry);
@@ -983,24 +983,14 @@ static void proc_pid_fd_getname(struct proc_entry *entry, char *buf) {
 }
 
 static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    // Drop pids_lock (held by proc_get_task) before taking files->lock, and
-    // both before calling generic_getpath.
-    // getpath can take other subsystem locks (mounts, real fs), and holding
-    // pids_lock across it created a lock-ordering hazard against paths that
-    // take those locks first and then pids_lock — an intermittent deadlock
-    // during claude-cli startup when 20+ bun worker threads all scan
-    // /proc/self/fd concurrently. Also: fd may be NULL if another thread
-    // closed the descriptor (return ENOENT, not a host crash).
-    struct fdtable *files = fdtable_retain_task(task);
-    proc_put_task(task); // releases pids_lock
-    struct fd *fd = fdtable_take(files, entry->fd, NULL);
+    // The path is found with neither pids_lock nor the table's lock held: it
+    // can take the locks of a file system.
+    int err;
+    struct fd *fd = task_fd_take(entry->pid, entry->fd, NULL, NULL, &err);
     if (fd == NULL)
-        return _ENOENT;
+        return err == _EPERM ? _EACCES : err == _EBADF ? _ENOENT : err;
     // Paths as the reader sees them, inside its chroot (generic_getpath_seen).
-    int err = generic_getpath_seen(fd, buf, NULL);
+    err = generic_getpath_seen(fd, buf, NULL);
     fd_close(fd);
     return err;
 }
@@ -1018,19 +1008,11 @@ static void proc_show_watch(void *buf, int wd, ino_t ino, uint32_t mask) {
 
 // /proc/PID/fdinfo/N: the position and flags of an open file.
 static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    if (!task_may_access(task)) {
-        proc_put_task(task);
-        return _EACCES;
-    }
-    struct fdtable *files = fdtable_retain_task(task);
-    proc_put_task(task);
+    int err;
     bool cloexec = false;
-    struct fd *fd = fdtable_take(files, entry->fd, &cloexec);
+    struct fd *fd = task_fd_take(entry->pid, entry->fd, NULL, &cloexec, &err);
     if (fd == NULL)
-        return _ENOENT;
+        return err == _EPERM ? _EACCES : err == _EBADF ? _ENOENT : err;
     off_t_ pos = 0;
     if (S_ISREG(fd->type) && fd->ops->lseek != NULL && !(fd->flags & O_PATH_)) {
         lock(&fd->lock);
@@ -1174,7 +1156,7 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
 static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
     .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
 
-static struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
+struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
     .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
 
 static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,

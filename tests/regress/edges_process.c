@@ -177,9 +177,11 @@ static void dropped_ids(void) {
     if (held == 0) {
         close(done[1]);
         char c = prctl(PR_GET_DUMPABLE) == 1;
+        int death = 1;
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (setgid(1000) != 0 || setuid(1000) != 0)
             c = 0;
-        c = c && prctl(PR_GET_DUMPABLE) != 1;
+        c = c && prctl(PR_GET_DUMPABLE) != 1 && prctl(PR_GET_PDEATHSIG, &death) == 0 && death == 0;
         char name[64];
         snprintf(name, sizeof(name), "/proc/self/fd/%d", ready[1]);
         int again = open(name, O_WRONLY); // its own descriptors stay open to it

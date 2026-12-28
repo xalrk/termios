@@ -52,6 +52,46 @@ static void ending_children(void) {
     CHECK(fine, "descriptors of a child that ends");
 }
 
+// Record locks stay across an execve, also while others look at the
+// process's descriptors.
+static void locks_across_exec(const char *self) {
+    char path[] = "/tmp/edges-lock-XXXXXX";
+    int fd = mkstemp(path), kept = 0;
+    for (int i = 0; i < 40; i++) {
+        int ready[2], done[2];
+        if (pipe(ready) < 0 || pipe(done) < 0)
+            return;
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = 1};
+            fcntl(fd, F_SETLK, &lock);
+            dup2(done[0], 0), dup2(ready[1], 1);
+            close(done[0]), close(done[1]), close(ready[0]), close(ready[1]);
+            setenv("EDGES_WAIT", "1", 1);
+            execl(self, "edges", (char *) NULL);
+            _exit(1);
+        }
+        close(ready[1]), close(done[0]);
+        char name[64], c;
+        snprintf(name, sizeof(name), "/proc/%d/fdinfo/0", pid);
+        struct pollfd started = {.fd = ready[0], .events = POLLIN};
+        while (poll(&started, 1, 0) == 0) {
+            int info = open(name, O_RDONLY);
+            char text[64];
+            if (info >= 0 && read(info, text, sizeof(text)) >= 0)
+                close(info);
+        }
+        struct flock test = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = 1};
+        if (read(ready[0], &c, 1) == 1 && fcntl(fd, F_GETLK, &test) == 0 && test.l_type == F_WRLCK && test.l_pid == pid)
+            kept++;
+        close(ready[0]), close(done[1]);
+        waitpid(pid, NULL, 0);
+    }
+    close(fd);
+    unlink(path);
+    CHECK(kept == 40, "record locks across an execve");
+}
+
 static void files(void) {
     char dir[] = "/tmp/edges-XXXXXX", path[64], other[64];
     if (mkdtemp(dir) == NULL)
@@ -186,8 +226,13 @@ static void sockets(void) {
 }
 
 int main(void) {
+    if (getenv("EDGES_WAIT") != NULL) {
+        char c = 'x';
+        return write(1, &c, 1) != 1 || read(0, &c, 1) != 0;
+    }
     files();
     ending_children();
+    locks_across_exec("/proc/self/exe");
     polling();
     sockets();
     if (failures == 0)

@@ -367,6 +367,17 @@ out:
     return err;
 }
 
+void file_lock_move_owned_by(struct fd *fd, void *owner, void *new_owner) {
+    struct inode_data *inode = fd->inode;
+    lock(&inode->lock);
+    struct file_lock *lock;
+    list_for_each_entry(&inode->posix_locks, lock, locks) {
+        if (lock->owner == owner)
+            lock->owner = new_owner;
+    }
+    unlock(&inode->lock);
+}
+
 void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     struct inode_data *inode = fd->inode;
     if (inode == NULL)

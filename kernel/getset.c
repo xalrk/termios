@@ -43,12 +43,14 @@ dword_t sys_geteuid() {
 
 // Called before the effective or file system ids change: what the process
 // holds from its old ids stays closed to others with the new ones, until it
-// runs a new program (not_dumpable; as on Linux).
+// runs a new program (not_dumpable), and the signal asked for at its
+// parent's death is forgotten, as on Linux.
 static void ids_change(uid_t_ euid, uid_t_ fsuid, uid_t_ egid, uid_t_ fsgid) {
     if (euid == current->euid && fsuid == current->fsuid && egid == current->egid && fsgid == current->fsgid)
         return;
     lock(&pids_lock); // who looks at the ids holds it
     current->group->not_dumpable = true;
+    current->pdeathsig = 0;
     unlock(&pids_lock);
 }
 static void uids_change(uid_t_ euid, uid_t_ fsuid) {

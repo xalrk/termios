@@ -12,6 +12,7 @@
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 
 #define W "/tmp/ub"
@@ -49,6 +50,13 @@ static void setup(void) {
     mkdir("/usr/local/libexec/termios", 0755);
     if (mount("x", W "/mnt", "tmpfs", 0, NULL) < 0)
         perror("setup: mount tmpfs");
+    // Copies of a set-user-ID root program where a mount forbids it.
+    mkdir(W "/nosuid", 0755);
+    mkdir(W "/noexec", 0755);
+    if (mount("x", W "/nosuid", "tmpfs", MS_NOSUID, NULL) < 0 || mount("x", W "/noexec", "tmpfs", MS_NOEXEC, NULL) < 0)
+        perror("setup: mount tmpfs with nosuid, noexec");
+    system("cp " W "/suid " W "/nosuid/suid && chmod 4755 " W "/nosuid/suid && "
+            "cp " W "/suid " W "/noexec/suid && chmod 4755 " W "/noexec/suid");
 }
 
 // Runs fn in a child process of its own (as the current user), so that a
@@ -77,9 +85,37 @@ static void user_namespace_calls(void) {
     expect("user: chroot", chroot(W "/jail"), EPERM);
 }
 
+// The effective uid a set-user-ID root program runs with, or -1 with errno.
+static int raised_uid(const char *program) {
+    int out[2], in[2], uid = -1;
+    if (pipe(out) < 0 || pipe(in) < 0)
+        return -1;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        execl(program, "raised", "mem", (char *) NULL);
+        dprintf(1, "error %d\n", errno);
+        _exit(1);
+    }
+    close(out[1]);
+    char text[64] = "";
+    if (read(out[0], text, sizeof(text) - 1) > 0 && sscanf(text, "error %d", &errno) != 1)
+        sscanf(text, "%*s %d", &uid);
+    close(out[0]), close(in[0]), close(in[1]);
+    waitpid(pid, NULL, 0);
+    return uid;
+}
+
 static void user_phase(void) {
     gid_t groups[] = {GROUP, EXTRA_GROUP};
     become(USER, GROUP, 2, groups);
+
+    check("user: a set-user-ID program runs as root", raised_uid(W "/suid") == 0, NULL);
+    check("user: but not from a nosuid mount", raised_uid(W "/nosuid/suid") == USER, NULL);
+    errno = 0;
+    check("user: and from a noexec mount not at all", raised_uid(W "/noexec/suid") == -1 && errno == EACCES, NULL);
 
     // chmod and chown of files of root
     mode_t shadow = mode_of("/etc/shadow");
@@ -229,6 +265,30 @@ static void root_phase(void) {
     expect("root: truncate a file of the user", truncate(W "/root-shared", 0), 0);
 }
 
+// A FUSE mount whose daemon is a user's gives no one ids and no devices, even
+// when the mount did not ask for that. Termios only: Linux leaves it to
+// fusermount3, which always asks.
+static void fuse_mount_of_user(void) {
+    struct utsname host;
+    if (uname(&host) != 0 || strstr(host.release, "termios") == NULL)
+        return;
+    mkdir(W "/fuse", 0755);
+    int fd = open("/dev/fuse", O_RDWR);
+    char options[128], line[512];
+    snprintf(options, sizeof(options), "fd=%d,rootmode=40000,user_id=%d,group_id=%d", fd, USER, GROUP);
+    expect("root: mount FUSE for the user", mount("x", W "/fuse", "fuse", 0, options), 0);
+    int closed = 0;
+    FILE *mounts = fopen("/proc/mounts", "r");
+    while (mounts != NULL && fgets(line, sizeof(line), mounts) != NULL)
+        if (strstr(line, W "/fuse ") != NULL)
+            closed = strstr(line, "nosuid") != NULL && strstr(line, "nodev") != NULL;
+    if (mounts != NULL)
+        fclose(mounts);
+    check("root: that mount is nosuid and nodev", closed, NULL);
+    umount2(W "/fuse", MNT_DETACH);
+    close(fd);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (geteuid() != 0) {
@@ -238,6 +298,7 @@ int main(void) {
     setup();
     in_child(user_phase);
     root_phase();
+    fuse_mount_of_user();
     printf("attacks: %d failure(s)\n", failures);
     return failures != 0;
 }

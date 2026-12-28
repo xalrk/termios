@@ -169,22 +169,9 @@ int_t sys_pidfd_getfd(fd_t pidfd, fd_t target, uint_t flags) {
     struct fd *process FD_REF = f_get_retained(pidfd);
     if (process == NULL || process->ops != &pidfd_ops)
         return _EBADF;
-    struct fdtable *files = NULL;
-    int err = 0;
-    lock(&pids_lock);
-    struct task *task = atomic_load_explicit(&process->pidfd.exited, memory_order_acquire) ?
-        NULL : pid_get_task(process->pidfd.pid);
-    if (task == NULL)
-        err = _ESRCH;
-    else if (!task_may_access(task))
-        err = _EPERM;
-    else if ((files = fdtable_retain_task(task)) == NULL)
-        err = _ESRCH;
-    unlock(&pids_lock);
-    if (err < 0)
-        return err;
-    struct fd *fd = fdtable_take(files, target, NULL);
-    return fd == NULL ? _EBADF : f_install(fd, O_CLOEXEC_);
+    int err;
+    struct fd *fd = task_fd_take(process->pidfd.pid, target, &process->pidfd.exited, NULL, &err);
+    return fd == NULL ? err : f_install(fd, O_CLOEXEC_);
 }
 
 #define KCMP_FILE_ 0

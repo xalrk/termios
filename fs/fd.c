@@ -130,6 +130,60 @@ struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec) {
     return fd;
 }
 
+struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, int *err) {
+    for (;;) {
+        lock(&pids_lock);
+        struct task *task = exited != NULL && atomic_load(exited) ? NULL : pid_get_task(pid);
+        // A process whose first thread has ended lives on in the others.
+        if (task != NULL && task->exiting && task->group != NULL && task_is_leader(task)) {
+            struct task *thread;
+            list_for_each_entry(&task->group->threads, thread, group_links) {
+                if (!thread->exiting) {
+                    task = thread;
+                    break;
+                }
+            }
+        }
+        *err = 0;
+        if (task == NULL)
+            *err = _ESRCH;
+        else if (!task_may_access(task))
+            *err = _EPERM;
+        else if (task->exiting || task->files == NULL)
+            *err = _ESRCH;
+        if (*err < 0) {
+            unlock(&pids_lock);
+            return NULL;
+        }
+        // Only tried: a close holds this lock and may then take pids_lock.
+        struct fdtable *table = task->files;
+        if (trylock(&table->lock) == 0) {
+            struct fd *fd = fdtable_get(table, f);
+            if (fd != NULL) {
+                fd_retain(fd);
+                if (cloexec != NULL)
+                    *cloexec = bit_test(f, table->cloexec);
+            } else {
+                *err = _EBADF;
+            }
+            unlock(&table->lock);
+            unlock(&pids_lock);
+            return fd;
+        }
+        unlock(&pids_lock);
+        const struct timespec pause = {0, 20 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+void fdtable_move_locks(struct fdtable *from, struct fdtable *to) {
+    lock(&to->lock);
+    for (fd_t f = 0; (unsigned) f < to->size; f++)
+        if (to->files[f] != NULL && to->files[f]->inode != NULL)
+            file_lock_move_owned_by(to->files[f], from, to);
+    unlock(&to->lock);
+}
+
 static int fdtable_resize(struct fdtable *table, unsigned size) {
     // currently the only legitimate use of this is to expand the table
     assert(size > table->size);

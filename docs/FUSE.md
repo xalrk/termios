@@ -237,7 +237,7 @@ The kernel round trip is a hand-off between two host threads and costs about as 
 - A FUSE daemon is an ordinary guest program with the guest's privileges. The kernel trusts its replies only as far as their format: sizes are checked, names in directory listings may not contain `/`, a node id cannot be reused as the root, and file types do not change under a cached node.
 - A mount is visible to every guest process, as on Linux. Without `allow_other`, only processes whose real, effective, and saved user and group ids equal the mounting user's (`user_id=`, `group_id=`) may use it, and this applies to root too. When everything runs as root and mounts with `user_id=0`, `allow_other` changes nothing; the option matters once processes run as other users.
 - `default_permissions` is in effect for every mount: permission checks use the file's mode bits from the daemon, and root bypasses them.
-- Mounting needs root, as on Linux; other users mount through the setuid `fusermount3`.
+- Mounting needs root, as on Linux; other users mount through the setuid `fusermount3`. A mount whose `user_id` is not 0 is always `nosuid` and `nodev`.
 - A daemon can make callers wait indefinitely. Callers can always be killed; killing the daemon fails every waiting call with `ECONNABORTED` and later ones with `ENOTCONN`, after which `umount` removes the mount. `ISH_FUSE_REQUEST_TIMEOUT` bounds the wait for unattended runs of the command-line runtime.
 - Data passes through host memory of the app; nothing leaves the guest except what the daemon itself sends (for example over `ssh`).
 

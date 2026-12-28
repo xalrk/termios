@@ -279,6 +279,8 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
             return _EACCES;
         if ((flags & MMAP_SHARED) && (prot & P_WRITE) && (fd->flags & O_ACCMODE_) == O_RDONLY_)
             return _EACCES;
+        if ((prot & P_EXEC) && fd->mount != NULL && (fd->mount->flags & MS_NOEXEC_))
+            return _EPERM;
         if (fd->ops->mmap == NULL)
             return _ENODEV;
         if (flags & MMAP_FIXED)
@@ -553,14 +555,20 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
     pages_t pages = PAGE_ROUND_UP(len);
     write_wrlock(&current->mem->lock);
     int err = 0;
-    // Write access to a shared map of a file opened read-only: EACCES.
+    // Write access to a shared map of a file opened read-only, or running a
+    // file of a noexec mount: EACCES.
     struct data *checked = NULL;
-    for (page_t page = PAGE(addr); (prot & P_WRITE) && err == 0 && page < PAGE(addr) + pages;
+    for (page_t page = PAGE(addr); (prot & (P_WRITE | P_EXEC)) && err == 0 && page < PAGE(addr) + pages;
             mem_next_page(current->mem, &page)) {
         struct pt_entry *pt = mem_pt(current->mem, page);
         if (pt == NULL || pt->data == checked)
             continue;
         checked = pt->data;
+        if ((prot & P_EXEC) && pt->data->fd != NULL && pt->data->fd->mount != NULL &&
+                (pt->data->fd->mount->flags & MS_NOEXEC_))
+            err = _EACCES;
+        if (!(prot & P_WRITE))
+            continue;
         if (pt->flags & P_NEVER_WRITE)
             err = _EACCES;
         if ((pt->flags & P_SHARED) && pt->data->fd != NULL && (pt->data->fd->flags & O_ACCMODE_) == O_RDONLY_)

@@ -268,6 +268,13 @@ struct task;
 struct fdtable *fdtable_retain_task(struct task *task);
 // Descriptor f of the table with a reference, or NULL. Releases the table.
 struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec);
+// Descriptor f of the process pid with a reference, or NULL with *err set, for
+// the one who may trace it only: checked with the table locked, so that no
+// descriptor a program opens after raising its ids is ever handed out. *exited,
+// if given, is looked at under pids_lock: once set, the process is gone.
+struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, int *err);
+// The record locks of one table's descriptors become another's.
+void fdtable_move_locks(struct fdtable *from, struct fdtable *to);
 
 // The table's pointer without a reference: another thread's close may free it
 // at once. For tests and inspection only; system calls use f_get_retained.

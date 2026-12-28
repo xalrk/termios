@@ -72,7 +72,7 @@ if [ "${NATIVE:-0}" = 1 ]; then
         echo 'native: some expectations differ from the host kernel'
         status=1
     fi
-    sudo umount /tmp/ub/mnt 2>/dev/null || true
+    sudo umount /tmp/ub/mnt /tmp/ub/nosuid /tmp/ub/noexec 2>/dev/null || true
     sudo rm -rf /tmp/ub /etc/ub-victim
 fi
 exit "$status"

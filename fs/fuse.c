@@ -1662,6 +1662,10 @@ static int fuse_mount(struct mount *mount) {
     int err = parse_options(conn, mount->info, &fd_no);
     if (err == 0 && !S_ISDIR(conn->rootmode))
         err = _EINVAL;
+    // The daemon says who owns a file and what its mode is. One that is not
+    // root's gives no one ids and no devices, whatever the mount asked for.
+    if (conn->user_id != 0)
+        mount->flags |= MS_NOSUID_ | MS_NODEV_;
     if (err == 0)
         err = bind_device(conn, fd_no);
     if (err < 0) {

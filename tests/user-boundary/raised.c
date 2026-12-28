@@ -1,7 +1,8 @@
 // The program a test raises to root: installed set-user-ID root by run.sh.
 // "mem": prints the address of a string and its effective uid, waits for a
 // byte on standard input, then prints the string (which nobody may have
-// changed). "env": the same with the environment string CANARY. "share FILE IN OUT": opens a file only root may read and writes
+// changed). "env": the same with the environment string CANARY.
+// "file": opens a file only root may read and waits for a byte. "share FILE IN OUT": opens a file only root may read and writes
 // its descriptor, working directory and umask to descriptor OUT; after a
 // byte on descriptor IN, writes them again.
 #define _GNU_SOURCE
@@ -24,6 +25,11 @@ int main(int argc, char **argv) {
             return 1;
         printf("%s\n", (const char *) text);
         return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "file") == 0) {
+        int fd = open("/etc/shadow", O_RDONLY);
+        printf("%x %d\n", fd, (int) geteuid());
+        return read(0, &c, 1) != 1;
     }
     if (argc == 5 && strcmp(argv[1], "share") == 0) {
         int in = atoi(argv[3]), out = atoi(argv[4]);

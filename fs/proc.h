@@ -76,6 +76,7 @@ extern struct proc_dir_entry proc_pid;
 extern const struct fd_ops procfs_fdops;
 struct task;
 bool proc_task_waits(struct task *task);
+extern struct proc_dir_entry proc_pid_fdinfo; // a file of /proc/PID/fdinfo
 extern struct proc_children proc_ish_children;
 extern struct proc_children proc_sys_fs_inotify_children; // kernel/fsnotify.c
 extern struct proc_children proc_sys_children;

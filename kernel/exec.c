@@ -198,24 +198,22 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
     exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
 }
 
-// Whether another task has this one's descriptor table. Its count also takes
-// in readers that hold it for a moment (/proc), and a needless copy would
-// drop the record locks, which belong to the table.
-static bool files_shared(void) {
-    bool shared = false;
-    lock(&pids_lock);
-    for (pid_t_ pid = 1; pid <= MAX_PID && !shared; pid++) {
+// Whether another task has this descriptor table. pids_lock held.
+static bool files_shared(struct fdtable *files) {
+    for (pid_t_ pid = 1; pid <= MAX_PID; pid++) {
         struct task *task = pid_get_task(pid);
-        shared = task != NULL && task != current && task->files == current->files;
+        if (task != NULL && task != current && task->files == files)
+            return true;
     }
-    unlock(&pids_lock);
-    return shared;
+    return false;
 }
 
 int task_unshare(bool files, bool fs) {
     struct fdtable *old_files = NULL, *new_files = NULL;
     struct fs_info *old_fs = NULL, *new_fs = NULL;
-    if (files && current->files != NULL && current->files->refcount > 1 && files_shared()) {
+    // The count also takes in readers holding the table for a moment (/proc):
+    // a copy then keeps what is opened from here on out of their reach.
+    if (files && current->files != NULL && current->files->refcount > 1) {
         new_files = fdtable_copy(current->files);
         if (IS_ERR(new_files))
             return PTR_ERR(new_files);
@@ -230,15 +228,21 @@ int task_unshare(bool files, bool fs) {
     }
     // Others read a task's tables under pids_lock (/proc).
     lock(&pids_lock);
+    bool keeps_locks = false;
     if (new_files != NULL) {
         old_files = current->files;
         current->files = new_files;
+        keeps_locks = !files_shared(old_files);
     }
     if (new_fs != NULL) {
         old_fs = current->fs;
         current->fs = new_fs;
     }
     unlock(&pids_lock);
+    // Record locks belong to the table. They stay with the tasks that go on
+    // sharing it, as on Linux; when only a reader does, they are still ours.
+    if (keeps_locks)
+        fdtable_move_locks(old_files, new_files);
     if (old_files != NULL)
         fdtable_release(old_files);
     if (old_fs != NULL)
@@ -297,6 +301,10 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
             err = PTR_ERR(interp_fd);
             goto out_free_interp;
         }
+        if (interp_fd->mount->flags & MS_NOEXEC_) {
+            err = _EACCES;
+            goto out_free_interp;
+        }
         if ((err = read_header(interp_fd, &interp_header)) < 0) {
             if (err == _ENOEXEC) err = _ELIBBAD;
             goto out_free_interp;
@@ -341,6 +349,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     if (exec_ids.secure || exec_ids.euid != current->euid || exec_ids.egid != current->egid) {
         lock(&pids_lock);
         current->group->not_dumpable = true;
+        current->pdeathsig = 0; // nor may its user have it signalled
         unlock(&pids_lock);
     }
     futex_exit_robust_list(); // while the old memory is there
@@ -743,6 +752,9 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     if (!S_ISREG(stat.mode))
         return _EACCES;
 
+    if (fd->mount->flags & MS_NOEXEC_)
+        return _EACCES;
+
     // if nobody has permission to execute, it should be safe to not execute
     if (!(stat.mode & 0111))
         return _EACCES;
@@ -750,8 +762,9 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set or the task
     // is traced (its tracer could change the raised program), and only for
     // a program, never for a script (as on Linux: the script could be
-    // swapped between the check and the interpreter opening it).
-    bool raise = !current->no_new_privs && !current->ptrace.traced;
+    // swapped between the check and the interpreter opening it). A mount with
+    // nosuid raises no one: its files may be whatever a user says they are.
+    bool raise = !current->no_new_privs && !current->ptrace.traced && !(fd->mount->flags & MS_NOSUID_);
     uid_t_ euid = raise && (stat.mode & S_ISUID) ? stat.uid : current->euid;
     uid_t_ egid = raise && (stat.mode & S_ISGID) ? stat.gid : current->egid;
     exec_ids_set(euid, egid);
