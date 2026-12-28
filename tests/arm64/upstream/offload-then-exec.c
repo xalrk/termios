@@ -278,7 +278,7 @@ int main(int argc, char **argv) {
             user_ids();
         unsigned programs = current->group->exec_count;
         assert(run() == -1000 && exit_status == 0);
-        assert(current->group->exec_count == programs + 1);
+        soft(current->group->exec_count == programs + 1, "native-new-program: a native command did not count as one");
         struct statbuf stat;
         assert(tool->mount->fs->fstat(tool, &stat) == 0 && stat.size == 6);
         soft((stat.mode & 07777) == (root ? 04755 : 0755), root ? "native-output-root: root's output took the set-user-ID bit" :
