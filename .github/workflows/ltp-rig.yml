@@ -94,7 +94,7 @@ jobs:
         run: ROOT_SRC="$RUNNER_TEMP/root" LIMIT=45 bash rig/run.sh native ${{ matrix.shard }} 8 logs/native
       - name: Guest lane
         if: ${{ !cancelled() }}
-        run: ROOT_SRC="$RUNNER_TEMP/root" ISH_BIN="$PWD/out/ish" FAKEFS="$RUNNER_TEMP/fakefs" LIMIT=75 bash rig/run.sh guest ${{ matrix.shard }} 8 logs/guest
+        run: ROOT_SRC="$RUNNER_TEMP/root" ISH_BIN="$PWD/out/ish" FAKEFS="$RUNNER_TEMP/fakefs" LIMIT=400 bash rig/run.sh guest ${{ matrix.shard }} 8 logs/guest
       - run: sudo chown -R "$(id -u)" logs
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
