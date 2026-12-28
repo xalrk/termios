@@ -109,6 +109,7 @@ struct mm *mm_copy(struct mm *mm) {
     write_wrlock(&mm->mem.lock);
     pt_copy_on_write(&mm->mem, &new_mm->mem, 0, MEM_PAGES);
     write_wrunlock(&mm->mem.lock);
+    ipc_copy_mm(mm, new_mm);
     return new_mm;
 }
 
@@ -124,6 +125,7 @@ void mm_release(struct mm *mm) {
             fd_close(mm->exefile);
         }
         mem_destroy(&mm->mem);
+        ipc_release_mm(mm);
         free(mm);
     }
 }

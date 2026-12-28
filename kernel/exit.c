@@ -395,6 +395,8 @@ noreturn void do_exit(int status) {
         if (leader->zombie)
             goto skip_zombie_notify;
 
+        ipc_exit_group(current->group);
+
         // As on Linux, the end of a session leader hangs up the foreground
         // process group of its controlling terminal.
         struct tty *ctty = current->group->tty;

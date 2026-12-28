@@ -68,6 +68,7 @@ struct sigaction_ {
 #define SI_USER_ 0
 #define SI_QUEUE_ -1
 #define SI_TIMER_ -2
+#define SI_MESGQ_ -3
 #define SI_TKILL_ -6
 #define SI_KERNEL_ 128
 // si_code values for SIGCHLD (see waitid(2))
@@ -149,6 +150,10 @@ struct sigqueue {
     // sent before a later SIGCONT or SIGKILL is not applied (send_signal).
     unsigned cont_gen;
 };
+
+#define SIGEV_SIGNAL_ 0
+#define SIGEV_NONE_ 1
+#define SIGEV_THREAD_ 2
 
 struct sigevent_ {
     union sigval_ value;  // offset 0, size 8

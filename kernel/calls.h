@@ -216,6 +216,11 @@ int_t sys_memfd_create(addr_t name_addr, uint_t flags);
 ssize_t sys_process_vm_readv(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 ssize_t sys_process_vm_writev(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 
+// A process ended (its last thread; pids_lock held), a new process's memory
+// was copied, or a process's memory goes.
+void ipc_exit_group(struct tgroup *group);
+void ipc_copy_mm(struct mm *from, struct mm *to);
+void ipc_release_mm(struct mm *mm);
 int_t sys_msgget(int_t key, int_t msgflg);
 int_t sys_msgctl(int_t msqid, int_t cmd, addr_t buf_addr);
 int_t sys_msgsnd(int_t msqid, addr_t msgp, size_t msgsz, int_t msgflg);

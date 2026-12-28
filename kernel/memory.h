@@ -125,6 +125,8 @@ struct data {
     size_t file_offset;
     int jit_mod; // module cache; unconditional for app/kernel layout parity
     const char *name;
+    // The System V segment this maps (kernel/ipc.c), or 0.
+    uint64_t shm_serial;
 #if LEAK_DEBUG
     int pid;
     addr_t dest;
