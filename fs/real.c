@@ -570,6 +570,9 @@ int realfs_poll(struct fd *fd) {
     if ((flags & O_ACCMODE) != O_RDONLY)
         p.events |= POLLOUT;
 #if defined(__linux__)
+#ifndef POLLRDHUP
+#define POLLRDHUP 0x2000 // the build does not define _GNU_SOURCE
+#endif
     p.events |= POLLRDHUP;
 #endif
     if (poll(&p, 1, 0) <= 0)
