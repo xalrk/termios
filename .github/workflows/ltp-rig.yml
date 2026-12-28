@@ -124,3 +124,40 @@ jobs:
       - name: Fixes
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
+  tools:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: ref
+        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: src}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools
+          make -C src build-arm64-linux CC=clang
+      - name: Native, as root and as a user, on ext4 and tmpfs
+        run: |
+          musl-gcc -static -O0 -w src/tests/regress/edges_xattrs.c -o edges_xattrs
+          uname -r; df /tmp | tail -1
+          ./edges_xattrs; sudo ./edges_xattrs
+      - name: Debian
+        if: ${{ !cancelled() }}
+        run: |
+          sudo debootstrap --arch=arm64 --variant=minbase --include=attr,acl,rsync,libcap2-bin --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
+          sudo chroot "$RUNNER_TEMP/root" sh -c 'mkdir /pkg && cd /pkg && apt-get download iputils-ping && mv iputils-ping*.deb ping.deb'
+          sudo cp rig/tools.sh "$RUNNER_TEMP/root/tools.sh"
+          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
+          src/build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
+          timeout 600 src/build-arm64-linux/ish -f "$RUNNER_TEMP/fakefs" /bin/sh /tools.sh < /dev/null
+      - name: Alpine
+        if: ${{ !cancelled() }}
+        run: |
+          curl -fsSL https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/ | grep -o 'alpine-minirootfs-3.22.[0-9]*-aarch64.tar.gz' | sort -V | tail -1 > name
+          curl -fsSL -o a.tar.gz "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/$(cat name)"
+          src/build-arm64-linux/tools/fakefsify a.tar.gz "$RUNNER_TEMP/alpine"
+          src/build-arm64-linux/ish -f "$RUNNER_TEMP/alpine" /bin/sh -c 'cat > /tools.sh' < rig/tools.sh
+          grep nameserver /run/systemd/resolve/resolv.conf | src/build-arm64-linux/ish -f "$RUNNER_TEMP/alpine" /bin/sh -c 'cat > /etc/resolv.conf'
+          timeout 900 src/build-arm64-linux/ish -f "$RUNNER_TEMP/alpine" /bin/sh -c 'apk add attr acl rsync libcap tar coreutils && sh /tools.sh' < /dev/null
