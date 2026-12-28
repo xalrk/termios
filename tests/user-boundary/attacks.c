@@ -98,6 +98,7 @@ static int raised_uid(const char *program, unsigned long *death) {
     if (pid == 0) {
         dup2(in[0], 0);
         dup2(out[1], 1);
+        close(in[1]), close(out[0]); // or its own end keeps its input open
         if (death != NULL)
             prctl(PR_SET_PDEATHSIG, SIGTERM);
         execl(program, "raised", death != NULL ? "death" : "mem", (char *) NULL);

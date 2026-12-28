@@ -3,9 +3,10 @@
 // byte on standard input, then prints the string (which nobody may have
 // changed). "env": the same with the environment string CANARY.
 // "death": prints the signal its parent's death sends.
-// "file": opens a file only root may read and waits for a byte. "share FILE IN OUT": opens a file only root may read and writes
-// its descriptor, working directory and umask to descriptor OUT; after a
-// byte on descriptor IN, writes them again.
+// "file": opens a file only root may read and waits for a byte.
+// "share FILE IN OUT": opens a file only root may read and writes its
+// descriptor, working directory and umask to descriptor OUT; after a byte
+// on descriptor IN, writes them again.
 #define _GNU_SOURCE
 #include <sys/prctl.h>
 #include <fcntl.h>
