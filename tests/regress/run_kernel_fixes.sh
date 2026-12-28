@@ -689,8 +689,18 @@ host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# Extended attributes in that database: upgrades, rebuilds, a full disk.
+host_check host_fakefs_xattr fakefs-xattr-ok
+# And in root archives, imported and exported.
+if bash "$HERE/fakefs_xattr_archive.sh" "$BUILD_DIR/tools/fakefsify"; then
+    echo "ok   fakefs_xattr_archive (host)"
+    result fakefs_xattr_archive host ok
+else
+    echo "FAIL fakefs_xattr_archive (host)"; failed=1
+    result fakefs_xattr_archive host FAIL
+fi
 # What Linux answers at the edges of its calls: processes, memory, files.
-for edges in process memory files; do
+for edges in process memory files xattrs; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done
