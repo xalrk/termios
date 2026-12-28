@@ -6,7 +6,6 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/path.h"
-#include "fs/real.h"
 #include "fs/dev.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -268,12 +267,12 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // O_PATH names a file without opening it: no permission is needed, and
     // a link (left unresolved by O_NOFOLLOW), a device or a socket is the
     // object itself.
-    // A file this open creates is opened with the access asked for, whatever
-    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
     if (for_writing && S_ISREG(stat.mode) && mount->sb_readonly) {
         err = _EROFS;
         goto error;
     }
+    // A file this open creates is opened with the access asked for, whatever
+    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
     if (!path_only && !creates) {
         err = access_check(&stat, accmode);
         if (err < 0)
@@ -437,9 +436,9 @@ struct fd *generic_open_exec_fd(struct fd *named) {
         return ERR_PTR(_ELOOP);
     if (!S_ISREG(named->type) || is_adhoc_fd(named))
         return ERR_PTR(_EACCES);
-    // These hold the file itself open, also with O_PATH and once its name is
-    // gone.
-    if (named->ops == &realfs_fdops || mount->fs == &fakefs || mount->fs == &tmpfs)
+    // These hold the file itself open for reading, also with O_PATH and once
+    // its name is gone.
+    if (mount->fs == &fakefs || mount->fs == &tmpfs)
         return fd_retain(named);
     char path[MAX_PATH];
     int err = mount->fs->getpath != NULL ? mount->fs->getpath(named, path) : _EACCES;
@@ -589,6 +588,8 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
     int err = path_normalize(src_at, src_raw, src, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
+    if (!path_exists(src))
+        return _ENOENT;
     char dst[MAX_PATH];
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
@@ -720,6 +721,16 @@ static int rename_in_mount(struct mount *mount, const char *src, const char *dst
     return err;
 }
 
+// The mount that has the directory a normalized path is in.
+static struct mount *parent_mount(const char *path) {
+    char parent[MAX_PATH];
+    strcpy(parent, path);
+    char *slash = strrchr(parent, '/');
+    if (slash != NULL)
+        *slash = '\0';
+    return mount_find(parent);
+}
+
 int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
     return generic_renameat2(src_at, src_raw, dst_at, dst_raw, 0);
 }
@@ -736,8 +747,14 @@ int generic_renameat2(struct fd *src_at, const char *src_raw, struct fd *dst_at,
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE);
     if (err < 0 && err != _EROFS)
         return err;
-    if (contains_mount_point(src) || contains_mount_point(dst))
-        return _EBUSY;
+    if (contains_mount_point(src) || contains_mount_point(dst)) {
+        // A mount point is a name on the mount below it.
+        struct mount *src_on = parent_mount(src), *dst_on = parent_mount(dst);
+        err = src_on != dst_on ? _EXDEV : _EBUSY;
+        mount_release(src_on);
+        mount_release(dst_on);
+        return err;
+    }
     char src_full[MAX_PATH], dst_full[MAX_PATH];
     strcpy(src_full, src);
     strcpy(dst_full, dst);
