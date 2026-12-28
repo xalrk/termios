@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -81,6 +82,10 @@ struct semop_ {
     short flags;
 };
 
+#define NOTIFY_COOKIE_LEN_ 32
+#define NOTIFY_WOKENUP_ 1
+#define NOTIFY_REMOVED_ 2
+
 struct mq_message {
     uint_t prio;
     size_t size;
@@ -102,8 +107,15 @@ struct mq_queue {
     uid_t_ uid, gid;
     mode_t_ mode;
     // mq_notify: whom to tell of a message arriving in the empty queue.
+    // The process and the program it ran then: it may start another, with
+    // other ids, which has not asked.
     struct tgroup *notify_group;
     pid_t_ notify_pid;
+    unsigned notify_exec_count;
+    // SIGEV_THREAD: the C library's netlink socket (a host descriptor), and
+    // the 32 bytes to send there.
+    int notify_socket;
+    char notify_cookie[NOTIFY_COOKIE_LEN_];
     struct sigevent_ notify_event;
     int64_t maxmsg;
     int64_t msgsize;
@@ -178,6 +190,19 @@ static void mq_free_messages(struct mq_queue *queue) {
     }
 }
 
+// Ends the registration. One that starts a thread hears of it either way: the
+// last byte tells the library's own thread whether a message came or there is
+// nothing left to wait for. The socket never blocks here; it is only full
+// when the program has written to it itself.
+static void mq_end_notify(struct mq_queue *queue, char why) {
+    queue->notify_group = NULL;
+    if (queue->notify_event.method != SIGEV_THREAD_)
+        return;
+    queue->notify_cookie[NOTIFY_COOKIE_LEN_ - 1] = why;
+    send(queue->notify_socket, queue->notify_cookie, NOTIFY_COOKIE_LEN_, MSG_DONTWAIT);
+    close(queue->notify_socket);
+}
+
 static void mq_maybe_free_unlocked(struct mq_queue *queue) {
     if (!queue->unlinked || queue->open_count > 0)
         return;
@@ -186,6 +211,8 @@ static void mq_maybe_free_unlocked(struct mq_queue *queue) {
         qp = &(*qp)->next;
     if (*qp == queue)
         *qp = queue->next;
+    if (queue->notify_group != NULL)
+        mq_end_notify(queue, NOTIFY_REMOVED_);
     mq_free_messages(queue);
     free(queue);
     mq_queue_count--;
@@ -210,7 +237,16 @@ static void mq_wake_locked(struct mq_queue *queue) {
 // the queue.
 static void mq_forget_notify(struct mq_queue *queue, struct tgroup *group) {
     if (queue->notify_group == group)
-        queue->notify_group = NULL;
+        mq_end_notify(queue, NOTIFY_REMOVED_);
+}
+
+void mq_descriptor_closed(struct fd *fd) {
+    if (fd->ops != &mqfd_ops || current == NULL)
+        return;
+    lock(&shm_lock);
+    if (fd->data != NULL)
+        mq_forget_notify(fd->data, current->group);
+    unlock(&shm_lock);
 }
 
 static int mqfd_close(struct fd *fd) {
@@ -290,10 +326,13 @@ static int mq_send(struct fd *fd, char *data, size_t size, uint_t prio, const st
     // waiting to take the message.
     struct sigevent_ event = {.method = SIGEV_NONE_};
     pid_t_ notify_pid = 0;
+    unsigned notify_exec_count = 0;
+    struct tgroup *notify_group = queue->notify_group; // to compare with only
     if (was_empty && queue->notify_group != NULL && queue->receivers == 0) {
         event = queue->notify_event;
         notify_pid = queue->notify_pid;
-        queue->notify_group = NULL;
+        notify_exec_count = queue->notify_exec_count;
+        mq_end_notify(queue, NOTIFY_WOKENUP_);
     }
     notify(&mq_cond);
     mq_wake_locked(queue);
@@ -302,7 +341,9 @@ static int mq_send(struct fd *fd, char *data, size_t size, uint_t prio, const st
     if (event.method == SIGEV_SIGNAL_ && event.signo != 0) {
         lock(&pids_lock);
         struct task *task = pid_get_task(notify_pid);
-        if (task != NULL)
+        // Not a program it has started since shm_lock was dropped: that one
+        // may have other ids, and has not asked.
+        if (task != NULL && task->group == notify_group && task->group->exec_count == notify_exec_count)
             send_process_signal_locked(task, event.signo, (struct siginfo_) {
                 .code = SI_MESGQ_,
                 .rt.pid = current->tgid,
@@ -532,14 +573,28 @@ int_t sys_mq_notify(fd_t mqdes, addr_t notification_addr) {
             return _EINVAL;
         if (event.method == SIGEV_SIGNAL_ && (event.signo < 0 || event.signo >= NUM_SIGS))
             return _EINVAL;
-        // The C library asks for a thread through a netlink socket that the
-        // kernel sends to, which is not there.
-        if (event.method == SIGEV_THREAD_)
-            return _ENOSYS;
+    }
+    // How a C library starts a thread for a message: a thread of its own
+    // reads a netlink socket, whose number is in place of the signal's, and
+    // the value points to what the kernel is to send there.
+    int host_socket = -1;
+    char cookie[NOTIFY_COOKIE_LEN_];
+    if (notification_addr != 0 && event.method == SIGEV_THREAD_) {
+        if (user_read(event.value.sv_ptr, cookie, sizeof(cookie)))
+            return _EFAULT;
+        host_socket = netlink_notify_socket(event.signo);
+        if (host_socket < 0)
+            return host_socket;
     }
     struct fd *fd FD_REF = f_get_retained(mqdes);
-    if (fd == NULL || fd->ops != &mqfd_ops)
+    if (fd == NULL || fd->ops != &mqfd_ops) {
+        if (host_socket >= 0)
+            close(host_socket);
         return _EBADF;
+    }
+    lock(&pids_lock);
+    unsigned exec_count = current->group->exec_count;
+    unlock(&pids_lock);
     struct mq_queue *queue = fd->data;
     int err = 0;
     lock(&shm_lock);
@@ -550,9 +605,16 @@ int_t sys_mq_notify(fd_t mqdes, addr_t notification_addr) {
     } else {
         queue->notify_group = current->group;
         queue->notify_pid = current->tgid;
+        queue->notify_exec_count = exec_count;
         queue->notify_event = event;
+        queue->notify_socket = host_socket;
+        if (host_socket >= 0)
+            memcpy(queue->notify_cookie, cookie, sizeof(cookie));
+        host_socket = -1;
     }
     unlock(&shm_lock);
+    if (host_socket >= 0)
+        close(host_socket);
     return err;
 }
 

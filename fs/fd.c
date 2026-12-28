@@ -421,6 +421,7 @@ static int fdtable_close(struct fdtable *table, fd_t f) {
         file_lock_remove_owned_by(fd, table);
     // Asked for by a program that has now closed it, whoever else has it open.
     dnotify_forget(fd, table);
+    mq_descriptor_closed(fd);
     int err = fd_close(fd);
     table->files[f] = NULL;
     bit_clear(f, table->cloexec);
