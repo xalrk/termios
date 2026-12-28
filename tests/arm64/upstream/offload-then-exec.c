@@ -257,12 +257,17 @@ int main(int argc, char **argv) {
 
     // Its output into a set-user-ID file: a user's takes the bit away, as a
     // write of the user's would; root's leaves it. Either run is a new
-    // program for whatever counts them.
+    // program for whatever counts them. In a tmpfs, whose modes no host kernel
+    // sees: one that runs this test for a user takes the bit away by itself.
+    user_ids();
+    current->euid = current->fsuid = 0;
+    assert(generic_mkdirat(AT_PWD, "/mem", 0755) == 0);
+    assert(do_mount(&tmpfs, "tmpfs", "/mem", "", 0) == 0);
     talk = true;
     for (int root = 0; root < 2; root++) {
         user_ids();
         current->euid = current->fsuid = 0;
-        struct fd *tool = generic_open("/tool", O_RDWR_ | O_CREAT_ | O_TRUNC_, 0755);
+        struct fd *tool = generic_open("/mem/tool", O_RDWR_ | O_CREAT_ | O_TRUNC_, 0755);
         assert(!IS_ERR(tool));
         struct attr mode = make_attr(mode, 04755);
         fs_priv_changed(&mode);
