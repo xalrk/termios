@@ -22,6 +22,8 @@ struct fd {
     unsigned flags;
     // fcntl F_SETOWN: a process ID, or minus a process group ID; 0 for none.
     atomic_int owner;
+    bool owner_is_thread; // F_SETOWN_EX with F_OWNER_TID
+    int owner_signal;     // F_SETSIG
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
     struct list poll_fds;
@@ -286,5 +288,12 @@ void f_install_release(struct fd_install_token *token);
 // flags is checked for O_CLOEXEC and O_NONBLOCK
 fd_t f_install(struct fd *fd, int flags);
 int f_close(fd_t f);
+
+// The largest pipe the host gives (/proc/sys/fs/pipe-max-size).
+#if defined(__linux__)
+#define PIPE_SIZE_MAX_ 1048576
+#else
+#define PIPE_SIZE_MAX_ 65536
+#endif
 
 #endif

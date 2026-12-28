@@ -53,6 +53,12 @@ struct attr {
 #define AT_EMPTY_PATH_ 0x1000
 
 struct fd *generic_open(const char *path, int flags, int mode);
+// openat2(2)'s RESOLVE_ flags: N_ flags for the walk (fs/path.h).
+struct open_walk {
+    int flags;
+    bool in_root;
+};
+struct fd *generic_openat_how(struct fd *at, const char *path, int flags, int mode, const struct open_walk *how);
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode);
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode);
 int generic_getpath(struct fd *fd, char *buf);
@@ -70,10 +76,13 @@ bool path_strip_root(char *path, const char *root);
 // Linux shows the full path in /proc links and getcwd(2) prefixes
 // "(unreachable)".
 int generic_getpath_seen(struct fd *fd, char *buf, bool *outside);
-int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw);
+int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow_links);
 int generic_unlinkat(struct fd *at, const char *path);
 int generic_rmdirat(struct fd *at, const char *path);
 int generic_renameat(struct fd *src_at, const char *src, struct fd *dst_at, const char *dst);
+#define RENAME_NOREPLACE_ (1 << 0)
+#define RENAME_EXCHANGE_ (1 << 1)
+int generic_renameat2(struct fd *src_at, const char *src, struct fd *dst_at, const char *dst, int flags);
 int generic_symlinkat(const char *target, struct fd *at, const char *link);
 // mknod as the system call does it: EEXIST when the name exists.
 int generic_mknodat_excl(struct fd *at, const char *path, mode_t_ mode, dev_t_ dev);
@@ -86,7 +95,7 @@ int generic_seek(struct fd *fd, off_t_ off, int whence, size_t size);
 #define AC_W 2
 #define AC_X 1
 #define AC_F 0
-int generic_accessat(struct fd *dirfd, const char *path, int mode);
+int generic_accessat(struct fd *dirfd, const char *path, int mode, bool follow_links);
 int generic_statat(struct fd *at, const char *path, struct statbuf *stat, bool follow_links);
 int generic_setattrat(struct fd *at, const char *path, struct attr attr, bool follow_links);
 int generic_utime(struct fd *at, const char *path, struct timespec atime, struct timespec mtime, bool follow_links);
@@ -94,6 +103,10 @@ ssize_t generic_readlinkat(struct fd *at, const char *path, char *buf, size_t bu
 int generic_mkdirat(struct fd *at, const char *path, mode_t_ mode);
 
 int access_check(struct statbuf *stat, int check);
+// Owner and group of a file the current task makes in a directory with this
+// mode and group: a set-group-ID directory passes its group on, and to a new
+// directory the bit itself. Changes *mode as Linux does.
+uid_t_ new_file_gid(mode_t_ dir_mode, uid_t_ dir_gid, mode_t_ *mode);
 // Whether the current task is in the group: its effective group or one of
 // its supplementary groups.
 bool current_in_group(uid_t_ gid);
@@ -188,6 +201,8 @@ struct fs_ops {
     int (*unlink)(struct mount *mount, const char *path);
     int (*rmdir)(struct mount *mount, const char *path);
     int (*rename)(struct mount *mount, const char *src, const char *dst);
+    // rename with RENAME_NOREPLACE_ or RENAME_EXCHANGE_; without it those are EINVAL
+    int (*rename2)(struct mount *mount, const char *src, const char *dst, int flags);
     int (*symlink)(struct mount *mount, const char *target, const char *link);
     int (*mknod)(struct mount *mount, const char *path, mode_t_ mode, dev_t_ dev);
     int (*mkdir)(struct mount *mount, const char *path, mode_t_ mode);
@@ -226,7 +241,10 @@ extern const struct fs_ops fakefs;
 extern const struct fs_ops devptsfs;
 extern const struct fs_ops tmpfs;
 // A memfd_create(2) file: on a tmpfs of its own, unnamed (fs/tmp.c).
-struct fd *tmpfs_memfd_create(const char *name);
+struct fd *tmpfs_memfd_create(const char *name, bool allow_sealing);
+// fcntl F_ADD_SEALS and F_GET_SEALS; EINVAL when the file takes no seals.
+int tmpfs_add_seals(struct fd *fd, dword_t seals);
+int tmpfs_get_seals(struct fd *fd);
 extern const struct fs_ops fusefs;
 // Makes a file system type known to mount(2) by name. A type registered with
 // FS_APP_ONLY is refused (EPERM) when a guest program names it: only the app

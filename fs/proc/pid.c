@@ -182,7 +182,8 @@ static const char *proc_task_state(struct task *task) {
         return "T (stopped)";
     if (task->ptrace.stopped)
         return "t (tracing stop)";
-    if (task->blocking || task->in_syscall)
+    // A signal it is about to take has woken it already, as on Linux.
+    if ((task->blocking || task->in_syscall) && !task_signal_pending(task))
         return "S (sleeping)";
     return "R (running)";
 }
@@ -615,6 +616,10 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
         }
         page_t end = page;
 
+        // The backing starts at the host page below the mapping's offset.
+        size_t file_offset = data->fd == NULL ? 0 :
+            data->file_offset / real_page_size * real_page_size + start_pt->offset;
+
         // output info
         char path[MAX_PATH] = "";
         if (start_flags & P_GROWSDOWN) {
@@ -636,8 +641,8 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
                 start_flags & P_READ ? 'r' : '-',
                 start_flags & P_WRITE ? 'w' : '-',
                 start_flags & P_EXEC ? 'x' : '-',
-                start_flags & P_SHARED ? '-' : 'p',
-                (unsigned long) data->file_offset, // offset
+                start_flags & P_SHARED ? 's' : 'p',
+                (unsigned long) file_offset,
                 0, // inode
                 path);
     }

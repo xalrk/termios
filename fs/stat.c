@@ -46,10 +46,14 @@ int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bo
     return err;
 }
 
+#define AT_NO_AUTOMOUNT_ 0x800
+#define AT_STATX_SYNC_TYPE_ 0x6000
+
 // TODO get rid of this and maybe everything else in the file
 // AT_PWD, or the descriptor with a reference held: declare with FD_REF.
-static struct fd *at_fd(fd_t f) {
-    if (f == AT_FDCWD_)
+// An absolute path does not look at the descriptor.
+static struct fd *at_fd(fd_t f, const char *path) {
+    if (f == AT_FDCWD_ || path[0] == '/')
         return AT_PWD;
     return f_get_retained(f);
 }
@@ -62,7 +66,7 @@ static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, b
     if (path_err < 0)
         return path_err;
     STRACE("stat(at=%d, path=\"%s\", statbuf=0x%x, follow_links=%d)", at_f, path, statbuf_addr, follow_links);
-    struct fd *at FD_REF = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f, path);
     if (at == NULL)
         return _EBADF;
     struct statbuf stat = {};
@@ -89,6 +93,8 @@ dword_t sys_lstat64(addr_t path_addr, addr_t statbuf_addr) {
 }
 
 dword_t sys_fstatat64(fd_t at, addr_t path_addr, addr_t statbuf_addr, dword_t flags) {
+    if (flags & ~(AT_SYMLINK_NOFOLLOW_ | AT_NO_AUTOMOUNT_ | AT_EMPTY_PATH_))
+        return _EINVAL;
     return sys_stat_path(at, path_addr, statbuf_addr, !(flags & AT_SYMLINK_NOFOLLOW_),
             flags & AT_EMPTY_PATH_);
 }
@@ -109,11 +115,15 @@ dword_t sys_fstat64(fd_t fd_no, addr_t statbuf_addr) {
 }
 
 dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t statx_addr) {
+    if ((mask & 0x80000000u) || // STATX__RESERVED
+            (flags & ~(AT_SYMLINK_NOFOLLOW_ | AT_NO_AUTOMOUNT_ | AT_EMPTY_PATH_ | AT_STATX_SYNC_TYPE_)) ||
+            (flags & AT_STATX_SYNC_TYPE_) == AT_STATX_SYNC_TYPE_)
+        return _EINVAL;
     char path[MAX_PATH];
     int path_err = user_read_path(path_addr, path, sizeof(path));
     if (path_err < 0)
         return path_err;
-    struct fd *at FD_REF = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f, path);
     if (at == NULL)
         return _EBADF;
 

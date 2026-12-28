@@ -78,20 +78,24 @@ addr_t sys_brk(addr_t new_brk);
 #define MMAP_FIXED 0x10
 #define MMAP_ANONYMOUS 0x20
 #define MMAP_NORESERVE 0x4000
+#define MMAP_FIXED_NOREPLACE 0x100000
 addr_t sys_mmap(addr_t args_addr);
 addr_t sys_mmap2(addr_t addr, dword_t len, dword_t prot, dword_t flags, fd_t fd_no, dword_t offset);
 addr_t sys_mmap64(addr_t addr, addr_t len, dword_t prot, dword_t flags, fd_t fd_no, qword_t offset);
 int_t sys_munmap(addr_t addr, addr_t len);
 int_t sys_mprotect(addr_t addr, addr_t len, int_t prot);
-addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags);
-dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice);
+addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, addr_t new_addr);
+int_t sys_madvise(addr_t addr, addr_t len, dword_t advice);
 dword_t sys_mbind(addr_t addr, dword_t len, int_t mode, addr_t nodemask, dword_t maxnode, uint_t flags);
-int_t sys_mlock(addr_t addr, dword_t len);
-int_t sys_msync(addr_t addr, dword_t len, int_t flags);
+int_t sys_mlock(addr_t addr, addr_t len);
+int_t sys_mlock2(addr_t addr, addr_t len, dword_t flags);
+int_t sys_munlock(addr_t addr, addr_t len);
+int_t sys_mlockall(dword_t flags);
+int_t sys_msync(addr_t addr, addr_t len, dword_t flags);
 
 // ARM64-specific memory management syscalls
 dword_t sys_fadvise64(fd_t f, uint64_t offset, uint64_t len, dword_t advice);
-dword_t sys_mincore(addr_t addr, dword_t length, addr_t vec_addr);
+int_t sys_mincore(addr_t addr, size_t length, addr_t vec_addr);
 
 // file descriptor things
 #define LOCK_SH_ 1
@@ -166,7 +170,7 @@ fd_t sys_openat(fd_t at, addr_t path_addr, dword_t flags, mode_t_ mode);
 fd_t sys_openat2(fd_t at, addr_t path_addr, addr_t how_addr, size_t size);
 dword_t sys_close(fd_t fd);
 dword_t sys_link(addr_t src_addr, addr_t dst_addr);
-dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr);
+dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr, dword_t flags);
 dword_t sys_unlink(addr_t path_addr);
 dword_t sys_unlinkat(fd_t at_f, addr_t path_addr, int_t flags);
 dword_t sys_rmdir(addr_t path_addr);
@@ -207,8 +211,8 @@ dword_t sys_utime(addr_t path_addr, addr_t times_addr);
 int64_t sys_times(addr_t tbuf);
 dword_t sys_umask(dword_t mask);
 
-dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count);
-dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count);
+dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
+dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
 dword_t sys_splice(fd_t in_fd, addr_t in_off_addr, fd_t out_fd, addr_t out_off_addr, dword_t count, dword_t flags);
 dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off, fd_t out_fd, addr_t out_off, qword_t len, uint_t flags);
 

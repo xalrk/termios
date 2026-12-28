@@ -704,6 +704,26 @@ static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
 // this exists only to override readdir to fix the returned inode numbers
 static struct fd_ops fakefs_fdops;
 
+// The owner and group of a new file at path, by its directory. In a database
+// transaction.
+static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *ishstat) {
+    char dir_path[MAX_PATH];
+    const char *slash = strrchr(path, '/');
+    size_t len = slash != NULL ? slash - path : 0;
+    memcpy(dir_path, path, len);
+    dir_path[len] = '\0';
+    struct ish_stat dir;
+    ino_t dir_inode;
+    ishstat->uid = current->euid;
+    if (path_read_stat(fs, dir_path, &dir, &dir_inode)) {
+        mode_t_ mode = ishstat->mode;
+        ishstat->gid = new_file_gid(dir.mode, dir.gid, &mode);
+        ishstat->mode = mode;
+    } else {
+        ishstat->gid = current->egid;
+    }
+}
+
 static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, int mode) {
     struct fakefs_db *fs = &mount->fakefs;
 
@@ -766,10 +786,9 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
     if (flags & O_CREAT_) {
         struct ish_stat ishstat;
         ishstat.mode = mode | S_IFREG;
-        ishstat.uid = current->euid;
-        ishstat.gid = current->egid;
         ishstat.rdev = 0;
         if (fd->fake_inode == 0) {
+            new_owner(fs, path, &ishstat);
             path_create(fs, path, &ishstat);
             fd->fake_inode = path_get_inode(fs, path);
         }
@@ -905,7 +924,13 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     return 0;
 }
 
+static int fakefs_rename2(struct mount *mount, const char *src, const char *dst, int flags);
+
 static int fakefs_rename(struct mount *mount, const char *src, const char *dst) {
+    return fakefs_rename2(mount, src, dst, 0);
+}
+
+static int fakefs_rename2(struct mount *mount, const char *src, const char *dst, int flags) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_bind_mount_point(src, true) || is_bind_mount_point(dst, true))
         return _EBUSY;
@@ -918,8 +943,23 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
         return _EXDEV;
     db_begin_write(fs);
     ino_t replaced = path_get_inode(fs, dst);
-    path_rename(fs, src, dst);
-    int err = realfs.rename(mount, src, dst);
+    if ((flags & RENAME_NOREPLACE_) && replaced != 0) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
+    int err;
+    if (flags & RENAME_EXCHANGE_) {
+        // By way of a name no guest path can have: "//" is never in one.
+        const char *aside = "//exchange";
+        path_rename(fs, dst, aside);
+        path_rename(fs, src, dst);
+        path_rename(fs, aside, src);
+        replaced = 0;
+        err = realfs_exchange(mount, src, dst);
+    } else {
+        path_rename(fs, src, dst);
+        err = realfs.rename(mount, src, dst);
+    }
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -954,9 +994,8 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     // customize the stat info so it looks like a link
     struct ish_stat ishstat;
     ishstat.mode = S_IFLNK | 0777; // symlinks always have full permissions
-    ishstat.uid = current->euid;
-    ishstat.gid = current->egid;
     ishstat.rdev = 0;
+    new_owner(fs, link, &ishstat);
     path_create(fs, link, &ishstat);
     db_commit(fs);
     return 0;
@@ -981,8 +1020,7 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     }
     struct ish_stat stat;
     stat.mode = mode;
-    stat.uid = current->euid;
-    stat.gid = current->egid;
+    new_owner(fs, path, &stat);
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
@@ -1204,9 +1242,8 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     }
     struct ish_stat ishstat;
     ishstat.mode = mode | S_IFDIR;
-    ishstat.uid = current->euid;
-    ishstat.gid = current->egid;
     ishstat.rdev = 0;
+    new_owner(fs, path, &ishstat);
     path_create(fs, path, &ishstat);
     db_commit(fs);
     return 0;
@@ -1585,6 +1622,7 @@ const struct fs_ops fakefs = {
     .link = fakefs_link,
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
+    .rename2 = fakefs_rename2,
     .symlink = fakefs_symlink,
     .mknod = fakefs_mknod,
 

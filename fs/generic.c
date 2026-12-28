@@ -44,10 +44,22 @@ static bool mode_has_priv(mode_t_ mode) {
     return S_ISREG(mode) && ((mode & S_ISUID) || (mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP));
 }
 
+static bool ends_with_slash(const char *path) {
+    size_t n = strlen(path);
+    return n > 0 && path[n - 1] == '/';
+}
+
+// how: openat2's limits on the walk, or NULL.
 static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
-        const char *path_raw, int flags, int mode) {
+        const char *path_raw, int flags, int mode, const struct open_walk *how) {
     if (flags & O_RDWR_ && flags & O_WRONLY_)
         return ERR_PTR(_EINVAL);
+    if (!(flags & O_PATH_) && (flags & O_CREAT_)) {
+        if (flags & O_DIRECTORY_)
+            return ERR_PTR(_EINVAL);
+        if (ends_with_slash(path_raw))
+            return ERR_PTR(_EISDIR);
+    }
 
     // Linux ignores every other flag with O_PATH: no create, no truncation,
     // and the host file is opened for reading only.
@@ -67,6 +79,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     int normalize_flags = (flags & O_NOFOLLOW_ || exclusive ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
         (flags & O_CREAT_ ? N_PARENT_DIR_WRITE : 0);
     int err = fs ? path_normalize_in_fs(fs, at, path_raw, path, normalize_flags) :
+        how ? path_normalize_how(at, path_raw, path, normalize_flags | how->flags, how->in_root) :
         path_normalize(at, path_raw, path, normalize_flags);
     if (err < 0)
         return ERR_PTR(err);
@@ -152,6 +165,12 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
             goto error;
     }
 
+    // Reading without a trace in the access time is for the owner.
+    if ((flags & O_NOATIME_) && !path_only && !fs_privileged() && current->euid != stat.uid) {
+        err = _EPERM;
+        goto error;
+    }
+
     if (S_ISLNK(fd->type) && !path_only) {
         // path_normalize should have resolved symlinks, but if it didn't,
         // return an error instead of crashing the whole app.
@@ -206,11 +225,15 @@ error:
 }
 
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode) {
-    return generic_openat_impl(NULL, at, path, flags, mode);
+    return generic_openat_impl(NULL, at, path, flags, mode, NULL);
+}
+
+struct fd *generic_openat_how(struct fd *at, const char *path, int flags, int mode, const struct open_walk *how) {
+    return generic_openat_impl(NULL, at, path, flags, mode, how);
 }
 
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode) {
-    return generic_openat_impl(fs, AT_PWD, path, flags, mode);
+    return generic_openat_impl(fs, AT_PWD, path, flags, mode, NULL);
 }
 
 struct fd *generic_open(const char *path, int flags, int mode) {
@@ -285,9 +308,20 @@ int generic_getpath_seen(struct fd *fd, char *buf, bool *outside) {
     return 0;
 }
 
-int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
+// Whether something is at a normalized path.
+static bool path_exists(const char *path) {
+    char trimmed[MAX_PATH];
+    strcpy(trimmed, path);
+    struct mount *mount = find_mount_and_trim_path(trimmed);
+    struct statbuf stat;
+    bool exists = mount->fs->stat != NULL && mount->fs->stat(mount, trimmed, &stat) >= 0;
+    mount_release(mount);
+    return exists;
+}
+
+int generic_accessat(struct fd *dirfd, const char *path_raw, int mode, bool follow_links) {
     char path[MAX_PATH];
-    int err = path_normalize(dirfd, path_raw, path, N_SYMLINK_FOLLOW);
+    int err = path_normalize(dirfd, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
 
@@ -300,15 +334,17 @@ int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
     return access_check(&stat, mode);
 }
 
-int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
+int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow_links) {
     char src[MAX_PATH];
-    int err = path_normalize(src_at, src_raw, src, N_SYMLINK_NOFOLLOW);
+    int err = path_normalize(src_at, src_raw, src, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
     char dst[MAX_PATH];
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
+    if (ends_with_slash(dst_raw) && !path_exists(dst))
+        return _ENOENT;
     struct mount *mount = find_mount_and_trim_path(src);
     struct mount *dst_mount = find_mount_and_trim_path(dst);
     struct fsnotify_obj before;
@@ -372,6 +408,10 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
 }
 
 int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
+    return generic_renameat2(src_at, src_raw, dst_at, dst_raw, 0);
+}
+
+int generic_renameat2(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, int flags) {
     char src[MAX_PATH];
     /* Rename removes the src from its parent directory, so we also need
      * write permission on src's parent — not just dst's. */
@@ -384,6 +424,19 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
         return err;
     if (contains_mount_point(src))
         return _EBUSY;
+    if ((flags & RENAME_NOREPLACE_) && path_exists(src) && path_exists(dst))
+        return _EEXIST;
+    if (flags & RENAME_EXCHANGE_) {
+        if (!path_exists(src) || !path_exists(dst))
+            return _ENOENT;
+        if (contains_mount_point(dst))
+            return _EBUSY;
+        // Neither may go below the other.
+        size_t src_len = strlen(src), dst_len = strlen(dst);
+        if ((strncmp(src, dst, dst_len) == 0 && src[dst_len] == '/') ||
+                (strncmp(dst, src, src_len) == 0 && dst[src_len] == '/'))
+            return _EINVAL;
+    }
     struct mount *mount = find_mount_and_trim_path(src);
     struct mount *dst_mount = find_mount_and_trim_path(dst);
     // Moving a directory to another directory rewrites its "..": that
@@ -410,6 +463,8 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
         err = _EXDEV;
     else if (mount->fs->rename == NULL)
         err = _EPERM;
+    else if (flags != 0)
+        err = mount->fs->rename2 != NULL ? mount->fs->rename2(mount, src, dst, flags) : _EINVAL;
     else
         err = mount->fs->rename(mount, src, dst);
     if (notify && err >= 0)
@@ -421,9 +476,13 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
 
 int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
     char link[MAX_PATH];
+    if (target[0] == '\0')
+        return _ENOENT;
     int err = path_normalize(at, link_raw, link, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
+    if (ends_with_slash(link_raw) && !path_exists(link))
+        return _ENOENT;
     struct mount *mount = find_mount_and_trim_path(link);
     err = _EPERM;
     if (mount->fs->symlink)
@@ -435,7 +494,11 @@ int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
 }
 
 int generic_mknodat_excl(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ dev) {
-    if (S_ISDIR(mode) || S_ISLNK(mode))
+    if ((mode & S_IFMT) == 0)
+        mode |= S_IFREG;
+    if (S_ISDIR(mode))
+        return _EPERM;
+    if (!S_ISREG(mode) && !S_ISFIFO(mode) && !S_ISSOCK(mode) && !S_ISCHR(mode) && !S_ISBLK(mode))
         return _EINVAL;
     if (!superuser() && (S_ISBLK(mode) || S_ISCHR(mode)))
         return _EPERM;
@@ -444,6 +507,8 @@ int generic_mknodat_excl(struct fd *at, const char *path_raw, mode_t_ mode, dev_
     int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
+    if (ends_with_slash(path_raw) && !path_exists(path))
+        return _ENOENT;
     struct mount *mount = find_mount_and_trim_path(path);
     err = _EPERM;
     if (mount->fs->mknod)
@@ -501,6 +566,10 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
             denied = _EISDIR;
         else if (!fs_privileged() && access_check(&existing, AC_W) < 0)
             denied = _EACCES;
+        else if (attr.size < 0)
+            denied = _EINVAL;
+        else if (!S_ISREG(existing.mode))
+            denied = _EINVAL;
     } else if (have) {
         denied = setattr_check(existing.uid, existing.gid, &attr);
     }
@@ -551,7 +620,7 @@ ssize_t generic_readlinkat(struct fd *at, const char *path_raw, char *buf, size_
 
 int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW | N_PARENT_DIR_WRITE);
+    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
@@ -566,7 +635,18 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
 
 int generic_rmdirat(struct fd *at, const char *path_raw) {
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW | N_PARENT_DIR_REMOVE);
+    size_t len = strlen(path_raw);
+    while (len > 1 && path_raw[len - 1] == '/')
+        len--;
+    const char *last = path_raw + len;
+    while (last > path_raw && last[-1] != '/')
+        last--;
+    size_t last_len = path_raw + len - last;
+    if (last_len == 1 && last[0] == '.')
+        return _EINVAL;
+    if (last_len == 2 && last[0] == '.' && last[1] == '.')
+        return _ENOTEMPTY;
+    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_REMOVE);
     if (err < 0)
         return err;
     if (contains_mount_point(path))
@@ -588,6 +668,8 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
 int generic_seek(struct fd *fd, off_t_ off, int whence, size_t size) {
     off_t_ new_off = fd->offset;
     if (whence == LSEEK_SET) {
+        if (off < 0)
+            return _EINVAL;
         fd->offset = off;
     } else if (whence == LSEEK_CUR) {
         if (__builtin_add_overflow(new_off, off, &new_off) || new_off < 0)

@@ -1770,22 +1770,22 @@ int_t sys_shmdt(addr_t shmaddr) {
         return _EINVAL;
     }
     *link = attach->next;
+    uint64_t serial = attach->segment->serial;
+    shm_detached(attach->segment);
     unlock(&shm_lock);
 
+    // The mapped pages keep the memory itself, also of a segment just freed.
     // Only the pages that still are the segment's: some may have been
     // unmapped or mapped over since.
     write_wrlock(&current->mem->lock);
     page_t start = PAGE(shmaddr);
     for (page_t page = start; page < start + attach->pages; page++) {
         struct pt_entry *entry = mem_pt(current->mem, page);
-        if (entry != NULL && entry->data->shm_serial == attach->segment->serial)
+        if (entry != NULL && entry->data->shm_serial == serial)
             pt_unmap_always(current->mem, page, 1);
     }
     write_wrunlock(&current->mem->lock);
 
-    lock(&shm_lock);
-    shm_detached(attach->segment);
-    unlock(&shm_lock);
     free(attach);
     return 0;
 }

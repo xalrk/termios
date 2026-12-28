@@ -838,7 +838,8 @@ int pt_map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned flags)
 // allocation type and state, not user-visible protection bits. A written page
 // keeps its contents, and so its charge, whatever its protection.
 #define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY | \
-        P_FILE_TOUCH | P_FILE_TOUCHED)
+        P_FILE_TOUCH | P_FILE_TOUCHED | P_WIPEONFORK | P_DONTFORK | \
+        P_NEVER_WRITE)
 
 // The high bit serializes shared-backing upgrade claims. Debt below it is
 // owned by this allocation, never by individual aliases. Claim through host
@@ -894,7 +895,7 @@ static uintptr_t host_page_of(struct pt_entry *entry) {
 
 static bool host_protectable(const struct pt_entry *entry) {
     return entry != NULL && (pt_entry_flags(entry) & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
-        entry->data->fd == NULL && entry->data->data != vdso_data;
+        entry->data->fd == NULL && entry->data->data != vdso_data && !entry->data->moved;
 }
 
 // Whether only this address space maps the backing of the entry at page. A
@@ -1173,6 +1174,30 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
     return err;
 }
 
+void pt_move(struct mem *mem, page_t from, page_t to, pages_t pages) {
+    for (page_t page = from; page < from + pages; mem_next_page(mem, &page)) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL)
+            continue;
+        asbestos_invalidate_page(mem->mmu.asbestos, page);
+        struct pt_entry *moved = mem_pt_new(mem, to + (page - from));
+        moved->data = entry->data;
+        moved->offset = entry->offset;
+        moved->flags = entry->flags;
+        moved->data->moved = true;
+        mem_pt_del(mem, page);
+    }
+    mem_changed(mem);
+}
+
+void pt_set_fork_flags(struct mem *mem, page_t start, pages_t pages, unsigned set, unsigned clear) {
+    for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry != NULL)
+            entry->flags = (entry->flags | set) & ~clear;
+    }
+}
+
 int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t pages) {
 #if ANON_MMAP_LIMIT_PAGES > 0
     long anon_copied = 0;
@@ -1183,6 +1208,14 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
             continue;
         if (pt_unmap_always(dst, page, 1) < 0)
             return -1;
+        if (entry->flags & P_DONTFORK)
+            continue;
+        if (entry->flags & P_WIPEONFORK) {
+            unsigned flags = entry->flags & (P_RWX | P_WIPEONFORK);
+            if (map_nothing(dst, page, 1, flags, false) < 0)
+                return -1;
+            continue;
+        }
         if (!(entry->flags & P_SHARED))
             entry->flags |= P_COW;
         entry->data->refcount++;

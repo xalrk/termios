@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 #include "fs/poll.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/real.h"
 #include "kernel/fsnotify.h"
 
 struct fd *fd_create(const struct fd_ops *ops) {
@@ -354,6 +356,11 @@ dword_t sys_close_range(uint_t first, uint_t last, uint_t flags) {
         return _EINVAL;
     if (first > last)
         return _EINVAL;
+    if (flags & CLOSE_RANGE_UNSHARE_) {
+        int err = exec_unshare_files_fs(false);
+        if (err < 0)
+            return err;
+    }
 
     struct fdtable *table = current->files;
     lock(&table->lock);
@@ -415,6 +422,51 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_OFD_SETLKW_ 38
 
 #define F_DUPFD_CLOEXEC_ 1030
+#define F_SETSIG_ 10
+#define F_GETSIG_ 11
+#define F_SETPIPE_SZ_ 1031
+#define F_GETPIPE_SZ_ 1032
+#define F_ADD_SEALS_ 1033
+#define F_GET_SEALS_ 1034
+
+struct f_owner_ex_ {
+    int_t type;
+    pid_t_ pid;
+};
+#define F_OWNER_TID_ 0
+#define F_OWNER_PID_ 1
+#define F_OWNER_PGRP_ 2
+
+// Linux's pipe size, and the most this host gives one. Where the host cannot
+// change a pipe, one size is all there is, and it is also what
+// /proc/sys/fs/pipe-max-size says.
+static int pipe_get_size(struct fd *fd) {
+#if defined(__linux__)
+    int size = fcntl(fd->real_fd, 1032 /* F_GETPIPE_SZ */);
+    return size < 0 ? errno_map() : size;
+#else
+    (void) fd;
+    return PIPE_SIZE_MAX_;
+#endif
+}
+
+static int pipe_set_size(struct fd *fd, dword_t size) {
+    if (size > INT_MAX)
+        return _EINVAL;
+    if (size > PIPE_SIZE_MAX_)
+        return _EPERM;
+#if defined(__linux__)
+    int res = fcntl(fd->real_fd, 1031 /* F_SETPIPE_SZ */, (int) size);
+    return res < 0 ? errno_map() : res;
+#else
+    (void) fd;
+    return PIPE_SIZE_MAX_;
+#endif
+}
+
+static bool fd_is_pipe(struct fd *fd) {
+    return fd->real_fd >= 0 && fd->ops == &realfs_fdops && (S_ISFIFO(fd->type) || (fd->type == 0 && S_ISFIFO(fd->stat.mode)));
+}
 
 #ifdef GUEST_ARM64
 // struct flock as AArch64 Linux lays it out for F_GETLK, F_SETLK and
@@ -585,15 +637,65 @@ dup_out:
                     return _ESRCH;
             }
             atomic_store(&fd->owner, who);
+            fd->owner_is_thread = false;
             return 0;
         }
-        // Not implemented (EINVAL), except on an O_PATH descriptor: musl's
-        // F_GETOWN asks for F_GETOWN_EX first and returns any error other
-        // than EINVAL, so this one has to be EBADF too, as on Linux.
-        case F_SETOWN_EX_:
-        case F_GETOWN_EX_:
-            STRACE("fcntl(%d, %s)", f, cmd == F_GETOWN_EX_ ? "F_GETOWN_EX" : "F_SETOWN_EX");
-            return fd->flags & O_PATH_ ? _EBADF : _EINVAL;
+        case F_SETOWN_EX_: {
+            STRACE("fcntl(%d, F_SETOWN_EX)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            struct f_owner_ex_ ex;
+            if (user_get(arg, ex))
+                return _EFAULT;
+            if (ex.type != F_OWNER_TID_ && ex.type != F_OWNER_PID_ && ex.type != F_OWNER_PGRP_)
+                return _EINVAL;
+            if (ex.pid < 0)
+                return _EINVAL;
+            if (ex.pid != 0) {
+                lock(&pids_lock);
+                bool found = pid_get(ex.pid) != NULL;
+                unlock(&pids_lock);
+                if (!found)
+                    return _ESRCH;
+            }
+            atomic_store(&fd->owner, ex.type == F_OWNER_PGRP_ ? -ex.pid : ex.pid);
+            fd->owner_is_thread = ex.type == F_OWNER_TID_;
+            return 0;
+        }
+        case F_GETOWN_EX_: {
+            STRACE("fcntl(%d, F_GETOWN_EX)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            int who = atomic_load(&fd->owner);
+            struct f_owner_ex_ ex = {
+                .type = who < 0 ? F_OWNER_PGRP_ : fd->owner_is_thread ? F_OWNER_TID_ : F_OWNER_PID_,
+                .pid = who < 0 ? -who : who,
+            };
+            return user_put(arg, ex) ? _EFAULT : 0;
+        }
+        case F_SETSIG_:
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            if (arg > NUM_SIGS)
+                return _EINVAL;
+            fd->owner_signal = (int) arg;
+            return 0;
+        case F_GETSIG_:
+            return fd->flags & O_PATH_ ? _EBADF : fd->owner_signal;
+
+        case F_SETPIPE_SZ_:
+            STRACE("fcntl(%d, F_SETPIPE_SZ, %#x)", f, arg);
+            return !fd_is_pipe(fd) ? _EBADF : arg > UINT32_MAX ? _EINVAL : pipe_set_size(fd, arg);
+        case F_GETPIPE_SZ_:
+            STRACE("fcntl(%d, F_GETPIPE_SZ)", f);
+            return !fd_is_pipe(fd) ? _EBADF : pipe_get_size(fd);
+
+        case F_ADD_SEALS_:
+            STRACE("fcntl(%d, F_ADD_SEALS, %#x)", f, arg);
+            return tmpfs_add_seals(fd, arg);
+        case F_GET_SEALS_:
+            STRACE("fcntl(%d, F_GET_SEALS)", f);
+            return tmpfs_get_seals(fd);
 
 #ifdef GUEST_ARM64
         case F_GETLK_:

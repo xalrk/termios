@@ -619,7 +619,8 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
     int mmap_flags = 0;
     if (flags & MMAP_PRIVATE) mmap_flags |= MAP_PRIVATE;
     if (flags & MMAP_SHARED) mmap_flags |= MAP_SHARED;
-    int mmap_prot = PROT_READ;
+    // Without access the host pages have none either (mprotect opens them).
+    int mmap_prot = prot & P_RWX ? PROT_READ : PROT_NONE;
     if (prot & P_WRITE) mmap_prot |= PROT_WRITE;
 
     off_t real_offset = (offset / real_page_size) * real_page_size;
@@ -814,6 +815,28 @@ int realfs_rename(struct mount *mount, const char *src, const char *dst) {
     if (err == 0) {
         if (renameat(from.dirfd, from.leaf, to.dirfd, to.leaf) < 0)
             err = errno_map();
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
+    return err;
+}
+
+int realfs_exchange(struct mount *mount, const char *a, const char *b) {
+    struct realfs_at from, to;
+    int err = realfs_at(mount, a, &from);
+    if (err < 0)
+        return err;
+    err = realfs_at(mount, b, &to);
+    if (err == 0) {
+#if defined(__APPLE__)
+        if (renameatx_np(from.dirfd, from.leaf, to.dirfd, to.leaf, RENAME_SWAP) < 0)
+            err = errno_map();
+#elif defined(__linux__) && defined(SYS_renameat2)
+        if (syscall(SYS_renameat2, from.dirfd, from.leaf, to.dirfd, to.leaf, 1 << 1 /* RENAME_EXCHANGE */) < 0)
+            err = errno_map();
+#else
+        err = _EINVAL;
+#endif
         realfs_at_done(&to);
     }
     realfs_at_done(&from);

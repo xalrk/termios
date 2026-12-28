@@ -127,6 +127,9 @@ struct data {
     const char *name;
     // The System V segment this maps (kernel/ipc.c), or 0.
     uint64_t shm_serial;
+    // Some of its pages were moved by mremap: neighbours in it need not be
+    // neighbours in the address space.
+    bool moved;
 #if LEAK_DEBUG
     int pid;
     addr_t dest;
@@ -173,6 +176,12 @@ static inline unsigned pt_entry_flags(const struct pt_entry *entry) {
 // P_FILE_TOUCHED is set on the entry. No effect on anon_page_count.
 #define P_FILE_TOUCH (1 << 9)
 #define P_FILE_TOUCHED (1 << 10)
+// madvise's advice for fork: the child gets zeros here (MADV_WIPEONFORK), or
+// nothing (MADV_DONTFORK).
+#define P_WIPEONFORK (1 << 11)
+#define P_DONTFORK (1 << 12)
+// A shared page of a file sealed against writing: mprotect may not add it.
+#define P_NEVER_WRITE (1 << 13)
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages);
 page_t pt_find_hole(struct mem *mem, pages_t size);
@@ -198,6 +207,11 @@ int pt_map_nothing(struct mem *mem, page_t page, pages_t pages, unsigned flags);
 int pt_unmap(struct mem *mem, page_t start, pages_t pages);
 // like pt_unmap but doesn't care if part of the range isn't mapped
 int pt_unmap_always(struct mem *mem, page_t start, pages_t pages);
+// Moves the mapped pages of a range to another, which must be unmapped, with
+// their backing, flags and charges. Call with mem write-locked.
+void pt_move(struct mem *mem, page_t from, page_t to, pages_t pages);
+// Sets and clears P_WIPEONFORK and P_DONTFORK on the mapped pages of a range.
+void pt_set_fork_flags(struct mem *mem, page_t start, pages_t pages, unsigned set, unsigned clear);
 // Set the flags on memory
 int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags);
 // Copy pages from src memory to dst memory using copy-on-write

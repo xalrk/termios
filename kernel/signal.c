@@ -2011,6 +2011,9 @@ static bool signal_refusable(int sig, struct siginfo_ info) {
 static int kill_task(struct task *task, int sig, struct siginfo_ info, bool to_thread) {
     if (!kill_permitted(task))
         return _EPERM;
+    // Until it is waited for, an ended process still takes (and ignores) one.
+    if (task->zombie)
+        return 0;
     bool refusable = signal_refusable(sig, info);
     if (to_thread)
         return send_signal_status(task, sig, info, refusable);
@@ -2073,7 +2076,7 @@ static int do_kill(pid_t_ pid, int sig, pid_t_ tgid, struct siginfo_ info, bool 
     } else if (pid < 0) {
         err = kill_group(-pid, sig, info);
     } else {
-        struct task *task = pid_get_task(pid);
+        struct task *task = pid_get_task_zombie(pid);
         if (task == NULL) {
             unlock(&pids_lock);
             return _ESRCH;
