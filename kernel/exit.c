@@ -307,6 +307,7 @@ noreturn void do_exit(int status) {
     }
 
     // has to happen before mm_release
+    futex_exit_robust_list();
     addr_t clear_tid = current->clear_tid;
     if (clear_tid) {
         pid_t_ zero = 0;

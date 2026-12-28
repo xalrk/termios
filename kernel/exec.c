@@ -11,6 +11,7 @@
 
 #include "misc.h"
 #include "kernel/calls.h"
+#include "kernel/futex.h"
 #include "kernel/random.h"
 #include "kernel/errno.h"
 #include "fs/fd.h"
@@ -317,6 +318,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     struct mm *new_mm = mm_new();
     if (new_mm == NULL)
         return _ENOMEM;
+    futex_exit_robust_list(); // while the old memory is there
     lock(&current->general_lock);
     struct mm *old_mm = current->mm;
     task_set_mm(current, new_mm);
