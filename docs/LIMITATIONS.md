@@ -53,7 +53,9 @@ The runtime implements Linux interfaces in user space. The following classes are
 
 Some calls that exist answer less than Linux does:
 
-- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE`, file leases, and directory notification (`F_NOTIFY`) are refused;
+- `O_TMPFILE`, file leases, and directory notification (`F_NOTIFY`) are refused;
+- `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
+- all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
 - `SIGIO` is never sent for a descriptor, and `mq_notify` cannot start a thread;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - no file system has extended attributes;
