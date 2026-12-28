@@ -94,6 +94,7 @@ struct fd {
             uint8_t unix_name_len;
             char unix_name[108];
             uint32_t unix_id; // names the host socket file while bound
+            bool unix_binding; // a bind() is under way (unix_bound_lock)
             struct list unix_bound_link;
             struct fd *unix_peer; // locked by peer_lock, for simplicity
             // A connect() not yet picked up by accept(): its token, sent to
@@ -260,6 +261,13 @@ struct fdtable *fdtable_copy(struct fdtable *table);
 void fdtable_free(struct fdtable *table);
 void fdtable_do_cloexec(struct fdtable *table);
 struct fd *fdtable_get(struct fdtable *table, fd_t f);
+// A reference to another task's table, or NULL when the task has none or is
+// ending. pids_lock held; the table's lock may only be taken once it is
+// dropped, as a close holds the table's lock and may then take pids_lock.
+struct task;
+struct fdtable *fdtable_retain_task(struct task *task);
+// Descriptor f of the table with a reference, or NULL. Releases the table.
+struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec);
 
 // The table's pointer without a reference: another thread's close may free it
 // at once. For tests and inspection only; system calls use f_get_retained.

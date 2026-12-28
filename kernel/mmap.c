@@ -494,6 +494,11 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
         int err = mremap_extend(mem_pt(mem, old_end - 1), new_start + moved, extra);
         if (err < 0)
             return err;
+        // A FUSE file drops the lock to read: the place may be taken.
+        if (!pt_is_hole(mem, new_start, moved)) {
+            pt_unmap_always(mem, new_start + moved, extra);
+            return _ENOMEM;
+        }
     }
     pt_move(mem, start, new_start, moved);
     if (keep_old) {

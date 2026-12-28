@@ -6,21 +6,24 @@
 #include <string.h>
 
 // Returns stopped child with the given pid, locked with the ptrace lock
-static struct task *find_child(pid_t_ pid) {
-    struct task *child = NULL;
-    lock(&pids_lock);
+// A stopped, traced child, with its ptrace lock held. pids_lock held.
+static struct task *find_child_locked(pid_t_ pid) {
+    struct task *child;
     list_for_each_entry(&current->children, child, siblings) {
         if (child->pid == pid) {
             lock(&child->ptrace.lock);
-            if (child->ptrace.traced && child->ptrace.stopped) {
-                goto found;
-            }
+            if (child->ptrace.traced && child->ptrace.stopped)
+                return child;
 
             unlock(&child->ptrace.lock);
         }
     }
-    child = NULL;
-found:
+    return NULL;
+}
+
+static struct task *find_child(pid_t_ pid) {
+    lock(&pids_lock);
+    struct task *child = find_child_locked(pid);
     unlock(&pids_lock);
     return child;
 }
@@ -283,19 +286,24 @@ dword_t sys_ptrace(dword_t request, dword_t pid, addr_t addr, addr_t data) {
         return there ? _EPERM : _ESRCH;
     }
 
+    if (request == PTRACE_KILL_) {
+        // It takes the SIGKILL on its way out of the stop. pids_lock keeps
+        // another thread from reaping it meanwhile.
+        lock(&pids_lock);
+        struct task *killed = find_child_locked(pid);
+        if (killed != NULL) {
+            unlock(&killed->ptrace.lock);
+            send_process_signal_locked(killed, SIGKILL_, SIGINFO_NIL);
+            lock(&killed->ptrace.lock);
+            ptrace_resume(killed, 0);
+            unlock(&killed->ptrace.lock);
+        }
+        unlock(&pids_lock);
+        return killed == NULL ? _ESRCH : 0;
+    }
     struct task *child = find_child(pid);
     if (child == NULL)
         return _ESRCH;
-    if (request == PTRACE_KILL_) {
-        // It takes the SIGKILL on its way out of the stop. (Only this
-        // thread can reap it.)
-        unlock(&child->ptrace.lock);
-        send_signal(child, SIGKILL_, SIGINFO_NIL);
-        lock(&child->ptrace.lock);
-        ptrace_resume(child, 0);
-        unlock(&child->ptrace.lock);
-        return 0;
-    }
     int err = ptrace_request(child, request, addr, data);
     unlock(&child->ptrace.lock);
     return err;

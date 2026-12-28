@@ -181,18 +181,19 @@ struct cpu_timer {
 #define CPU_TIMER_PAUSE_MIN 1000000   // 1 ms
 #define CPU_TIMER_PAUSE_MAX 250000000 // 250 ms
 
-// pids_lock held. *threads: how many can use CPU time at once.
-static uint64_t cpu_timer_now(struct cpu_timer *timer, unsigned *threads) {
+// pids_lock held. *threads: how many can use CPU time at once. group is the
+// timer's, read once: timer->group may be cleared meanwhile.
+static uint64_t cpu_timer_now(struct cpu_timer *timer, struct tgroup *group, unsigned *threads) {
     struct cpu_time time;
     *threads = 1;
     if (timer->thread != 0) {
         struct task *task = pid_get_task(timer->thread);
-        if (task == NULL || task->group != timer->group)
+        if (task == NULL || task->group != group)
             return timer->last;
         time = task_cpu_time(task);
     } else {
-        time = group_cpu_time(timer->group);
-        *threads = list_size(&timer->group->threads);
+        time = group_cpu_time(group);
+        *threads = list_size(&group->threads);
     }
     return time.user + (timer->user_only ? 0 : time.system);
 }
@@ -215,26 +216,28 @@ static void cpu_timer_wait(struct cpu_timer *timer, uint64_t now, unsigned threa
 // Locks pids_lock from a timer's callback, which runs under the timer's lock.
 // When its process dies, exit_tgroup frees the timer while holding pids_lock,
 // and timer_free waits for the timer's lock: never block on pids_lock here.
-// exit_tgroup clears *group first, and a callback that sees it gives up.
-static bool timer_lock_pids(struct tgroup **group) {
+// exit_tgroup clears *group first, and a callback that sees it gives up
+// (NULL). The group returned stays while pids_lock is held, though a timer
+// being deleted may clear *group at any time.
+static struct tgroup *timer_lock_pids(struct tgroup **group) {
     const struct timespec pause = {0, 20 * 1000};
     while (trylock(&pids_lock) != 0) {
         if (__atomic_load_n(group, __ATOMIC_ACQUIRE) == NULL)
-            return false;
+            return NULL;
         nanosleep(&pause, NULL);
     }
-    if (*group == NULL) {
+    struct tgroup *found = __atomic_load_n(group, __ATOMIC_ACQUIRE);
+    if (found == NULL)
         unlock(&pids_lock);
-        return false;
-    }
-    return true;
+    return found;
 }
 
 static void cpu_timer_callback(struct cpu_timer *timer) {
-    if (!timer_lock_pids(&timer->group))
+    struct tgroup *group = timer_lock_pids(&timer->group);
+    if (group == NULL)
         return;
     unsigned threads;
-    uint64_t now = cpu_timer_now(timer, &threads);
+    uint64_t now = cpu_timer_now(timer, group, &threads);
     if (timer->end != 0 && now >= timer->end) {
         uint64_t expirations = 1;
         if (timer->interval != 0) {
@@ -303,7 +306,7 @@ static struct timer_spec cpu_timer_set_locked(struct cpu_timer *timer, const str
 static struct timer_spec cpu_timer_set(struct cpu_timer *timer, const struct timer_spec *spec, bool absolute) {
     unsigned threads;
     lock(&pids_lock);
-    uint64_t now = cpu_timer_now(timer, &threads);
+    uint64_t now = cpu_timer_now(timer, timer->group, &threads);
     unlock(&pids_lock);
     lock(&timer->wall->lock);
     struct timer_spec old = cpu_timer_set_locked(timer, spec, absolute, now, threads);
@@ -354,7 +357,7 @@ bool cpu_limit_set(struct tgroup *group) {
     if (trylock(&timer->wall->lock) != 0)
         return false;
     unsigned threads;
-    uint64_t now = cpu_timer_now(timer, &threads);
+    uint64_t now = cpu_timer_now(timer, group, &threads);
     cpu_timer_set_locked(timer, &spec, true, now, threads);
     unlock(&timer->wall->lock);
     return true;

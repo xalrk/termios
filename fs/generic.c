@@ -605,6 +605,22 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
     return err;
 }
 
+int generic_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    // A pipe or a socket has no place in a file system, and no times to keep.
+    if (is_adhoc_fd(fd))
+        return S_ISFIFO(fd->type) || S_ISSOCK(fd->type) ? 0 : _EPERM;
+    char path[MAX_PATH];
+    int err = fd->mount->fs->getpath(fd, path);
+    if (err < 0)
+        return err;
+    if (fd->mount->fs->utime == NULL)
+        return _EPERM;
+    err = fd->mount->fs->utime(fd->mount, path, atime, mtime);
+    if (err >= 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_ATTRIB_);
+    return err;
+}
+
 ssize_t generic_readlinkat(struct fd *at, const char *path_raw, char *buf, size_t bufsize) {
     char path[MAX_PATH];
     int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW);

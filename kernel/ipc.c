@@ -1285,7 +1285,7 @@ int_t sys_semctl(int_t semid, int_t semnum, int_t cmd, addr_t arg) {
             if (res == 0 && cmd == SETALL_) {
                 lock(&shm_lock);
                 set = (struct sem_set *) ipc_find_id(&sem_table, semid);
-                if (set == NULL) {
+                if (set == NULL || set->nsems != nsems) { // or another set by now
                     res = _EIDRM;
                 } else {
                     for (int i = 0; i < nsems; i++) {
@@ -1701,6 +1701,8 @@ addr_t sys_shmat(int_t shmid, addr_t shmaddr, int_t shmflg) {
     if (!(shmflg & SHM_RDONLY_)) {
         host_prot |= PROT_WRITE;
         guest_prot |= P_WRITE;
+    } else {
+        guest_prot |= P_NEVER_WRITE; // nor by mprotect
     }
     if (shmflg & SHM_EXEC_)
         guest_prot |= P_EXEC;

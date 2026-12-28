@@ -107,6 +107,29 @@ void fdtable_release(struct fdtable *table) {
     }
 }
 
+struct fdtable *fdtable_retain_task(struct task *task) {
+    // An ending task may already have released it.
+    if (task->exiting || task->files == NULL)
+        return NULL;
+    atomic_fetch_add(&task->files->refcount, 1);
+    return task->files;
+}
+
+struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec) {
+    if (table == NULL)
+        return NULL;
+    lock(&table->lock);
+    struct fd *fd = fdtable_get(table, f);
+    if (fd != NULL) {
+        fd_retain(fd);
+        if (cloexec != NULL)
+            *cloexec = bit_test(f, table->cloexec);
+    }
+    unlock(&table->lock);
+    fdtable_release(table);
+    return fd;
+}
+
 static int fdtable_resize(struct fdtable *table, unsigned size) {
     // currently the only legitimate use of this is to expand the table
     assert(size > table->size);

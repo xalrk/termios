@@ -16,6 +16,7 @@
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -25,6 +26,32 @@ static int failures;
 #define FAILS(call, code, what) do { errno = 0; long r_ = (long) (call); \
     CHECK(r_ == -1 && errno == (code), what); } while (0)
 
+#ifndef SYS_kcmp
+#define SYS_kcmp 272
+#endif
+
+// A child's descriptors looked at while it ends.
+static void ending_children(void) {
+    int fine = 1;
+    for (int i = 0; i < 100; i++) {
+        pid_t pid = fork();
+        if (pid == 0)
+            _exit(0);
+        int process = syscall(SYS_pidfd_open, pid, 0);
+        for (int n = 0; n < 50; n++) {
+            int copy = syscall(SYS_pidfd_getfd, process, 0, 0);
+            if (copy >= 0)
+                close(copy);
+            else if (errno != ESRCH && errno != EBADF && errno != EPERM)
+                fine = 0;
+            syscall(SYS_kcmp, getpid(), pid, 0, 0, 0);
+        }
+        close(process);
+        waitpid(pid, NULL, 0);
+    }
+    CHECK(fine, "descriptors of a child that ends");
+}
+
 static void files(void) {
     char dir[] = "/tmp/edges-XXXXXX", path[64], other[64];
     if (mkdtemp(dir) == NULL)
@@ -33,6 +60,18 @@ static void files(void) {
     snprintf(other, sizeof(other), "%s/loop", dir);
     int fd = open(path, O_RDWR | O_CREAT, 0600);
     CHECK(write(fd, "0123456789", 10) == 10, "write");
+    // Times by descriptor: of a file, open for reading only, and a directory.
+    struct timespec times[2] = {{1000000000, 0}, {1100000000, 0}};
+    struct stat st;
+    CHECK(futimens(fd, times) == 0 && fstat(fd, &st) == 0 && st.st_mtime == 1100000000, "times of an open file");
+    int reader = open(path, O_RDONLY), folder = open(dir, O_RDONLY | O_DIRECTORY), named = open(path, O_PATH);
+    times[1].tv_sec++;
+    CHECK(futimens(reader, times) == 0 && fstat(fd, &st) == 0 && st.st_mtime == 1100000001, "opened for reading");
+    CHECK(futimens(folder, times) == 0 && stat(dir, &st) == 0 && st.st_mtime == 1100000001, "of a directory");
+    FAILS(futimens(named, times), EBADF, "through O_PATH");
+    FAILS(syscall(SYS_utimensat, AT_FDCWD, NULL, times, 0), EFAULT, "without a file");
+    FAILS(syscall(SYS_utimensat, fd, NULL, times, AT_SYMLINK_NOFOLLOW), EINVAL, "a flag without a name");
+    close(reader), close(folder), close(named);
     FAILS(lseek(fd, -1, SEEK_SET), EINVAL, "seek before the start");
     FAILS(ftruncate(fd, -1), EINVAL, "a negative size");
     FAILS(fallocate(fd, 0, 0, 0), EINVAL, "allocate nothing");
@@ -139,6 +178,7 @@ static void sockets(void) {
 
 int main(void) {
     files();
+    ending_children();
     polling();
     sockets();
     if (failures == 0)

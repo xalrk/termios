@@ -173,6 +173,21 @@ static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uin
     return true;
 }
 
+// The same for a compare and exchange. Returns false if the access faulted;
+// *stored tells whether *expected was there, and *expected what was.
+static bool __attribute__((noinline)) futex_atomic_cas(uint32_t *ptr, uint32_t *expected, uint32_t value, bool *stored) {
+    sigjmp_buf env;
+    sigjmp_buf *volatile saved = ish_copy_recovery_get();
+    if (sigsetjmp(env, 0) != 0) {
+        ish_copy_recovery_set(saved);
+        return false;
+    }
+    ish_copy_recovery_set(&env);
+    *stored = __atomic_compare_exchange_n(ptr, expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    ish_copy_recovery_set(saved);
+    return true;
+}
+
 static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset, struct timespec *timeout) {
     if (bitset == 0)
         return _EINVAL;
@@ -571,11 +586,10 @@ static bool robust_lock_release(addr_t uaddr, bool pending) {
         bool stored = false;
         read_wrlock(&current->mem->lock);
         uint32_t *ptr = mem_ptr(current->mem, uaddr, MEM_WRITE);
-        if (ptr != NULL)
-            stored = __atomic_compare_exchange_n(ptr, &word, (word & FUTEX_WAITERS_) | FUTEX_OWNER_DIED_,
-                    false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        bool ok = ptr != NULL &&
+            futex_atomic_cas(ptr, &word, (word & FUTEX_WAITERS_) | FUTEX_OWNER_DIED_, &stored);
         read_wrunlock(&current->mem->lock);
-        if (ptr == NULL)
+        if (!ok)
             return false;
         if (stored)
             break;

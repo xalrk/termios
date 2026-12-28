@@ -99,6 +99,7 @@ int generic_accessat(struct fd *dirfd, const char *path, int mode, bool follow_l
 int generic_statat(struct fd *at, const char *path, struct statbuf *stat, bool follow_links);
 int generic_setattrat(struct fd *at, const char *path, struct attr attr, bool follow_links);
 int generic_utime(struct fd *at, const char *path, struct timespec atime, struct timespec mtime, bool follow_links);
+int generic_futime(struct fd *fd, struct timespec atime, struct timespec mtime); // of the open file itself
 ssize_t generic_readlinkat(struct fd *at, const char *path, char *buf, size_t bufsize);
 int generic_mkdirat(struct fd *at, const char *path, mode_t_ mode);
 

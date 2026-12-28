@@ -41,14 +41,30 @@ dword_t sys_geteuid() {
     return current->euid & 0xffff;
 }
 
+// Called before the effective or file system ids change: what the process
+// holds from its old ids stays closed to others with the new ones, until it
+// runs a new program (not_dumpable; as on Linux).
+static void ids_change(uid_t_ euid, uid_t_ fsuid, uid_t_ egid, uid_t_ fsgid) {
+    if (euid == current->euid && fsuid == current->fsuid && egid == current->egid && fsgid == current->fsgid)
+        return;
+    lock(&pids_lock); // who looks at the ids holds it
+    current->group->not_dumpable = true;
+    unlock(&pids_lock);
+}
+static void uids_change(uid_t_ euid, uid_t_ fsuid) {
+    ids_change(euid, fsuid, current->egid, current->fsgid);
+}
+static void gids_change(uid_t_ egid, uid_t_ fsgid) {
+    ids_change(current->euid, current->fsuid, egid, fsgid);
+}
+
 int_t sys_setuid(uid_t_ uid) {
     STRACE("setuid(%d)", uid);
-    if (superuser()) {
+    if (!superuser() && uid != current->uid && uid != current->suid)
+        return _EPERM;
+    uids_change(uid, uid);
+    if (superuser())
         current->uid = current->suid = uid;
-    } else {
-        if (uid != current->uid && uid != current->suid)
-            return _EPERM;
-    }
     current->euid = current->fsuid = uid;
     return 0;
 }
@@ -64,6 +80,8 @@ dword_t sys_setresuid(uid_t_ ruid, uid_t_ euid, uid_t_ suid) {
             return _EPERM;
     }
 
+    uid_t_ new_euid = euid != (uid_t_) -1 ? euid : current->euid;
+    uids_change(new_euid, new_euid);
     if (ruid != (uid_t) -1)
         current->uid = ruid;
     if (euid != (uid_t) -1)
@@ -97,6 +115,8 @@ int_t sys_setreuid(uid_t_ ruid, uid_t_ euid) {
         if (euid != (uid_t_) -1 && euid != current->uid && euid != current->euid && euid != current->suid)
             return _EPERM;
     }
+    uid_t_ new_euid = euid != (uid_t_) -1 ? euid : current->euid;
+    uids_change(new_euid, new_euid);
     if (ruid != (uid_t_) -1)
         current->uid = ruid;
     if (euid != (uid_t_) -1)
@@ -127,12 +147,11 @@ dword_t sys_getegid() {
 
 int_t sys_setgid(uid_t_ gid) {
     STRACE("setgid(%d)", gid);
-    if (superuser()) {
+    if (!superuser() && gid != current->gid && gid != current->sgid)
+        return _EPERM;
+    gids_change(gid, gid);
+    if (superuser())
         current->gid = current->sgid = gid;
-    } else {
-        if (gid != current->gid && gid != current->sgid)
-            return _EPERM;
-    }
     current->egid = current->fsgid = gid;
     return 0;
 }
@@ -148,6 +167,8 @@ dword_t sys_setresgid(uid_t_ rgid, uid_t_ egid, uid_t_ sgid) {
             return _EPERM;
     }
 
+    uid_t_ new_egid = egid != (uid_t_) -1 ? egid : current->egid;
+    gids_change(new_egid, new_egid);
     if (rgid != (uid_t) -1)
         current->gid = rgid;
     if (egid != (uid_t) -1)
@@ -178,6 +199,8 @@ int_t sys_setregid(uid_t_ rgid, uid_t_ egid) {
         if (egid != (uid_t_) -1 && egid != current->gid && egid != current->egid && egid != current->sgid)
             return _EPERM;
     }
+    uid_t_ new_egid = egid != (uid_t_) -1 ? egid : current->egid;
+    gids_change(new_egid, new_egid);
     if (rgid != (uid_t_) -1)
         current->gid = rgid;
     if (egid != (uid_t_) -1)
@@ -194,8 +217,10 @@ dword_t sys_setfsuid(uid_t_ fsuid) {
     STRACE("setfsuid(%d)", fsuid);
     uid_t_ old = current->fsuid;
     if (fsuid != (uid_t_) -1 && (superuser() || fsuid == current->uid || fsuid == current->euid ||
-            fsuid == current->suid || fsuid == current->fsuid))
+            fsuid == current->suid || fsuid == current->fsuid)) {
+        uids_change(current->euid, fsuid);
         current->fsuid = fsuid;
+    }
     return old;
 }
 
@@ -203,8 +228,10 @@ dword_t sys_setfsgid(uid_t_ fsgid) {
     STRACE("setfsgid(%d)", fsgid);
     uid_t_ old = current->fsgid;
     if (fsgid != (uid_t_) -1 && (superuser() || fsgid == current->gid || fsgid == current->egid ||
-            fsgid == current->sgid || fsgid == current->fsgid))
+            fsgid == current->sgid || fsgid == current->fsgid)) {
+        gids_change(current->egid, fsgid);
         current->fsgid = fsgid;
+    }
     return old;
 }
 

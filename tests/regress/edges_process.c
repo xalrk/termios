@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -148,6 +149,63 @@ static void timers(void) {
     timer_delete(timer);
 }
 
+// A timer deleted while it fires, again and again.
+static void timer_races(void) {
+    signal(SIGUSR1, ignore);
+    struct sigevent event = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR1};
+    struct itimerspec often = {{0, 1000000}, {0, 1000000}};
+    int made = 0;
+    for (int i = 0; i < 200; i++) {
+        timer_t timer;
+        if (timer_create(CLOCK_PROCESS_CPUTIME_ID, &event, &timer) != 0)
+            break;
+        timer_settime(timer, 0, &often, NULL);
+        for (volatile int spin = 0; spin < 20000 + i * 500; spin++);
+        made += timer_delete(timer) == 0;
+    }
+    CHECK(made == 200, "timers deleted while they fire");
+}
+
+// What a process held as root stays closed once it takes other ids.
+static void dropped_ids(void) {
+    if (geteuid() != 0)
+        return;
+    int ready[2], done[2];
+    if (pipe(ready) < 0 || pipe(done) < 0)
+        return;
+    pid_t held = fork();
+    if (held == 0) {
+        close(done[1]);
+        char c = prctl(PR_GET_DUMPABLE) == 1;
+        if (setgid(1000) != 0 || setuid(1000) != 0)
+            c = 0;
+        c = c && prctl(PR_GET_DUMPABLE) != 1;
+        write(ready[1], &c, 1);
+        read(done[0], &c, 1);
+        _exit(0);
+    }
+    char ok = 0;
+    CHECK(read(ready[0], &ok, 1) == 1 && ok, "not dumpable after giving root up");
+    pid_t other = fork();
+    if (other == 0) {
+        if (setgid(1000) != 0 || setuid(1000) != 0)
+            _exit(9);
+        char name[64];
+        snprintf(name, sizeof(name), "/proc/%d/environ", held);
+        if (open(name, O_RDONLY) >= 0)
+            _exit(1);
+        int process = syscall(SYS_pidfd_open, held, 0);
+        if (process < 0 || syscall(SYS_pidfd_getfd, process, 0, 0) >= 0 || errno != EPERM)
+            _exit(2);
+        _exit(0);
+    }
+    int status = -1;
+    waitpid(other, &status, 0);
+    CHECK(status == 0, "closed to others with its new ids");
+    close(done[1]);
+    waitpid(held, NULL, 0);
+}
+
 int main(int argc, char **argv) {
     if (getenv("EDGES_COUNT") != NULL) {
         printf("argc %d", argc);
@@ -160,6 +218,8 @@ int main(int argc, char **argv) {
     empty_arguments("/proc/self/exe");
     futexes();
     timers();
+    timer_races();
+    dropped_ids();
     (void) argv;
     if (failures == 0)
         printf("edges_process: ok\n");

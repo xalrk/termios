@@ -169,26 +169,22 @@ int_t sys_pidfd_getfd(fd_t pidfd, fd_t target, uint_t flags) {
     struct fd *process FD_REF = f_get_retained(pidfd);
     if (process == NULL || process->ops != &pidfd_ops)
         return _EBADF;
-    struct fd *fd = NULL;
+    struct fdtable *files = NULL;
     int err = 0;
     lock(&pids_lock);
     struct task *task = atomic_load_explicit(&process->pidfd.exited, memory_order_acquire) ?
         NULL : pid_get_task(process->pidfd.pid);
-    if (task == NULL || task->files == NULL) {
+    if (task == NULL)
         err = _ESRCH;
-    } else if (!task_may_access(task)) {
+    else if (!task_may_access(task))
         err = _EPERM;
-    } else {
-        lock(&task->files->lock);
-        fd = fdtable_get(task->files, target);
-        if (fd != NULL)
-            fd_retain(fd);
-        unlock(&task->files->lock);
-        if (fd == NULL)
-            err = _EBADF;
-    }
+    else if ((files = fdtable_retain_task(task)) == NULL)
+        err = _ESRCH;
     unlock(&pids_lock);
-    return err < 0 ? err : f_install(fd, O_CLOEXEC_);
+    if (err < 0)
+        return err;
+    struct fd *fd = fdtable_take(files, target, NULL);
+    return fd == NULL ? _EBADF : f_install(fd, O_CLOEXEC_);
 }
 
 #define KCMP_FILE_ 0
@@ -205,6 +201,7 @@ int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2)
     STRACE("kcmp(%d, %d, %d, %llu, %llu)", pid1, pid2, type, (unsigned long long) idx1, (unsigned long long) idx2);
     uintptr_t what[2] = {0, 0};
     qword_t idx[2] = {idx1, idx2};
+    struct fdtable *files[2] = {NULL, NULL};
     int err = 0;
     lock(&pids_lock);
     struct task *tasks[2] = {pid_get_task(pid1), pid_get_task(pid2)};
@@ -216,13 +213,7 @@ int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2)
         struct task *task = tasks[i];
         switch (type) {
             case KCMP_FILE_:
-                if (task->files != NULL && idx[i] <= INT32_MAX) {
-                    lock(&task->files->lock);
-                    what[i] = (uintptr_t) fdtable_get(task->files, (fd_t) idx[i]);
-                    unlock(&task->files->lock);
-                }
-                if (what[i] == 0)
-                    err = _EBADF;
+                files[i] = fdtable_retain_task(task); // looked at below
                 break;
             case KCMP_VM_: what[i] = (uintptr_t) task->mm; break;
             case KCMP_FILES_: what[i] = (uintptr_t) task->files; break;
@@ -234,6 +225,18 @@ int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2)
         }
     }
     unlock(&pids_lock);
+    if (err == 0 && type == KCMP_FILE_) {
+        struct fd *fds[2];
+        for (int i = 0; i < 2; i++) {
+            fds[i] = fdtable_take(files[i], idx[i] <= INT32_MAX ? (fd_t) idx[i] : -1, NULL);
+            what[i] = (uintptr_t) fds[i];
+            if (fds[i] == NULL)
+                err = _EBADF;
+        }
+        for (int i = 0; i < 2; i++)
+            if (fds[i] != NULL)
+                fd_close(fds[i]);
+    }
     if (err < 0)
         return err;
     return what[0] == what[1] ? 0 : what[0] < what[1] ? 1 : 2;

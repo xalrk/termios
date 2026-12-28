@@ -132,6 +132,10 @@ static void system_v(void) {
     int segment = shmget(IPC_PRIVATE, 4096, 0600);
     char *map = shmat(segment, NULL, 0);
     CHECK(map != (void *) -1, "attach");
+    char *look = shmat(segment, NULL, SHM_RDONLY);
+    CHECK(look != (void *) -1, "attach for reading");
+    FAILS(mprotect(look, 4096, PROT_READ | PROT_WRITE), EACCES, "and then ask to write");
+    shmdt(look);
     shmctl(segment, IPC_RMID, NULL);
     strcpy(map, "still here");
     struct shmid_ds state;

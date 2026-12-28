@@ -428,9 +428,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     unsigned long threads = list_size(&task->group->threads);
     // As in the fd directory: retain the table, drop pids_lock, then take
     // files->lock, since other paths take them in the opposite order.
-    struct fdtable *files = task->files;
-    if (files != NULL)
-        files->refcount++;
+    struct fdtable *files = fdtable_retain_task(task);
     proc_put_task(task);
     unsigned fdsize = 0;
     if (files != NULL) {
@@ -555,11 +553,18 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
 // fork, exit and kill takes (a read may wait for the target's memory lock).
 // NULL with *err set when the process is gone, or with *err 0 when it has no
 // address space.
-static struct mm *proc_task_mm(struct proc_entry *entry, int *err) {
+// traced: only for who may trace the process, checked at each read, since it
+// may have raised its ids, or its number been given away, since the open.
+static struct mm *proc_task_mm(struct proc_entry *entry, bool traced, int *err) {
     *err = 0;
     struct task *task = proc_get_task(entry);
     if (task == NULL) {
         *err = _ESRCH;
+        return NULL;
+    }
+    if (traced && !task_may_access(task)) {
+        proc_put_task(task);
+        *err = _EACCES;
         return NULL;
     }
     lock(&task->general_lock);
@@ -575,7 +580,7 @@ enum mm_range { MM_ARGV, MM_ENV, MM_AUXV };
 
 static int proc_mm_range_show(struct proc_entry *entry, struct proc_data *buf, enum mm_range which) {
     int err;
-    struct mm *mm = proc_task_mm(entry, &err);
+    struct mm *mm = proc_task_mm(entry, which != MM_ARGV, &err);
     if (mm == NULL)
         return err;
     // Set at exec, before the process runs: they do not change under it.
@@ -830,7 +835,7 @@ static int proc_pid_regions_show(struct proc_entry *entry, struct proc_data *buf
     if (current_root_path(root) < 0)
         root[0] = '\0';
     int err;
-    struct mm *mm = proc_task_mm(entry, &err);
+    struct mm *mm = proc_task_mm(entry, true, &err);
     if (mm == NULL)
         return err;
     // The file names of the mappings are found with no pids_lock held.
@@ -957,9 +962,10 @@ static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, 
     // Retain the fdtable, then drop pids_lock before taking files->lock. Other
     // paths take those locks in the opposite order, so overlapping them here
     // can deadlock concurrent /proc/<pid>/fd scans.
-    struct fdtable *files = task->files;
-    files->refcount++;
+    struct fdtable *files = fdtable_retain_task(task);
     proc_put_task(task);
+    if (files == NULL)
+        return false;
     lock(&files->lock);
     while (*index < files->size && files->files[*index] == NULL)
         (*index)++;
@@ -979,20 +985,17 @@ static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
-    // Retain the fd under files->lock, then drop BOTH files->lock and
-    // pids_lock (held by proc_get_task) before calling generic_getpath.
+    // Drop pids_lock (held by proc_get_task) before taking files->lock, and
+    // both before calling generic_getpath.
     // getpath can take other subsystem locks (mounts, real fs), and holding
     // pids_lock across it created a lock-ordering hazard against paths that
     // take those locks first and then pids_lock — an intermittent deadlock
     // during claude-cli startup when 20+ bun worker threads all scan
     // /proc/self/fd concurrently. Also: fd may be NULL if another thread
     // closed the descriptor (return ENOENT, not a host crash).
-    lock(&task->files->lock);
-    struct fd *fd = fdtable_get(task->files, entry->fd);
-    if (fd != NULL)
-        fd = fd_retain(fd);
-    unlock(&task->files->lock);
+    struct fdtable *files = fdtable_retain_task(task);
     proc_put_task(task); // releases pids_lock
+    struct fd *fd = fdtable_take(files, entry->fd, NULL);
     if (fd == NULL)
         return _ENOENT;
     // Paths as the reader sees them, inside its chroot (generic_getpath_seen).
@@ -1021,15 +1024,10 @@ static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf)
         proc_put_task(task);
         return _EACCES;
     }
-    lock(&task->files->lock);
-    struct fd *fd = fdtable_get(task->files, entry->fd);
-    bool cloexec = false;
-    if (fd != NULL) {
-        fd = fd_retain(fd);
-        cloexec = bit_test(entry->fd, task->files->cloexec);
-    }
-    unlock(&task->files->lock);
+    struct fdtable *files = fdtable_retain_task(task);
     proc_put_task(task);
+    bool cloexec = false;
+    struct fd *fd = fdtable_take(files, entry->fd, &cloexec);
     if (fd == NULL)
         return _ENOENT;
     off_t_ pos = 0;

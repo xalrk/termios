@@ -372,6 +372,20 @@ static int sock_send_errno(struct fd *sock, dword_t flags) {
 static struct list unix_bound = {&unix_bound, &unix_bound};
 static lock_t unix_bound_lock = LOCK_INITIALIZER;
 
+// One bind() of a socket at a time: a name is given once.
+static bool unix_bind_begin(struct fd *sock) {
+    lock(&unix_bound_lock);
+    bool first = !sock->socket.unix_binding;
+    sock->socket.unix_binding = true;
+    unlock(&unix_bound_lock);
+    return first;
+}
+static void unix_bind_end(struct fd *sock) {
+    lock(&unix_bound_lock);
+    sock->socket.unix_binding = false;
+    unlock(&unix_bound_lock);
+}
+
 static void unix_bound_add(struct fd *sock, uint32_t id) {
     lock(&unix_bound_lock);
     sock->socket.unix_id = id;
@@ -707,13 +721,7 @@ static int sockaddr_write(addr_t sockaddr_addr, void *sockaddr, uint_t buffer_le
 
 static int sock_listen_bind(struct fd *sock, void *sockaddr, uint_t sockaddr_len);
 
-int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
-    STRACE("bind(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
-    struct fd *sock FD_REF = sock_getfd(sock_fd);
-    if (sock == NULL)
-        return sock_missing(sock_fd);
-    if (fd_is_netlink_stub(sock))
-        return netlink_bind(sock, sockaddr_addr, sockaddr_len);
+static int_t sock_bind(struct fd *sock, addr_t sockaddr_addr, uint_t sockaddr_len) {
     struct sockaddr_max_ sockaddr;
     int err = sockaddr_read_bind(sockaddr_addr, &sockaddr, &sockaddr_len, sock);
     if (err < 0)
@@ -740,6 +748,22 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     }
     sock_note_exposed(sock, &sockaddr, sockaddr_len, 1);
     return 0;
+}
+
+int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+    STRACE("bind(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
+    struct fd *sock FD_REF = sock_getfd(sock_fd);
+    if (sock == NULL)
+        return sock_missing(sock_fd);
+    if (fd_is_netlink_stub(sock))
+        return netlink_bind(sock, sockaddr_addr, sockaddr_len);
+    if (sock->socket.domain != AF_LOCAL_)
+        return sock_bind(sock, sockaddr_addr, sockaddr_len);
+    if (!unix_bind_begin(sock))
+        return _EINVAL;
+    int_t err = sock_bind(sock, sockaddr_addr, sockaddr_len);
+    unix_bind_end(sock);
+    return err;
 }
 
 static void fill_cred(struct ucred_ *cred) {
@@ -3182,7 +3206,7 @@ int_t sys_recvmmsg(fd_t sock_fd, addr_t msg_vec, uint_t vec_len, int_t flags, ad
         if ((sqword_t) timeout.sec < 0 || timeout.nsec >= 1000000000)
             return _EINVAL;
         clock_gettime(CLOCK_MONOTONIC, &deadline);
-        deadline = timespec_add(deadline, convert_timespec(timeout));
+        deadline = timespec_add_capped(deadline, convert_timespec(timeout));
     }
     int err = sock_check(sock_fd);
     if (err < 0)

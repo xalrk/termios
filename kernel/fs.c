@@ -1391,12 +1391,18 @@ dword_t sys_flock(fd_t f, dword_t operation) {
 
 static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime,
         dword_t flags, bool now) {
-    char path[MAX_PATH];
+    char path[MAX_PATH] = "";
     if (path_addr != 0) {
         int path_err = user_read_path(path_addr, path, sizeof(path));
         if (path_err < 0)
             return path_err;
+    } else if (at_f == AT_FDCWD_) {
+        return _EFAULT;
+    } else if (flags != 0) {
+        return _EINVAL;
     }
+    // Without a name (futimens), the times of the open file itself.
+    bool by_fd = path_addr == 0 || (path[0] == '\0' && (flags & AT_EMPTY_PATH_) && at_f != AT_FDCWD_);
     STRACE("utimensat(%d, %s, {{%lld, %lld}, {%lld, %lld}}, %d)", at_f, path,
             (long long)atime.tv_sec, (long long)atime.tv_nsec,
             (long long)mtime.tv_sec, (long long)mtime.tv_nsec, flags);
@@ -1404,15 +1410,18 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
     if (at == NULL)
         return _EBADF;
 
+    if (path_addr == 0 && (at->flags & O_PATH_))
+        return _EBADF;
+
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
-    const char *target = path_addr != 0 ? path : ".";
+    const char *target = path[0] == '\0' && (flags & AT_EMPTY_PATH_) ? "." : path;
     // As on Linux: the owner (or root) may set any times; anyone with write
     // permission may set them to the current time.
     if (!fs_superuser()) {
         now = now || ((atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
                 (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_));
         struct statbuf stat;
-        int err = generic_statat(at, target, &stat, follow_links);
+        int err = by_fd ? at->mount->fs->fstat(at, &stat) : generic_statat(at, target, &stat, follow_links);
         if (err < 0)
             return err;
         if (current->fsuid != stat.uid) {
@@ -1422,6 +1431,8 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
                 return _EACCES;
         }
     }
+    if (by_fd)
+        return generic_futime(at, atime, mtime);
     return generic_utime(at, target, atime, mtime, follow_links);
 }
 
