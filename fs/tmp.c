@@ -113,6 +113,8 @@ struct tmp_inode {
     // symbolic links
     char *target;
 
+    struct tmp_xattr *xattrs; // extended attributes (fs->lock)
+
     // FIFOs: the host FIFO exists once fifo_made is set (fs->lock)
     bool fifo_made;
 
@@ -124,6 +126,15 @@ struct tmp_inode {
     // path of the last name, kept when the last name goes while the inode
     // is still open, for getpath (fs->lock)
     char *deleted_path;
+};
+
+// An extended attribute, charged like the rest of the metadata: the names and
+// values of a mount count against its size and the guest memory cap.
+struct tmp_xattr {
+    struct tmp_xattr *next;
+    size_t name_len; // with the zero byte
+    size_t size;     // of the value
+    char data[];     // the name, then the value
 };
 
 struct tmp_dirent {
@@ -248,6 +259,10 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
 
 static void file_free_data(struct tmp_inode *inode);
 
+static size_t xattr_bytes(const struct tmp_xattr *xattr) {
+    return sizeof(struct tmp_xattr) + xattr->name_len + xattr->size;
+}
+
 static void inode_free(struct tmp_inode *inode) {
     struct tmp_fs *fs = inode->fs;
     if (S_ISREG(inode->stat.mode)) {
@@ -268,6 +283,12 @@ static void inode_free(struct tmp_inode *inode) {
     if (inode->deleted_path != NULL)
         meta += strlen(inode->deleted_path) + 1;
     free(inode->deleted_path);
+    while (inode->xattrs != NULL) {
+        struct tmp_xattr *xattr = inode->xattrs;
+        inode->xattrs = xattr->next;
+        meta += xattr_bytes(xattr);
+        free(xattr);
+    }
     cond_destroy(&inode->flock_cond);
     fs->inodes--;
     free(inode);
@@ -1891,6 +1912,129 @@ static int tmpfs_futime(struct fd *fd, struct timespec atime, struct timespec mt
     return err;
 }
 
+// ======== EXTENDED ATTRIBUTES ========
+
+// The inode of a call: the open file's, or path's. Caller holds fs->lock.
+static struct tmp_inode *xattr_inode(struct tmp_fs *fs, const char *path, struct fd *fd) {
+    return fd != NULL ? fd->tmpfs.inode : walk(fs, path);
+}
+
+// The pointer to the attribute, or to the NULL at the end of the list.
+static struct tmp_xattr **xattr_find(struct tmp_inode *inode, const char *name) {
+    struct tmp_xattr **at = &inode->xattrs;
+    while (*at != NULL && strcmp((*at)->data, name) != 0)
+        at = &(*at)->next;
+    return at;
+}
+
+static ssize_t tmpfs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
+        size_t size) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    ssize_t res;
+    if (IS_ERR(inode)) {
+        res = PTR_ERR(inode);
+    } else {
+        struct tmp_xattr *xattr = *xattr_find(inode, name);
+        res = xattr == NULL ? _ENODATA : size != 0 && xattr->size > size ? _ERANGE : (ssize_t) xattr->size;
+        if (res > 0 && size != 0)
+            memcpy(value, xattr->data + xattr->name_len, xattr->size);
+    }
+    unlock(&fs->lock);
+    return res;
+}
+
+static ssize_t tmpfs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    ssize_t res = IS_ERR(inode) ? PTR_ERR(inode) : 0;
+    for (struct tmp_xattr *xattr = res == 0 ? inode->xattrs : NULL; xattr != NULL; xattr = xattr->next) {
+        if (!xattr_listed(xattr->data))
+            continue;
+        if (size != 0) {
+            if (res + xattr->name_len > size) {
+                res = _ERANGE;
+                break;
+            }
+            memcpy(list + res, xattr->data, xattr->name_len);
+        }
+        res += (ssize_t) xattr->name_len;
+    }
+    unlock(&fs->lock);
+    return res;
+}
+
+// Caller holds fs->lock.
+static int xattr_set_locked(struct tmp_inode *inode, const char *name, const void *value, size_t size, int flags) {
+    struct tmp_xattr **at = xattr_find(inode, name), *old = *at;
+    if (old != NULL && (flags & XATTR_CREATE_))
+        return _EEXIST;
+    if (old == NULL && (flags & XATTR_REPLACE_))
+        return _ENODATA;
+    size_t name_len = strlen(name) + 1;
+    if (old == NULL) {
+        size_t names = name_len;
+        for (struct tmp_xattr *xattr = inode->xattrs; xattr != NULL; xattr = xattr->next)
+            names += xattr->name_len;
+        if (names > XATTR_LIST_MAX_)
+            return _ENOSPC;
+    }
+    // Both are there for a moment, so both are charged.
+    int err = meta_charge(inode->fs, sizeof(struct tmp_xattr) + name_len + size);
+    if (err < 0)
+        return err;
+    struct tmp_xattr *xattr = malloc(sizeof(struct tmp_xattr) + name_len + size);
+    if (xattr == NULL) {
+        meta_uncharge(inode->fs, sizeof(struct tmp_xattr) + name_len + size);
+        return _ENOMEM;
+    }
+    xattr->name_len = name_len;
+    xattr->size = size;
+    memcpy(xattr->data, name, name_len);
+    if (size != 0)
+        memcpy(xattr->data + name_len, value, size);
+    xattr->next = old != NULL ? old->next : NULL;
+    *at = xattr;
+    if (old != NULL) {
+        meta_uncharge(inode->fs, xattr_bytes(old));
+        free(old);
+    }
+    inode_touch(inode, TOUCH_C);
+    return 0;
+}
+
+static int tmpfs_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : xattr_set_locked(inode, name, value, size, flags);
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : 0;
+    if (err == 0) {
+        struct tmp_xattr **at = xattr_find(inode, name), *xattr = *at;
+        if (xattr == NULL) {
+            err = _ENODATA;
+        } else {
+            *at = xattr->next;
+            meta_uncharge(fs, xattr_bytes(xattr));
+            free(xattr);
+            inode_touch(inode, TOUCH_C);
+        }
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
 static int tmpfs_statfs(struct mount *mount, struct statfsbuf *stat) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
@@ -2314,6 +2458,10 @@ const struct fs_ops tmpfs = {
     .fsetattr = tmpfs_fsetattr,
     .utime = tmpfs_utime,
     .futime = tmpfs_futime,
+    .getxattr = tmpfs_getxattr,
+    .setxattr = tmpfs_setxattr,
+    .listxattr = tmpfs_listxattr,
+    .removexattr = tmpfs_removexattr,
     .getpath = tmpfs_getpath,
     .flock = tmpfs_flock,
 };
