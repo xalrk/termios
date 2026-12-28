@@ -51,6 +51,17 @@ The runtime implements Linux interfaces in user space. The following classes are
 - every modern syscall, socket option, `procfs` field, and filesystem edge case;
 - GUI stacks such as X11 or Wayland in the supplied app.
 
+Some calls that exist answer less than Linux does:
+
+- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE`, file leases, and directory notification (`F_NOTIFY`) are refused;
+- `SIGIO` is never sent for a descriptor, and `mq_notify` cannot start a thread;
+- `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
+- no file system has extended attributes;
+- no core file is written, and the status of a crashed process never has the core dump bit;
+- the number of mappings is not limited (`vm.max_map_count`), and a program file that is open for writing can still be started;
+- a private mapping made past the end of a file does not show what is written there later;
+- `EPOLLEXCLUSIVE` may wake more than one waiter.
+
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.
 
 ## Runtime compatibility settings
