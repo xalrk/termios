@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "kernel/calls.h"
+#include "kernel/ipc.h"
 #include "kernel/memory.h"
 #include "kernel/mm.h"
 #include "kernel/time.h"
@@ -70,11 +71,8 @@ struct guest_ipc_perm {
     int64_t pad2;
 };
 
-// Linux's defaults and hard limits (/proc/sys/fs/mqueue).
-#define MQ_MAXMSG 10
-#define MQ_MSGSIZE 8192
-#define MQ_HARD_MAXMSG 65536
-#define MQ_HARD_MSGSIZE (16 * 1024 * 1024)
+_Atomic int mq_msg_default = 10, mq_msg_max = 10, mq_msgsize_default = 8192, mq_msgsize_max = 8192, mq_queues_max = 256;
+static int mq_queue_count; // shm_lock
 #define MQ_PRIO_MAX_ 32768
 
 struct semop_ {
@@ -190,6 +188,7 @@ static void mq_maybe_free_unlocked(struct mq_queue *queue) {
         *qp = queue->next;
     mq_free_messages(queue);
     free(queue);
+    mq_queue_count--;
 }
 
 static void mq_fill_attr(struct fd *fd, struct mq_attr_ *attr) {
@@ -383,7 +382,7 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
         return _ENOENT;
     if (strchr(name, '/') != NULL)
         return _EACCES;
-    struct mq_attr_ attr = {.maxmsg = MQ_MAXMSG, .msgsize = MQ_MSGSIZE};
+    struct mq_attr_ attr = {.maxmsg = mq_msg_default, .msgsize = mq_msgsize_default};
     if (attr_addr != 0 && user_get(attr_addr, attr))
         return _EFAULT;
     lock(&shm_lock);
@@ -393,9 +392,11 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
         if (!(oflag & O_CREAT_))
             err = _ENOENT;
         else if (attr.maxmsg <= 0 || attr.msgsize <= 0 ||
-                attr.maxmsg > (superuser() ? MQ_HARD_MAXMSG : MQ_MAXMSG) ||
-                attr.msgsize > (superuser() ? MQ_HARD_MSGSIZE : MQ_MSGSIZE))
+                attr.maxmsg > (superuser() ? MQ_HARD_MAXMSG : mq_msg_max) ||
+                attr.msgsize > (superuser() ? MQ_HARD_MSGSIZE : mq_msgsize_max))
             err = _EINVAL;
+        else if (mq_queue_count >= mq_queues_max && !superuser())
+            err = _ENOSPC;
         else if ((queue = calloc(1, sizeof(*queue))) == NULL)
             err = _ENOMEM;
         if (err == 0) {
@@ -407,6 +408,7 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
             queue->mode = mode & 0777 & ~current->fs->umask;
             queue->next = mq_queues;
             mq_queues = queue;
+            mq_queue_count++;
         }
     } else if ((oflag & O_CREAT_) && (oflag & O_EXCL_)) {
         err = _EEXIST;
@@ -597,6 +599,7 @@ struct ipc_table {
     struct ipc_object *objects;
     int count, max;
     unsigned seq;
+    _Atomic int *next_id;
 };
 
 struct msg_message {
@@ -656,20 +659,12 @@ struct shm_attach {
     struct shm_segment *segment;
 };
 
-#define MSGMNI 32000
-#define MSGMAX 8192
-#define MSGMNB 16384
-#define SEMMNI 32000
-#define SEMMSL 32000
-#define SEMMNS (SEMMNI * SEMMSL)
-#define SEMOPM 500
 #define SEMVMX 32767
-#define SHMMNI 4096
-#define SHMMAX (UINT64_MAX - (UINT64_C(1) << 24))
 
-static struct ipc_table msg_table = {.max = MSGMNI};
-static struct ipc_table sem_table = {.max = SEMMNI};
-static struct ipc_table shm_table = {.max = SHMMNI};
+_Atomic int ipc_msg_next_id = -1, ipc_sem_next_id = -1, ipc_shm_next_id = -1;
+static struct ipc_table msg_table = {.max = IPC_MSGMNI, .next_id = &ipc_msg_next_id};
+static struct ipc_table sem_table = {.max = IPC_SEMMNI, .next_id = &ipc_sem_next_id};
+static struct ipc_table shm_table = {.max = IPC_SHMMNI, .next_id = &ipc_shm_next_id};
 static struct sem_undo *sem_undos;
 static struct shm_attach *shm_attaches;
 
@@ -740,12 +735,19 @@ static int ipc_add(struct ipc_table *table, struct ipc_object *obj, int key, int
         return _ENOSPC;
     int index = 0;
     struct ipc_object **link = &table->objects;
-    while (*link != NULL && IPC_INDEX((*link)->id) == index) {
-        link = &(*link)->next;
-        index++;
+    int wanted = atomic_exchange(table->next_id, -1);
+    if (wanted >= 0 && ipc_find_index(table, IPC_INDEX(wanted)) == NULL) {
+        while (*link != NULL && IPC_INDEX((*link)->id) < IPC_INDEX(wanted))
+            link = &(*link)->next;
+        obj->id = wanted;
+    } else {
+        while (*link != NULL && IPC_INDEX((*link)->id) == index) {
+            link = &(*link)->next;
+            index++;
+        }
+        obj->id = (int) (table->seq << IPC_INDEX_BITS | index);
+        table->seq = (table->seq + 1) & 0xffff;
     }
-    obj->id = (int) (table->seq << IPC_INDEX_BITS | index);
-    table->seq = (table->seq + 1) & 0xffff;
     obj->key = key;
     obj->uid = obj->cuid = current->euid;
     obj->gid = obj->cgid = current->egid;
@@ -833,7 +835,7 @@ int_t sys_msgget(int_t key, int_t msgflg) {
         struct msg_queue *queue = calloc(1, sizeof(*queue));
         res = queue == NULL ? _ENOMEM : ipc_add(&msg_table, &queue->ipc, key, msgflg);
         if (res == 0) {
-            queue->max_bytes = MSGMNB;
+            queue->max_bytes = IPC_MSGMNB;
             queue->change_time = ipc_time();
             res = queue->ipc.id;
         } else {
@@ -846,8 +848,8 @@ int_t sys_msgget(int_t key, int_t msgflg) {
 
 static int msg_info(int_t cmd, addr_t buf_addr) {
     struct guest_msginfo info = {
-        .msgpool = MSGMNI * MSGMNB / 1024, .msgmap = MSGMNB, .msgmax = MSGMAX, .msgmnb = MSGMNB,
-        .msgmni = MSGMNI, .msgssz = 16, .msgtql = MSGMNB, .msgseg = 0xffff,
+        .msgpool = IPC_MSGMNI * IPC_MSGMNB / 1024, .msgmap = IPC_MSGMNB, .msgmax = IPC_MSGMAX, .msgmnb = IPC_MSGMNB,
+        .msgmni = IPC_MSGMNI, .msgssz = 16, .msgtql = IPC_MSGMNB, .msgseg = 0xffff,
     };
     lock(&shm_lock);
     if (cmd == MSG_INFO_) {
@@ -913,7 +915,7 @@ int_t sys_msgctl(int_t msqid, int_t cmd, addr_t buf_addr) {
                 res = _EPERM;
             } else if (cmd == IPC_SET_) {
                 struct msg_queue *queue = (struct msg_queue *) obj;
-                if (ds.max_bytes > MSGMNB && !superuser()) {
+                if (ds.max_bytes > IPC_MSGMNB && !superuser()) {
                     res = _EPERM;
                 } else {
                     ipc_set_perm(obj, &ds.perm);
@@ -953,7 +955,7 @@ int_t sys_msgsnd(int_t msqid, addr_t msgp, size_t msgsz, int_t msgflg) {
     int64_t type;
     if (user_get(msgp, type))
         return _EFAULT;
-    if (msgsz > MSGMAX || msqid < 0 || type < 1)
+    if (msgsz > IPC_MSGMAX || msqid < 0 || type < 1)
         return _EINVAL;
     struct msg_message *msg = calloc(1, sizeof(*msg));
     if (msg == NULL)
@@ -1099,7 +1101,7 @@ struct guest_seminfo {
 
 int_t sys_semget(int_t key, int_t nsems, int_t semflg) {
     STRACE("semget(%#x, %d, %#x)", key, nsems, semflg);
-    if (nsems < 0 || nsems > SEMMSL)
+    if (nsems < 0 || nsems > IPC_SEMMSL)
         return _EINVAL;
     lock(&shm_lock);
     struct ipc_object *obj;
@@ -1132,8 +1134,8 @@ int_t sys_semget(int_t key, int_t nsems, int_t semflg) {
 
 static int sem_info(int_t cmd, addr_t buf_addr) {
     struct guest_seminfo info = {
-        .semmap = SEMMNS, .semmni = SEMMNI, .semmns = SEMMNS, .semmnu = SEMMNS, .semmsl = SEMMSL,
-        .semopm = SEMOPM, .semume = SEMOPM, .semusz = 20, .semvmx = SEMVMX, .semaem = SEMVMX,
+        .semmap = IPC_SEMMNS, .semmni = IPC_SEMMNI, .semmns = IPC_SEMMNS, .semmnu = IPC_SEMMNS, .semmsl = IPC_SEMMSL,
+        .semopm = IPC_SEMOPM, .semume = IPC_SEMOPM, .semusz = 20, .semvmx = SEMVMX, .semaem = SEMVMX,
     };
     lock(&shm_lock);
     if (cmd == SEM_INFO_) {
@@ -1354,7 +1356,7 @@ int_t sys_semtimedop(int_t semid, addr_t sops_addr, size_t nsops, addr_t timeout
     STRACE("semtimedop(%d, %#llx, %#zx, %#llx)", semid, (unsigned long long) sops_addr, nsops, (unsigned long long) timeout_addr);
     if (nsops < 1 || semid < 0)
         return _EINVAL;
-    if (nsops > SEMOPM)
+    if (nsops > IPC_SEMOPM)
         return _E2BIG;
     struct semop_ *ops = malloc(sizeof(*ops) * nsops);
     if (ops == NULL)
@@ -1530,7 +1532,7 @@ int_t sys_shmget(int_t key, size_t size, int_t shmflg) {
             res = _EINVAL;
         else
             res = ipc_allowed(obj, shmflg) ? obj->id : _EACCES;
-    } else if (res == 0 && (size == 0 || size > SHMMAX)) {
+    } else if (res == 0 && (size == 0 || size > IPC_SHMMAX)) {
         res = _EINVAL;
     } else if (res == 0 && (shmflg & SHM_HUGETLB_)) {
         res = _ENOMEM; // no huge pages
@@ -1576,7 +1578,7 @@ static int shm_info(int_t cmd, addr_t buf_addr) {
     unlock(&shm_lock);
     if (cmd == SHM_INFO_)
         return user_put(buf_addr, used) ? _EFAULT : highest;
-    struct guest_shminfo limits = {.shmmax = SHMMAX, .shmmin = 1, .shmmni = SHMMNI, .shmseg = SHMMNI, .shmall = SHMMAX};
+    struct guest_shminfo limits = {.shmmax = IPC_SHMMAX, .shmmin = 1, .shmmni = IPC_SHMMNI, .shmseg = IPC_SHMMNI, .shmall = IPC_SHMMAX};
     return user_put(buf_addr, limits) ? _EFAULT : highest;
 }
 
@@ -1825,4 +1827,54 @@ void ipc_release_mm(struct mm *mm) {
 int_t sys_ipc(uint_t call, int_t first, int_t second, int_t third, addr_t ptr, int_t fifth) {
     STRACE("ipc(%u, %d, %d, %d, %#x, %d)", call, first, second, third, ptr, fifth);
     return _ENOSYS;
+}
+
+// --- /proc/sysvipc: what ipcs reads ---
+
+int ipc_show_msg(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n");
+    lock(&shm_lock);
+    for (struct ipc_object *obj = msg_table.objects; obj != NULL; obj = obj->next) {
+        struct msg_queue *q = (struct msg_queue *) obj;
+        if (obj->removed || !ipc_allowed(obj, 0444))
+            continue;
+        proc_printf(buf, "%10d %10d  %4o  %10llu %10llu %5d %5d %5u %5u %5u %5u %10lld %10lld %10lld\n",
+                obj->key, obj->id, obj->mode, (unsigned long long) q->bytes, (unsigned long long) q->count,
+                q->send_pid, q->receive_pid, obj->uid, obj->gid, obj->cuid, obj->cgid,
+                (long long) q->send_time, (long long) q->receive_time, (long long) q->change_time);
+    }
+    unlock(&shm_lock);
+    return 0;
+}
+
+int ipc_show_sem(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n");
+    lock(&shm_lock);
+    for (struct ipc_object *obj = sem_table.objects; obj != NULL; obj = obj->next) {
+        struct sem_set *set = (struct sem_set *) obj;
+        if (obj->removed || !ipc_allowed(obj, 0444))
+            continue;
+        proc_printf(buf, "%10d %10d  %4o %10d %5u %5u %5u %5u %10lld %10lld\n",
+                obj->key, obj->id, obj->mode, set->nsems, obj->uid, obj->gid, obj->cuid, obj->cgid,
+                (long long) set->op_time, (long long) set->change_time);
+    }
+    unlock(&shm_lock);
+    return 0;
+}
+
+int ipc_show_shm(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime                   rss                  swap\n");
+    lock(&shm_lock);
+    for (struct ipc_object *obj = shm_table.objects; obj != NULL; obj = obj->next) {
+        struct shm_segment *seg = (struct shm_segment *) obj;
+        if (!ipc_allowed(obj, 0444))
+            continue;
+        proc_printf(buf, "%10d %10d  %4o %21llu %5d %5d  %5llu %5u %5u %5u %5u %10lld %10lld %10lld %21llu %21llu\n",
+                obj->key, obj->id, obj->mode, (unsigned long long) seg->size, seg->creator, seg->last_pid,
+                (unsigned long long) seg->attached, obj->uid, obj->gid, obj->cuid, obj->cgid,
+                (long long) seg->attach_time, (long long) seg->detach_time, (long long) seg->change_time,
+                (unsigned long long) seg->pages << PAGE_BITS, 0ull);
+    }
+    unlock(&shm_lock);
+    return 0;
 }

@@ -324,6 +324,8 @@ struct tgroup {
     // process instead of init; not inherited by fork (pids_lock)
     bool child_subreaper;
     dword_t group_exit_code;
+    // /proc/PID/oom_score_adj: kept for its readers, across fork and exec
+    int oom_score_adj;
 
     cond_t child_exit;
     // Notified with pids_lock held when a thread leaves threads: what a
@@ -374,6 +376,8 @@ struct task *pid_get_task(dword_t pid);
 struct task *pid_get_task_zombie(dword_t id); // don't return null if the task exists as a zombie
 
 #define MAX_PID (1 << 15) // oughta be enough
+// The last process or thread id given out (/proc/sys/kernel/ns_last_pid).
+extern _Atomic int pid_last;
 
 // TODO document
 // pthread_create returns positive error codes; every caller must handle failure.

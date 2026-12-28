@@ -4,6 +4,7 @@
 #include "kernel/fs.h"
 #include "kernel/fsnotify.h"
 #include "fs/path.h"
+#include "fs/proc.h"
 #include "fs/real.h"
 
 #define MAX_FILESYSTEMS 10
@@ -391,3 +392,12 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
 
 struct list mounts = {&mounts, &mounts};
 lock_t mounts_lock = LOCK_INITIALIZER;
+
+int proc_show_filesystems(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    for (size_t i = 0; i < sizeof(filesystems) / sizeof(filesystems[0]); i++) {
+        // None of them is made on a block device.
+        if (filesystems[i].fs != NULL)
+            proc_printf(buf, "nodev\t%s\n", filesystems[i].fs->name);
+    }
+    return 0;
+}

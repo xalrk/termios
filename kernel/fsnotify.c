@@ -1155,7 +1155,8 @@ static ssize_t limit_write(struct proc_entry *entry, struct proc_data *buf, off_
     return buf->size;
 }
 
-static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
+// Listed in /proc/sys/fs by fs/proc/sys.c.
+struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
     {"max_queued_events", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_instances", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
@@ -1163,11 +1164,6 @@ static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
     {"max_host_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"host_poll_ms", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"stats", .show = stats_show},
-});
-
-// /proc/sys/fs, listed in /proc/sys by fs/proc/root.c.
-struct proc_children proc_sys_fs_children = PROC_CHILDREN({
-    {"inotify", S_IFDIR, .children = &proc_sys_fs_inotify_children},
 });
 
 // ---------------------------------------------------------------------------

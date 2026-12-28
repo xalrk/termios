@@ -14,6 +14,11 @@
 const char *uname_version = "Block Emulation";
 const char *uname_hostname_override = NULL;
 
+// sethostname(2) and setdomainname(2)
+static lock_t names_lock = LOCK_INITIALIZER;
+static char set_hostname[UNAME_LENGTH], set_domainname[UNAME_LENGTH];
+static bool hostname_set, domainname_set;
+
 void do_uname(struct uname *uts) {
     struct utsname real_uname;
     uname(&real_uname);
@@ -30,6 +35,34 @@ void do_uname(struct uname *uts) {
     snprintf(uts->version, sizeof(uts->version), "%s %s %s", uname_version, __DATE__, __TIME__);
     strcpy(uts->arch, "aarch64");
     strcpy(uts->domain, "(none)");
+    // Names set from inside go before the app's.
+    lock(&names_lock);
+    if (hostname_set)
+        strcpy(uts->hostname, set_hostname);
+    if (domainname_set)
+        strcpy(uts->domain, set_domainname);
+    unlock(&names_lock);
+}
+
+static int name_set(char *name, bool *set, const char *value, size_t length) {
+    if (!superuser())
+        return _EPERM;
+    if (length >= UNAME_LENGTH)
+        return _EINVAL;
+    lock(&names_lock);
+    memset(name, 0, UNAME_LENGTH);
+    memcpy(name, value, length);
+    *set = true;
+    unlock(&names_lock);
+    return 0;
+}
+
+int uname_set_hostname(const char *name, size_t length) {
+    return name_set(set_hostname, &hostname_set, name, length);
+}
+
+int uname_set_domainname(const char *name, size_t length) {
+    return name_set(set_domainname, &domainname_set, name, length);
 }
 
 dword_t sys_uname(addr_t uts_addr) {
@@ -40,8 +73,25 @@ dword_t sys_uname(addr_t uts_addr) {
     return 0;
 }
 
-dword_t sys_sethostname(addr_t UNUSED(hostname_addr), dword_t UNUSED(hostname_len)) {
-    return _EPERM;
+static int_t name_from_user(addr_t addr, int_t length, int (*set)(const char *, size_t)) {
+    char name[UNAME_LENGTH];
+    if (!superuser())
+        return _EPERM;
+    if (length < 0 || length >= UNAME_LENGTH)
+        return _EINVAL;
+    if (user_read(addr, name, length))
+        return _EFAULT;
+    return set(name, length);
+}
+
+int_t sys_sethostname(addr_t name_addr, int_t length) {
+    STRACE("sethostname(%#llx, %d)", (unsigned long long) name_addr, length);
+    return name_from_user(name_addr, length, uname_set_hostname);
+}
+
+int_t sys_setdomainname(addr_t name_addr, int_t length) {
+    STRACE("setdomainname(%#llx, %d)", (unsigned long long) name_addr, length);
+    return name_from_user(name_addr, length, uname_set_domainname);
 }
 
 static void sysinfo_specific(struct sys_info *info) {

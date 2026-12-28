@@ -5,7 +5,7 @@
 #include "kernel/calls.h"
 #include "fs/dev.h"
 #include "fs/proc.h"
-#include "kernel/random.h"
+#include "kernel/ipc.h"
 #include "platform/platform.h"
 
 static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -14,93 +14,6 @@ static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data 
     proc_printf(buf, "%s version %s %s\n", uts.system, uts.release, uts.version);
     return 0;
 }
-
-// /proc/sys/kernel: the same strings as uname(2) and /proc/version.
-static int proc_show_osrelease(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uname uts;
-    do_uname(&uts);
-    proc_printf(buf, "%s\n", uts.release);
-    return 0;
-}
-
-static int proc_show_ostype(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uname uts;
-    do_uname(&uts);
-    proc_printf(buf, "%s\n", uts.system);
-    return 0;
-}
-
-static int proc_show_kernel_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uname uts;
-    do_uname(&uts);
-    proc_printf(buf, "%s\n", uts.version);
-    return 0;
-}
-
-static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uname uts;
-    do_uname(&uts);
-    proc_printf(buf, "%s\n", uts.hostname);
-    return 0;
-}
-
-// /proc/sys/kernel/random: uuid is a new random (version 4) UUID at each
-// read; boot_id is one, fixed for the life of the emulator.
-static void proc_print_uuid(struct proc_data *buf, const unsigned char b[16]) {
-    proc_printf(buf, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
-}
-
-static int proc_new_uuid(unsigned char b[16]) {
-    if (get_random((char *) b, 16) != 0)
-        return _EIO;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    return 0;
-}
-
-static int proc_show_uuid(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    unsigned char b[16];
-    int err = proc_new_uuid(b);
-    if (err < 0)
-        return err;
-    proc_print_uuid(buf, b);
-    return 0;
-}
-
-static int proc_show_boot_id(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    static lock_t boot_id_lock = LOCK_INITIALIZER;
-    static unsigned char boot_id[16];
-    static bool boot_id_set;
-    int err = 0;
-    lock(&boot_id_lock);
-    if (!boot_id_set) {
-        err = proc_new_uuid(boot_id);
-        boot_id_set = err == 0;
-    }
-    unsigned char b[16];
-    memcpy(b, boot_id, sizeof(b));
-    unlock(&boot_id_lock);
-    if (err < 0)
-        return err;
-    proc_print_uuid(buf, b);
-    return 0;
-}
-
-static struct proc_children proc_sys_kernel_random_children = PROC_CHILDREN({
-    {"boot_id", .show = proc_show_boot_id},
-    {"uuid", .show = proc_show_uuid},
-});
-
-// in alphabetical order
-static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
-    {"hostname", .show = proc_show_hostname},
-    {"osrelease", .show = proc_show_osrelease},
-    {"ostype", .show = proc_show_ostype},
-    {"random", S_IFDIR, .children = &proc_sys_kernel_random_children},
-    {"version", .show = proc_show_kernel_version},
-});
 
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct cpu_usage usage = get_cpu_usage();
@@ -351,21 +264,62 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
-static struct proc_children proc_sys_children = PROC_CHILDREN({
-    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
-    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children},
+
+static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uptime_info uptime = get_uptime();
+    uint64_t loads[] = {uptime.load_1m, uptime.load_5m, uptime.load_15m};
+    for (int i = 0; i < 3; i++) {
+        uint64_t hundredths = (loads[i] * 100 + (1 << 15)) >> 16;
+        proc_printf(buf, "%"PRIu64".%02"PRIu64" ", hundredths / 100, hundredths % 100);
+    }
+    unsigned running = 0, threads = 0;
+    lock(&pids_lock);
+    for (dword_t pid = 1; pid <= MAX_PID; pid++) {
+        struct task *task = pid_get_task(pid);
+        if (task == NULL)
+            continue;
+        threads++;
+        if (!task->blocking && !task->in_syscall)
+            running++;
+    }
+    int last = pid_last;
+    unlock(&pids_lock);
+    proc_printf(buf, "%u/%u %d\n", running != 0 ? running : 1, threads, last);
+    return 0;
+}
+
+static int proc_show_swaps(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
+    return 0;
+}
+
+// No boot loader gave the kernel a command line.
+static int proc_show_cmdline(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "\n");
+    return 0;
+}
+
+static struct proc_children proc_sysvipc_children = PROC_CHILDREN({
+    {"msg", .show = ipc_show_msg},
+    {"sem", .show = ipc_show_sem},
+    {"shm", .show = ipc_show_shm},
 });
 
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
+    {"cmdline", .show = proc_show_cmdline},
     {"cpuinfo", .show = proc_show_cpuinfo},
     {"ish", S_IFDIR, .children = &proc_ish_children},
+    {"filesystems", .show = proc_show_filesystems},
+    {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
     {"mounts", .show = proc_show_mounts},
     {"net", S_IFDIR, .children = &proc_net_children},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
     {"stat", .show = proc_show_stat},
+    {"swaps", .show = proc_show_swaps},
     {"sys", S_IFDIR, .children = &proc_sys_children},
+    {"sysvipc", S_IFDIR, .children = &proc_sysvipc_children},
     {"uptime", .show = proc_show_uptime},
     {"version", .show = proc_show_version},
 };

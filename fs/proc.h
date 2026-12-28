@@ -74,7 +74,11 @@ struct proc_children {
 extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
 extern struct proc_children proc_ish_children;
-extern struct proc_children proc_sys_fs_children; // /proc/sys/fs, kernel/fsnotify.c
+extern struct proc_children proc_sys_fs_inotify_children; // kernel/fsnotify.c
+extern struct proc_children proc_sys_children;
+
+// /proc/filesystems, fs/mount.c
+int proc_show_filesystems(struct proc_entry *entry, struct proc_data *buf);
 
 // /proc/mounts and /proc/PID/mountinfo, also shown under each PID.
 int proc_show_mounts(struct proc_entry *entry, struct proc_data *buf);

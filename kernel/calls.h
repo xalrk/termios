@@ -325,7 +325,10 @@ struct uname {
 };
 void do_uname(struct uname *uts);
 dword_t sys_uname(addr_t uts_addr);
-dword_t sys_sethostname(addr_t hostname_addr, dword_t hostname_len);
+int uname_set_hostname(const char *name, size_t length);
+int uname_set_domainname(const char *name, size_t length);
+int_t sys_sethostname(addr_t name_addr, int_t length);
+int_t sys_setdomainname(addr_t name_addr, int_t length);
 
 // ARM64 sysinfo struct: uses 64-bit long types (112 bytes total with padding)
 struct sys_info {

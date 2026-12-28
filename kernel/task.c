@@ -57,13 +57,16 @@ uint64_t task_boot_clock_ns(void) {
     return (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+_Atomic int pid_last = 0;
+
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
-    static int cur_pid = 0;
+    int cur_pid = pid_last;
     do {
         cur_pid++;
         if (cur_pid > MAX_PID) cur_pid = 1;
     } while (!pid_empty(&pids[cur_pid]));
+    pid_last = cur_pid;
     struct pid *pid = &pids[cur_pid];
     pid->id = cur_pid;
     list_init(&pid->session);
