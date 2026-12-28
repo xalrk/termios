@@ -1,4 +1,3 @@
-REPS=2
-MODES="mmap64k:60"
-PROF="mallocstress mmap64k:60 touch256k:60 touch16m:4 mutex:4 malloc:60 computemmap:4 yield:60 thread:32 protect:60 mmap1m:1 touchone:1"
-PROF_BUILD=base
+REPS=3
+PROF="mallocstress mmap64k:60 touch256k:60 malloc:60 thread:32 protect:60 mmap1m:1"
+PROF_BUILD=new
