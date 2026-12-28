@@ -121,6 +121,11 @@ jobs:
           sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
           sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
+      - name: Mount edges as root
+        working-directory: src
+        run: |
+          musl-gcc -static -O1 -o "$RUNNER_TEMP/em" tests/regress/edges_mounts.c
+          sudo timeout 120 "$RUNNER_TEMP/em" || echo "::warning::edges_mounts differs on Linux"
       - name: Fixes
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
