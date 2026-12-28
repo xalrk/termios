@@ -10,10 +10,13 @@
 #include "common.h"
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <signal.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 
@@ -59,6 +62,9 @@ static void setup(void) {
         perror("setup: mount tmpfs with nosuid, noexec");
     system("cp " W "/suid " W "/nosuid/suid && chmod 4755 " W "/nosuid/suid && "
             "cp " W "/suid " W "/noexec/suid && chmod 4755 " W "/noexec/suid");
+    // Programs the user may run but not read.
+    system("cp " W "/suid " W "/xonly && chmod 711 " W "/xonly && "
+            "cp " W "/suid " W "/suid-xonly && chmod 4111 " W "/suid-xonly");
 }
 
 // Runs fn in a child process of its own (as the current user), so that a
@@ -82,6 +88,10 @@ static void user_namespace_calls(void) {
     expect("user: mount fuse over /usr/local/libexec/termios",
             mount("x", "/usr/local/libexec/termios", "fuse", 0, "fd=0,rootmode=40000,user_id=1000,group_id=1000"),
             EPERM);
+    expect("user: remount a mount of root", mount(NULL, W "/nosuid", NULL, MS_REMOUNT, NULL), EPERM);
+    expect("user: remount only the mount", mount(NULL, W "/nosuid", NULL, MS_REMOUNT | MS_BIND, NULL), EPERM);
+    expect("user: bind over /etc", mount(W "/udir", "/etc", NULL, MS_BIND, NULL), EPERM);
+    expect("user: move a mount of root", mount(W "/mnt", W "/udir", NULL, MS_MOVE, NULL), EPERM);
     expect("user: umount a mount of root", umount2(W "/mnt", 0), EPERM);
     expect("user: umount lazily", umount2(W "/mnt", MNT_DETACH), EPERM);
     expect("user: chroot", chroot(W "/jail"), EPERM);
@@ -117,6 +127,75 @@ static int raised_uid(const char *program, unsigned long *death) {
     return uid;
 }
 
+// A program of root's with mode 0711: it runs, and no way leads to what is in
+// it, by its name or by the process that runs it.
+static void unreadable_program(void) {
+    char name[64], c;
+    expect("user: read a program of mode 0711", open(W "/xonly", O_RDONLY), EACCES);
+    expect("user: read a program of mode 4111", open(W "/suid-xonly", O_RDONLY), EACCES);
+    check("user: a program of mode 4111 runs as root", raised_uid(W "/suid-xonly", NULL) == 0, NULL);
+    int named = open(W "/xonly", O_PATH);
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", named);
+    expect("user: read it by a descriptor that only names it", open(name, O_RDONLY), EACCES);
+    close(named);
+    int out[2], in[2];
+    if (pipe(out) < 0 || pipe(in) < 0)
+        return;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        close(in[0]), close(in[1]), close(out[0]), close(out[1]);
+        execl(W "/xonly", "raised", "mem", (char *) NULL);
+        _exit(1);
+    }
+    close(out[1]);
+    char text[64] = "";
+    unsigned long address = 0;
+    int uid = -1;
+    if (read(out[0], text, sizeof(text) - 1) > 0)
+        sscanf(text, "%lx %d", &address, &uid);
+    check("user: a program of mode 0711 runs", uid == USER && address != 0, NULL);
+    snprintf(name, sizeof(name), "/proc/%d/mem", pid);
+    expect("user: open its memory", open(name, O_RDONLY), EACCES);
+    snprintf(name, sizeof(name), "/proc/%d/maps", pid);
+    int maps = open(name, O_RDONLY); // Linux checks at the open or at the read
+    check("user: its maps are closed", maps < 0 || read(maps, &c, 1) <= 0, NULL);
+    if (maps >= 0)
+        close(maps);
+    snprintf(name, sizeof(name), "/proc/%d/exe", pid);
+    check("user: read the program by its process", open(name, O_RDONLY) < 0, NULL);
+    expect("user: trace it", ptrace(PTRACE_ATTACH, pid, NULL, NULL), EPERM);
+    char stolen[8];
+    struct iovec here = {stolen, sizeof(stolen)}, there = {(void *) address, sizeof(stolen)};
+    expect("user: process_vm_readv", process_vm_readv(pid, &here, 1, &there, 1, 0), EPERM);
+    int process = syscall(SYS_pidfd_open, pid, 0);
+    expect("user: take a descriptor of it", syscall(SYS_pidfd_getfd, process, 0, 0), EPERM);
+    close(process);
+    close(in[1]), close(in[0]), close(out[0]);
+    waitpid(pid, NULL, 0);
+
+    // Started by a process that is traced already: the tracer reads nothing.
+    pid = fork();
+    if (pid == 0) {
+        ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+        execl(W "/xonly", "raised", "death", (char *) NULL);
+        _exit(1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFSTOPPED(status)) {
+        errno = 0;
+        long word = ptrace(PTRACE_PEEKDATA, pid, (void *) (address & ~7ul), NULL);
+        check("user: a tracer from before reads its memory", word == -1 && errno != 0, NULL);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+    } else {
+        check("user: it does not start under a tracer", WIFEXITED(status) && WEXITSTATUS(status) == 1, NULL);
+    }
+}
+
 static void user_phase(void) {
     gid_t groups[] = {GROUP, EXTRA_GROUP};
     become(USER, GROUP, 2, groups);
@@ -139,6 +218,8 @@ static void user_phase(void) {
     code = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, program, 0);
     expect("user: mprotect such a map to run", mprotect(code, 4096, PROT_READ | PROT_EXEC), EACCES);
     close(program);
+
+    unreadable_program();
 
     // chmod and chown of files of root
     mode_t shadow = mode_of("/etc/shadow");
@@ -328,23 +409,38 @@ static void root_phase(void) {
 // A FUSE mount whose daemon is a user's gives no one ids and no devices, even
 // when the mount did not ask for that. Termios only: Linux leaves it to
 // fusermount3, which always asks.
+static int closed_mount(const char *path) {
+    char line[512], point[128];
+    int closed = 0;
+    snprintf(point, sizeof(point), "%s ", path);
+    FILE *mounts = fopen("/proc/mounts", "r");
+    while (mounts != NULL && fgets(line, sizeof(line), mounts) != NULL)
+        if (strstr(line, point) != NULL)
+            closed = strstr(line, "nosuid") != NULL && strstr(line, "nodev") != NULL;
+    if (mounts != NULL)
+        fclose(mounts);
+    return closed;
+}
+
 static void fuse_mount_of_user(void) {
     struct utsname host;
     if (uname(&host) != 0 || strstr(host.release, "termios") == NULL)
         return;
     mkdir(W "/fuse", 0755);
     int fd = open("/dev/fuse", O_RDWR);
-    char options[128], line[512];
+    char options[128];
     snprintf(options, sizeof(options), "fd=%d,rootmode=40000,user_id=%d,group_id=%d", fd, USER, GROUP);
-    expect("root: mount FUSE for the user", mount("x", W "/fuse", "fuse", 0, options), 0);
-    int closed = 0;
-    FILE *mounts = fopen("/proc/mounts", "r");
-    while (mounts != NULL && fgets(line, sizeof(line), mounts) != NULL)
-        if (strstr(line, W "/fuse ") != NULL)
-            closed = strstr(line, "nosuid") != NULL && strstr(line, "nodev") != NULL;
-    if (mounts != NULL)
-        fclose(mounts);
-    check("root: that mount is nosuid and nodev", closed, NULL);
+    // Also when they were asked for, as fusermount3 does.
+    expect("root: mount FUSE for the user", mount("x", W "/fuse", "fuse", MS_NOSUID | MS_NODEV, options), 0);
+    check("root: that mount is nosuid and nodev", closed_mount(W "/fuse"), NULL);
+    mount(NULL, W "/fuse", NULL, MS_REMOUNT | MS_BIND, NULL);
+    check("root: and stays so through a remount", closed_mount(W "/fuse"), NULL);
+    umount2(W "/fuse", MNT_DETACH);
+    close(fd);
+    fd = open("/dev/fuse", O_RDWR);
+    snprintf(options, sizeof(options), "fd=%d,rootmode=40000,user_id=%d,group_id=%d", fd, USER, GROUP);
+    expect("root: mount FUSE for the user without flags", mount("x", W "/fuse", "fuse", 0, options), 0);
+    check("root: that mount is nosuid and nodev too", closed_mount(W "/fuse"), NULL);
     umount2(W "/fuse", MNT_DETACH);
     close(fd);
 }
