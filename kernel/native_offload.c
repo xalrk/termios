@@ -787,6 +787,10 @@ struct pipe_fwd {
     int pipe_rd;
     int dest_fd;        // host fd (macOS posix_spawn path)
     struct fd *guest_fd; // guest fd (iOS handler path), NULL if using dest_fd
+    // The file written, when the one who started the command is not root: it
+    // then loses its set-user-ID bit, as with a write of that user's. This
+    // thread has no task to ask.
+    struct fd *drop_priv;
     bool exact;          // NATIVE_HANDLER_EXACT_OUTPUT
     atomic_bool *stop;   // exact mode: set once the handler has returned
     // Exact mode: host paths shown as typed (map_output). Owned by the
@@ -823,6 +827,27 @@ long long native_offload_output_stalled_ms(void) {
     return now > since ? now - since : 0;
 }
 
+static ssize_t forward_write(struct pipe_fwd *fwd, const char *buf, size_t len) {
+    if (fwd->drop_priv)
+        fd_priv_drop(fwd->drop_priv);
+    ssize_t w = fwd->guest_fd ? fwd->guest_fd->ops->write(fwd->guest_fd, buf, len) :
+        write(fwd->dest_fd, buf, len);
+    int saved = errno;
+    // Set again during the write.
+    if (fwd->drop_priv)
+        fd_priv_drop(fwd->drop_priv);
+    errno = saved;
+    return w;
+}
+
+static void pipe_fwd_free(struct pipe_fwd *fwd) {
+    if (fwd->guest_fd)
+        fd_close(fwd->guest_fd);
+    if (fwd->drop_priv)
+        fd_close(fwd->drop_priv);
+    free(fwd);
+}
+
 // Writes every byte unless the destination fails for good. Interrupted and
 // would-block writes are retried until the drain deadline, if one is set.
 static bool forward_write_exact(struct pipe_fwd *fwd, const char *buf, size_t len,
@@ -833,12 +858,12 @@ static bool forward_write_exact(struct pipe_fwd *fwd, const char *buf, size_t le
         if (fwd->guest_fd) {
             if (atomic_fetch_add(&writers_waiting, 1) == 0)
                 atomic_store(&writers_waiting_since, monotonic_ms());
-            w = fwd->guest_fd->ops->write(fwd->guest_fd, buf, len);
+            w = forward_write(fwd, buf, len);
             if (atomic_fetch_sub(&writers_waiting, 1) == 1)
                 atomic_store(&writers_waiting_since, 0);
             retry = w == _EINTR || w == _EAGAIN;
         } else {
-            w = write(fwd->dest_fd, buf, len);
+            w = forward_write(fwd, buf, len);
             retry = w < 0 && (errno == EINTR || errno == EAGAIN);
         }
         if (retry) {
@@ -942,9 +967,7 @@ static void *pipe_forward_thread(void *arg) {
     if (fwd->exact) {
         forward_exact(fwd);
         close(fwd->pipe_rd);
-        if (fwd->guest_fd)
-            fd_close(fwd->guest_fd);
-        free(fwd);
+        pipe_fwd_free(fwd);
         return NULL;
     }
     char buf[4096];
@@ -962,8 +985,7 @@ static void *pipe_forward_thread(void *arg) {
             // iOS path: write through guest fd ops (TTY driver → Terminal UI)
             ssize_t written = 0;
             while (written < n) {
-                ssize_t w = fwd->guest_fd->ops->write(fwd->guest_fd,
-                                                       buf + written, n - written);
+                ssize_t w = forward_write(fwd, buf + written, n - written);
                 if (w <= 0) break;
                 written += w;
             }
@@ -971,7 +993,7 @@ static void *pipe_forward_thread(void *arg) {
             // macOS path: write to host real_fd
             ssize_t written = 0;
             while (written < n) {
-                ssize_t w = write(fwd->dest_fd, buf + written, n - written);
+                ssize_t w = forward_write(fwd, buf + written, n - written);
                 if (w <= 0) {
                     if (w < 0 && errno == EINTR) continue;
                     break;
@@ -981,28 +1003,26 @@ static void *pipe_forward_thread(void *arg) {
         }
     }
     close(fwd->pipe_rd);
-    if (fwd->guest_fd)
-        fd_close(fwd->guest_fd);
-    free(fwd);
+    pipe_fwd_free(fwd);
     return NULL;
 }
 
 // Transfer pipe_rd ownership only on successful thread creation. The caller
 // still owns it on every failure, including a failed pthread_create.
-static int start_pipe_forward(int pipe_rd, int dest_fd, struct fd *guest_fd,
+static int start_pipe_forward(int pipe_rd, struct fd *guest, bool use_guest_ops,
         pthread_t *tid, atomic_bool *stop, const struct native_path_pair *pairs, unsigned pair_count) {
     struct pipe_fwd *fwd = malloc(sizeof(*fwd));
     if (!fwd) return _ENOMEM;
     *fwd = (struct pipe_fwd) {
-        .pipe_rd = pipe_rd, .dest_fd = dest_fd,
-        .guest_fd = guest_fd ? fd_retain(guest_fd) : NULL,
+        .pipe_rd = pipe_rd, .dest_fd = use_guest_ops ? -1 : guest->real_fd,
+        .guest_fd = use_guest_ops ? fd_retain(guest) : NULL,
+        .drop_priv = fs_superuser() ? NULL : fd_retain(guest),
         .exact = stop != NULL, .stop = stop,
         .pairs = stop != NULL ? pairs : NULL, .pair_count = stop != NULL ? pair_count : 0,
     };
     int err = pthread_create(tid, NULL, pipe_forward_thread, fwd);
     if (err) {
-        if (fwd->guest_fd) fd_close(fwd->guest_fd);
-        free(fwd);
+        pipe_fwd_free(fwd);
         errno = err; // pthread APIs return errno values rather than setting it.
         return errno_map();
     }
@@ -1061,8 +1081,7 @@ static int prepare_offload_pipe(struct offload_pipe *out, struct fd *guest,
             return errno_map();
         }
     }
-    int err = start_pipe_forward(out->ends[0],
-        use_guest_ops ? -1 : guest->real_fd, use_guest_ops ? guest : NULL, &out->thread,
+    int err = start_pipe_forward(out->ends[0], guest, use_guest_ops, &out->thread,
         out->exact ? &out->stop : NULL, out->pairs, out->pair_count);
     if (err < 0) return err;
     out->started = true;
@@ -1091,6 +1110,13 @@ static void apply_exec_semantics(const char *guest_file) {
     strncpy(current->comm, base, sizeof(current->comm));
     unlock(&current->general_lock);
     update_thread_name();
+
+    // A new program: neither a message queue nor the end of a child signals
+    // it as the one before it asked.
+    ipc_exec_group(current->group);
+    lock(&pids_lock);
+    current->group->exec_count++;
+    unlock(&pids_lock);
 
     current->did_exec = true;
     vfork_notify(current);

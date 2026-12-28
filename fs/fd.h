@@ -293,6 +293,8 @@ struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, 
 // A write through fd by someone other than root: the file loses its set-user-ID
 // and set-group-ID bits, as on Linux. Called before the write and after it.
 void fd_priv_written(struct fd *fd);
+// The same for a writer without a task, who is known not to be root.
+void fd_priv_drop(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;
 void fs_priv_changed(struct attr *attr);
