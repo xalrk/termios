@@ -362,6 +362,7 @@ void task_discard_unstarted(struct task *task) {
         sighand_release(sighand);
     }
     if (group_dead) {
+        cpu_timers_free(group);
         task_leave_session(task);
         list_remove(&group->pgroup);
         cond_destroy(&group->child_exit);

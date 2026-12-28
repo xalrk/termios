@@ -771,6 +771,8 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     // consider putting this in fd.c?
     fdtable_do_cloexec(current->files);
 
+    posix_timers_exec(current->group);
+
     // reset signal handlers
     lock(&current->sighand->lock);
     for (int sig = 0; sig < NUM_SIGS; sig++) {

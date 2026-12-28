@@ -213,6 +213,9 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
 // Sends to the process of task, as kill(2) does, also when task is a thread
 // that has exited. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
+// Whether a signal of the POSIX timer is still queued, for the thread or its
+// process.
+bool signal_timer_queued(struct task *task, int_t timer_id);
 // kill() of the process task belongs to with a caller-made siginfo
 // (pidfd_send_signal), permission checked, with pids_lock held. Returns
 // _EAGAIN for a real-time signal past the queue limit.

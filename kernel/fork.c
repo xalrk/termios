@@ -56,6 +56,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         unlock(&group->tty->lock);
     }
     group->itimer = NULL;
+    // The CPU time starts anew, the limit on it stays.
+    group->cpu_itimers[0] = group->cpu_itimers[1] = group->cpu_limit = NULL;
     // POSIX timers are not inherited across fork
     for (int i = 0; i < TIMERS_MAX; i++) {
         group->posix_timers[i] = (struct posix_timer) {};
@@ -75,6 +77,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->exec_ending_threads = false;
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);
+    cpu_limit_set(group);
     lock_init(&group->timers_lock);
     return group;
 }

@@ -238,8 +238,15 @@ bool pgrp_orphaned_locked(pid_t_ pgid);
 // (pids_lock held).
 void session_drop_tty(pid_t_ sid);
 
+// A timer on CPU time (kernel/time.c).
+struct cpu_timer;
+
 struct posix_timer {
     struct timer *timer;
+    struct cpu_timer *cpu_timer; // instead of timer, for a CPU-time clock
+    // Periods gone by since the signal last taken; what that one reported.
+    _Atomic uint64_t missed;
+    _Atomic int overrun;
     int_t timer_id;
     struct tgroup *tgroup;
     pid_t_ thread_pid;
@@ -302,6 +309,8 @@ struct tgroup {
     // (posix_timer_callback) or do not take it at all (the itimer).
     lock_t timers_lock;
     struct timer *itimer;
+    struct cpu_timer *cpu_itimers[2]; // ITIMER_VIRTUAL and ITIMER_PROF
+    struct cpu_timer *cpu_limit;      // RLIMIT_CPU
 #define TIMERS_MAX 16
     struct posix_timer posix_timers[TIMERS_MAX];
 

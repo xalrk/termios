@@ -321,10 +321,33 @@ static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queu
 // sighand lock held; the caller frees the entry.
 static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
     struct sigqueue *sigqueue = sigqueue_take_from(&current->pending, &current->queue, set);
-    if (sigqueue != NULL)
-        return sigqueue;
     struct tgroup *group = current->group;
-    return sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
+    if (sigqueue == NULL)
+        sigqueue = sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
+    if (sigqueue != NULL && sigqueue->info.code == SI_TIMER_)
+        sigqueue->info.timer.overrun = posix_timer_take_overrun(group, sigqueue->info.timer.timer);
+    return sigqueue;
+}
+
+static bool queue_has_timer(struct list *queue, int_t timer_id) {
+    struct sigqueue *sigqueue;
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigqueue->info.code == SI_TIMER_ && sigqueue->info.timer.timer == timer_id)
+            return true;
+    }
+    return false;
+}
+
+bool signal_timer_queued(struct task *task, int_t timer_id) {
+    struct sighand *sighand = task_sighand_retain(task);
+    if (sighand == NULL)
+        return false;
+    lock(&sighand->lock);
+    bool queued = task->sighand == sighand &&
+        (queue_has_timer(&task->queue, timer_id) || queue_has_timer(&task->group->shared_queue, timer_id));
+    unlock(&sighand->lock);
+    sighand_release(sighand);
+    return queued;
 }
 
 // Removes every entry for a signal in set from one queue. Sighand lock held.

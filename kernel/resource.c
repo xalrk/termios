@@ -27,6 +27,19 @@ static int rlimit_set(struct task *task, int resource, struct rlimit_ limit) {
     return 0;
 }
 
+// A new RLIMIT_CPU of a process (0: the caller's) takes effect. No lock held.
+static void cpu_limit_changed(pid_t_ pid) {
+    bool done = false;
+    while (!done) {
+        lock(&pids_lock);
+        struct task *task = pid == 0 ? current : pid_get_task(pid);
+        done = task == NULL || cpu_limit_set(task->group);
+        unlock(&pids_lock);
+        if (!done)
+            nanosleep(&(struct timespec) {0, 20 * 1000}, NULL);
+    }
+}
+
 rlim_t_ rlimit(int resource) {
     struct rlimit_ limit;
     if (rlimit_get(current, resource, &limit) != 0)
@@ -101,7 +114,10 @@ dword_t sys_setrlimit32(dword_t resource, addr_t rlim_addr) {
     int err = check_setrlimit(current, resource, rlimit);
     if (err < 0)
         return err;
-    return rlimit_set(current, resource, rlimit);
+    err = rlimit_set(current, resource, rlimit);
+    if (err == 0 && resource == RLIMIT_CPU_)
+        cpu_limit_changed(0);
+    return err;
 }
 
 // 64-bit getrlimit/setrlimit for ARM64 (struct rlimit with 64-bit cur/max)
@@ -125,7 +141,10 @@ dword_t sys_setrlimit64(dword_t resource, addr_t rlim_addr) {
     int err = check_setrlimit(current, resource, rlimit);
     if (err < 0)
         return err;
-    return rlimit_set(current, resource, rlimit);
+    err = rlimit_set(current, resource, rlimit);
+    if (err == 0 && resource == RLIMIT_CPU_)
+        cpu_limit_changed(0);
+    return err;
 }
 
 dword_t sys_prlimit64(pid_t_ pid, dword_t resource, addr_t new_limit_addr, addr_t old_limit_addr) {
@@ -155,6 +174,8 @@ dword_t sys_prlimit64(pid_t_ pid, dword_t resource, addr_t new_limit_addr, addr_
     unlock(&pids_lock);
     if (err < 0)
         return err;
+    if (new_limit_addr != 0 && resource == RLIMIT_CPU_)
+        cpu_limit_changed(pid);
     if (old_limit_addr != 0 && user_put(old_limit_addr, old_limit))
         return _EFAULT;
     return 0;
