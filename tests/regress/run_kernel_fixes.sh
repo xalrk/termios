@@ -690,7 +690,7 @@ host_check host_uname_long uname-long-ok
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
 # What Linux answers at the edges of its calls: processes, memory, files.
-for edges in process memory files; do
+for edges in process memory files speed; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done
