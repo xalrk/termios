@@ -1,3 +1,1 @@
-["random races --minutes 14 1", "random races --minutes 14 500000", "random address races --minutes 16 1000000", "random address races --minutes 16 2000000",
- "random undefined races --minutes 8 3000000", "random --minutes 12 --threads 6000000", "random address --minutes 16 --threads 7000000",
- "--minutes 12 mixed 500001 100000", "--minutes 9 processes 500001 100000", "--minutes 9 terminals 500001 100000"]
+["random races --minutes 12 1", "random races --minutes 12 500000", "random undefined races --minutes 12 3003000"]

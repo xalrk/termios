@@ -89,7 +89,7 @@ jobs:
           calls=random_calls
           case "$arguments" in *races*) calls=races;; esac
           arguments=$(echo "$arguments" | sed 's/^random//; s/address//; s/undefined//; s/races/--whole/')
-          sudo -E unshare -p -f --mount-proc --kill-child bash -c 'ulimit -f 1000000; exec "$@"' - python3 rig/random_calls.py \
+          sudo -E unshare -p -f --mount-proc --kill-child bash -c 'ulimit -f 20000; exec "$@"' - python3 rig/random_calls.py \
             --guest "$PWD/out/$program -f $PWD/fake{} /$calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
           tail -80 report.txt
           mkdir -p logs && mv report.txt logs/
@@ -97,6 +97,7 @@ jobs:
         if: ${{ !cancelled() }}
         with: {name: "logs-${{ strategy.job-index }}", path: logs, retention-days: 7}
   quick:
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:

@@ -204,7 +204,7 @@ static void use_memory(void) {
             mmap(at, size, PROT_READ | PROT_WRITE, (next(2) ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED, fd, 0);
             close(fd);
             break;
-        case 8: shmat(segment, at, SHM_REMAP | (next(2) ? SHM_RDONLY : 0)); break;
+        case 8: shmat(segment, arena + next(PAGES - 2) * PAGE, SHM_REMAP | (next(2) ? SHM_RDONLY : 0)); break; // three pages
         case 9: shmdt(at); break;
         // Touched through the kernel, so that no fault ends the process.
         case 10: {
@@ -421,10 +421,32 @@ static int first_child(void) {
     int fd = open(name, O_RDONLY | O_CLOEXEC);
     (void) !read(fd, list, sizeof(list) - 1);
     close(fd);
-    return atoi(list);
+    if (fd >= 0)
+        return atoi(list);
+    // Without that file: the first process there is besides this one.
+    DIR *all = opendir("/proc");
+    int pid = 0;
+    for (struct dirent *one; all != NULL && pid <= 1 && (one = readdir(all)) != NULL;)
+        pid = atoi(one->d_name);
+    if (all != NULL)
+        closedir(all);
+    return pid > 1 ? pid : 0;
 }
 static void show_status(int pid) {
     char name[64], text[1200];
+    snprintf(name, sizeof(name), "/proc/%d/task", pid);
+    DIR *all = opendir(name);
+    for (struct dirent *one; all != NULL && (one = readdir(all)) != NULL;) {
+        if (atoi(one->d_name) == 0)
+            continue;
+        snprintf(name, sizeof(name), "/proc/%d/task/%d/stat", pid, atoi(one->d_name));
+        int fd = open(name, O_RDONLY | O_CLOEXEC);
+        ssize_t len = fd >= 0 ? read(fd, text, sizeof(text)) : 0;
+        close(fd);
+        printf("thread: %.*s\n", (int) (len > 0 ? len : 0), text);
+    }
+    if (all != NULL)
+        closedir(all);
     static const char *const files[] = {"stat", "wchan", "syscall"};
     for (int i = 0; i < 3; i++) {
         snprintf(name, sizeof(name), "/proc/%d/%s", pid, files[i]);
