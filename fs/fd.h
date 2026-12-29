@@ -177,7 +177,7 @@ struct fd {
     struct mount *bind; // the bind mount it was opened through, if one
     bool writes, writes_inode; // counted as open for writing (fs/generic.c)
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
-    DIR *dir;
+    struct realfs_dir *dir; // where it is read (fs/real.c)
     struct inode_data *inode;
     ino_t fake_inode;
     // The flock(2) lock fs/lock.c keeps for this open file description
