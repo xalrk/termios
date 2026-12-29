@@ -1,7 +1,7 @@
 *xattr*
-fcntl3*
-mq_notify*
-access*
-execve*
-chmod*
 open*
+creat*
+inotify*
+execve*
+truncate*
+ftruncate*
