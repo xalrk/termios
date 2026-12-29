@@ -5,6 +5,11 @@
 #import "TerminalSessions.h"
 #import "TerminalBarLayout.h"
 #import "SessionsDashboard.h"
+#import "AppDelegate.h"
+
+@interface TerminalSession ()
+@property (readwrite) BOOL ended;
+@end
 
 @implementation TerminalSession
 
@@ -66,8 +71,22 @@
 static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
 
 + (void)registerGroup:(NSMutableArray<TerminalSession *> *)group {
-    if (groups == nil)
+    if (groups == nil) {
         groups = [NSMutableArray new];
+#if !ISH_LINUX
+        // The system can disconnect a window in the background and keep its
+        // sessions here; one that exits meanwhile has no view controller to
+        // take it out.
+        [NSNotificationCenter.defaultCenter addObserverForName:ProcessExitedNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            int pid = [notification.userInfo[@"pid"] intValue];
+            for (TerminalSession *session in [self allSessions]) {
+                if (session.pid == pid)
+                    session.ended = YES;
+            }
+        }];
+#endif
+    }
     for (NSMutableArray *existing in groups) {
         if (existing == group)
             return;

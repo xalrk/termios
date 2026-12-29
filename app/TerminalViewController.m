@@ -326,6 +326,20 @@ static const NSUInteger kMaximumSessions = 9;
     if (_sessions != nil && _sessions != group)
         [TerminalSessionRegistry unregisterGroup:_sessions];
     _sessions = group;
+    for (TerminalSession *session in group)
+        self.sessionCounter = MAX(self.sessionCounter, session.number);
+    // Sessions that ended while there was no window for them.
+    for (TerminalSession *session in [group copy]) {
+        if (!session.ended)
+            continue;
+        [session.terminal destroy];
+        [group removeObjectIdenticalTo:session];
+        [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
+    }
+    if (group.count == 0) {
+        [self openSessionPreparing:nil];
+        return;
+    }
     TerminalSession *active = group.firstObject;
     for (TerminalSession *session in group) {
         if ([session.terminal.uuid isEqual:uuid])
