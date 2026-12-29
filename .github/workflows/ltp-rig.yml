@@ -24,7 +24,7 @@ jobs:
           echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ish
-        with: {path: out, key: "ish-${{ steps.plan.outputs.ref }}"}
+        with: {path: out, key: "ish3-${{ steps.plan.outputs.ref }}"}
       - if: steps.ish.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
@@ -32,6 +32,12 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/src" "$(cat rig/ref)"
           make -C "$RUNNER_TEMP/src" build-arm64-linux CC=clang
           mkdir -p out && cp "$RUNNER_TEMP/src/build-arm64-linux/ish" "$RUNNER_TEMP/src/build-arm64-linux/tools/fakefsify" out/
+          cd "$RUNNER_TEMP/src"
+          for kind in address undefined; do
+            CC=clang meson setup build-$kind -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize=$kind -Db_lundef=false -Dc_args='-fno-omit-frame-pointer' > /dev/null
+            ninja -C build-$kind ish > /dev/null || ninja -C build-$kind | tail -30
+            cp build-$kind/ish "$GITHUB_WORKSPACE/out/ish-$kind"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: build, path: out, retention-days: 2}
   fuzz:
@@ -54,17 +60,19 @@ jobs:
           chmod +x out/*
           mkdir -p root/tmp root/proc root/dev
           musl-gcc -O1 -static -Wall -pthread rig/call_sequences.c -o root/call_sequences
-          musl-gcc -O1 -static -Wall rig/random_calls.c -o root/random_calls
+          musl-gcc -O1 -static -Wall -pthread rig/random_calls.c -o root/random_calls
           musl-gcc -O1 -static -Wall rig/cut.c -o root/cut
           musl-gcc -O1 -static -Wall -pthread rig/edges_fuzz.c -o root/edges_fuzz
           tar --owner=0 --group=0 --numeric-owner -C root -cf root.tar .
           for i in 0 1 2 3; do mkdir -p "native$i"; out/fakefsify root.tar "$PWD/fake$i"; done
+          cp -r fake0 fresh
           for program in cut edges_fuzz; do
             echo "== $program on Linux"; root/$program || true
             echo "== $program in the emulator"; timeout 60 out/ish -f "$PWD/fake0" /$program || echo "exit $?"
           done
       - if: ${{ !startsWith(matrix.world, 'random') }}
         run: |
+          sudo sysctl -w fs.protected_hardlinks=0 fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
           sudo unshare -p -f --mount-proc --kill-child python3 rig/call_sequences.py \
             --native "unshare -i sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
             --guest "$PWD/out/ish -f $PWD/fake{} /call_sequences" \
@@ -74,8 +82,12 @@ jobs:
       - if: ${{ startsWith(matrix.world, 'random') }}
         run: |
           arguments='${{ matrix.world }}'
-          sudo unshare -p -f --mount-proc --kill-child python3 rig/random_calls.py \
-            --guest "$PWD/out/ish -f $PWD/fake{} /random_calls" --debugger --workers 4 ${arguments#random} > report.txt 2>&1 || true
+          export ASAN_OPTIONS="handle_segv=0:allow_user_segv_handler=1:detect_leaks=0" UBSAN_OPTIONS="print_stacktrace=1"
+          program=ish
+          case "$arguments" in *address*) program=ish-address;; *undefined*) program=ish-undefined;; esac
+          arguments=$(echo "$arguments" | sed 's/^random//; s/address//; s/undefined//')
+          sudo -E unshare -p -f --mount-proc --kill-child python3 rig/random_calls.py \
+            --guest "$PWD/out/$program -f $PWD/fake{} /random_calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
           tail -80 report.txt
           mkdir -p logs && mv report.txt logs/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -90,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - id: ref
-        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
+        run: echo "ref=$(cat rig/quick-ref)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: src}
       - run: |
@@ -98,12 +110,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar dash libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools
       - working-directory: src
         run: make build-arm64-linux CC=clang
+      - name: The noted sequences on Linux itself
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl -w fs.protected_hardlinks=0 fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
+          mkdir native && musl-gcc -O1 -static -Wall -pthread src/tests/regress/call_sequences.c -o call_sequences
+          cd native && sudo unshare -i -p -f --mount-proc --kill-child python3 ../src/tests/regress/call_sequences.py --guest "$PWD/../call_sequences" --expected ../src/tests/regress/call_sequences.expected
       - name: Root file system
+        if: ${{ !cancelled() }}
         working-directory: src
         run: |
           sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
           sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
       - name: Fixes
+        if: ${{ !cancelled() }}
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh

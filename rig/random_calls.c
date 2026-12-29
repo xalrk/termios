@@ -2,9 +2,10 @@
 // kernel lives. Only for the emulator (-g says so): on a real machine it could
 // do harm, so there it prints the calls and makes none.
 //
-//   random_calls [-g] [-d] [-k LIST] [-n CALLS] FIRST-SEED [SEEDS]
+//   random_calls [-g] [-d] [-k LIST] [-n CALLS] [-t] FIRST-SEED [SEEDS]
 //
-// -d prints each call to standard error before it is made, -k LIST makes only
+// With -t two more threads make calls of their own (numbers from 10001 and
+// 20001 on) with the same descriptors and memory. -d prints each call to standard error before it is made, -k LIST makes only
 // those of the numbers in the list. Every seed is a process of its own, which
 // is ended when it makes no progress. "done SEED" follows each. Whoever runs
 // this looks at how the emulator ends: by a signal is a bug of the kernel.
@@ -13,8 +14,10 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,12 +120,14 @@ static const struct { short number, weight; const char *name, *arguments; } call
 };
 
 static struct shared {
-    volatile int at; // the number of the call that is being made
+    volatile int at;    // the number of the call that is being made
+    atomic_int made;    // calls begun by all threads
+    volatile int tid[3];
     volatile int pid;
 } *shared;
-static bool show, harmless = true;
+static bool show, harmless = true, threads;
 static unsigned long long seed;
-static uint32_t state;
+static __thread uint32_t state;
 
 static uint32_t mix(uint64_t x) {
     x += 0x9e3779b97f4a7c15u;
@@ -220,7 +225,7 @@ static struct iovec *vectors(void) {
     return (void *) at;
 }
 
-static int address_length;
+static __thread int address_length;
 static char *address(void) {
     char *at = place(130, true);
     address_length = ONE_OF(16, 16, 16, 110, 28, 2, 3, 0, 128, 129, -1);
@@ -437,13 +442,35 @@ static void one_call(int number) {
     if (result == 0 && (nr == 220 || nr == 435))
         syscall(SYS_exit, 0);
     if (show)
-        fprintf(stderr, "    = %ld%s%s\n", result, result == -1 ? " " : "", result == -1 ? strerror(errno) : "");
+        fprintf(stderr, "    %d = %ld%s%s\n", number, result, result == -1 ? " " : "", result == -1 ? strerror(errno) : "");
     // What it made takes the place of another descriptor.
     if (result > 12 && result < 1000 && fcntl((int) result, F_GETFD) >= 0)
         fds[next() % FDS] = (int) result;
 }
 
-static void run_seed(const char *keep, int number_of_calls) {
+static const char *keep;
+static int number_of_calls = 200;
+
+static void *make_calls(void *which) {
+    int first = (int) (long) which * 10000;
+    shared->tid[(long) which] = syscall(SYS_gettid);
+    struct sigaction poke = {.sa_handler = on_poke};
+    sigset_t none;
+    sigemptyset(&none);
+    for (int number = first + 1; number <= first + number_of_calls; number++) {
+        if (!wanted(keep, number))
+            continue;
+        shared->at = number;
+        atomic_fetch_add(&shared->made, 1);
+        sigaction(SIGUSR1, &poke, NULL);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        one_call(number);
+    }
+    shared->tid[(long) which] = 0;
+    return NULL;
+}
+
+static void run_seed(void) {
     shared->pid = getpid();
     for (int i = 0; i < 2; i++) {
         children[i] = harmless ? 30000 + i : fork();
@@ -465,17 +492,12 @@ static void run_seed(const char *keep, int number_of_calls) {
     (void) !symlink("d", "l");
     state = 1;
     open_all();
-    struct sigaction poke = {.sa_handler = on_poke};
-    sigset_t none;
-    sigemptyset(&none);
-    for (int number = 1; number <= number_of_calls; number++) {
-        if (!wanted(keep, number))
-            continue;
-        shared->at = number;
-        sigaction(SIGUSR1, &poke, NULL);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        one_call(number);
-    }
+    pthread_t more[2];
+    for (long i = 0; threads && i < 2; i++)
+        pthread_create(&more[i], NULL, make_calls, (void *) (i + 1));
+    make_calls(NULL);
+    for (int i = 0; threads && i < 2; i++)
+        pthread_join(more[i], NULL);
 }
 
 static int remove_one(const char *name, const struct stat *st, int type, struct FTW *at) {
@@ -496,15 +518,39 @@ static void end_children(void) {
             kill(atoi(at), SIGKILL);
 }
 
+// Those that do not end; with -d it stays, to be looked at from outside.
+static void show_children(void) {
+    char name[64], line[600];
+    printf("LEFT %llu: a process does not end after SIGKILL\n", seed);
+    snprintf(name, sizeof(name), "/proc/self/task/%d/children", getpid());
+    int file = open(name, O_RDONLY);
+    ssize_t len = file >= 0 ? read(file, line, sizeof(line) - 1) : 0;
+    close(file);
+    line[len > 0 ? len : 0] = 0;
+    printf("children (%d): %s\n", file, line);
+    char *next = line;
+    for (int pid; (pid = strtol(next, &next, 10)) > 0;) {
+        char status[600];
+        snprintf(name, sizeof(name), "/proc/%d/stat", pid);
+        file = open(name, O_RDONLY);
+        len = file >= 0 ? read(file, status, sizeof(status) - 1) : 0;
+        close(file);
+        printf("%.*s\n", (int) (len > 0 ? len : 0), status);
+    }
+    fflush(stdout);
+    while (show)
+        pause();
+}
+
 int main(int argc, char **argv) {
-    const char *keep = NULL;
-    int number_of_calls = 200, option;
-    while ((option = getopt(argc, argv, "dgk:n:")) != -1) {
+    int option;
+    while ((option = getopt(argc, argv, "dgk:n:t")) != -1) {
         switch (option) {
             case 'd': show = true; break;
             case 'g': harmless = false; break;
             case 'k': keep = optarg; break;
             case 'n': number_of_calls = atoi(optarg); break;
+            case 't': threads = true; break;
             default: return 2;
         }
     }
@@ -527,14 +573,15 @@ int main(int argc, char **argv) {
         char folder[64];
         snprintf(folder, sizeof(folder), "rc-%llu", seed);
         mkdir(folder, 0755);
-        shared->at = 0;
+        shared->at = shared->made = 0;
+        memset((void *) shared->tid, 0, sizeof(shared->tid));
         fflush(stdout);
         pid_t pid = fork();
         if (pid == 0) {
             setpgid(0, 0);
             if (chdir(folder) < 0)
                 _exit(1);
-            run_seed(keep, number_of_calls);
+            run_seed();
             _exit(0);
         }
         // Wakes it from every wait, and ends it when one call takes a second.
@@ -543,10 +590,12 @@ int main(int argc, char **argv) {
             if (waitpid(pid, &status, WNOHANG) != 0)
                 break;
             usleep(still ? 20000 : 2000);
-            still = shared->at == last ? still + 1 : 0;
-            last = shared->at;
+            still = shared->made == last ? still + 1 : 0;
+            last = shared->made;
             if (still > 1) {
-                kill(pid, SIGUSR1);
+                for (int i = 0; i < 3; i++)
+                    if (shared->tid[i] > 0)
+                        syscall(SYS_tgkill, pid, shared->tid[i], SIGUSR1);
                 kill(pid, SIGCONT);
             }
             if (still > 50)
@@ -565,9 +614,9 @@ int main(int argc, char **argv) {
             }
         }
         if (waits == 1000)
-            printf("LEFT %llu: a process does not end after SIGKILL\n", seed);
+            show_children();
         nftw(folder, remove_one, 20, FTW_DEPTH | FTW_PHYS | FTW_MOUNT);
-        printf("done %llu at %d\n", seed, shared->at);
+        printf("done %llu at %d\n", seed, shared->made);
         fflush(stdout);
     }
     return 0;

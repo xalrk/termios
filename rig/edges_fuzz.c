@@ -9,6 +9,12 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/ipc.h>
+#include <sys/mman.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
+#include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -73,8 +79,85 @@ static void full_fifo(void) {
     rmdir(folder);
 }
 
+// From one pipe to another, a full output or one without a reader is told of
+// even when the input is at its end.
+static void ended_input(void) {
+    int in[2], out[2];
+    static char data[4096];
+    CHECK(pipe(in) == 0 && pipe2(out, O_NONBLOCK) == 0, "two pipes");
+    close(in[1]);
+    signal(SIGPIPE, SIG_IGN);
+    alarm(20);
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == 0, "splice from a pipe at its end");
+    while (write(out[1], data, sizeof(data)) > 0)
+        ;
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EAGAIN, "splice from a pipe at its end to a full one");
+    CHECK(tee(in[0], out[1], 100, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN, "tee from a pipe at its end to a full one");
+    close(out[0]);
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EPIPE, "splice from a pipe at its end to one without a reader");
+    alarm(0);
+    close(in[0]);
+    close(out[1]);
+}
+
+// A stop and a SIGCONT without a handler do not end sigsuspend or msgrcv.
+static volatile sig_atomic_t handled;
+static void on_usr1(int sig) {
+    handled = sig;
+}
+static void stopped_waits(void) {
+    for (int way = 0; way < 2; way++) {
+        const char *name = way ? "msgrcv over a stop" : "sigsuspend over a stop";
+        int queue = msgget(IPC_PRIVATE, 0600), status;
+        CHECK(queue >= 0, "msgget");
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct sigaction action = {.sa_handler = on_usr1};
+            sigaction(SIGUSR1, &action, NULL);
+            alarm(20);
+            sigset_t none;
+            sigemptyset(&none);
+            struct { long type; char data[8]; } message;
+            int res = way ? (int) msgrcv(queue, &message, 8, 0, 0) : sigsuspend(&none);
+            _exit(res == -1 && errno == EINTR && handled == SIGUSR1 ? 0 : 1);
+        }
+        usleep(100000);
+        kill(pid, SIGSTOP);
+        CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status), name);
+        kill(pid, SIGCONT);
+        usleep(100000);
+        kill(pid, SIGUSR1);
+        CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, name);
+        msgctl(queue, IPC_RMID, NULL);
+    }
+}
+
+// An attachment ends with the last of its pages, and shmdt takes away those of
+// one attachment only.
+static int attached(int id) {
+    struct shmid_ds ds;
+    return shmctl(id, IPC_STAT, &ds) == 0 ? (int) ds.shm_nattch : -1;
+}
+static void attachments(void) {
+    int one = shmget(IPC_PRIVATE, 4096, 0600), five = shmget(IPC_PRIVATE, 5 * 4096, 0600);
+    char *room = mmap(NULL, 16 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(one >= 0 && five >= 0 && room != MAP_FAILED, "shmget and mmap");
+    CHECK(shmat(one, room + 2 * 4096, SHM_REMAP) == room + 2 * 4096 && attached(one) == 1, "shmat");
+    CHECK(shmat(five, room, SHM_REMAP) == room && attached(five) == 1, "shmat over an attachment");
+    CHECK(attached(one) == 0, "an attachment that another took the place of");
+    CHECK(shmdt(room + 2 * 4096) == -1 && errno == EINVAL, "shmdt of an attachment that is gone");
+    CHECK(shmat(five, room + 3 * 4096, SHM_REMAP) == room + 3 * 4096 && attached(five) == 2, "the segment a second time");
+    CHECK(shmdt(room) == 0 && attached(five) == 1, "shmdt of the first");
+    room[4 * 4096] = 'x';
+    CHECK(room[4 * 4096] == 'x' && munmap(room + 3 * 4096, 5 * 4096) == 0 && attached(five) == 0, "munmap of the second");
+    CHECK(semctl(0x7ffffff, 0, SETVAL, -1) == -1 && errno == ERANGE, "SETVAL of a negative value");
+    shmctl(one, IPC_RMID, NULL);
+    shmctl(five, IPC_RMID, NULL);
+    munmap(room, 16 * 4096);
+}
+
 // POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
-// eventfds; a socket has POLLWRBAND too.
+// eventfds; a socket other than TCP's has POLLWRBAND too.
 static int polled(int fd, int events) {
     struct pollfd one = {fd, events};
     return poll(&one, 1, 0) == 1 ? one.revents : 0;
@@ -86,6 +169,12 @@ static void other_names(void) {
     CHECK(polled(p[1], POLLWRNORM | POLLWRBAND) == POLLWRNORM, "POLLWRNORM of a pipe");
     CHECK(polled(sv[0], POLLRDNORM | POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of a socket");
     CHECK(polled(number, POLLRDNORM | POLLWRNORM) == 0, "POLLRDNORM of an eventfd");
+    int tcp = socket(AF_INET, SOCK_STREAM, 0), udp = socket(AF_INET, SOCK_DGRAM, 0), file = open("/proc/self/exe", O_RDONLY);
+    CHECK(polled(tcp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLHUP), "POLLWRNORM of a new TCP socket");
+    CHECK(polled(udp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of UDP");
+    CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, file, NULL) == -1 && errno == EPERM, "EPOLL_CTL_DEL of a file");
+    CHECK(epoll_ctl(tcp, EPOLL_CTL_ADD, file, NULL) == -1 && errno == EFAULT, "epoll_ctl without an event");
+    close(tcp), close(udp), close(file);
     struct epoll_event event = {.events = EPOLLRDNORM | EPOLLET};
     CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &event) == 0 && epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM of an empty pipe");
     CHECK(write(p[1], "x", 1) == 1 && write(sv[1], "x", 1) == 1, "write");
@@ -94,6 +183,12 @@ static void other_names(void) {
     CHECK(polled(p[0], POLLIN | POLLRDNORM | POLLRDBAND) == (POLLIN | POLLRDNORM), "POLLIN and POLLRDNORM");
     CHECK(polled(p[0], POLLIN) == POLLIN, "POLLIN alone");
     CHECK(polled(sv[0], POLLRDNORM) == POLLRDNORM, "POLLRDNORM of a socket");
+    event.events = EPOLLIN | EPOLLOUT | EPOLLET;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, number, &event) == 0 && epoll_wait(ep, &event, 1, 0) == 1 &&
+          event.events == (EPOLLIN | EPOLLOUT), "an eventfd with EPOLLET");
+    CHECK(epoll_wait(ep, &event, 1, 0) == 0, "an eventfd with EPOLLET, again");
+    CHECK(eventfd_write(number, 1) == 0 && epoll_wait(ep, &event, 1, 0) == 1 && event.events == (EPOLLIN | EPOLLOUT),
+          "all that an eventfd is ready for after a write");
     struct pollfd two[2] = {{p[0], POLLRDNORM}, {p[0], POLLIN}};
     CHECK(poll(two, 2, 0) == 2 && two[0].revents == POLLRDNORM && two[1].revents == POLLIN, "one pipe polled for either");
     close(p[0]), close(p[1]), close(sv[0]), close(sv[1]), close(number), close(ep);
@@ -103,6 +198,9 @@ int main(void) {
     other_names();
     new_timers();
     full_fifo();
+    ended_input();
+    stopped_waits();
+    attachments();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
     return failures != 0;

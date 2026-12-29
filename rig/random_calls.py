@@ -27,6 +27,9 @@ class Runner:
         self.seeds = self.calls = 0
 
     def run(self, worker, arguments, limit):
+        # The calls are root's, and what they did to the file system stays.
+        if self.options.before:
+            subprocess.run(['sh', '-c', self.options.before.replace('{}', str(worker))], stdin=subprocess.DEVNULL, check=False)
         command = shlex.split(self.options.guest.replace('{}', str(worker))) + ['-g'] + [str(a) for a in arguments]
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as process:
@@ -61,7 +64,7 @@ class Runner:
         if addresses:
             text = subprocess.run(['addr2line', '-fse', program, *addresses], stdout=subprocess.PIPE, text=True).stdout.splitlines()
             names = [f'{text[i]} ({text[i + 1]})' for i in range(0, len(text) - 1, 2)]
-        said = re.search(r'^.*(?:[Aa]ssert|ERROR|panic|die).*$', err, re.M)
+        said = re.search(r'^SUMMARY: .*$', err, re.M) or re.search(r'^.*(?:[Aa]ssert|ERROR|panic|die).*$', err, re.M)
         return code, names, said[0] if said else ''
 
     @staticmethod
@@ -75,10 +78,13 @@ class Runner:
         if 'LEFT' in out:
             return 'a process does not end after SIGKILL'
         # The first is the handler that prints them.
-        return f'{code}: ' + (said[:100] or ' < '.join(re.sub(r' .*', '', n) for n in names[1:4]) or 'nothing said')
+        return f'{code}: ' + (re.sub(r'0x[0-9a-f]+|(?<==)\d+|\bpid \d+', 'N', said)[:160] or ' < '.join(re.sub(r' .*', '', n) for n in names[1:4]) or 'nothing said')
+
+    def base(self):
+        return ['-n', self.options.calls, *(['-t'] if self.options.threads else [])]
 
     def one(self, worker, seed):
-        base = ['-n', self.options.calls]
+        base = self.base()
         out, err, code = self.run(worker, [*base, seed], 60)
         if not self.bad(out, code, 1):
             return False
@@ -88,7 +94,7 @@ class Runner:
             self.known.setdefault(kind, []).append(seed)
         if not fresh:
             return True
-        keep = list(range(1, self.options.calls + 1))
+        keep = [n + first for first in ([0, 10000, 20000] if self.options.threads else [0]) for n in range(1, self.options.calls + 1)]
         size, until = len(keep) // 2, time.time() + 150
         while size and time.time() < until:
             at = 0
@@ -112,10 +118,16 @@ class Runner:
             with self.lock:
                 first = self.next
                 self.next += self.options.batch
-            out, err, code = self.run(worker, ['-n', self.options.calls, first, self.options.batch], 60 + self.options.batch * 10)
+            out, err, code = self.run(worker, [*self.base(), first, self.options.batch], 60 + self.options.batch * 10)
             done = [int(s) for s in re.findall(r'^done (\d+)', out, re.M)]
             with self.lock:
                 self.seeds += len(done)
+                # What UBSan reports does not end the emulator.
+                for place in set(re.findall(r'^(\S+:\d+:\d+: runtime error: .*)$', err, re.M)):
+                    place = re.sub(r'(?<!:)\b(?:0x[0-9a-f]+|-?\d{3,})\b', 'N', place)
+                    if place not in self.known:
+                        print(f'######## {place}\nseeds from {first}', flush=True)
+                    self.known.setdefault(place, []).append(first)
                 self.calls += sum(int(n) for n in re.findall(r'^done \d+ at (\d+)', out, re.M))
             if not self.bad(out, code, self.options.batch):
                 continue
@@ -148,10 +160,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--guest', required=True)
     parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--before', help='shell command to run before each start of the emulator')
     parser.add_argument('--batch', type=int, default=20)
     parser.add_argument('--calls', type=int, default=200)
     parser.add_argument('--minutes', type=float, default=1)
     parser.add_argument('--debugger', action='store_true', help='show with gdb where an emulator hangs')
+    parser.add_argument('--threads', action='store_true', help='three threads make calls at once')
     parser.add_argument('first', type=int)
     sys.exit(Runner(parser.parse_args()).main())
 
