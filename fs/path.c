@@ -8,14 +8,15 @@
 #define ISH_INTERNAL
 #include "fs/fake.h"
 
-// The type, permissions, and owner of what is at a path, which is all a walk
-// asks for. A fakefs has them in its database: the host, which every stat
-// asks for the rest, is left out. 0 or an error.
-static int walk_stat(struct mount *mount, const char *path, struct statbuf *stat) {
+int path_stat_entry(struct mount *mount, const char *path, struct statbuf *stat) {
     if (mount->fs != &fakefs)
         return mount->fs->stat != NULL ? mount->fs->stat(mount, path, stat) : _ENOSYS;
     int res = fakefs_step(mount, path, NULL, 0, stat);
     return res == _EINVAL ? 0 : res;
+}
+
+int fd_stat_entry(struct fd *fd, struct statbuf *stat) {
+    return fd->mount->fs == &fakefs ? fakefs_fstat_entry(fd, stat) : fd->mount->fs->fstat(fd, stat);
 }
 
 // Creating or removing an entry needs write and search permission on its
@@ -48,14 +49,14 @@ static int check_parent_write(const char *path, int flags) {
     struct mount *entry_mount = find_mount_and_trim_path(buf);
     // One to be removed is checked for whatever its file system has of it. One
     // to be made is not checked for when it is there: that must be sure.
-    bool exists = (want & N_PARENT_DIR_REMOVE ? walk_stat(entry_mount, buf, &entry) :
+    bool exists = (want & N_PARENT_DIR_REMOVE ? path_stat_entry(entry_mount, buf, &entry) :
             entry_mount->fs->stat(entry_mount, buf, &entry)) >= 0;
     mount_release(entry_mount);
     if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE)) {
         mount_release(mount);
         return 0;
     }
-    int err = walk_stat(mount, parent, &stat);
+    int err = path_stat_entry(mount, parent, &stat);
     mount_release(mount);
     if (err < 0)
         return err;
@@ -89,11 +90,11 @@ static int may_follow_link(struct mount *mount, const char *link_path) {
     memcpy(dir_path, link_path, len);
     dir_path[len] = '\0';
     struct statbuf dir, link;
-    if (walk_stat(mount, dir_path, &dir) < 0)
+    if (path_stat_entry(mount, dir_path, &dir) < 0)
         return 0;
     if ((dir.mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH))
         return 0;
-    if (walk_stat(mount, link_path, &link) < 0)
+    if (path_stat_entry(mount, link_path, &link) < 0)
         return 0;
     if (link.uid == current->fsuid || link.uid == dir.uid)
         return 0;
@@ -188,7 +189,7 @@ restart:;
         strcpy(start_path, out);
         struct mount *mount = find_mount_and_trim_path(start_path);
         struct statbuf stat;
-        int err = walk_stat(mount, start_path, &stat);
+        int err = path_stat_entry(mount, start_path, &stat);
         mount_release(mount);
         if (err >= 0 && S_ISDIR(stat.mode) && (err = access_check(&stat, AC_X)) < 0)
             return err;

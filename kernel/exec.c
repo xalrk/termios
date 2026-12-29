@@ -16,6 +16,7 @@
 #include "kernel/errno.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/path.h"
 #include "kernel/elf.h"
 #include "kernel/vdso.h"
 #include "kernel/mm.h"
@@ -81,7 +82,7 @@ static int exec_check(struct fd *fd, struct statbuf *stat) {
     // a regular file runs, as on Linux.
     if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
         return _EACCES;
-    int err = fd->mount->fs->fstat(fd, stat);
+    int err = fd_stat_entry(fd, stat);
     if (err < 0)
         return err;
     if (!S_ISREG(stat->mode) || (fd_mount(fd)->flags & MS_NOEXEC_))

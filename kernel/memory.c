@@ -1712,41 +1712,49 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
     uint64_t taken = 0;
     // Pages that are neighbours are marked taken in dst together.
     page_t run_start = 0, run_end = 0;
-    for (page_t page = start; page < end; mem_next_present(src, &page)) {
-        struct pt_entry *entry = mem_pt_present(src, page);
-        if (entry == NULL || (entry->flags & P_DONTFORK))
-            continue;
-        if (entry->flags & P_WIPEONFORK) {
-            unsigned flags = entry->flags & (P_RWX | P_WIPEONFORK);
-            if (map_nothing(dst, page, 1, flags, false) < 0) {
+    // A table of 512 entries at a time: looking each page's up from the root,
+    // in both, took longer than copying it. No one else is in either address
+    // space.
+    for (page_t base = TABLE_BASE(skip_empty(src, start)); base < end && err == 0;
+            base = TABLE_BASE(skip_empty(src, base + PT_ENTRIES))) {
+        struct pt_entry *from = table_of(src, base), *to = NULL;
+        page_t page = base < start ? start : base, stop = base + PT_ENTRIES < end ? base + PT_ENTRIES : end;
+        for (; page < stop; page++) {
+            struct pt_entry *entry = &from[PT_INDEX(page, 3)];
+            if (entry->data == NULL || (entry->flags & P_DONTFORK))
+                continue;
+            if (entry->flags & P_WIPEONFORK) {
+                unsigned flags = entry->flags & (P_RWX | P_WIPEONFORK);
+                if (map_nothing(dst, page, 1, flags, false) < 0) {
+                    err = -1;
+                    break;
+                }
+                continue;
+            }
+            if (to == NULL && (to = make_table(dst, page)) == NULL) {
                 err = -1;
                 break;
             }
-            continue;
-        }
-        if (make_table(dst, page) == NULL) {
-            err = -1;
-            break;
-        }
-        if (!(entry->flags & P_SHARED))
-            entry->flags |= P_COW;
-        if (entry->data != held) {
-            if (held != NULL)
-                atomic_fetch_add(&held->refcount, taken);
-            held = entry->data;
-            taken = 0;
-        }
-        taken++;
-        fill_entries(dst, page, page + 1, entry->data, entry->offset, entry->flags & ~P_LOCKED);
-        if (page != run_end) {
-            extents_add(dst, run_start, run_end);
-            run_start = page;
-        }
-        run_end = page + 1;
+            if (!(entry->flags & P_SHARED))
+                entry->flags |= P_COW;
+            if (entry->data != held) {
+                if (held != NULL)
+                    atomic_fetch_add(&held->refcount, taken);
+                held = entry->data;
+                taken = 0;
+            }
+            taken++;
+            to[PT_INDEX(page, 3)] = (struct pt_entry) {entry->data, entry->offset, entry->flags & ~P_LOCKED};
+            if (page != run_end) {
+                extents_add(dst, run_start, run_end);
+                run_start = page;
+            }
+            run_end = page + 1;
 #if ANON_MMAP_LIMIT_PAGES > 0
-        if (anon_page_is_charged(entry->flags))
-            anon_copied++;
+            if (anon_page_is_charged(entry->flags))
+                anon_copied++;
 #endif
+        }
     }
     extents_add(dst, run_start, run_end);
     if (held != NULL)
