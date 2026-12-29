@@ -1,0 +1,53 @@
+name: Full disk
+on:
+  push:
+    branches: ['work/edge3-full-rig']
+permissions:
+  contents: read
+concurrency:
+  group: full-disk-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  full:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0, ref: 513316ccbe4ff54fdd3f94e28a96390df4b42a30}
+      - run: |
+          sudo apt-get update > /dev/null
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar dash libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools > /dev/null
+      - name: Build
+        id: build
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old" 153c4c61
+          make -C "$RUNNER_TEMP/old" build-arm64-linux CC=clang > "$RUNNER_TEMP/old.log" 2>&1 || tail -30 "$RUNNER_TEMP/old.log"
+          make build-arm64-linux CC=clang > "$RUNNER_TEMP/new.log" 2>&1 || { grep -A5 "error:" "$RUNNER_TEMP/new.log"; exit 1; }
+          grep -A5 "warning:.*" "$RUNNER_TEMP/new.log" | grep -A5 "fs/fake" || true
+      - name: Full disk
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash tests/regress/run_full_disk.sh build-arm64-linux/ish build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/small1"
+      - name: Full disk without the change (has to fail)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          if bash tests/regress/run_full_disk.sh "$RUNNER_TEMP/old/build-arm64-linux/ish" build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/small2" > "$RUNNER_TEMP/before" 2>&1; then
+            cat "$RUNNER_TEMP/before"; exit 1
+          fi
+          head -40 "$RUNNER_TEMP/before"
+          grep -q "database or disk is full" "$RUNNER_TEMP/before"
+      - name: Full disk with AddressSanitizer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          CC=clang meson setup build-address -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize=address -Db_lundef=false -Dc_args='-fno-omit-frame-pointer' > /dev/null
+          ninja -C build-address ish > /dev/null || ninja -C build-address | tail -30
+          export ASAN_OPTIONS="handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
+          bash tests/regress/run_full_disk.sh build-address/ish build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/small3"
+      - name: Root file system
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
+          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
+      - name: Fixes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
