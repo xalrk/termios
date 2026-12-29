@@ -646,6 +646,8 @@ static UIWindow *foreground_window(void) {
 - (void)copyPath {
     UIPasteboard.generalPasteboard.string = self.pathToCopy;
     self.label.text = [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)];
+    self.accessibilityLabel = self.label.text;
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.label.text);
 }
 
 // Below any standing banner of a guest command (GuestBanner.h), which must
