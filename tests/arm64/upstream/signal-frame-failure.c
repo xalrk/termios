@@ -25,8 +25,7 @@ void *__wrap_malloc(size_t n) {
 }
 void *__real_mmap64(void *, size_t, int, int, int, off_t);
 void *__wrap_mmap64(void *a, size_t n, int prot, int flags, int fd, off_t off) {
-    // The stack grows down to the frame at once, by more than a page.
-    if (injection == 1 && n <= 4 * PAGE_SIZE) {
+    if (injection == 1 && n == PAGE_SIZE) {
         injection = 0; failures++; errno = ENOMEM; return MAP_FAILED;
     }
     return __real_mmap64(a, n, prot, flags, fd, off);

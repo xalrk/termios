@@ -35,10 +35,6 @@ extern void (*sock_listen_refused_hook)(const char *what);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);
-
-// Whether a TCP socket has an urgent byte that has not been read, on a host
-// whose poll() does not say it (Darwin). False elsewhere.
-bool sock_urgent(struct fd *sock);
 // Releases messages in flight that only sockets in flight could receive
 // (fs/sock.c); fd_close calls it.
 void sock_scm_collect(void);
@@ -123,7 +119,6 @@ struct cmsghdr64_ {
 };
 #endif
 #define SCM_RIGHTS_ 1
-#define SCM_CREDENTIALS_ 2
 // copied and ported from musl
 #define CMSG_LEN_(cmsg) (((cmsg)->len + sizeof(dword_t) - 1) & ~(dword_t)(sizeof(dword_t) - 1))
 #define CMSG_NEXT_(cmsg) ((uint8_t *)(cmsg) + CMSG_LEN_(cmsg))
@@ -152,7 +147,6 @@ struct scm {
     dev_t dev;          // identity of the host descriptor that names them
     ino_t ino;
     int keep;           // the other end of that pipe, or -1
-    struct ucred_ cred; // who sent it
     unsigned num_fds;
     struct fd *fds[];
 };
@@ -234,9 +228,6 @@ static inline int sock_type_to_real(int type, int protocol) {
 #define MSG_EOR_    0x80
 #define MSG_WAITALL_ 0x100
 #define MSG_ERRQUEUE_ 0x2000
-#define MSG_NOSIGNAL_ 0x4000
-#define MSG_MORE_ 0x8000
-#define MSG_WAITFORONE_ 0x10000
 #define MSG_CMSG_CLOEXEC_ 0x40000000
 
 static inline int sock_flags_to_real(int fake) {
@@ -251,10 +242,7 @@ static inline int sock_flags_to_real(int fake) {
 #ifdef MSG_ERRQUEUE
     if (fake & MSG_ERRQUEUE_) real |= MSG_ERRQUEUE;
 #endif
-#ifdef MSG_MORE
-    if (fake & MSG_MORE_) real |= MSG_MORE;
-#endif
-    if (fake & ~(MSG_OOB_|MSG_PEEK_|MSG_CTRUNC_|MSG_TRUNC_|MSG_DONTWAIT_|MSG_EOR_|MSG_WAITALL_|MSG_ERRQUEUE_|MSG_NOSIGNAL_|MSG_MORE_))
+    if (fake & ~(MSG_OOB_|MSG_PEEK_|MSG_CTRUNC_|MSG_TRUNC_|MSG_DONTWAIT_|MSG_EOR_|MSG_WAITALL_|MSG_ERRQUEUE_))
         TRACE("unimplemented socket flags %d\n", fake);
     return real;
 }
@@ -284,23 +272,14 @@ static inline int sock_flags_from_real(int real) {
 #define SO_REUSEADDR_ 2
 #define SO_TYPE_ 3
 #define SO_ERROR_ 4
-#define SO_DONTROUTE_ 5
 #define SO_BROADCAST_ 6
 #define SO_SNDBUF_ 7
 #define SO_RCVBUF_ 8
 #define SO_KEEPALIVE_ 9
-#define SO_OOBINLINE_ 10
-#define SO_PRIORITY_ 12
 #define SO_LINGER_ 13
 #define SO_REUSEPORT_ 15
-#define SO_PASSCRED_ 16
 #define SO_PEERCRED_ 17
-#define SO_RCVLOWAT_ 18
-#define SO_SNDLOWAT_ 19
 #define SO_TIMESTAMP_ 29
-#define SO_ACCEPTCONN_ 30
-#define SO_SNDBUFFORCE_ 32
-#define SO_RCVBUFFORCE_ 33
 #define SO_PROTOCOL_ 38
 #define SO_DOMAIN_ 39
 // 64-bit guests (musl and glibc on arm64) use 20 and 21, with a 64-bit
@@ -317,35 +296,16 @@ static inline int sock_flags_from_real(int real) {
 #define IP_RECVERR_ 11
 #define IP_RECVTTL_ 12
 #define IP_RECVTOS_ 13
-#define IP_FREEBIND_ 15
-#define IP_BIND_ADDRESS_NO_PORT_ 24
-#define IP_MULTICAST_IF_ 32
-#define IP_MULTICAST_TTL_ 33
-#define IP_MULTICAST_LOOP_ 34
 #define TCP_NODELAY_ 1
-#define TCP_MAXSEG_ 2
 #define TCP_CORK_ 3
 #define TCP_KEEPIDLE_ 4
 #define TCP_KEEPINTVL_ 5
 #define TCP_KEEPCNT_ 6
-#define TCP_SYNCNT_ 7
-#define TCP_LINGER2_ 8
 #define TCP_DEFER_ACCEPT_ 9
-#define TCP_WINDOW_CLAMP_ 10
 #define TCP_INFO_ 11
-#define TCP_QUICKACK_ 12
 #define TCP_CONGESTION_ 13
-#define TCP_USER_TIMEOUT_ 18
-#define TCP_FASTOPEN_ 23
-#define TCP_NOTSENT_LOWAT_ 25
-#define TCP_FASTOPEN_CONNECT_ 30
 #define IPV6_UNICAST_HOPS_ 16
-#define IPV6_MULTICAST_IF_ 17
-#define IPV6_MULTICAST_HOPS_ 18
-#define IPV6_MULTICAST_LOOP_ 19
-#define IPV6_MTU_DISCOVER_ 23
 #define IPV6_RECVERR_ 25
-#define IPV6_DONTFRAG_ 62
 #define IPV6_V6ONLY_ 26
 #define IPV6_TCLASS_ 67
 #define ICMP6_FILTER_ 1
@@ -358,12 +318,7 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_ERROR_: return SO_ERROR;
             case SO_BROADCAST_: return SO_BROADCAST;
             case SO_KEEPALIVE_: return SO_KEEPALIVE;
-#ifdef __APPLE__
-            // Darwin's SO_LINGER counts hundredths of a second.
-            case SO_LINGER_: return SO_LINGER_SEC;
-#else
             case SO_LINGER_: return SO_LINGER;
-#endif
             case SO_SNDBUF_: return SO_SNDBUF;
             case SO_RCVBUF_: return SO_RCVBUF;
             case SO_TIMESTAMP_: return SO_TIMESTAMP;
@@ -374,10 +329,6 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_SNDTIMEO_OLD_: return SO_SNDTIMEO;
 #endif
             case SO_REUSEPORT_: return SO_REUSEPORT;
-            case SO_DONTROUTE_: return SO_DONTROUTE;
-            case SO_OOBINLINE_: return SO_OOBINLINE;
-            case SO_RCVLOWAT_: return SO_RCVLOWAT;
-            case SO_SNDLOWAT_: return SO_SNDLOWAT;
         } break;
         case IPPROTO_TCP: switch (fake) {
             case TCP_NODELAY_: return TCP_NODELAY;
@@ -392,8 +343,7 @@ static inline int sock_opt_to_real(int fake, int level) {
 #endif
             case TCP_KEEPINTVL_: return TCP_KEEPINTVL;
             case TCP_KEEPCNT_: return TCP_KEEPCNT;
-            case TCP_MAXSEG_: return TCP_MAXSEG;
-            case TCP_NOTSENT_LOWAT_: return TCP_NOTSENT_LOWAT;
+            case TCP_DEFER_ACCEPT_: return 0; // unimplemented
 #if defined(__linux__)
             case TCP_INFO_: return TCP_INFO;
             case TCP_CONGESTION_: return TCP_CONGESTION;
@@ -411,9 +361,6 @@ static inline int sock_opt_to_real(int fake, int level) {
                 return 0;
 #endif
             case IP_RECVTTL_: return IP_RECVTTL;
-            case IP_MULTICAST_IF_: return IP_MULTICAST_IF;
-            case IP_MULTICAST_TTL_: return IP_MULTICAST_TTL;
-            case IP_MULTICAST_LOOP_: return IP_MULTICAST_LOOP;
             case IP_RECVTOS_: return IP_RECVTOS;
         } break;
         case IPPROTO_IPV6: switch (fake) {
@@ -425,9 +372,6 @@ static inline int sock_opt_to_real(int fake, int level) {
                 return 0;
 #endif
             case IPV6_TCLASS_: return IPV6_TCLASS;
-            case IPV6_MULTICAST_IF_: return IPV6_MULTICAST_IF;
-            case IPV6_MULTICAST_HOPS_: return IPV6_MULTICAST_HOPS;
-            case IPV6_MULTICAST_LOOP_: return IPV6_MULTICAST_LOOP;
             case IPV6_V6ONLY_: return IPV6_V6ONLY;
         } break;
     }

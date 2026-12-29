@@ -5,7 +5,7 @@
 #include "kernel/calls.h"
 #include "fs/dev.h"
 #include "fs/proc.h"
-#include "kernel/ipc.h"
+#include "kernel/random.h"
 #include "platform/platform.h"
 
 static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -14,6 +14,93 @@ static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data 
     proc_printf(buf, "%s version %s %s\n", uts.system, uts.release, uts.version);
     return 0;
 }
+
+// /proc/sys/kernel: the same strings as uname(2) and /proc/version.
+static int proc_show_osrelease(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.release);
+    return 0;
+}
+
+static int proc_show_ostype(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.system);
+    return 0;
+}
+
+static int proc_show_kernel_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.version);
+    return 0;
+}
+
+static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.hostname);
+    return 0;
+}
+
+// /proc/sys/kernel/random: uuid is a new random (version 4) UUID at each
+// read; boot_id is one, fixed for the life of the emulator.
+static void proc_print_uuid(struct proc_data *buf, const unsigned char b[16]) {
+    proc_printf(buf, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
+static int proc_new_uuid(unsigned char b[16]) {
+    if (get_random((char *) b, 16) != 0)
+        return _EIO;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    return 0;
+}
+
+static int proc_show_uuid(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    unsigned char b[16];
+    int err = proc_new_uuid(b);
+    if (err < 0)
+        return err;
+    proc_print_uuid(buf, b);
+    return 0;
+}
+
+static int proc_show_boot_id(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    static lock_t boot_id_lock = LOCK_INITIALIZER;
+    static unsigned char boot_id[16];
+    static bool boot_id_set;
+    int err = 0;
+    lock(&boot_id_lock);
+    if (!boot_id_set) {
+        err = proc_new_uuid(boot_id);
+        boot_id_set = err == 0;
+    }
+    unsigned char b[16];
+    memcpy(b, boot_id, sizeof(b));
+    unlock(&boot_id_lock);
+    if (err < 0)
+        return err;
+    proc_print_uuid(buf, b);
+    return 0;
+}
+
+static struct proc_children proc_sys_kernel_random_children = PROC_CHILDREN({
+    {"boot_id", .show = proc_show_boot_id},
+    {"uuid", .show = proc_show_uuid},
+});
+
+// in alphabetical order
+static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
+    {"hostname", .show = proc_show_hostname},
+    {"osrelease", .show = proc_show_osrelease},
+    {"ostype", .show = proc_show_ostype},
+    {"random", S_IFDIR, .children = &proc_sys_kernel_random_children},
+    {"version", .show = proc_show_kernel_version},
+});
 
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct cpu_usage usage = get_cpu_usage();
@@ -87,8 +174,6 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "AnonPages:      ", used_bytes > shmem_bytes ? used_bytes - shmem_bytes : 0);
     show_kb(buf, "Mapped:         ", 0);
     show_kb(buf, "Slab:           ", 0);
-    show_kb(buf, "CommitLimit:    ", usage.total / 2);
-    show_kb(buf, "Committed_AS:   ", used_bytes);
     return 0;
 }
 
@@ -128,23 +213,25 @@ static void proc_print_escaped(struct proc_data *buf, const char *str) {
     }
 }
 
-// The flags of the mount itself. For /proc/mounts, which has one list for the
-// mount and its file system, readonly is that of either.
-static void proc_print_mount_flags(struct proc_data *buf, int flags, bool readonly) {
-    static const struct { int flag; const char *name; } names[] = {
-        {MS_NOSUID_, "nosuid"}, {MS_NODEV_, "nodev"}, {MS_NOEXEC_, "noexec"}, {MS_NOATIME_, "noatime"},
-        {MS_NODIRATIME_, "nodiratime"}, {MS_RELATIME_, "relatime"}, {MS_NOSYMFOLLOW_, "nosymfollow"},
-    };
-    proc_printf(buf, "%s", readonly ? "ro" : "rw");
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        if (flags & names[i].flag)
-            proc_printf(buf, ",%s", names[i].name);
-    }
+#define proc_printf_comma(buf, at_start, format, ...) do { \
+    proc_printf((buf), "%s" format, *(at_start) ? "" : ",", ##__VA_ARGS__); \
+    *(at_start) = false; \
+} while (0)
+
+static void proc_print_mount_flags(struct proc_data *buf, struct mount *mount) {
+    bool at_start = true;
+    proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
+    if (mount->flags & MS_NOSUID_)
+        proc_printf_comma(buf, &at_start, "nosuid");
+    if (mount->flags & MS_NODEV_)
+        proc_printf_comma(buf, &at_start, "nodev");
+    if (mount->flags & MS_NOEXEC_)
+        proc_printf_comma(buf, &at_start, "noexec");
 }
 
-// The mount a mount point lies in: the next mount in the list (which has the
-// newest first) whose mount point is the same path or one of its parent
-// directories.
+// The mount a mount point lies in: the next mount in the list (which is
+// sorted by decreasing length of mount point, newest first among equals)
+// whose mount point is the same path or one of its parent directories.
 static struct mount *proc_mount_parent(struct mount *mount) {
     const char *point = mount->point;
     for (struct list *l = mount->mounts.next; l != &mounts; l = l->next) {
@@ -159,25 +246,11 @@ static struct mount *proc_mount_parent(struct mount *mount) {
 struct proc_mount_row {
     struct mount *mount;
     unsigned id, parent;
-    int flags;
-    bool fs_readonly;
-    const char *source; // the mount's own, or a constant
-    char *point, *root, *info; // copies: these change while it is mounted
 };
 
 static int proc_mount_row_compare(const void *a, const void *b) {
     unsigned x = ((const struct proc_mount_row *) a)->id, y = ((const struct proc_mount_row *) b)->id;
     return x < y ? -1 : x > y;
-}
-
-static void proc_mount_rows_free(struct proc_mount_row *rows, size_t count) {
-    for (size_t i = 0; i < count; i++) {
-        mount_release(rows[i].mount);
-        free(rows[i].point);
-        free(rows[i].root);
-        free(rows[i].info);
-    }
-    free(rows);
 }
 
 // The mount table in the order the mounts were made, as Linux lists it. Each
@@ -189,36 +262,34 @@ static struct proc_mount_row *proc_mount_rows(size_t *count) {
     size_t capacity = list_size(&mounts);
     struct proc_mount_row *rows = calloc(capacity ? capacity : 1, sizeof(*rows));
     *count = 0;
-    bool complete = rows != NULL;
     if (rows != NULL) {
         struct mount *mount;
         list_for_each_entry(&mounts, mount, mounts) {
-            struct proc_mount_row *row = &rows[(*count)++];
-            struct mount *origin = mount->origin != NULL ? mount->origin : mount;
-            row->mount = mount;
+            rows[*count].mount = mount;
+            rows[*count].id = mount->id;
+            rows[*count].parent = proc_mount_parent(mount)->id;
             mount->refcount++;
-            row->id = mount->id;
-            row->parent = proc_mount_parent(mount)->id;
-            row->flags = mount->flags;
-            row->fs_readonly = origin->sb_readonly;
-            // The root file system's source is the app's own path on the
-            // host: name it "rootfs" instead.
-            row->source = origin->point[0] == '\0' && strcmp(origin->fs->name, "fake") == 0 ? "rootfs" :
-                mount->source[0] != '\0' ? mount->source : "none";
-            row->point = strdup(mount->point[0] == '\0' ? "/" : mount->point);
-            row->root = strdup(mount->root != NULL && mount->root[0] != '\0' ? mount->root : "/");
-            row->info = strdup(origin->info);
-            if (row->point == NULL || row->root == NULL || row->info == NULL)
-                complete = false;
+            (*count)++;
         }
     }
     unlock(&mounts_lock);
-    if (!complete) {
-        proc_mount_rows_free(rows, *count);
-        return NULL;
-    }
-    qsort(rows, *count, sizeof(*rows), proc_mount_row_compare);
+    if (rows != NULL)
+        qsort(rows, *count, sizeof(*rows), proc_mount_row_compare);
     return rows;
+}
+
+static void proc_mount_rows_free(struct proc_mount_row *rows, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        mount_release(rows[i].mount);
+    free(rows);
+}
+
+// The root file system's source is the app's own path on the host: name it
+// "rootfs" instead.
+static const char *proc_mount_source(struct mount *mount) {
+    if (mount->point[0] == '\0' && strcmp(mount->fs->name, "fake") == 0)
+        return "rootfs";
+    return mount->source[0] != '\0' ? mount->source : "none";
 }
 
 int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -227,14 +298,15 @@ int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     if (rows == NULL)
         return _ENOMEM;
     for (size_t i = 0; i < count; i++) {
-        proc_print_escaped(buf, rows[i].source);
+        struct mount *mount = rows[i].mount;
+        proc_print_escaped(buf, proc_mount_source(mount));
         proc_printf(buf, " ");
-        proc_print_escaped(buf, rows[i].point);
-        proc_printf(buf, " %s ", rows[i].mount->fs->name);
-        proc_print_mount_flags(buf, rows[i].flags, (rows[i].flags & MS_READONLY_) || rows[i].fs_readonly);
-        if (rows[i].info[0] != '\0') {
+        proc_print_escaped(buf, mount->point[0] == '\0' ? "/" : mount->point);
+        proc_printf(buf, " %s ", mount->fs->name);
+        proc_print_mount_flags(buf, mount);
+        if (strcmp(mount->info, "") != 0) {
             proc_printf(buf, ",");
-            proc_print_escaped(buf, rows[i].info);
+            proc_print_escaped(buf, mount->info);
         }
         proc_printf(buf, " 0 0\n");
     }
@@ -252,25 +324,24 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
     if (rows == NULL)
         return _ENOMEM;
     for (size_t i = 0; i < count; i++) {
-        struct mount *mount = rows[i].mount->origin != NULL ? rows[i].mount->origin : rows[i].mount;
+        struct mount *mount = rows[i].mount;
         struct statbuf stat = {0};
         if (mount->fs->dev != NULL)
             stat.dev = mount->fs->dev(mount);
         else if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
             stat.dev = 0;
-        proc_printf(buf, "%u %u %d:%d ", rows[i].id, rows[i].parent,
+        const char *point = mount->point[0] == '\0' ? "/" : mount->point;
+        proc_printf(buf, "%u %u %d:%d / ", rows[i].id, rows[i].parent,
                 dev_major(stat.dev), dev_minor(stat.dev));
-        proc_print_escaped(buf, rows[i].root);
+        proc_print_escaped(buf, point);
         proc_printf(buf, " ");
-        proc_print_escaped(buf, rows[i].point);
-        proc_printf(buf, " ");
-        proc_print_mount_flags(buf, rows[i].flags, rows[i].flags & MS_READONLY_);
+        proc_print_mount_flags(buf, mount);
         proc_printf(buf, " - %s ", mount->fs->name);
-        proc_print_escaped(buf, rows[i].source);
-        proc_printf(buf, " %s", rows[i].fs_readonly ? "ro" : "rw");
-        if (rows[i].info[0] != '\0') {
+        proc_print_escaped(buf, proc_mount_source(mount));
+        proc_printf(buf, " %s", mount->flags & MS_READONLY_ ? "ro" : "rw");
+        if (strcmp(mount->info, "") != 0) {
             proc_printf(buf, ",");
-            proc_print_escaped(buf, rows[i].info);
+            proc_print_escaped(buf, mount->info);
         }
         proc_printf(buf, "\n");
     }
@@ -280,62 +351,21 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
-
-static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uptime_info uptime = get_uptime();
-    uint64_t loads[] = {uptime.load_1m, uptime.load_5m, uptime.load_15m};
-    for (int i = 0; i < 3; i++) {
-        uint64_t hundredths = (loads[i] * 100 + (1 << 15)) >> 16;
-        proc_printf(buf, "%"PRIu64".%02"PRIu64" ", hundredths / 100, hundredths % 100);
-    }
-    unsigned running = 0, threads = 0;
-    lock(&pids_lock);
-    for (dword_t pid = 1; pid <= MAX_PID; pid++) {
-        struct task *task = pid_get_task(pid);
-        if (task == NULL)
-            continue;
-        threads++;
-        if (!proc_task_waits(task))
-            running++;
-    }
-    int last = pid_last;
-    unlock(&pids_lock);
-    proc_printf(buf, "%u/%u %d\n", running != 0 ? running : 1, threads, last);
-    return 0;
-}
-
-static int proc_show_swaps(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    proc_printf(buf, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
-    return 0;
-}
-
-// No boot loader gave the kernel a command line.
-static int proc_show_cmdline(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    proc_printf(buf, "\n");
-    return 0;
-}
-
-static struct proc_children proc_sysvipc_children = PROC_CHILDREN({
-    {"msg", .show = ipc_show_msg},
-    {"sem", .show = ipc_show_sem},
-    {"shm", .show = ipc_show_shm},
+static struct proc_children proc_sys_children = PROC_CHILDREN({
+    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children},
 });
 
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
-    {"cmdline", .show = proc_show_cmdline},
     {"cpuinfo", .show = proc_show_cpuinfo},
     {"ish", S_IFDIR, .children = &proc_ish_children},
-    {"filesystems", .show = proc_show_filesystems},
-    {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
     {"mounts", .show = proc_show_mounts},
     {"net", S_IFDIR, .children = &proc_net_children},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
     {"stat", .show = proc_show_stat},
-    {"swaps", .show = proc_show_swaps},
     {"sys", S_IFDIR, .children = &proc_sys_children},
-    {"sysvipc", S_IFDIR, .children = &proc_sysvipc_children},
     {"uptime", .show = proc_show_uptime},
     {"version", .show = proc_show_version},
 };
@@ -362,10 +392,9 @@ bool proc_root_lookup(const char *name, struct proc_entry *entry) {
     // A zombie keeps its directory until it is reaped, as on Linux.
     lock(&pids_lock);
     bool exists = pid_get_task_zombie(pid) != NULL;
-    dword_t serial = exists ? pid_get(pid)->serial : 0;
     unlock(&pids_lock);
     if (exists)
-        *entry = (struct proc_entry) {.meta = &proc_pid, .index = pid + PROC_ROOT_LEN - 1, .pid = pid, .pid_serial = serial};
+        *entry = (struct proc_entry) {.meta = &proc_pid, .index = pid + PROC_ROOT_LEN - 1, .pid = pid};
     return exists;
 }
 

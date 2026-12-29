@@ -47,16 +47,16 @@ int main(void) {
     target = NULL;
     assert(n > 0 && checked == 1);
     assert(strstr(text, "1 (stat-fixture) R ") == text);
-    // Fields 3..52 follow the command; verify the signal snapshot (31..34).
+    // Fields 3..39 follow the command; verify the signal snapshot (31..34).
     char *p = strchr(text, ')') + 2, *save;
     unsigned field=3;
     for(char *s=strtok_r(p," \n",&save);s;s=strtok_r(NULL," \n",&save),field++) {
         if(field==31) assert(strtoul(s,NULL,10)==(1ul << (SIGUSR1_-1)));
         if(field==32) assert(strtoul(s,NULL,10)==(1ul << (SIGUSR2_-1)));
-        if(field==33) assert(strtoul(s,NULL,10)==(1ul << (SIGUSR1_-1)));
-        if(field==34) assert(strtoul(s,NULL,10)==(1ul << (SIGUSR2_-1)));
+        if(field==33) assert(strtoul(s,NULL,10)==(1ul << SIGUSR1_));
+        if(field==34) assert(strtoul(s,NULL,10)==(1ul << SIGUSR2_));
     }
-    assert(field == 53);
+    assert(field == 40);
     fd_close(fd);
     puts("proc-stat-locks-ok: no group/general-to-sighand nesting; signal fields preserved");
 }

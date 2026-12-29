@@ -12,9 +12,6 @@ dword_t sys_stime(addr_t time);
 #define CLOCK_REALTIME_COARSE_ 5
 #define CLOCK_MONOTONIC_COARSE_ 6
 #define CLOCK_BOOTTIME_ 7
-#define CLOCK_REALTIME_ALARM_ 8
-#define CLOCK_BOOTTIME_ALARM_ 9
-#define CLOCK_TAI_ 11
 dword_t sys_clock_gettime(dword_t clock, addr_t tp);
 dword_t sys_clock_settime(dword_t clock, addr_t tp);
 dword_t sys_clock_getres(dword_t clock, addr_t res_addr);
@@ -79,22 +76,6 @@ struct tms_ {
 #ifdef GUEST_ARM64
 _Static_assert(sizeof(struct tms_) == 32, "struct tms on AArch64");
 #endif
-
-struct tgroup;
-struct posix_timer;
-// Stops one of a process's POSIX timers, if it is set.
-void posix_timer_free(struct posix_timer *timer);
-// execve: the new program starts without the old one's POSIX timers.
-void posix_timers_exec(struct tgroup *group);
-// A timer's signal was taken off the queue: how many periods it stands for
-// besides its own (si_overrun). Sighand lock held.
-int posix_timer_take_overrun(struct tgroup *group, int_t timer_id);
-// Sets the timer behind RLIMIT_CPU by the limit, with pids_lock held. False
-// when the timer's callback, which waits for pids_lock, is in the way: let go
-// of the lock and try again.
-bool cpu_limit_set(struct tgroup *group);
-// Frees the timers on CPU time but the POSIX ones, with pids_lock held.
-void cpu_timers_free(struct tgroup *group);
 
 int_t sys_setitimer(int_t which, addr_t new_val, addr_t old_val);
 int_t sys_getitimer(int_t which, addr_t val_addr);

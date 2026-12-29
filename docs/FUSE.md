@@ -114,17 +114,15 @@ Memory: the protocol, not the daemon, bounds every buffer that the kernel side h
 | 1 | `INIT`, abort, unmount, daemon death | Connection lifetime |
 | 2 | `LOOKUP`, `FORGET`, `BATCH_FORGET`, `GETATTR`, `OPEN`, `RELEASE`, `READ`, `OPENDIR`, `READDIR`, `RELEASEDIR`, `READLINK`, `STATFS` | Read-only use |
 | 3 | `CREATE` (with `MKNOD` + `OPEN` fallback on `ENOSYS`), `MKNOD`, `MKDIR`, `WRITE`, `SETATTR` (size, mode, owner, times including `UTIME_NOW`/`UTIME_OMIT`, with `FATTR_FH` from a descriptor), `UNLINK`, `RMDIR`, `RENAME`, `SYMLINK`, `LINK`, `FLUSH`, `FSYNC`, `FSYNCDIR` | Read-write use |
-| 4 | `GETXATTR`, `SETXATTR`, `LISTXATTR`, `REMOVEXATTR` | Extended attributes |
-| 5 | `INTERRUPT`, notifications `INVAL_INODE`, `INVAL_ENTRY`, `DELETE`, `POLL` (accepted) | Robustness |
+| 4 | `INTERRUPT`, notifications `INVAL_INODE`, `INVAL_ENTRY`, `DELETE`, `POLL` (accepted) | Robustness |
 
-Not sent: `ACCESS`, `GETLK`/`SETLK`/`SETLKW`, `FLOCK`-type locks, `FALLOCATE`, `LSEEK`, `READDIRPLUS`, `RENAME2` with flags, `IOCTL`, `POLL`, `COPY_FILE_RANGE`, `BMAP`, `TMPFILE`, `STATX`, `SETUPMAPPING`. The reasons follow from the VFS:
+Not sent: `ACCESS`, `GETXATTR`, and the other extended-attribute requests, `GETLK`/`SETLK`/`SETLKW`, `FLOCK`-type locks, `FALLOCATE`, `LSEEK`, `READDIRPLUS`, `RENAME2` with flags, `IOCTL`, `POLL`, `COPY_FILE_RANGE`, `BMAP`, `TMPFILE`, `STATX`, `SETUPMAPPING`. The reasons follow from the VFS:
 
 - `access(2)` and permission checks are evaluated by the generic VFS from the file's attributes, which is what `default_permissions` asks for. There is no VFS hook that would forward `access(2)`, so a daemon's `access` handler is not consulted.
 - `fallocate(2)` is implemented generically by extending the file with `SETATTR` size.
 - `flock(2)` locks are kept in this kernel, per node; `fcntl` record locks use the generic inode lock table. Both work between guest processes, as Linux does when the daemon does not implement lock requests.
 - `SEEK_DATA`/`SEEK_HOLE` treat files as having no holes.
-
-Extended attributes go to the daemon under every name except `security.capability`, which cannot be set, and those of access control lists. `SETXATTR` has the short header (`FUSE_SETXATTR_EXT` is not offered). A daemon that answers a request with `ENOSYS` is not sent it again, and the call fails with `ENOTSUP`, as on Linux.
+- The VFS has no extended-attribute operations.
 
 ### Paths, nodes and the VFS
 
@@ -205,7 +203,7 @@ fusermount3 -u /mnt/remote
 | Interrupts, fatal signals, forgets, several mounts, threaded daemons, `poll(2)` on `/dev/fuse` | Works |
 | Private and read-only shared `mmap`, executing binaries from a mount | Works |
 | Writable shared `mmap` | Refused with `ENODEV` |
-| `access(2)` forwarding, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
+| `access(2)` forwarding, extended attributes, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
 | libfuse 3.18.3 `hello`, `hello_ll`, `passthrough` | Work (built with the guest's gcc) |
 | libfuse 3.18.3 `passthrough_ll` | Works: its `fstatat(fd, "", AT_EMPTY_PATH \| AT_SYMLINK_NOFOLLOW)` on `O_PATH` descriptors is answered from the descriptor |
 | git on sshfs | Works: clone (`--no-hardlinks`), build with `make`, run the built binary, commit, push to a bare repository |
@@ -239,7 +237,7 @@ The kernel round trip is a hand-off between two host threads and costs about as 
 - A FUSE daemon is an ordinary guest program with the guest's privileges. The kernel trusts its replies only as far as their format: sizes are checked, names in directory listings may not contain `/`, a node id cannot be reused as the root, and file types do not change under a cached node.
 - A mount is visible to every guest process, as on Linux. Without `allow_other`, only processes whose real, effective, and saved user and group ids equal the mounting user's (`user_id=`, `group_id=`) may use it, and this applies to root too. When everything runs as root and mounts with `user_id=0`, `allow_other` changes nothing; the option matters once processes run as other users.
 - `default_permissions` is in effect for every mount: permission checks use the file's mode bits from the daemon, and root bypasses them.
-- Mounting needs root, as on Linux; other users mount through the setuid `fusermount3`. A mount whose `user_id` is not 0 is always `nosuid` and `nodev`, also after a remount.
+- Mounting needs root, as on Linux; other users mount through the setuid `fusermount3`.
 - A daemon can make callers wait indefinitely. Callers can always be killed; killing the daemon fails every waiting call with `ECONNABORTED` and later ones with `ENOTCONN`, after which `umount` removes the mount. `ISH_FUSE_REQUEST_TIMEOUT` bounds the wait for unattended runs of the command-line runtime.
 - Data passes through host memory of the app; nothing leaves the guest except what the daemon itself sends (for example over `ssh`).
 

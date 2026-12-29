@@ -58,10 +58,7 @@ static void pty_slave_cleanup(struct tty *tty) {
 
 static void pty_master_cleanup(struct tty *tty) {
     struct tty *slave = pty_hangup_other(tty);
-    lock(&slave->lock);
     slave->pty.other = NULL;
-    slave->nameless = true;
-    unlock(&slave->lock);
     tty_release(slave);
 }
 
@@ -112,12 +109,7 @@ static int pty_master_ioctl(struct tty *tty, int cmd, void *arg) {
 }
 
 static int pty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
-    struct tty *other = tty_borrow_other(tty);
-    if (other == NULL)
-        return _EIO;
-    int res = tty_input(other, buf, len, blocking);
-    tty_give_back(other);
-    return res;
+    return tty_input(tty->pty.other, buf, len, blocking);
 }
 
 static int pty_return_eio(struct tty *UNUSED(tty)) {
@@ -168,21 +160,6 @@ int ptmx_open(struct fd *fd) {
     return tty_open(master, fd);
 }
 
-// Opens the slave of a master, which the caller holds. It goes by the name, so
-// that the descriptor has one, and makes sure of what the name led to.
-int pty_open_peer(struct tty *master, int flags) {
-    char name[32];
-    snprintf(name, sizeof(name), "/dev/pts/%d", master->num);
-    struct fd *fd = generic_open(name, flags & ~(O_CREAT_ | O_TRUNC_ | O_EXCL_ | O_CLOEXEC_), 0);
-    if (IS_ERR(fd))
-        return PTR_ERR(fd);
-    if (fd->ops != &tty_dev.fd || fd->tty != master->pty.other) {
-        fd_close(fd);
-        return _EIO;
-    }
-    return f_install(fd, flags & (O_CLOEXEC_ | O_NONBLOCK_));
-}
-
 struct tty *pty_open_fake(struct tty_driver *driver) {
     int pty_num = pty_reserve_next();
     if (pty_num == MAX_PTYS)
@@ -207,24 +184,11 @@ static bool isdigits(const char *str) {
 
 static const struct fd_ops devpts_fdops;
 
-// The slave of that number, or NULL, also while ptmx_open has only reserved
-// the number. Called with ttys_lock.
-static struct tty *devpts_tty(int pty_num) {
-    struct tty *tty = pty_slave.ttys[pty_num];
-    return tty == (void *) 1 ? NULL : tty;
-}
-
 static bool devpts_pty_exists(int pty_num) {
     if (pty_num < 0 || pty_num >= MAX_PTYS)
         return false;
     lock(&ttys_lock);
-    struct tty *tty = devpts_tty(pty_num);
-    bool exists = tty != NULL;
-    if (exists) {
-        lock(&tty->lock);
-        exists = !tty->nameless;
-        unlock(&tty->lock);
-    }
+    bool exists = pty_slave.ttys[pty_num] != NULL;
     unlock(&ttys_lock);
     return exists;
 }
@@ -251,12 +215,10 @@ static int devpts_get_pty_num(const char *path) {
     return pty_num;
 }
 
-static struct fd *devpts_open(struct mount *UNUSED(mount), const char *path, int flags, int UNUSED(mode)) {
+static struct fd *devpts_open(struct mount *UNUSED(mount), const char *path, int UNUSED(flags), int UNUSED(mode)) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return ERR_PTR(_ENOENT);
-    if ((flags & O_CREAT_) && (flags & O_EXCL_))
-        return ERR_PTR(_EEXIST);
     struct fd *fd = fd_create(&devpts_fdops);
     fd->devpts.num = pty_num;
     return fd;
@@ -270,19 +232,15 @@ static int devpts_getpath(struct fd *fd, char *buf) {
     return 0;
 }
 
-// The terminal may have gone since its name was looked up or its file opened.
-static int devpts_stat_num(int pty_num, struct statbuf *stat) {
+static void devpts_stat_num(int pty_num, struct statbuf *stat) {
     if (pty_num == -1) {
         // root
         stat->mode = S_IFDIR | 0755;
         stat->inode = 1;
     } else {
         lock(&ttys_lock);
-        struct tty *tty = devpts_tty(pty_num);
-        if (tty == NULL) {
-            unlock(&ttys_lock);
-            return _ENOENT;
-        }
+        struct tty *tty = pty_slave.ttys[pty_num];
+        assert(tty != NULL);
         lock(&tty->lock);
 
         stat->mode = S_IFCHR | tty->pty.perms;
@@ -294,7 +252,6 @@ static int devpts_stat_num(int pty_num, struct statbuf *stat) {
         unlock(&tty->lock);
         unlock(&ttys_lock);
     }
-    return 0;
 }
 
 static int devpts_setattr_num(int pty_num, struct attr attr) {
@@ -304,11 +261,8 @@ static int devpts_setattr_num(int pty_num, struct attr attr) {
         return _EINVAL;
 
     lock(&ttys_lock);
-    struct tty *tty = devpts_tty(pty_num);
-    if (tty == NULL) {
-        unlock(&ttys_lock);
-        return _ENOENT;
-    }
+    struct tty *tty = pty_slave.ttys[pty_num];
+    assert(tty != NULL);
     lock(&tty->lock);
 
     switch (attr.type) {
@@ -329,25 +283,29 @@ static int devpts_setattr_num(int pty_num, struct attr attr) {
 }
 
 static int devpts_fstat(struct fd *fd, struct statbuf *stat) {
-    return devpts_stat_num(fd->devpts.num, stat);
+    devpts_stat_num(fd->devpts.num, stat);
+    return 0;
 }
 
 static int devpts_stat(struct mount *UNUSED(mount), const char *path, struct statbuf *stat) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return _ENOENT;
-    return devpts_stat_num(pty_num, stat);
+    devpts_stat_num(pty_num, stat);
+    return 0;
 }
 
 static int devpts_setattr(struct mount *UNUSED(mount), const char *path, struct attr attr) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return _ENOENT;
-    return devpts_setattr_num(pty_num, attr);
+    devpts_setattr_num(pty_num, attr);
+    return 0;
 }
 
 static int devpts_fsetattr(struct fd *fd, struct attr attr) {
-    return devpts_setattr_num(fd->devpts.num, attr);
+    devpts_setattr_num(fd->devpts.num, attr);
+    return 0;
 }
 
 static int devpts_readdir(struct fd *fd, struct dir_entry *entry) {

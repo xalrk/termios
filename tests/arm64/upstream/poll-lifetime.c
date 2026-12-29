@@ -16,7 +16,6 @@
 #include "fs/fd.h"
 #include "fs/poll.h"
 #include "fs/real.h"
-#include "fs/sock.h"
 
 static const addr_t input = 0x10000, output = 0x10100;
 struct guest_event { uint32_t events, pad; uint64_t data; };
@@ -40,12 +39,6 @@ static const struct fd_ops ops = {.poll = readiness, .close = closed};
 static struct fd *new_fd(void) { struct fd *fd = fd_create(&ops); assert(fd); return fd; }
 static void barrier(pthread_barrier_t *b) {
     int r = pthread_barrier_wait(b); assert(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
-}
-// A socket nothing is ever sent to. A set with it in sleeps in the host's
-// poller, where the gates below are; the other members have no host side.
-static fd_t idle[2];
-static void add_idle(struct poll *p) {
-    assert(!poll_add_fd(p, f_get(idle[0]), idle[0], POLL_READ, (union poll_fd_info){.num = idle[0]}));
 }
 static pthread_barrier_t entered, resume, add_start;
 static _Thread_local bool waiting, adding, destroying;
@@ -182,8 +175,8 @@ static int callback(void *ctx, int events, union poll_fd_info info) {
 static void *waiter(void *arg) {
     struct job *j = arg; current = task; waiting = true;
     if (j->kind == 0) j->result = sys_epoll_wait(j->number, j->out, 1, 1000);
-    else if (j->kind == 1) j->result = (int)sys_poll(input, 2, 1000);
-    else if (j->kind == 2) j->result = (int)sys_select((j->number > idle[0] ? j->number : idle[0]) + 1, input, 0, 0, 0);
+    else if (j->kind == 1) j->result = (int)sys_poll(input, 1, 1000);
+    else if (j->kind == 2) j->result = (int)sys_select(j->number + 1, input, 0, 0, 0);
     else if (j->kind == 4) j->result = sys_epoll_ctl(j->number, 1, j->target, input);
     else { struct timespec ts = {.tv_sec = 1}; j->result = poll_wait(j->poll, callback, NULL, &ts); }
     current = NULL; return NULL;
@@ -208,7 +201,6 @@ static void epoll_reuse(bool fault) {
     fd_t n = f_install(member, 0); assert(n >= 0);
     struct guest_event ev = {.events = POLL_READ, .data = 0x123456789ULL};
     assert(!user_put(input, ev) && !sys_epoll_ctl(ep, 1, n, input));
-    add_idle(old->epollfd.poll);
     watched_host = old->epollfd.poll->real.fd; host_closes = 0;
     start_gate(); struct job j = {.number = ep, .out = fault ? 1 : output};
     pthread_t t; assert(!pthread_create(&t, NULL, waiter, &j)); barrier(&entered);
@@ -263,8 +255,8 @@ static void ctl_unwind(void) {
 }
 static void select_poll_reuse(int kind, bool fault) {
     struct fd *fd = new_fd(); fd_t n = f_install(fd, 0); assert(n >= 0);
-    if (kind == 1) { struct pollfd_ p[2] = {{.fd = n, .events = POLL_READ}, {.fd = idle[0], .events = POLL_READ}}; assert(!user_put(input, p)); }
-    else { char bits[32] = {0}; assert(n < 256); bit_set(n, bits); bit_set(idle[0], bits); assert(!user_write(input, bits, sizeof(bits))); }
+    if (kind == 1) { struct pollfd_ p = {.fd = n, .events = POLL_READ}; assert(!user_put(input, p)); }
+    else { char bits[32] = {0}; assert(n < 256); bit_set(n, bits); assert(!user_write(input, bits, sizeof(bits))); }
     start_gate(); struct job j = {.kind = kind, .number = n}; pthread_t t;
     assert(!pthread_create(&t, NULL, waiter, &j)); barrier(&entered);
     assert(atomic_load(&fd->refcount) == 2); int before = deaths;
@@ -273,7 +265,7 @@ static void select_poll_reuse(int kind, bool fault) {
     ready_fd = fd; copyout_fault = fault; end_gate(t); ready_fd = NULL; copyout_fault = false;
     assert(j.result == (fault ? _EFAULT : 1) && deaths == before + 1 && f_get(n) == replacement);
     if (!fault && kind == 1) { struct pollfd_ p; assert(!user_get(input, p) && p.revents == POLL_READ); }
-    if (!fault && kind == 2) { char bits[32]; assert(!user_read(input, bits, sizeof(bits)) && bit_test(n, bits) && !bit_test(idle[0], bits)); }
+    if (!fault && kind == 2) { char bits[32]; assert(!user_read(input, bits, sizeof(bits)) && bit_test(n, bits)); }
     assert(atomic_load(&replacement->refcount) == 1 && !f_close(n));
 }
 static void *add_worker(void *arg) {
@@ -309,7 +301,6 @@ static void cleanup_destroy(void) {
 }
 static void retired_nonreuse(void) {
     struct poll *p = poll_create(); assert(!IS_ERR(p)); struct fd *a = new_fd(), *b = new_fd();
-    add_idle(p);
     assert(!poll_add_fd(p, a, 7, POLL_READ | POLL_EDGETRIGGERED, (union poll_fd_info){.num = 7}));
     struct poll_fd *retired = list_first_entry(&p->poll_fds, struct poll_fd, fds);
     start_gate(); struct job j = {.kind = 3, .poll = p}; pthread_t t;
@@ -320,7 +311,7 @@ static void retired_nonreuse(void) {
     assert(live != retired && retired->poll == NULL); live->triggered_types = POLL_READ;
     stale = retired; end_gate(t);
     assert(j.result == _EINTR && backend_calls == 2 && live->triggered_types == POLL_READ);
-    assert(p->waiters == 0 && p->host_waiters == 0 && !p->notified);
+    assert(p->waiters == 0 && p->notify_pipe[0] == -1 && p->notify_pipe[1] == -1);
     assert(!poll_add_fd(p, a, 9, POLL_READ, (union poll_fd_info){0}));
     assert(list_first_entry(&p->poll_fds, struct poll_fd, fds) == retired); // reuse legal now
     poll_destroy(p); assert(!fd_close(a) && !fd_close(b));
@@ -336,7 +327,6 @@ static void *multi_waiter(void *arg) {
 static void simultaneous_retired(void) {
     contended = poll_create(); assert(!IS_ERR(contended));
     struct fd *a = new_fd(), *b = new_fd(), *c = new_fd();
-    add_idle(contended);
     assert(!poll_add_fd(contended, a, 7, POLL_READ | POLL_EDGETRIGGERED, (union poll_fd_info){0}));
     multi_retired = list_first_entry(&contended->poll_fds, struct poll_fd, fds); retired_frees = 0;
     track_pipe = true; pipe_calls = 0; tracked_pipe[0] = tracked_pipe[1] = -1;
@@ -369,16 +359,15 @@ static void simultaneous_retired(void) {
     assert(live->triggered_types == POLL_READ && later->triggered_types == POLL_READ);
     barrier(&slots[1].resume); assert(!pthread_join(threads[1], NULL));
     assert(contended->waiters == 0 && !retired_frees && !host_closes);
-    // The pipe stays for the next wait, with nothing left in it.
-    assert(!contended->host_waiters && !contended->notified);
     for (int i = 0; i < 2; i++) {
-        assert(!pipe_closes[i] && contended->notify_pipe[i] == tracked_pipe[i]);
+        assert(pipe_closes[i] == 1 && contended->notify_pipe[i] == -1);
+        assert(fcntl(tracked_pipe[i], F_GETFD) == -1 && errno == EBADF);
         assert(!pthread_barrier_destroy(&slots[i].entered) && !pthread_barrier_destroy(&slots[i].resume));
     }
+    track_pipe = false;
     assert(!poll_add_fd(contended, a, 10, POLL_READ, (union poll_fd_info){0}));
     assert(list_first_entry(&contended->poll_fds, struct poll_fd, fds) == multi_retired);
     poll_destroy(contended); assert(retired_frees == 1 && host_closes == 1);
-    assert(pipe_closes[0] == 1 && pipe_closes[1] == 1); track_pipe = false;
     multi_retired = NULL; watched_host = -1;
     assert(!fd_close(a) && !fd_close(b) && !fd_close(c));
 }
@@ -387,44 +376,27 @@ static void failure_cleanup(void) {
     struct poll *p = poll_create(); assert(IS_ERR(p) && PTR_ERR(p) == _EMFILE);
     assert(!fail_backend && poll_allocation && poll_frees == 1);
     watch_alloc = false; poll_allocation = NULL;
-    struct timespec zero = {0}, soon = {.tv_nsec = 1000000};
+    p = poll_create(); assert(!IS_ERR(p));
+    watched_host = p->real.fd; host_closes = 0;
+    struct timespec zero = {0};
+    fail_pipe = true; assert(poll_wait(p, callback, NULL, &zero) == _EMFILE && !fail_pipe);
+    assert(!p->waiters && p->notify_pipe[0] == -1 && p->notify_pipe[1] == -1);
     for (int op = EPOLL_CTL_ADD; op <= EPOLL_CTL_MOD; op += 2) {
-        p = poll_create(); assert(!IS_ERR(p)); add_idle(p);
-        watched_host = p->real.fd; host_closes = 0;
-        // A look without a sleep makes no pipe.
-        fail_pipe = true; assert(poll_wait(p, callback, NULL, &zero) == 0 && fail_pipe);
-        assert(poll_wait(p, callback, NULL, &soon) == _EMFILE && !fail_pipe);
-        assert(!p->waiters && !p->host_waiters && p->notify_pipe[0] == -1 && p->notify_pipe[1] == -1);
         track_pipe = true; pipe_calls = 0; tracked_pipe[0] = tracked_pipe[1] = -1;
         notify_failure = op;
-        assert(poll_wait(p, callback, NULL, &soon) == _EIO && !notify_failure);
-        assert(pipe_calls == 1 && !p->waiters && !p->host_waiters && !host_closes && !current->blocking);
+        assert(poll_wait(p, callback, NULL, &zero) == _EIO && !notify_failure);
+        assert(pipe_calls == 1 && !p->waiters && !host_closes && !current->blocking);
         for (int i = 0; i < 2; i++) {
             assert(p->notify_pipe[i] == -1 && pipe_closes[i] == 1);
             assert(fcntl(tracked_pipe[i], F_GETFD) == -1 && errno == EBADF);
         }
         assert(!trylock(&p->lock)); unlock(&p->lock);
-        // A fresh attempt must create a usable pipe, not inherit failed state,
-        // and the attempt after it uses the same one.
-        pipe_calls = 0; assert(poll_wait(p, callback, NULL, &soon) == 0 && pipe_calls == 1);
-        assert(poll_wait(p, callback, NULL, &soon) == 0 && pipe_calls == 1);
-        assert(!pipe_closes[0] && !pipe_closes[1]);
-        poll_destroy(p);
-        assert(host_closes == 1 && pipe_closes[0] == 1 && pipe_closes[1] == 1);
-        track_pipe = false; watched_host = -1;
+        // A fresh attempt must create a usable pipe, not inherit failed state.
+        pipe_calls = 0; assert(poll_wait(p, callback, NULL, &zero) == 0 && pipe_calls == 1);
+        assert(pipe_closes[0] == 1 && pipe_closes[1] == 1);
+        track_pipe = false;
     }
-}
-// poll and select of descriptors without a host side take none of the host's.
-static void no_host_descriptors(void) {
-    struct fd *fd = new_fd(); fd_t n = f_install(fd, 0); assert(n >= 0);
-    struct pollfd_ p = {.fd = n, .events = POLL_READ}; assert(!user_put(input, p));
-    fail_backend = fail_pipe = forbid_wait = true;
-    assert((int)sys_poll(input, 1, 0) == 0 && (int)sys_poll(input, 1, 2) == 0);
-    char bits[32] = {0}; bit_set(n, bits); assert(!user_write(input, bits, sizeof(bits)));
-    struct timeval_ tv = {.usec = 2000}; assert(!user_put(output, tv));
-    assert((int)sys_select(n + 1, input, 0, 0, output) == 0);
-    assert(fail_backend && fail_pipe); fail_backend = fail_pipe = forbid_wait = false;
-    assert(!f_close(n));
+    poll_destroy(p); assert(host_closes == 1); watched_host = -1;
 }
 static int orphan_callback(void *ctx, int events, union poll_fd_info info) {
     (void)ctx; (void)info;
@@ -433,6 +405,7 @@ static int orphan_callback(void *ctx, int events, union poll_fd_info info) {
 }
 static void readiness_orphan(void) {
     struct tgroup *group = task->group;
+    uint64_t progress = atomic_load(&group->last_progress_ns);
     dead_group = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(dead_group != MAP_FAILED);
     contended = poll_create(); assert(!IS_ERR(contended)); ready_fd = new_fd();
@@ -442,6 +415,7 @@ static void readiness_orphan(void) {
     orphan_ready = false; forbid_wait = false;
     assert(task->exiting && task->group == dead_group && status_checks == 1 && orphan_callbacks == 1);
     lock(&pids_lock); task->group = group; task->exiting = false; unlock(&pids_lock);
+    assert(atomic_load(&group->last_progress_ns) == progress);
     assert(!task->blocking && !task->sockrestart.count && list_empty(&task->sockrestart.listen));
     assert(!contended->waiters && contended->notify_pipe[0] == -1 && contended->notify_pipe[1] == -1);
     assert(!trylock(&contended->lock)); unlock(&contended->lock);
@@ -467,11 +441,9 @@ int main(void) {
     alarm(15); assert(!mount_root(&realfs, "/") && !become_first_process()); task = current;
     task->group->limits[RLIMIT_NOFILE_].cur = 256;
     write_wrlock(&task->mem->lock); assert(!pt_map_nothing(task->mem, input >> PAGE_BITS, 1, P_READ | P_WRITE)); write_wrunlock(&task->mem->lock);
-    assert(!sys_socketpair(AF_LOCAL_, SOCK_STREAM_, 0, input) && !user_get(input, idle));
     retained_lookup(); epoll_reuse(false); epoll_reuse(true); ctl_unwind(); ctl_reuse(false); ctl_reuse(true);
     for (int kind = 1; kind <= 2; kind++) { select_poll_reuse(kind, false); select_poll_reuse(kind, true); }
-    atomic_add(); cleanup_destroy(); retired_nonreuse(); simultaneous_retired(); failure_cleanup(); no_host_descriptors(); guest_poll_entries(); readiness_orphan();
-    assert(!f_close(idle[0]) && !f_close(idle[1]));
+    atomic_add(); cleanup_destroy(); retired_nonreuse(); simultaneous_retired(); failure_cleanup(); guest_poll_entries(); readiness_orphan();
     for (unsigned i = 0; i < task->files->size; i++) assert(!f_get(i));
-    puts("poll-lifetime-ok: retained lookup/epfd reuse/EFAULT/ctl/select/poll/atomic ADD/destroy/retired ABA/multiple waiters/shared notify/failure cleanup/no host descriptors/guest entries/pinned status with poll lock dropped/readiness orphan PROT_NONE unwind");
+    puts("poll-lifetime-ok: retained lookup/epfd reuse/EFAULT/ctl/select/poll/atomic ADD/destroy/retired ABA/multiple waiters/shared notify/failure cleanup/guest entries/pinned status with poll lock dropped/readiness orphan PROT_NONE unwind");
 }

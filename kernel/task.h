@@ -33,31 +33,11 @@ struct task {
     uid_t_ euid, egid;
     uid_t_ suid, sgid;
     // File system ids: set to euid and egid whenever those change, and by
-    // setfsuid and setfsgid: whose files these are and who opens them.
+    // setfsuid and setfsgid. Nothing checks them yet.
     uid_t_ fsuid, fsgid;
 #define MAX_GROUPS 32
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];
-    // Capabilities are not checked: euid 0 may do everything, others nothing
-    // of what needs one. These are what capset and prctl took away or set,
-    // for capget, prctl and /proc to report (task_cap_permitted).
-    uint64_t cap_perm_dropped, cap_eff_dropped, cap_bset_dropped, cap_inheritable;
-    uint64_t cap_ambient; // as raised, see task_cap_ambient
-    dword_t securebits;
-    bool keep_caps; // prctl(PR_SET_KEEPCAPS)
-    // Scheduling attributes, per thread and inherited by fork. Reported back
-    // and checked as on Linux; the host schedules all threads alike.
-    // Locked by pids_lock.
-    struct {
-        int nice; // -20 to 19
-        int policy;
-        int priority; // of a real-time policy, else 0
-        bool reset_on_fork;
-        uint64_t runtime, deadline, period; // SCHED_DEADLINE
-        uint64_t cpus_excluded; // by sched_setaffinity
-        int ioprio;
-    } sched;
-    uint64_t timer_slack_ns, default_timer_slack_ns;
     char comm[16] __strncpy_safe; // locked by general_lock
     // When the thread was made, on the clock of /proc/uptime
     // (task_boot_clock_ns): /proc/PID/stat's start time.
@@ -74,7 +54,6 @@ struct task {
     // sharing this through sighand corrupts signal delivery between threads.
     addr_t altstack;
     dword_t altstack_size;
-    dword_t altstack_flags; // SS_AUTODISARM, while there is one
     sigset_t_ blocked;
     sigset_t_ pending;
     sigset_t_ waiting; // if nonzero, an ongoing call to sigtimedwait is waiting on these
@@ -87,15 +66,15 @@ struct task {
     // Set when thread is in a blocking syscall (futex_wait, poll_wait, etc.)
     // Used for deadlock detection: if all threads are blocking, it's a hang.
     bool blocking;
-    // Set while the thread runs a system call; /proc shows it as sleeping in
-    // one that can wait (proc_task_waits).
+    // Set while the thread runs a system call; /proc shows it as sleeping,
+    // since a call that takes long enough to be seen is waiting for something.
     bool in_syscall;
-    // Set while a native handler runs in the place of a program, which is
-    // one long execve.
-    bool in_handler;
     // Per-thread pipe for futex_wait wakeup (reused across calls to avoid
     // pipe creation overhead in Go runtime spin loops)
     int futex_pipe[2]; // [0]=read, [1]=write; -1 if not yet created
+    // Timestamp (CLOCK_MONOTONIC ns) of last time blocking became false.
+    // Used by deadlock detector to check how long ALL threads have been stuck.
+    uint64_t last_unblocked_ns;
 
     struct {
         // Locks all ptrace-related things
@@ -105,7 +84,6 @@ struct task {
         bool traced;
         bool stopped;
         int signal;
-        int resume_signal; // what PTRACE_CONT lets through
         struct siginfo_ info;
         int trap_event;
         unsigned options; // PTRACE_SETOPTIONS (only PTRACE_O_EXITKILL acts)
@@ -116,9 +94,6 @@ struct task {
     // prctl(PR_SET_NO_NEW_PRIVS): exec ignores set-user and set-group ID
     // bits; inherited by fork and kept across exec, never cleared
     bool no_new_privs;
-    // What seccomp(2) set (kernel/seccomp.c). Changed with pids_lock held.
-    int seccomp_mode;
-    struct seccomp_filter *seccomp_filter;
 
     // locked by pids_lock
     struct task *parent;
@@ -156,10 +131,7 @@ struct task {
     // epoll wait woken for a signal another thread took).
     bool syscall_restart_nohand;
     bool syscall_restart_block;
-    // syscall_restart_always: after any handler too (ERESTARTNOINTR: a
-    // priority-inheritance lock).
     bool syscall_restart_untaken;
-    bool syscall_restart_always;
     // What restart_syscall goes on with: an interrupted relative sleep's
     // deadline on the monotonic clock, and where its remainder goes.
     bool restart_sleep;
@@ -199,13 +171,7 @@ struct task {
         cond_t cond;
         lock_t lock;
     } *vfork;
-    // EXIT_SIGNAL_NONE: started by the app and not by clone. init is told
-    // nothing, and waits for it like for any other.
-#define EXIT_SIGNAL_NONE (-1)
     int exit_signal;
-    // The parent process's exec_count when this one was made: once it differs
-    // the parent is told with SIGCHLD (task_exit_signal). Locked by pids_lock.
-    unsigned parent_exec;
 
     // lock for anything that needs locking but is not covered by some other lock
     // specifically: comm, mm
@@ -257,15 +223,8 @@ bool pgrp_orphaned_locked(pid_t_ pgid);
 // (pids_lock held).
 void session_drop_tty(pid_t_ sid);
 
-// A timer on CPU time (kernel/time.c).
-struct cpu_timer;
-
 struct posix_timer {
     struct timer *timer;
-    struct cpu_timer *cpu_timer; // instead of timer, for a CPU-time clock
-    // Periods gone by since the signal last taken; what that one reported.
-    _Atomic uint64_t missed;
-    _Atomic int overrun;
     int_t timer_id;
     struct tgroup *tgroup;
     pid_t_ thread_pid;
@@ -286,15 +245,8 @@ struct tgroup {
     // the children waited for with theirs. Locked by pids_lock.
     struct cpu_time ended_cpu_time;
     struct cpu_time children_cpu_time;
-    // The most pages the process, and any child waited for, was seen with
-    // (mm_resident_pages): looked at when it asks and as it ends. pids_lock.
-    uint64_t max_resident, children_max_resident;
 
     // locked by pids_lock
-    unsigned exec_count; // programs it has started
-    // It has asked for a signal about a descriptor: receive_signals sends
-    // what is due first (fd_async_deliver).
-    atomic_bool uses_async;
     pid_t_ sid, pgid;
     struct list session;
     struct list pgroup;
@@ -335,9 +287,7 @@ struct tgroup {
     // (posix_timer_callback) or do not take it at all (the itimer).
     lock_t timers_lock;
     struct timer *itimer;
-    struct cpu_timer *cpu_itimers[2]; // ITIMER_VIRTUAL and ITIMER_PROF
-    struct cpu_timer *cpu_limit;      // RLIMIT_CPU
-#define TIMERS_MAX 128
+#define TIMERS_MAX 16
     struct posix_timer posix_timers[TIMERS_MAX];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
@@ -352,15 +302,13 @@ struct tgroup {
     // > the SIGNAL_GROUP_EXIT flag will be set and wait will return the status passed to exit_group
     //
     // TODO locking
-    _Atomic bool doing_group_exit; // set with pids_lock and lock held
+    bool doing_group_exit;
     // prctl(PR_SET_DUMPABLE): kept across fork, reset by exec
     bool not_dumpable;
     // prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are given to this
     // process instead of init; not inherited by fork (pids_lock)
     bool child_subreaper;
     dword_t group_exit_code;
-    // /proc/PID/oom_score_adj: kept for its readers, across fork and exec
-    int oom_score_adj;
 
     cond_t child_exit;
     // Notified with pids_lock held when a thread leaves threads: what a
@@ -371,6 +319,14 @@ struct tgroup {
     bool exec_ending_threads;
 
     dword_t personality;
+
+    // Monotonically increasing syscall counter for deadlock detection.
+    atomic_uint syscall_count;
+
+    // Timestamp of last real progress (non-blocking syscall completion).
+    // Updated atomically. Used by futex/poll safety valves to detect
+    // process-wide hangs where all threads are idle.
+    _Atomic uint64_t last_progress_ns;
 
     // for everything in this struct not locked by something else
     lock_t lock;
@@ -396,7 +352,6 @@ static inline bool task_signal_pending(struct task *task) {
 
 struct pid {
     dword_t id;
-    dword_t serial; // goes up with every task that gets the number
     struct task *task;
     struct list session;
     struct list pgroup;
@@ -412,8 +367,6 @@ struct task *pid_get_task(dword_t pid);
 struct task *pid_get_task_zombie(dword_t id); // don't return null if the task exists as a zombie
 
 #define MAX_PID (1 << 15) // oughta be enough
-// The last process or thread id given out (/proc/sys/kernel/ns_last_pid).
-extern _Atomic int pid_last;
 
 // TODO document
 // pthread_create returns positive error codes; every caller must handle failure.
@@ -425,18 +378,6 @@ void task_run_current(void);
 extern void (*exit_hook)(struct task *task, int code);
 
 #define superuser() (current != NULL && current->euid == 0)
-// May pass over the permissions of files: setfsuid gives that up for a while.
-#define fs_superuser() (superuser() && current->fsuid == 0)
-
-#define CAP_DAC_READ_SEARCH_ 2
-#define CAP_SETPCAP_ 8
-#define CAP_SYS_ADMIN_ 21
-#define CAP_LEASE_ 28
-#define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
-#define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
-uint64_t task_cap_permitted(struct task *task);
-uint64_t task_cap_effective(struct task *task);
-uint64_t task_cap_ambient(struct task *task);
 
 // Linux's ptrace_may_access without capabilities: whether the current task
 // may read or change task's memory. Root may; otherwise the task must belong

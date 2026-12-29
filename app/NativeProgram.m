@@ -30,7 +30,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <copyfile.h>
 #include <crt_externs.h>
 #include <dirent.h>
 #include <mach-o/dyld.h>
@@ -38,14 +37,9 @@
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
-#include <stddef.h>
-#include <sys/attr.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
-#include <sys/xattr.h>
 #include <time.h>
 #include "NativeProgram.h"
 #include "NativeRebind.h"
@@ -675,8 +669,8 @@ static int native_closedir(DIR *dir) {
 //
 // Every import that takes a path is answered inside the guest's root file
 // system and its mounted folders (NativeContain.h); a path elsewhere is
-// missing, and nothing in a folder mounted read-only changes. Imports the
-// loader cannot answer that way fail instead (contained_imports below).
+// missing. Imports the loader cannot answer that way fail instead
+// (contained_imports below).
 
 static bool native_path_allowed(const char *resolved) {
     char guest[MAX_PATH];
@@ -758,69 +752,11 @@ static int native_faccessat(int dirfd, const char *path, int mode, int flag) {
 }
 
 static int native_unlink(const char *path) {
-    if (cancelled_call())
-        return -1;
     return native_contain_unlinkat(AT_FDCWD, path, 0);
 }
 
 static int native_unlinkat(int dirfd, const char *path, int flag) {
-    if (cancelled_call())
-        return -1;
     return native_contain_unlinkat(dirfd, path, flag);
-}
-
-// Calls that change a file through a descriptor, which one open for reading
-// is enough for.
-static bool native_change_refused(int fd) {
-    if (!native_contain_fd_read_only(fd))
-        return false;
-    errno = EROFS;
-    return true;
-}
-
-static int native_fchmod(int fd, mode_t mode) {
-    return native_change_refused(fd) ? -1 : fchmod(fd, mode);
-}
-
-static int native_fchown(int fd, uid_t uid, gid_t gid) {
-    return native_change_refused(fd) ? -1 : fchown(fd, uid, gid);
-}
-
-static int native_fchflags(int fd, unsigned flags) {
-    return native_change_refused(fd) ? -1 : fchflags(fd, flags);
-}
-
-static int native_futimes(int fd, const struct timeval times[2]) {
-    return native_change_refused(fd) ? -1 : futimes(fd, times);
-}
-
-static int native_futimens(int fd, const struct timespec times[2]) {
-    return native_change_refused(fd) ? -1 : futimens(fd, times);
-}
-
-static int native_fsetattrlist(int fd, void *list, void *buffer, size_t size, uint32_t options) {
-    return native_change_refused(fd) ? -1 : fsetattrlist(fd, list, buffer, size, options);
-}
-
-static int native_fsetxattr(int fd, const char *name, const void *value, size_t size, u_int32_t position, int options) {
-    return native_change_refused(fd) ? -1 : fsetxattr(fd, name, value, size, position, options);
-}
-
-static int native_fremovexattr(int fd, const char *name, int options) {
-    return native_change_refused(fd) ? -1 : fremovexattr(fd, name, options);
-}
-
-static int native_fcopyfile(int from, int to, copyfile_state_t state, copyfile_flags_t flags) {
-    return native_change_refused(to) ? -1 : fcopyfile(from, to, state, flags);
-}
-
-// A socket with a path makes a file.
-static int native_bind(int fd, const struct sockaddr *address, socklen_t size) {
-    if (address != NULL && size >= offsetof(struct sockaddr, sa_data) && address->sa_family == AF_UNIX) {
-        errno = EACCES;
-        return -1;
-    }
-    return bind(fd, address, size);
 }
 
 // Path functions not answered inside the guest's files: they fail. Called
@@ -835,7 +771,6 @@ static void *native_refuse_pointer(void) {
     return NULL;
 }
 
-// For functions that return the error.
 static int native_refuse_spawn(void) {
     return EPERM;
 }
@@ -867,16 +802,6 @@ static const struct {
     {"faccessat", (void *) native_faccessat},
     {"unlink", (void *) native_unlink},
     {"unlinkat", (void *) native_unlinkat},
-    {"fchmod", (void *) native_fchmod},
-    {"fchown", (void *) native_fchown},
-    {"fchflags", (void *) native_fchflags},
-    {"futimes", (void *) native_futimes},
-    {"futimens", (void *) native_futimens},
-    {"fsetattrlist", (void *) native_fsetattrlist},
-    {"fsetxattr", (void *) native_fsetxattr},
-    {"fremovexattr", (void *) native_fremovexattr},
-    {"fcopyfile", (void *) native_fcopyfile},
-    {"bind", (void *) native_bind},
     {"dlsym", (void *) native_dlsym},
     // Programs and roots: never from the app process.
     {"execv", (void *) native_refuse}, {"execve", (void *) native_refuse},
@@ -924,19 +849,6 @@ static const struct {
     {"mkostemps", (void *) native_refuse}, {"mkdtemp", (void *) native_refuse_pointer},
     {"mktemp", (void *) native_refuse_pointer}, {"tmpfile", (void *) native_refuse_pointer},
     {"tempnam", (void *) native_refuse_pointer}, {"tmpnam", (void *) native_refuse_pointer},
-    {"creat", (void *) native_refuse}, {"creat$NOCANCEL", (void *) native_refuse},
-    {"openx_np", (void *) native_refuse}, {"open_dprotected_np", (void *) native_refuse},
-    {"openat_dprotected_np", (void *) native_refuse}, {"guarded_open_np", (void *) native_refuse},
-    {"guarded_open_dprotected_np", (void *) native_refuse},
-    {"remove", (void *) native_refuse}, {"removefile", (void *) native_refuse},
-    {"removefileat", (void *) native_refuse}, {"fclonefileat", (void *) native_refuse},
-    {"mkdirx_np", (void *) native_refuse}, {"mkfifox_np", (void *) native_refuse},
-    {"mkpath_np", (void *) native_refuse_spawn}, {"mkpathat_np", (void *) native_refuse_spawn},
-    {"mkdtempat_np", (void *) native_refuse_pointer}, {"mkstempsat_np", (void *) native_refuse},
-    {"mkostempsat_np", (void *) native_refuse}, {"mkstemp_dprotected_np", (void *) native_refuse},
-    {"chmodx_np", (void *) native_refuse}, {"fchmodx_np", (void *) native_refuse},
-    {"acl_set_file", (void *) native_refuse}, {"acl_set_link_np", (void *) native_refuse},
-    {"acl_set_fd", (void *) native_refuse}, {"acl_set_fd_np", (void *) native_refuse},
 };
 #define CONTAINED_IMPORT_COUNT (sizeof(contained_imports) / sizeof(contained_imports[0]))
 
@@ -1899,8 +1811,7 @@ static bool git_home_variable(const struct native_program *program, const char *
 
 // The program's environment: the app's, where each variable named in
 // LKNativeGuestEnvironment is the guest's (a value starting with "/" is a
-// guest path and given as its host path, or left out without one or on a
-// read-only mount), and
+// guest path and given as its host path, or left out without one), and
 // with LKNativeGitExcludes HOME is git_home.
 static char **program_environment(const struct native_program *program) {
     char **app = *_NSGetEnviron();
@@ -1934,7 +1845,7 @@ static char **program_environment(const struct native_program *program) {
         const char *value = native_offload_handler_getenv(program->guest_env[g]);
         char host[PATH_MAX];
         if (value != NULL && value[0] == '/')
-            value = native_offload_handler_path(value, host, sizeof(host)) == 0 ? host : NULL;
+            value = native_offload_host_path(value, host, sizeof(host)) == 0 ? host : NULL;
         if (value != NULL && asprintf(&environment[n], "%s=%s", program->guest_env[g], value) >= 0)
             n++;
     }
@@ -2227,7 +2138,6 @@ static bool path_args_from_plist(struct native_program *program, id value, NSStr
 
 void native_programs_init(void) {
     native_contain_allowed = native_path_allowed;
-    native_contain_writable = native_offload_host_writable;
     install_app_log();
     atexit(log_exit);
     @autoreleasepool {

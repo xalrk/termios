@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include "debug.h"
 #include "kernel/task.h"
-#include "kernel/seccomp.h"
 #include "fs/fd.h"
 #include "kernel/calls.h"
 #include "fs/tty.h"
@@ -42,15 +41,11 @@
 #define CLONE_NEWPID_ 0x20000000
 #define CLONE_NEWNET_ 0x40000000
 #define CLONE_IO_ 0x80000000
-#define CLONE_NEWTIME_ 0x00000080 // unshare only: clone has the exit signal there
 #define IMPLEMENTED_FLAGS (CLONE_VM_|CLONE_FILES_|CLONE_FS_|CLONE_SIGHAND_|CLONE_SYSVSEM_|CLONE_VFORK_|CLONE_THREAD_|\
-        CLONE_SETTLS_|CLONE_CHILD_SETTID_|CLONE_PARENT_SETTID_|CLONE_CHILD_CLEARTID_|CLONE_DETACHED_|\
-        CLONE_PARENT_|CLONE_UNTRACED_|CLONE_PTRACE_|CLONE_IO_)
+        CLONE_SETTLS_|CLONE_CHILD_SETTID_|CLONE_PARENT_SETTID_|CLONE_CHILD_CLEARTID_|CLONE_DETACHED_)
 
 static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     struct tgroup *group = malloc(sizeof(struct tgroup));
-    if (group == NULL)
-        return NULL;
     *group = *old_group;
     list_init(&group->threads);
     list_add(&old_group->pgroup, &group->pgroup);
@@ -61,8 +56,6 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         unlock(&group->tty->lock);
     }
     group->itimer = NULL;
-    // The CPU time starts anew, the limit on it stays.
-    group->cpu_itimers[0] = group->cpu_itimers[1] = group->cpu_limit = NULL;
     // POSIX timers are not inherited across fork
     for (int i = 0; i < TIMERS_MAX; i++) {
         group->posix_timers[i] = (struct posix_timer) {};
@@ -71,20 +64,24 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->continued = group->continued_untold = false;
     group->child_subreaper = false;
     group->rt_queued = 0;
-    group->uses_async = false;
     // A child starts with nothing pending, as on Linux.
     group->shared_pending = 0;
     list_init(&group->shared_queue);
     // A new process starts at no CPU time, and with no children's.
     group->ended_cpu_time = (struct cpu_time) {0};
     group->children_cpu_time = (struct cpu_time) {0};
-    group->max_resident = group->children_max_resident = 0;
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        atomic_store_explicit(&group->last_progress_ns,
+            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
+            memory_order_relaxed);
+    }
     cond_init(&group->child_exit);
     cond_init(&group->thread_left);
     group->exec_ending_threads = false;
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);
-    cpu_limit_set(group);
     lock_init(&group->timers_lock);
     return group;
 }
@@ -95,9 +92,6 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         CPU_SP(task->cpu) = stack;
 
     int err;
-    struct sighand *sighand = NULL;
-    struct fs_info *fs = NULL;
-    struct fdtable *files = NULL;
     struct mm *mm = task->mm;
     if (flags & CLONE_VM_) {
         mm_retain(mm);
@@ -108,31 +102,28 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     if (flags & CLONE_FILES_) {
         task->files->refcount++;
     } else {
-        struct fdtable *copy = fdtable_copy(task->files);
-        if (IS_ERR(copy)) {
-            err = PTR_ERR(copy);
+        task->files = fdtable_copy(task->files);
+        if (IS_ERR(task->files)) {
+            err = PTR_ERR(task->files);
             goto fail_free_mem;
         }
-        task->files = copy;
     }
 
     err = _ENOMEM;
     if (flags & CLONE_FS_) {
         task->fs->refcount++;
     } else {
-        struct fs_info *copy = fs_info_copy(task->fs);
-        if (copy == NULL)
+        task->fs = fs_info_copy(task->fs);
+        if (task->fs == NULL)
             goto fail_free_files;
-        task->fs = copy;
     }
 
     if (flags & CLONE_SIGHAND_) {
         task->sighand->refcount++;
     } else {
-        struct sighand *copy = sighand_copy(task->sighand);
-        if (copy == NULL)
+        task->sighand = sighand_copy(task->sighand);
+        if (task->sighand == NULL)
             goto fail_free_fs;
-        task->sighand = copy;
     }
 
     // Linux keeps sigaltstack state per thread. fork-style children inherit the
@@ -186,29 +177,10 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         goto fail_free_sighand;
     }
     if (!(flags & CLONE_THREAD_)) {
-        struct tgroup *group = tgroup_copy(old_group);
-        if (group == NULL) {
-            unlock(&old_group->lock);
-            unlock(&pids_lock);
-            err = _ENOMEM;
-            goto fail_free_sighand;
-        }
-        task->group = group;
+        task->group = tgroup_copy(old_group);
         task->group->leader = task;
         task->tgid = task->pid;
-        task->parent_exec = old_group->exec_count;
-        // CLONE_PARENT: a sister of the caller's process, not a child of it,
-        // and as such its end is told as the caller's own is.
-        struct task *parent = current->group->leader->parent;
-        if ((flags & CLONE_PARENT_) && parent != NULL) {
-            list_remove(&task->siblings);
-            task->parent = parent;
-            list_add_tail(&parent->children, &task->siblings);
-            task->exit_signal = current->group->leader->exit_signal;
-            task->parent_exec = current->group->leader->parent_exec;
-        }
     }
-    seccomp_inherit(task);
     // Signal delivery walks the threads under the sighand lock alone.
     lock(&task->sighand->lock);
     list_add(&task->group->threads, &task->group_links);
@@ -219,86 +191,18 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
     // remember to do CLONE_SYSVSEM
     return 0;
 
-    // Others can find the task by its pid already: it is shown as ended
-    // before what it has goes.
 fail_free_sighand:
-    sighand = task->sighand;
+    sighand_release(task->sighand);
 fail_free_fs:
-    fs = task->fs;
+    fs_info_release(task->fs);
 fail_free_files:
-    files = task->files;
+    fdtable_release(task->files);
 fail_free_mem:
-    lock(&pids_lock);
-    lock(&task->general_lock);
-    task->exiting = true;
-    mm = task->mm;
-    task->mm = NULL;
-    task->mem = NULL;
-    task->files = NULL;
-    task->fs = NULL;
-    unlock(&task->general_lock);
-    task_sighand_detach(task);
-    unlock(&pids_lock);
-    if (sighand != NULL)
-        sighand_release(sighand);
-    if (fs != NULL)
-        fs_info_release(fs);
-    if (files != NULL)
-        fdtable_release(files);
-    mm_release(mm);
+    mm_release(task->mm);
     return err;
 }
 
 #define CLONE_PIDFD_ 0x00001000
-#define CLONE_NAMESPACES_ (CLONE_NEWNS_ | CLONE_NEWCGROUP_ | CLONE_NEWUTS_ | CLONE_NEWIPC_ | \
-        CLONE_NEWUSER_ | CLONE_NEWPID_ | CLONE_NEWNET_)
-
-// There is one namespace of each kind. The answer is that of a Linux built
-// without others; who may not ask is told that first.
-static int namespaces_refused(uint64_t flags) {
-    if ((flags & CLONE_NAMESPACES_ & ~(uint64_t) CLONE_NEWUSER_) &&
-            !(task_cap_effective(current) >> CAP_SYS_ADMIN_ & 1))
-        return _EPERM;
-    return _EINVAL;
-}
-
-int_t sys_unshare(dword_t flags) {
-    STRACE("unshare(%#x)", flags);
-    if (flags & ~(CLONE_THREAD_ | CLONE_FS_ | CLONE_SIGHAND_ | CLONE_VM_ | CLONE_FILES_ | CLONE_SYSVSEM_ |
-                CLONE_NAMESPACES_ | CLONE_NEWTIME_))
-        return _EINVAL;
-    if (flags & (CLONE_NAMESPACES_ | CLONE_NEWTIME_))
-        return namespaces_refused(flags);
-    // Threads share these for good: only a process of one thread has them to
-    // itself already.
-    if (flags & (CLONE_THREAD_ | CLONE_SIGHAND_ | CLONE_VM_)) {
-        lock(&pids_lock);
-        bool alone = list_size(&current->group->threads) == 1 &&
-            (!(flags & CLONE_SIGHAND_) || current->sighand->refcount == 1);
-        unlock(&pids_lock);
-        if (!alone)
-            return _EINVAL;
-    }
-    if (flags & CLONE_FILES_) {
-        // As on Linux, a table wider than fs.nr_open allows is not copied.
-        fd_t limit = atomic_load(&nr_open);
-        lock(&current->files->lock);
-        bool wide = false;
-        for (fd_t f = limit; (unsigned) f < current->files->size; f++)
-            wide |= current->files->files[f] != NULL;
-        unlock(&current->files->lock);
-        if (wide)
-            return _EMFILE;
-    }
-    if (flags & (CLONE_FS_ | CLONE_FILES_)) {
-        int err = task_unshare(flags & CLONE_FILES_, flags & CLONE_FS_);
-        if (err < 0)
-            return err;
-    }
-    // (Semaphore adjustments are kept for each process, never shared.)
-    return 0;
-}
-
 // clone3-only flags, above the 32 bits clone() can pass
 #define CLONE_CLEAR_SIGHAND_ 0x100000000ULL
 #define CLONE_INTO_CGROUP_ 0x200000000ULL
@@ -306,14 +210,10 @@ int_t sys_unshare(dword_t flags) {
 // The part clone() and clone3() share. flags holds clone3's 64-bit flags and
 // the exit signal in CSIGNAL; pidfd_addr is where CLONE_PIDFD stores the pidfd.
 static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t ctid, addr_t pidfd_addr) {
-    if (flags & CLONE_NAMESPACES_)
-        return namespaces_refused(flags);
     if ((dword_t) flags & ~CSIGNAL_ & ~(IMPLEMENTED_FLAGS | CLONE_PIDFD_)) {
         FIXME("unimplemented clone flags 0x%x", (dword_t) flags & ~CSIGNAL_ & ~IMPLEMENTED_FLAGS);
         return _EINVAL;
     }
-    if ((flags & CLONE_PARENT_) && current->group->leader->parent == NULL)
-        return _EINVAL; // init has none
     if (flags & CLONE_SIGHAND_ && !(flags & CLONE_VM_))
         return _EINVAL;
     if (flags & CLONE_THREAD_ && !(flags & CLONE_SIGHAND_))
@@ -480,6 +380,7 @@ dword_t sys_clone3(addr_t args_addr, size_t size) {
         return _EINVAL;
     if ((flags & CLONE_SIGHAND_) && (flags & CLONE_CLEAR_SIGHAND_))
         return _EINVAL;
+    // Linux takes 1..64; iSH has no slot for signal 64.
     if (args.exit_signal & ~(uint64_t) CSIGNAL_ || args.exit_signal >= NUM_SIGS)
         return _EINVAL;
     if ((flags & (CLONE_THREAD_ | CLONE_PARENT_)) && args.exit_signal != 0)

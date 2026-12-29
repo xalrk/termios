@@ -140,10 +140,8 @@ if get_option('kernel') == 'ish'
         'kernel/misc.c',
         'kernel/eventfd.c',
         'kernel/pidfd.c',
-        'kernel/seccomp.c',
         'kernel/inotify.c',
         'kernel/fsnotify.c',
-        'kernel/xattr.c',
         'kernel/ipc.c',
         'kernel/ptrace.c',
         'kernel/native_offload.c',
@@ -154,7 +152,6 @@ if get_option('kernel') == 'ish'
 
         'kernel/fs.c',
         'kernel/fs_info.c',
-        'kernel/splice.c',
         'fs/mount.c',
         'fs/fd.c',
         'fs/inode.c',
@@ -171,14 +168,12 @@ if get_option('kernel') == 'ish'
         'fs/proc/net.c',
         'fs/proc/root.c',
         'fs/proc/pid.c',
-        'fs/proc/sys.c',
 
         'fs/dyndev.c',
 
         'fs/adhoc.c',
         'fs/sock.c',
     'fs/netlink.c',
-    'fs/netif.c',
         'fs/pipe.c',
         'fs/sockrestart.c',
         'fs/lock.c',

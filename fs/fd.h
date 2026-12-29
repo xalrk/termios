@@ -13,18 +13,6 @@
 
 // FIXME almost everything that uses the structs in this file does so without any kind of sane locking
 
-// Whom fcntl F_SETOWN names for the signals about an open file (SIGIO,
-// SIGURG), and who asked: the ids at that moment decide who may be signalled,
-// as on Linux. Read and written through fs/poll.c's fd_owner functions.
-struct fd_owner {
-    int id; // a process ID, or minus a process group ID; 0 for none
-    dword_t serial; // which holder of that number (struct pid)
-    bool is_thread; // F_SETOWN_EX with F_OWNER_TID
-    int signal; // F_SETSIG
-    uid_t_ uid, euid;
-};
-struct fd_async;
-
 struct fd {
     atomic_uint refcount;
     // References held by descriptor-passing messages in flight (fs/sock.c),
@@ -32,16 +20,8 @@ struct fd {
     atomic_uint scm_refs;
     bool scm_gc_candidate;
     unsigned flags;
-    struct fd_owner owner;
-    // Set while a signal may be sent for the descriptor (fs/poll.c); changed
-    // under poll_lock.
-    struct fd_async *_Atomic async;
-    atomic_bool async_on; // O_ASYNC
-    atomic_bool async_full; // a send found no room: room again is news
-    // Receives begun and done on a socket with async: an urgent byte may have
-    // been taken by one.
-    atomic_uint async_reads[2];
-    _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
+    // fcntl F_SETOWN: a process ID, or minus a process group ID; 0 for none.
+    atomic_int owner;
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
     struct list poll_fds;
@@ -60,7 +40,6 @@ struct fd {
             // would create a poll->lock <-> pids_lock ABBA against the exit
             // path that wakes pidfd pollers while holding pids_lock).
             _Atomic bool exited;
-            dword_t serial; // which holder of the number (struct pid)
         } pidfd;
         // tty
         struct {
@@ -72,14 +51,8 @@ struct fd {
         struct {
             struct poll *poll;
         } epollfd;
-        // an end of a pipe (fs/pipe.c)
-        struct {
-            struct pipe *pipe;
-            struct list link; // among the pipe's descriptions
-        } pipe;
         struct {
             uint64_t val;
-            bool semaphore; // each read takes one
         } eventfd;
         struct {
             struct timer *timer;
@@ -98,11 +71,6 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
-            // A connect was interrupted or did not wait; one failed. For a
-            // Darwin host (sys_connect).
-            bool connecting, connect_failed;
-            // Poll has seen the connection of the last attempt.
-            bool connection_seen;
             // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
             // is not given the option (fs/sock.c).
             uint8_t corked;
@@ -122,11 +90,7 @@ struct fd {
             struct unix_abstract *unix_name_abstract;
             uint8_t unix_name_len;
             char unix_name[108];
-            uint32_t unix_id; // names the host socket file while bound
-            bool unix_binding; // a bind() is under way (unix_bound_lock)
-            struct list unix_bound_link;
             struct fd *unix_peer; // locked by peer_lock, for simplicity
-            bool unix_connected; // it had a peer once, and gets no other
             // A connect() not yet picked up by accept(): its token, sent to
             // the listener, and its link on the pending list (peer_lock).
             uint64_t unix_connect_token;
@@ -167,9 +131,6 @@ struct fd {
             struct proc_entry entry;
             unsigned dir_index;
             struct proc_data data;
-            // Of a table of mounts (fs/proc.c): the last change told of.
-            atomic_uint mounts_seen;
-            struct list mounts_link;
         } proc;
         struct {
             int num;
@@ -184,15 +145,10 @@ struct fd {
 
     // fs/inode data
     struct mount *mount;
-    struct mount *bind; // the bind mount it was opened through, if one
-    bool writes, writes_inode; // counted as open for writing (fs/generic.c)
-    bool reads_inode; // counted as open for reading only
-    struct lease *_Atomic lease; // fcntl F_SETLEASE (fs/lock.c), under its lock
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
-    struct realfs_dir *dir; // where it is read (fs/real.c)
+    DIR *dir;
     struct inode_data *inode;
     ino_t fake_inode;
-    struct fake_place *fake_place; // where a directory is (fs/fake.c)
     // The flock(2) lock fs/lock.c keeps for this open file description
     // (flock_emulated), if any; under its lock.
     struct emul_flock *emul_flock;
@@ -202,8 +158,6 @@ struct fd {
     // FSNOTIFY_FD_* bits and the cached parent entry (kernel/fsnotify.h)
     uint8_t fsnotify_flags;
     struct fsnotify_fd_cache *fsnotify_cache;
-    // fcntl F_NOTIFY (kernel/fsnotify.c)
-    struct fsnotify_group *_Atomic dnotify;
 
     // these are used for a variety of things related to the fd
     lock_t lock;
@@ -241,13 +195,8 @@ static inline byte_t dirent_type_from_mode(mode_t_ mode) {
 #define LSEEK_SET 0
 #define LSEEK_CUR 1
 #define LSEEK_END 2
-#define LSEEK_DATA 3
-#define LSEEK_HOLE 4
 
 struct fd_ops {
-    // Its poll knows POLLIN and POLLOUT, not POLLRDNORM and POLLWRNORM: an
-    // eventfd and its like.
-    bool poll_plain;
     // required for files
     // TODO make optional for non-files
     ssize_t (*read)(struct fd *fd, void *buf, size_t bufsize);
@@ -272,12 +221,6 @@ struct fd_ops {
     // byte offset when a mapping first writes it. 0 or a negative errno.
     int (*charge_write)(struct fd *fd, uint64_t offset);
 
-    // fallocate(2) of a range that ends past its start, without a change of
-    // the file's size: 0 takes the room for it, FALLOC_FL_PUNCH_HOLE_ makes it
-    // a hole, FALLOC_FL_ZERO_RANGE_ zeros. EOPNOTSUPP where it cannot be done:
-    // the caller then writes zeros, or leaves the room to later.
-    int (*fallocate)(struct fd *fd, int mode, off_t_ offset, off_t_ len);
-
     // returns a bitmask of operations that won't block
     int (*poll)(struct fd *fd);
 
@@ -289,11 +232,6 @@ struct fd_ops {
 
     int (*fsync)(struct fd *fd);
     int (*close)(struct fd *fd);
-
-    // Of a descriptor that is no file (epoll, eventfd): the access mode that
-    // F_GETFL shows, and whether lseek does nothing (0) instead of ESPIPE.
-    int access;
-    bool stays;
 
     // handle F_GETFL, i.e. return open flags for this fd
     int (*getflags)(struct fd *fd);
@@ -317,38 +255,6 @@ struct fdtable *fdtable_copy(struct fdtable *table);
 void fdtable_free(struct fdtable *table);
 void fdtable_do_cloexec(struct fdtable *table);
 struct fd *fdtable_get(struct fdtable *table, fd_t f);
-// A reference to another task's table, or NULL when the task has none or is
-// ending. pids_lock held; the table's lock may only be taken once it is
-// dropped, as a close holds the table's lock and may then take pids_lock.
-struct task;
-struct fdtable *fdtable_retain_task(struct task *task);
-// Descriptor f of the table with a reference, or NULL. Releases the table.
-struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec);
-// Descriptor f of the process pid with a reference, or NULL with *err set, for
-// the one who may trace it only: checked with the table locked, so that no
-// descriptor a program opens after raising its ids is ever handed out. *exited,
-// if given, is looked at under pids_lock: once set, the process is gone.
-struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, int *err);
-// A write through fd by someone other than root: the file loses its set-user-ID
-// and set-group-ID bits, as on Linux. Called before the write and after it.
-void fd_priv_written(struct fd *fd);
-// The same for a writer without a task, who is known not to be root.
-void fd_priv_drop(struct fd *fd);
-// Counts a descriptor as open for writing on the mount it was reached through,
-// until its last close: EROFS if that is read-only. fd_mount_put is that end.
-int fd_write_hold(struct fd *fd);
-// The same for an open regular file and its inode, which no program is started
-// from then: ETXTBSY if one runs. For a file system that counts them.
-int fd_write_hold_file(struct fd *fd);
-// Counts a regular file being opened, for reading or writing, and has the
-// leases in the way given up, which may wait. For the same file systems.
-int fd_hold_file(struct fd *fd, int flags);
-void fd_mount_put(struct fd *fd);
-// Told of every change of mode, once made.
-struct attr;
-void fs_priv_changed(struct attr *attr);
-// The record locks of one table's descriptors become another's.
-void fdtable_move_locks(struct fdtable *from, struct fdtable *to);
 
 // The table's pointer without a reference: another thread's close may free it
 // at once. For tests and inspection only; system calls use f_get_retained.
@@ -379,17 +285,6 @@ void f_install_release(struct fd_install_token *token);
 // steals a reference to the fd, gives it to the table on success and destroys it on error
 // flags is checked for O_CLOEXEC and O_NONBLOCK
 fd_t f_install(struct fd *fd, int flags);
-// 0 if a descriptor is free, else _EMFILE: asked before a call that would
-// create or empty a file, which must not happen when the call then fails.
-int fd_check_free(void);
 int f_close(fd_t f);
-
-// The most a process without CAP_SYS_RESOURCE may ask for a pipe
-// (/proc/sys/fs/pipe-max-size), and the most that limit can be set to.
-#define PIPE_SIZE_MAX_ 1048576
-extern _Atomic int pipe_size_max;
-// Pages all pipes may have before a new one gets two only
-// (/proc/sys/fs/pipe-user-pages-soft); 0 for no limit.
-extern _Atomic int pipe_pages_soft;
 
 #endif

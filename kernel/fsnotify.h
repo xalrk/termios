@@ -120,13 +120,6 @@ void fsnotify_mount_unmounting(struct mount *mount);
 // deferred IN_DELETE_SELF for a file that was unlinked while open.
 void fsnotify_inode_released(struct mount *mount, ino_t ino);
 
-// fcntl F_NOTIFY on the descriptor f of fd, with the DN_* bits what.
-int dnotify_set(struct fd *fd, int f, uint32_t what);
-// Ends it when the program with that descriptor table asked for it, or
-// whoever did with table NULL.
-struct fdtable;
-void dnotify_forget(struct fd *fd, struct fdtable *table);
-
 // ---------------------------------------------------------------------------
 // Host-watch backend
 //
@@ -225,9 +218,6 @@ extern atomic_uint fsnotify_max_user_watches;
 // Internal interface, also used by the native unit test.
 struct fsnotify_group;
 struct fsnotify_group *fsnotify_group_new(void);
-// Calls show for each watch of the group, for /proc/PID/fdinfo.
-void fsnotify_group_each(struct fsnotify_group *group,
-        void (*show)(void *data, int wd, ino_t ino, uint32_t mask), void *data);
 // The guest fd woken by poll_wakeup() when events arrive.
 void fsnotify_group_attach_fd(struct fsnotify_group *group, struct fd *fd);
 void fsnotify_group_close(struct fsnotify_group *group);

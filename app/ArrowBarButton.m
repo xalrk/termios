@@ -75,8 +75,6 @@ static CGPoint anchors[] = {
 
 - (BOOL)accessibilityActivate {
     self.accessibilityUpDown = !self.accessibilityUpDown;
-    // Says the new label, which is all that changes.
-    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self);
     return TRUE;
 }
 

@@ -23,14 +23,6 @@ typedef uint64_t pages_t;
 #define PAGE_ROUND_UP(bytes) (PAGE((bytes) + PAGE_SIZE - 1))
 #endif
 
-// The pages that one change of the mappings was about.
-struct mmu_change {
-    uint64_t change; // the value of mmu.changes that it made
-    page_t start;
-    pages_t pages;
-};
-#define MMU_CHANGES_KEPT 32
-
 struct mmu {
     struct mmu_ops *ops;
     struct asbestos *asbestos;
@@ -40,14 +32,6 @@ struct mmu {
     lock_t tlbs_lock;
     struct list tlbs;
 #endif
-    // The last changes, each at its number modulo the size, so that a TLB
-    // that is a few behind drops only what they were about. A change that
-    // is not here, or is about everything, drops all. Written with the
-    // address space locked for writing, read with it locked for reading.
-    struct mmu_change changed[MMU_CHANGES_KEPT];
-    // Differs for every address space, also for one that gets the memory
-    // of another that is gone.
-    uint64_t serial;
 };
 
 #define MEM_READ 0

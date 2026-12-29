@@ -90,7 +90,7 @@ async function launch(browser, extraArgs = []) {
     const close = async () => {
         child.kill();
         await sleep(200);
-        fs.rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+        fs.rmSync(profile, {recursive: true, force: true});
     };
     try {
         const portFile = path.join(profile, 'DevToolsActivePort');

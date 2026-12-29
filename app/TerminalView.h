@@ -56,8 +56,6 @@ enum OverrideAppearance {
 - (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers;
 
 @property (nonatomic) Terminal *terminal;
-// The terminal moved to another window, which left this view without one.
-@property (copy, nullable) void (^terminalTaken)(void);
 
 // Called with YES when a finger starts dragging the terminal and with NO
 // when it lifts (or the drag is cancelled).

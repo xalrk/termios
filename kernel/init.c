@@ -70,6 +70,13 @@ static struct task *construct_task(struct task *parent) {
     memcpy(group->limits, init_rlimits, sizeof(init_rlimits));
     group->leader = task;
     group->personality = ADDR_NO_RANDOMIZE_;
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        atomic_store_explicit(&group->last_progress_ns,
+            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
+            memory_order_relaxed);
+    }
     list_add(&group->threads, &task->group_links);
     task->group = group;
     task->tgid = task->pid;
@@ -136,21 +143,6 @@ extern int console_minor;
 void set_console_device(int major, int minor) {
     console_major = major;
     console_minor = minor;
-}
-
-void create_dev_links(void) {
-    static const char *const links[][2] = {
-        {"/proc/self/fd", "/dev/fd"},
-        {"/proc/self/fd/0", "/dev/stdin"},
-        {"/proc/self/fd/1", "/dev/stdout"},
-        {"/proc/self/fd/2", "/dev/stderr"},
-    };
-    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++)
-        generic_symlinkat(links[i][0], AT_PWD, links[i][1]);
-    // Open to everyone like /tmp: shm_open and sem_open make their files here.
-    // The mode is set apart from the umask, and only on a directory made now.
-    if (generic_mkdirat(AT_PWD, "/dev/shm", 01777) >= 0)
-        generic_setattrat(AT_PWD, "/dev/shm", make_attr(mode, 01777), false);
 }
 
 int create_stdio(const char *file, int major, int minor) {

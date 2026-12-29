@@ -4,9 +4,7 @@
 #include "kernel/calls.h"
 #include "fs/proc.h"
 #include "fs/fd.h"
-#include "fs/inode.h"
 #include "fs/tty.h"
-#include "kernel/fsnotify.h"
 #include "kernel/fs.h"
 #include "kernel/vdso.h"
 #include "util/sync.h"
@@ -47,20 +45,17 @@ static void proc_put_task(struct task *UNUSED(task)) {
     unlock(&pids_lock);
 }
 
-// As proc_get_task, but also returns a process that has ended, for the files
-// Linux still shows for one: stat and status. That is a zombie (its parent
-// has not waited for it), and one on its way there, which a big address space
-// makes long. Its signal, file, fs and memory state is gone or going, without
-// pids_lock: with *ended set, none of it may be looked at. Its group stays
-// until the parent reaps it, which needs pids_lock, held until proc_put_task.
-static struct task *proc_get_task_or_ended(struct proc_entry *entry, bool *ended) {
+// As proc_get_task, but also returns a zombie (an exited process its parent
+// has not waited for), for the files Linux still shows for one: stat and
+// status. A zombie's signal, file, fs and memory state is gone; its group
+// stays until the parent reaps it, which needs pids_lock, held until
+// proc_put_task.
+static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zombie) {
     lock(&pids_lock);
-    struct task *named = pid_get_task_zombie(entry->pid);
-    struct task *task = proc_live_task(named);
-    *ended = task == NULL && named != NULL && named->group != NULL &&
-        (named->zombie || (named->exiting && task_is_leader(named)));
-    if (*ended)
-        task = named;
+    struct task *task = pid_get_task_zombie(entry->pid);
+    *zombie = task != NULL && task->zombie && task->group != NULL;
+    if (!*zombie)
+        task = proc_live_task(task);
     if (task == NULL)
         unlock(&pids_lock);
     return task;
@@ -105,20 +100,17 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
     }
     page_t page = 0, stretch_end = 0;
     bool reserved = false;
-    mem_count_deferred(mem, vm); // never written, so in size and data only
-    if (mem_pt_present(mem, page) == NULL)
-        mem_next_present(mem, &page);
+    if (mem_pt(mem, page) == NULL)
+        mem_next_page(mem, &page);
     while (page < MEM_PAGES) {
         if (page >= stretch_end)
             stretch_end = proc_vm_stretch_end(mem, page, &reserved);
-        struct pt_entry *pt = mem_pt_present(mem, page);
+        struct pt_entry *pt = mem_pt(mem, page);
         // Pages mapped inside a reservation are counted with it above.
         if (pt != NULL) {
             unsigned flags = pt_entry_flags(pt);
-            if (page_in_memory(flags))
+            if (!(flags & P_ANONYMOUS) || (flags & P_CHARGED))
                 vm->resident++;
-            if (flags & P_LOCKED)
-                vm->locked++;
         }
         if (pt != NULL && !reserved) {
             unsigned flags = pt_entry_flags(pt);
@@ -128,7 +120,7 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
             else if (proc_vm_data_flags(flags))
                 vm->data++;
         }
-        mem_next_present(mem, &page);
+        mem_next_page(mem, &page);
     }
 }
 
@@ -138,8 +130,9 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
 // status of every process again and again, so the last counts are kept and
 // used again while mmu.changes has not moved: every change they follow is
 // made under the write lock and moves it (struct mem), but for first writes
-// to anonymous pages and mappings in free places, which move first_writes.
-static void proc_vm_count_locked(struct mem *mem, struct mem_vm_counts *vm) {
+// to anonymous pages, which move first_writes.
+static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
+    read_wrlock(&mem->lock);
     uint64_t changes = __atomic_load_n(&mem->mmu.changes, __ATOMIC_ACQUIRE);
     uint64_t first_writes = __atomic_load_n(&mem->first_writes, __ATOMIC_ACQUIRE);
     lock(&mem->vm_counts_lock);
@@ -156,35 +149,19 @@ static void proc_vm_count_locked(struct mem *mem, struct mem_vm_counts *vm) {
         mem->vm_counts_first_writes = first_writes;
         unlock(&mem->vm_counts_lock);
     }
-}
-
-static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
-    read_wrlock(&mem->lock);
-    proc_vm_count_locked(mem, vm);
     read_wrunlock(&mem->lock);
-}
-
-uint64_t mm_resident_pages(struct mm *mm, bool wait) {
-    struct mem_vm_counts vm;
-    if (wait)
-        read_wrlock(&mm->mem.lock);
-    else if (!read_wrtrylock(&mm->mem.lock))
-        return 0;
-    proc_vm_count_locked(&mm->mem, &vm);
-    read_wrunlock(&mm->mem.lock);
-    return vm.resident;
 }
 
 // The address-space counts of a process, for stat and statm: the mm is
 // taken under pids_lock and walked after it is dropped, as in status.
 // Returns false for a process that is gone or has no address space.
 static bool proc_task_vm(struct proc_entry *entry, struct mem_vm_counts *vm) {
-    bool ended;
-    struct task *task = proc_get_task_or_ended(entry, &ended);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
         return false;
     lock(&task->general_lock);
-    struct mm *mm = !ended && task->mm != NULL && task->mem != NULL ? task->mm : NULL;
+    struct mm *mm = task->mm != NULL && task->mem != NULL ? task->mm : NULL;
     if (mm != NULL)
         mm_retain(mm);
     unlock(&task->general_lock);
@@ -196,44 +173,16 @@ static bool proc_task_vm(struct proc_entry *entry, struct mem_vm_counts *vm) {
     return true;
 }
 
-// Whether a thread in a system call is waiting: the waits for polls, futexes,
-// and children say so themselves (blocking), and the calls below can wait in
-// the host. Any other is only passing through its call: shown as sleeping, it
-// would be sent a signal before the wait that the signal is meant to end.
-bool proc_task_waits(struct task *task) {
-    if (task->blocking || task->in_handler)
-        return true;
-    if (!task->in_syscall)
-        return false;
-    switch (task->cpu.regs[8]) {
-        case 25: case 32: // fcntl, flock
-        case 56: case 63: case 64: case 65: case 66: // openat, read, write, readv, writev
-        case 67: case 68: case 69: case 70: // pread64, pwrite64, preadv, pwritev
-        case 71: case 82: case 83: // sendfile, fsync, fdatasync
-        case 75: case 76: case 77: // vmsplice, splice, tee
-        case 101: case 115: case 133: case 137: // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
-        case 182: case 183: case 188: case 189: case 192: case 193: // message queues, semaphores
-        case 202: case 203: case 206: case 207: case 211: case 212: // accept, connect, send and receive
-        case 220: case 435: // clone, clone3: vfork
-        case 242: case 243: case 269: // accept4, recvmmsg, sendmmsg
-            return true;
-    }
-    return false;
-}
-
 // The state letter and name of /proc/PID/stat and status. Called with
-// group->lock held. A thread is sleeping while it waits.
+// group->lock held. A thread is sleeping while it waits or runs a system call.
 static const char *proc_task_state(struct task *task) {
     if (task->zombie)
         return "Z (zombie)";
-    if (task->exiting)
-        return "R (running)";
     if (task->group->stopped)
         return "T (stopped)";
     if (task->ptrace.stopped)
         return "t (tracing stop)";
-    // A signal it is about to take has woken it already, as on Linux.
-    if (proc_task_waits(task) && !task_signal_pending(task))
+    if (task->blocking || task->in_syscall)
         return "S (sleeping)";
     return "R (running)";
 }
@@ -246,8 +195,8 @@ static const char *proc_task_state(struct task *task) {
 static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool thread) {
     struct mem_vm_counts vm = {0};
     proc_task_vm(entry, &vm);
-    bool ended;
-    struct task *task = proc_get_task_or_ended(entry, &ended);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
         return _ESRCH;
     // pids_lock keeps task/sighand alive. Snapshot signals separately: signal
@@ -255,15 +204,15 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     // rlimit under group->lock. Holding group (or general) while acquiring
     // sighand reverses that order and can freeze all PID operations.
     uint32_t pending = 0, blocked = 0, ignored = 0, caught = 0;
-    if (!ended) {
+    if (!zombie) {
         lock(&task->sighand->lock);
         pending = task->pending & 0xffffffff;
         blocked = task->blocked & 0xffffffff;
-        for (int sig = 1; sig < 32; sig++) {
-            if (task->sighand->action[sig].handler == SIG_IGN_)
-                ignored |= sig_mask(sig);
-            else if (task->sighand->action[sig].handler != SIG_DFL_)
-                caught |= sig_mask(sig);
+        for (int i = 0; i < 32; i++) {
+            if (task->sighand->action[i].handler == SIG_IGN_)
+                ignored |= 1u << i;
+            else if (task->sighand->action[i].handler != SIG_DFL_)
+                caught |= 1u << i;
         }
         unlock(&task->sighand->lock);
     }
@@ -281,34 +230,15 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     int tty_nr = tty ? dev_make(tty->driver->major, tty->num) : 0;
     int tty_pgrp = tty ? tty->fg_group : 0;
     // The CPU time of the whole process, as times() gives it, or of the
-    // thread (pids_lock is held, from proc_get_task_or_ended: the threads
+    // thread (pids_lock is held, from proc_get_task_or_zombie: the threads
     // asked stay).
     struct cpu_time self = thread ? task_cpu_time(task) : group_cpu_time(task->group);
     struct cpu_time children = task->group->children_cpu_time;
     long threads = list_size(&task->group->threads);
     // The process's start time is its first thread's.
     uint64_t start_ns = thread ? task->start_ns : task->group->leader->start_ns;
-    unsigned long stack_start = !ended && task->mm ? task->mm->stack_start : 0;
+    unsigned long stack_start = task->mm ? task->mm->stack_start : 0;
     int exit_signal = task->exit_signal;
-    int nice = task->sched.nice;
-    int policy = task->sched.policy;
-    int rt_priority = task->sched.priority;
-    // Addresses and the exit code are for those who may trace the process.
-    addr_t start_brk = 0, arg_start = 0, arg_end = 0, env_start = 0, env_end = 0;
-    dword_t exit_code = 0;
-    if (task_may_access(task)) {
-        if (!ended && task->mm != NULL) {
-            start_brk = task->mm->start_brk;
-            arg_start = task->mm->argv_start;
-            arg_end = task->mm->argv_end;
-            env_start = task->mm->env_start;
-            env_end = task->mm->env_end;
-        }
-        if (task->zombie)
-            exit_code = task->exit_code;
-    } else {
-        stack_start = 0;
-    }
 
     unlock(&task->group->lock);
     unlock(&task->general_lock);
@@ -338,9 +268,8 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lld ", (long long) clock_from_ns(children.user));
     proc_printf(buf, "%lld ", (long long) clock_from_ns(children.system));
 
-    bool realtime = policy == SCHED_FIFO_ || policy == SCHED_RR_;
-    proc_printf(buf, "%d ", realtime ? -1 - rt_priority : 20 + nice);
-    proc_printf(buf, "%d ", nice);
+    proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
+    proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
     proc_printf(buf, "%ld ", threads);
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
     // Start time in clock ticks since boot.
@@ -366,15 +295,9 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lu ", 0l); // nswap
     proc_printf(buf, "%lu ", 0l); // cnswap
     proc_printf(buf, "%d ", exit_signal);
-    proc_printf(buf, "%d ", 0); // processor
-    proc_printf(buf, "%d ", realtime ? rt_priority : 0);
-    proc_printf(buf, "%d ", policy);
-    proc_printf(buf, "0 0 0 "); // time waited for disks, guest time, children's guest time
-    proc_printf(buf, "0 0 "); // start and end of data
-    proc_printf(buf, "%llu %llu %llu ", (unsigned long long) start_brk,
-            (unsigned long long) arg_start, (unsigned long long) arg_end);
-    proc_printf(buf, "%llu %llu ", (unsigned long long) env_start, (unsigned long long) env_end);
-    proc_printf(buf, "%d\n", exit_code);
+    proc_printf(buf, "%d", 0); // processor
+    // that's enough for now
+    proc_printf(buf, "\n");
     return 0;
 }
 
@@ -405,10 +328,11 @@ static void proc_print_cpu_mask(struct proc_data *buf, unsigned cpus) {
 }
 
 // Every capability up to CAP_CHECKPOINT_RESTORE (40), as Linux gives root.
+#define PROC_CAP_FULL 0x000001ffffffffffull
 
 static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf) {
-    bool ended;
-    struct task *task = proc_get_task_or_ended(entry, &ended);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
         return _ESRCH;
     // Everything is copied first and printed after pids_lock is dropped.
@@ -419,7 +343,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     // are empty and Umask and the Vm lines are left out.
     sigset_t_ pending = 0, shared = 0, blocked = 0, ignored = 0, caught = 0;
     unsigned long queued = 0;
-    if (!ended) {
+    if (!zombie) {
         lock(&task->sighand->lock);
         pending = task->pending;
         blocked = task->blocked;
@@ -434,13 +358,12 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
         unlock(&task->sighand->lock);
     }
 
-    bool has_umask = !ended && task->fs != NULL;
+    bool has_umask = task->fs != NULL;
     mode_t_ umask = 0;
     if (has_umask) {
-        struct fs_info *fs = task->fs; // read once, as in proc_fs_readlink
-        lock(&fs->lock);
-        umask = fs->umask;
-        unlock(&fs->lock);
+        lock(&task->fs->lock);
+        umask = task->fs->umask;
+        unlock(&task->fs->lock);
     }
 
     char comm[sizeof(task->comm)];
@@ -450,7 +373,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     comm[sizeof(comm) - 1] = '\0';
     // The address space is walked after pids_lock is dropped: a big one
     // takes a while, and pids_lock stops every fork, exit and kill.
-    struct mm *mm = !ended && task->mm != NULL && task->mem != NULL ? task->mm : NULL;
+    struct mm *mm = task->mm != NULL && task->mem != NULL ? task->mm : NULL;
     if (mm != NULL)
         mm_retain(mm);
     unlock(&task->general_lock);
@@ -470,18 +393,15 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     uid_t_ uid = task->uid, euid = task->euid, suid = task->suid, fsuid = task->fsuid;
     uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid, fsgid = task->fsgid;
     bool no_new_privs = task->no_new_privs;
-    int seccomp_mode = task->seccomp_mode;
-    unsigned seccomp_filters = seccomp_filter_count(task);
-    uint64_t cap_ambient = task_cap_ambient(task);
-    uint64_t cap_inheritable = task->cap_inheritable, cap_permitted = task_cap_permitted(task);
-    uint64_t cap_effective = task_cap_effective(task), cap_bounding = CAP_FULL_SET_ & ~task->cap_bset_dropped;
     unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
     uid_t_ groups[MAX_GROUPS];
     memcpy(groups, task->groups, ngroups * sizeof(groups[0]));
     unsigned long threads = list_size(&task->group->threads);
     // As in the fd directory: retain the table, drop pids_lock, then take
     // files->lock, since other paths take them in the opposite order.
-    struct fdtable *files = ended ? NULL : fdtable_retain_task(task);
+    struct fdtable *files = task->files;
+    if (files != NULL)
+        files->refcount++;
     proc_put_task(task);
     unsigned fdsize = 0;
     if (files != NULL) {
@@ -526,11 +446,9 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "NSsid:\t%d\n", sid);
     if (has_mm) {
         proc_printf(buf, "VmSize:\t%8llu kB\n", ((unsigned long long) vm.size << (PAGE_BITS - 10)));
-        proc_printf(buf, "VmLck:\t%8llu kB\n", ((unsigned long long) vm.locked << (PAGE_BITS - 10)));
         proc_printf(buf, "VmRSS:\t%8llu kB\n", ((unsigned long long) vm.resident << (PAGE_BITS - 10)));
         proc_printf(buf, "VmData:\t%8llu kB\n", ((unsigned long long) vm.data << (PAGE_BITS - 10)));
         proc_printf(buf, "VmStk:\t%8llu kB\n", ((unsigned long long) vm.stack << (PAGE_BITS - 10)));
-        proc_printf(buf, "VmSwap:\t%8d kB\n", 0);
     }
     proc_printf(buf, "Threads:\t%lu\n", threads);
     proc_printf(buf, "SigQ:\t%lu/%llu\n", queued, (unsigned long long) sigpending_limit);
@@ -539,14 +457,17 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_print_mask(buf, "SigBlk", blocked);
     proc_print_mask(buf, "SigIgn", ignored);
     proc_print_mask(buf, "SigCgt", caught);
-    proc_print_mask(buf, "CapInh", cap_inheritable);
-    proc_print_mask(buf, "CapPrm", cap_permitted);
-    proc_print_mask(buf, "CapEff", cap_effective);
-    proc_print_mask(buf, "CapBnd", cap_bounding);
-    proc_print_mask(buf, "CapAmb", cap_ambient);
+    // Root may do everything and other users nothing; capget(2) keeps no
+    // separate state.
+    proc_print_mask(buf, "CapInh", 0);
+    proc_print_mask(buf, "CapPrm", euid == 0 ? PROC_CAP_FULL : 0);
+    proc_print_mask(buf, "CapEff", euid == 0 ? PROC_CAP_FULL : 0);
+    proc_print_mask(buf, "CapBnd", PROC_CAP_FULL);
+    proc_print_mask(buf, "CapAmb", 0);
+    // seccomp(2) is not supported, so it is off.
     proc_printf(buf, "NoNewPrivs:\t%d\n", no_new_privs ? 1 : 0);
-    proc_printf(buf, "Seccomp:\t%d\n", seccomp_mode);
-    proc_printf(buf, "Seccomp_filters:\t%u\n", seccomp_filters);
+    proc_printf(buf, "Seccomp:\t0\n");
+    proc_printf(buf, "Seccomp_filters:\t0\n");
     unsigned cpus = PLATFORM_GUEST_CPU_COUNT;
     proc_printf(buf, "Cpus_allowed:\t");
     proc_print_cpu_mask(buf, cpus);
@@ -605,18 +526,11 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
 // fork, exit and kill takes (a read may wait for the target's memory lock).
 // NULL with *err set when the process is gone, or with *err 0 when it has no
 // address space.
-// traced: only for who may trace the process, checked at each read, since it
-// may have raised its ids, or its number been given away, since the open.
-static struct mm *proc_task_mm(struct proc_entry *entry, bool traced, int *err) {
+static struct mm *proc_task_mm(struct proc_entry *entry, int *err) {
     *err = 0;
     struct task *task = proc_get_task(entry);
     if (task == NULL) {
         *err = _ESRCH;
-        return NULL;
-    }
-    if (traced && !task_may_access(task)) {
-        proc_put_task(task);
-        *err = _EACCES;
         return NULL;
     }
     lock(&task->general_lock);
@@ -628,18 +542,14 @@ static struct mm *proc_task_mm(struct proc_entry *entry, bool traced, int *err) 
     return mm;
 }
 
-enum mm_range { MM_ARGV, MM_ENV, MM_AUXV };
-
-static int proc_mm_range_show(struct proc_entry *entry, struct proc_data *buf, enum mm_range which) {
+static int proc_pid_auxv_show(struct proc_entry *entry, struct proc_data *buf) {
     int err;
-    struct mm *mm = proc_task_mm(entry, which != MM_ARGV, &err);
+    struct mm *mm = proc_task_mm(entry, &err);
     if (mm == NULL)
         return err;
-    // Set at exec, before the process runs: they do not change under it.
-    addr_t start = which == MM_ARGV ? mm->argv_start : which == MM_ENV ? mm->env_start : mm->auxv_start;
-    addr_t end = which == MM_ARGV ? mm->argv_end : which == MM_ENV ? mm->env_end : mm->auxv_end;
-    size_t size = end - start;
-    char *data = malloc(size != 0 ? size : 1);
+    addr_t start = mm->auxv_start;
+    size_t size = mm->auxv_end - start;
+    char *data = malloc(size);
     if (data == NULL) {
         err = _ENOMEM;
     } else {
@@ -651,275 +561,107 @@ static int proc_mm_range_show(struct proc_entry *entry, struct proc_data *buf, e
     return err;
 }
 
-static int proc_pid_auxv_show(struct proc_entry *entry, struct proc_data *buf) {
-    return proc_mm_range_show(entry, buf, MM_AUXV);
-}
-
 static int proc_pid_cmdline_show(struct proc_entry *entry, struct proc_data *buf) {
-    return proc_mm_range_show(entry, buf, MM_ARGV);
-}
-
-static int proc_pid_environ_show(struct proc_entry *entry, struct proc_data *buf) {
-    return proc_mm_range_show(entry, buf, MM_ENV);
-}
-
-static int proc_pid_comm_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    char comm[sizeof(task->comm)];
-    lock(&task->general_lock);
-    memcpy(comm, task->comm, sizeof(comm));
-    unlock(&task->general_lock);
-    proc_put_task(task);
-    comm[sizeof(comm) - 1] = '\0';
-    proc_printf(buf, "%s\n", comm);
-    return 0;
-}
-
-// A thread's name, set by any thread of its process (pthread_setname_np).
-static ssize_t proc_pid_comm_write(struct proc_entry *entry, struct proc_data *buf, off_t UNUSED(off)) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    ssize_t res = _EINVAL;
-    if (task->group == current->group) {
-        size_t length = buf->size < sizeof(task->comm) - 1 ? buf->size : sizeof(task->comm) - 1;
-        const char *newline = memchr(buf->data, '\n', length);
-        if (newline != NULL)
-            length = newline - buf->data;
-        lock(&task->general_lock);
-        memset(task->comm, 0, sizeof(task->comm));
-        memcpy(task->comm, buf->data, length);
-        unlock(&task->general_lock);
-        res = buf->size;
+    int err;
+    struct mm *mm = proc_task_mm(entry, &err);
+    if (mm == NULL)
+        return err;
+    // Set at exec, before the process runs: they do not change under it.
+    addr_t start = mm->argv_start;
+    size_t size = mm->argv_end - start;
+    char *data = malloc(size);
+    if (data == NULL) {
+        err = _ENOMEM;
+    } else {
+        if (user_read_mm_mem(&mm->mem, start, data, size) == 0)
+            proc_buf_append(buf, data, size);
+        free(data);
     }
-    proc_put_task(task);
-    return res;
-}
-
-static int proc_pid_oom_score_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    proc_printf(buf, "0\n");
-    return 0;
-}
-
-static int proc_pid_oom_score_adj_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    int adj = task->group->oom_score_adj;
-    proc_put_task(task);
-    proc_printf(buf, "%d\n", adj);
-    return 0;
-}
-
-static ssize_t proc_pid_oom_score_adj_write(struct proc_entry *entry, struct proc_data *buf, off_t UNUSED(off)) {
-    char text[16];
-    if (buf->size >= sizeof(text))
-        return _EINVAL;
-    memcpy(text, buf->data, buf->size);
-    text[buf->size] = '\0';
-    char *end;
-    long adj = strtol(text, &end, 10);
-    if (end == text || (*end != '\0' && *end != '\n') || adj < -1000 || adj > 1000)
-        return _EINVAL;
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    ssize_t res = buf->size;
-    // Asking to be spared more than before takes root.
-    if (adj < task->group->oom_score_adj && !superuser())
-        res = _EACCES;
-    else
-        task->group->oom_score_adj = (int) adj;
-    proc_put_task(task);
-    return res;
-}
-
-static int proc_pid_cgroup_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    proc_printf(buf, "0::/\n");
-    return 0;
-}
-
-static void proc_print_limit(struct proc_data *buf, rlim_t_ limit) {
-    char text[24] = "unlimited";
-    if (limit != RLIM_INFINITY_)
-        snprintf(text, sizeof(text), "%llu", (unsigned long long) limit);
-    proc_printf(buf, "%-20s ", text);
-}
-
-static int proc_pid_limits_show(struct proc_entry *entry, struct proc_data *buf) {
-    static const struct { const char *name, *unit; } names[RLIMIT_NLIMITS_] = {
-        [RLIMIT_CPU_] = {"Max cpu time", "seconds"},
-        [RLIMIT_FSIZE_] = {"Max file size", "bytes"},
-        [RLIMIT_DATA_] = {"Max data size", "bytes"},
-        [RLIMIT_STACK_] = {"Max stack size", "bytes"},
-        [RLIMIT_CORE_] = {"Max core file size", "bytes"},
-        [RLIMIT_RSS_] = {"Max resident set", "bytes"},
-        [RLIMIT_NPROC_] = {"Max processes", "processes"},
-        [RLIMIT_NOFILE_] = {"Max open files", "files"},
-        [RLIMIT_MEMLOCK_] = {"Max locked memory", "bytes"},
-        [RLIMIT_AS_] = {"Max address space", "bytes"},
-        [RLIMIT_LOCKS_] = {"Max file locks", "locks"},
-        [RLIMIT_SIGPENDING_] = {"Max pending signals", "signals"},
-        [RLIMIT_MSGQUEUE_] = {"Max msgqueue size", "bytes"},
-        [RLIMIT_NICE_] = {"Max nice priority", ""},
-        [RLIMIT_RTPRIO_] = {"Max realtime priority", ""},
-        [RLIMIT_RTTIME_] = {"Max realtime timeout", "us"},
-    };
-    struct task *task = proc_get_task(entry);
-    if (task == NULL)
-        return _ESRCH;
-    struct rlimit_ limits[RLIMIT_NLIMITS_];
-    lock(&task->group->lock);
-    memcpy(limits, task->group->limits, sizeof(limits));
-    unlock(&task->group->lock);
-    proc_put_task(task);
-    proc_printf(buf, "%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
-    for (int i = 0; i < RLIMIT_NLIMITS_; i++) {
-        proc_printf(buf, "%-25s ", names[i].name);
-        proc_print_limit(buf, limits[i].cur);
-        proc_print_limit(buf, limits[i].max);
-        proc_printf(buf, "%-10s\n", names[i].unit);
-    }
-    return 0;
+    mm_release(mm);
+    return err;
 }
 
 // root: the reader's root (current_root_path), from which file paths are
 // shown; "" shows them from the root of all mounts.
-// smaps adds the size of each region and what of it is in memory.
-// What a region of /proc/PID/maps has in common, besides its file.
-#define REGION_FLAGS (P_RWX | P_SHARED | P_GROWSDOWN | P_WIPEONFORK | P_DONTFORK | \
-        P_LOCKED | P_LOCKED_ONFAULT | P_FORKED)
-
-// Whether b goes on where a ends: what Linux keeps as one mapping.
-static bool proc_same_region(const struct mem_run *a, const struct mem_run *b) {
-    if (b->start != a->end || ((a->flags ^ b->flags) & REGION_FLAGS))
-        return false;
-    size_t offset_a, offset_b, size = (size_t) (a->end - a->start) << PAGE_BITS;
-    struct fd *file_a = mem_page_file(a->data, a->offset, &offset_a);
-    struct fd *file_b = mem_page_file(b->data, b->offset, &offset_b);
-    if (file_a != NULL || file_b != NULL)
-        return file_a == file_b && offset_b == offset_a + size;
-    const char *name_a = a->data != NULL ? a->data->name : NULL, *name_b = b->data != NULL ? b->data->name : NULL;
-    if (name_a != name_b)
-        return false;
-    // Private zeros are all alike; shared memory is one mapping by its place
-    // in one backing.
-    return !(a->flags & P_SHARED) || (a->data == b->data && b->offset == a->offset + size);
-}
-
-static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const char *root, bool smaps) {
+static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const char *root) {
     if (mem == NULL)
         return;
-    struct mm *mm = container_of(mem, struct mm, mem);
 
     read_wrlock(&mem->lock);
-    struct mem_run region, run;
-    bool more = mem_next_run(mem, 0, &run);
-    while (more) {
-        region = run;
-        pages_t resident = 0, charged = 0;
-        do {
-            region.end = run.end;
-            pages_t pages = run.end - run.start;
-            if (run.data != NULL && page_in_memory(run.flags))
-                resident += pages;
-            if (run.data != NULL && (run.flags & P_CHARGED))
-                charged += pages;
-            more = mem_next_run(mem, run.end, &run);
-        } while (more && proc_same_region(&region, &run));
+    page_t page = 0;
+    while (page < MEM_PAGES) {
+        // find a region
+        while (page < MEM_PAGES && mem_pt(mem, page) == NULL) {
+            mem_next_page(mem, &page);
+        }
+        if (page >= MEM_PAGES)
+            break;
+        page_t start = page;
+        struct pt_entry *start_pt = mem_pt(mem, start);
+        struct data *data = start_pt->data;
+        unsigned start_flags = pt_entry_flags(start_pt);
 
-        size_t file_offset = 0;
-        struct fd *file = mem_page_file(region.data, region.offset, &file_offset);
-        unsigned flags = region.flags;
-        addr_t start = (addr_t) region.start << PAGE_BITS, end = (addr_t) region.end << PAGE_BITS;
+        // find the end of said region
+        while (page < MEM_PAGES) {
+            struct pt_entry *pt = mem_pt(mem, page);
+            if (pt == NULL)
+                break;
+            unsigned flags = pt_entry_flags(pt);
+            if ((flags & P_RWX) != (start_flags & P_RWX))
+                break;
+            // region continues if data is the same or both are anonymous
+            if (!(pt->data == data || (flags & P_ANONYMOUS && start_flags & P_ANONYMOUS)))
+                break;
+            mem_next_page(mem, &page);
+        }
+        page_t end = page;
 
         // output info
         char path[MAX_PATH] = "";
-        unsigned long long inode = 0;
-        dev_t_ dev = 0;
-        if (region.data != NULL && region.data->name != NULL) {
-            strcpy(path, region.data->name);
-        } else if (file != NULL) {
-            if (generic_getpath(file, path) == 0) {
-                path_strip_root(path, root);
-#ifdef __APPLE__
-                // Linux itself says so in the path of a host file.
-                struct stat host;
-                if (fstat(file->real_fd, &host) == 0 && host.st_nlink == 0 && strlen(path) + 11 <= sizeof(path))
-                    strcat(path, " (deleted)");
-#endif
-            }
-            if (file->inode != NULL) {
-                inode = file->inode->number;
-                struct mount *mount = file->inode->mount;
-                if (mount != NULL && mount->fs->dev != NULL)
-                    dev = mount->fs->dev(mount);
-            }
-        } else if (region.start <= STACK_INIT_PAGE && STACK_INIT_PAGE < region.end) {
+        if (start_flags & P_GROWSDOWN) {
             strcpy(path, "[stack]");
-        } else if ((flags & (P_SHARED | P_ANONYMOUS)) == (P_SHARED | P_ANONYMOUS)) {
-            strcpy(path, "/dev/zero (deleted)");
-        } else if (!(flags & P_SHARED) && start < mm->brk && end > mm->start_brk) {
-            strcpy(path, "[heap]");
+        } else if (data->name != NULL) {
+            strcpy(path, data->name);
+        } else if (data->fd != NULL) {
+            if (generic_getpath(start_pt->data->fd, path) == 0)
+                path_strip_root(path, root);
         }
-        proc_printf(buf, "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %-10llu %s\n",
-                (unsigned long long) start, (unsigned long long) end,
-                flags & P_READ ? 'r' : '-',
-                flags & P_WRITE ? 'w' : '-',
-                flags & P_EXEC ? 'x' : '-',
-                flags & P_SHARED ? 's' : 'p',
-                (unsigned long long) (file != NULL ? file_offset : 0),
-                (unsigned) dev_major(dev), (unsigned) dev_minor(dev), inode, path);
-        if (!smaps)
-            continue;
-        unsigned long long kb = PAGE_SIZE / 1024, pages = region.end - region.start;
-        bool shared = flags & P_SHARED;
-        unsigned long long clean = (resident - charged) * kb, dirty = charged * kb;
-        unsigned long long locked = !(flags & P_LOCKED) ? 0 : flags & P_LOCKED_ONFAULT ? resident : pages;
-        proc_printf(buf, "Size:           %8llu kB\n", pages * kb);
-        proc_printf(buf, "KernelPageSize: %8llu kB\nMMUPageSize:    %8llu kB\n", kb, kb);
-        proc_printf(buf, "Rss:            %8llu kB\nPss:            %8llu kB\n", clean + dirty, clean + dirty);
-        proc_printf(buf, "Shared_Clean:   %8llu kB\nShared_Dirty:   %8llu kB\n", shared ? clean : 0, shared ? dirty : 0);
-        proc_printf(buf, "Private_Clean:  %8llu kB\nPrivate_Dirty:  %8llu kB\n", shared ? 0 : clean, shared ? 0 : dirty);
-        proc_printf(buf, "Referenced:     %8llu kB\nAnonymous:      %8llu kB\n", clean + dirty, dirty);
-        proc_printf(buf, "Swap:           %8d kB\nLocked:         %8llu kB\n", 0, locked * kb);
-        proc_printf(buf, "VmFlags:%s%s%s%s%s%s%s%s%s\n",
-                flags & P_READ ? " rd" : "", flags & P_WRITE ? " wr" : "",
-                flags & P_EXEC ? " ex" : "", shared ? " sh" : "",
-                flags & P_GROWSDOWN ? " gd" : "", flags & P_DONTFORK ? " dc" : "",
-                flags & P_LOCKED ? " lo" : "", flags & P_LOCKED_ONFAULT ? " lf" : "",
-                flags & P_WIPEONFORK ? " wf" : "");
+#ifdef GUEST_ARM64
+        proc_printf(buf, "%012llx-%012llx %c%c%c%c %08lx 00:00 %-10d %s\n",
+                (unsigned long long)(start << PAGE_BITS),
+                (unsigned long long)(end << PAGE_BITS),
+#else
+        proc_printf(buf, "%08x-%08x %c%c%c%c %08lx 00:00 %-10d %s\n",
+                start << PAGE_BITS, end << PAGE_BITS,
+#endif
+                start_flags & P_READ ? 'r' : '-',
+                start_flags & P_WRITE ? 'w' : '-',
+                start_flags & P_EXEC ? 'x' : '-',
+                start_flags & P_SHARED ? '-' : 'p',
+                (unsigned long) data->file_offset, // offset
+                0, // inode
+                path);
     }
     read_wrunlock(&mem->lock);
 }
 
 void proc_maps_dump(struct task *task, struct proc_data *buf) {
-    proc_maps_dump_from(task->mem, buf, "", false);
+    proc_maps_dump_from(task->mem, buf, "");
 }
 
-static int proc_pid_regions_show(struct proc_entry *entry, struct proc_data *buf, bool smaps) {
+static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
     // Before pids_lock: the root's path may take file system locks.
     char root[MAX_PATH];
     if (current_root_path(root) < 0)
         root[0] = '\0';
     int err;
-    struct mm *mm = proc_task_mm(entry, true, &err);
+    struct mm *mm = proc_task_mm(entry, &err);
     if (mm == NULL)
         return err;
     // The file names of the mappings are found with no pids_lock held.
-    proc_maps_dump_from(&mm->mem, buf, root, smaps);
+    proc_maps_dump_from(&mm->mem, buf, root);
     mm_release(mm);
     return 0;
-}
-
-static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
-    return proc_pid_regions_show(entry, buf, false);
-}
-
-static int proc_pid_smaps_show(struct proc_entry *entry, struct proc_data *buf) {
-    return proc_pid_regions_show(entry, buf, true);
 }
 
 // /proc/PID/mem is bound to the address space it was opened on, and the
@@ -1005,38 +747,6 @@ static ssize_t proc_pid_mem_pwrite(struct proc_entry *entry, struct proc_data *b
     return result ? -1 : buf->size;
 }
 
-// /proc/PID/pagemap: 64 bits for each page of the address space opened, with
-// bit 63 for one that is in memory and bit 61 for one of a file or shared.
-// The place in physical memory is left 0, as Linux does for all but root.
-static ssize_t proc_pid_pagemap_pread(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
-    if (entry->mm == NULL)
-        return 0;
-    if (offset < 0 || offset % 8 != 0 || buf->size % 8 != 0)
-        return _EINVAL;
-    page_t page = (page_t) offset / 8;
-    if (page >= MEM_PAGES)
-        return 0;
-    pages_t pages = buf->size / 8;
-    if (pages > MEM_PAGES - page)
-        pages = MEM_PAGES - page;
-    memset(buf->data, 0, pages * 8);
-    struct mem *mem = &entry->mm->mem;
-    page_t end = page + pages;
-    struct mem_run run;
-    read_wrlock(&mem->lock);
-    for (page_t at = page; at < end && mem_next_run(mem, at, &run) && run.start < end; at = run.end) {
-        if (run.data == NULL || !page_in_memory(run.flags))
-            continue;
-        uint64_t value = (uint64_t) 1 << 63;
-        if ((run.flags & P_SHARED) || (run.data->fd != NULL && !(run.flags & P_CHARGED)))
-            value |= (uint64_t) 1 << 61;
-        for (page_t i = run.start; i < run.end && i < end; i++)
-            memcpy(buf->data + (i - page) * 8, &value, 8);
-    }
-    read_wrunlock(&mem->lock);
-    return pages * 8;
-}
-
 static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position,
         off_t_ off, int whence) {
     if (whence == LSEEK_SET)
@@ -1051,7 +761,6 @@ static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position
 
 static struct proc_dir_entry proc_pid_fd;
 
-
 static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
     struct task *task = proc_get_task(entry);
     // Task exited while its /proc/<pid>/fd dir was being iterated (e.g.
@@ -1064,10 +773,9 @@ static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, 
     // Retain the fdtable, then drop pids_lock before taking files->lock. Other
     // paths take those locks in the opposite order, so overlapping them here
     // can deadlock concurrent /proc/<pid>/fd scans.
-    struct fdtable *files = fdtable_retain_task(task);
+    struct fdtable *files = task->files;
+    files->refcount++;
     proc_put_task(task);
-    if (files == NULL)
-        return false;
     lock(&files->lock);
     while (*index < files->size && files->files[*index] == NULL)
         (*index)++;
@@ -1084,54 +792,29 @@ static void proc_pid_fd_getname(struct proc_entry *entry, char *buf) {
 }
 
 static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
-    // The path is found with neither pids_lock nor the table's lock held: it
-    // can take the locks of a file system.
-    int err;
-    struct fd *fd = task_fd_take(entry->pid, entry->fd, NULL, NULL, &err);
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    // Retain the fd under files->lock, then drop BOTH files->lock and
+    // pids_lock (held by proc_get_task) before calling generic_getpath.
+    // getpath can take other subsystem locks (mounts, real fs), and holding
+    // pids_lock across it created a lock-ordering hazard against paths that
+    // take those locks first and then pids_lock — an intermittent deadlock
+    // during claude-cli startup when 20+ bun worker threads all scan
+    // /proc/self/fd concurrently. Also: fd may be NULL if another thread
+    // closed the descriptor (return ENOENT, not a host crash).
+    lock(&task->files->lock);
+    struct fd *fd = fdtable_get(task->files, entry->fd);
+    if (fd != NULL)
+        fd = fd_retain(fd);
+    unlock(&task->files->lock);
+    proc_put_task(task); // releases pids_lock
     if (fd == NULL)
-        return err == _EPERM ? _EACCES : err == _EBADF ? _ENOENT : err;
+        return _ENOENT;
     // Paths as the reader sees them, inside its chroot (generic_getpath_seen).
-    err = generic_getpath_seen(fd, buf, NULL);
+    int err = generic_getpath_seen(fd, buf, NULL);
     fd_close(fd);
     return err;
-}
-
-static bool proc_pid_fdinfo_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
-    bool any_left = proc_pid_fd_readdir(entry, index, next_entry);
-    if (any_left)
-        next_entry->meta = &proc_pid_fdinfo;
-    return any_left;
-}
-
-static void proc_show_watch(void *buf, int wd, ino_t ino, uint32_t mask) {
-    proc_printf(buf, "inotify wd:%x ino:%llx sdev:0 mask:%x ignored_mask:0\n", wd, (unsigned long long) ino, mask);
-}
-
-// /proc/PID/fdinfo/N: the position and flags of an open file.
-static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf) {
-    int err;
-    bool cloexec = false;
-    struct fd *fd = task_fd_take(entry->pid, entry->fd, NULL, &cloexec, &err);
-    if (fd == NULL)
-        return err == _EPERM ? _EACCES : err == _EBADF ? _ENOENT : err;
-    off_t_ pos = 0;
-    if (S_ISREG(fd->type) && fd->ops->lseek != NULL && !(fd->flags & O_PATH_)) {
-        lock(&fd->lock);
-        pos = fd->ops->lseek(fd, 0, LSEEK_CUR);
-        unlock(&fd->lock);
-    }
-    int flags = fd_getflags(fd);
-    if (flags < 0)
-        flags = fd->flags;
-    proc_printf(buf, "pos:\t%lld\nflags:\t0%o\nmnt_id:\t%u\n", pos < 0 ? 0 : (long long) pos,
-            (flags & ~O_CLOEXEC_) | (cloexec ? O_CLOEXEC_ : 0), fd->mount != NULL ? fd_mount(fd)->id : 0);
-    if (fd->inode != NULL)
-        proc_printf(buf, "ino:\t%llu\n", (unsigned long long) fd->inode->number);
-    struct fsnotify_group *group = inotify_group(fd);
-    if (group != NULL)
-        fsnotify_group_each(group, proc_show_watch, buf);
-    fd_close(fd);
-    return 0;
 }
 
 static int proc_pid_exe_readlink(struct proc_entry *entry, char *buf) {
@@ -1179,61 +862,31 @@ static bool proc_pid_task_readdir(struct proc_entry *entry, unsigned long *index
     return true;
 }
 
-static int proc_fs_readlink(struct proc_entry *entry, char *buf, bool root) {
+static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
-    if (task->fs == NULL || !task_may_access(task)) {
-        int err = task->fs == NULL ? _ENOENT : _EACCES;
-        proc_put_task(task);
-        return err;
-    }
-    // Read once: a child still being made shares its parent's until it gets
-    // its own, and the lock taken here must be the one released.
-    struct fs_info *fs = task->fs;
-    lock(&fs->lock);
-    struct fd *dir = fd_retain(root ? fs->root : fs->pwd);
-    unlock(&fs->lock);
+    lock(&task->fs->lock);
+    struct fd *pwd = fd_retain(task->fs->pwd);
+    unlock(&task->fs->lock);
     proc_put_task(task);
-    int err = generic_getpath_seen(dir, buf, NULL);
-    fd_close(dir);
-    // The path of a mount's root is empty.
-    if (err == 0 && buf[0] == '\0')
-        strcpy(buf, "/");
+    int err = generic_getpath_seen(pwd, buf, NULL);
+    fd_close(pwd);
     return err;
-}
-
-static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
-    return proc_fs_readlink(entry, buf, false);
-}
-
-static int proc_pid_root_readlink(struct proc_entry *entry, char *buf) {
-    return proc_fs_readlink(entry, buf, true);
 }
 
 
 struct proc_children proc_pid_children = PROC_CHILDREN({
     {"auxv", .open = proc_pid_access_open, .show = proc_pid_auxv_show},
-    {"cgroup", .show = proc_pid_cgroup_show},
     {"cmdline", .show = proc_pid_cmdline_show},
-    {"comm", S_IFREG | 0644, .show = proc_pid_comm_show, .pwrite = proc_pid_comm_write},
     {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
-    {"environ", S_IFREG | 0400, .open = proc_pid_access_open, .show = proc_pid_environ_show},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
-    {"fdinfo", S_IFDIR | 0500, .readdir = proc_pid_fdinfo_readdir},
-    {"limits", .show = proc_pid_limits_show},
-    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show, .kept = true},
+    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"mem", S_IFREG | 0600, .open = proc_pid_mem_open, .pread = proc_pid_mem_pread,
         .pwrite = proc_pid_mem_pwrite, .seek = proc_pid_mem_seek},
     {"mountinfo", .show = proc_pid_mountinfo_show},
     {"mounts", .show = proc_pid_mounts_show},
-    {"oom_score", .show = proc_pid_oom_score_show},
-    {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_write},
-    {"pagemap", S_IFREG | 0400, .open = proc_pid_mem_open, .pread = proc_pid_pagemap_pread,
-        .seek = proc_pid_mem_seek},
-    {"root", S_IFLNK, .readlink = proc_pid_root_readlink},
-    {"smaps", .open = proc_pid_access_open, .show = proc_pid_smaps_show, .kept = true},
     {"stat", .show = proc_pid_stat_show},
     {"statm", .show = proc_pid_statm_show},
     {"status", .show = proc_pid_status_show},
@@ -1245,22 +898,11 @@ struct proc_dir_entry proc_pid = {NULL, S_IFDIR,
 
 // /proc/PID/task/TID: what top -H, ps -L and debuggers read of each thread.
 static struct proc_children proc_tid_children = PROC_CHILDREN({
-    {"cgroup", .show = proc_pid_cgroup_show},
     {"cmdline", .show = proc_pid_cmdline_show},
-    {"comm", S_IFREG | 0644, .show = proc_pid_comm_show, .pwrite = proc_pid_comm_write},
     {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
-    {"environ", S_IFREG | 0400, .open = proc_pid_access_open, .show = proc_pid_environ_show},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
     {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
-    {"fdinfo", S_IFDIR | 0500, .readdir = proc_pid_fdinfo_readdir},
-    {"limits", .show = proc_pid_limits_show},
-    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show, .kept = true},
-    {"oom_score", .show = proc_pid_oom_score_show},
-    {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_write},
-    {"pagemap", S_IFREG | 0400, .open = proc_pid_mem_open, .pread = proc_pid_pagemap_pread,
-        .seek = proc_pid_mem_seek},
-    {"root", S_IFLNK, .readlink = proc_pid_root_readlink},
-    {"smaps", .open = proc_pid_access_open, .show = proc_pid_smaps_show, .kept = true},
+    {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"stat", .show = proc_tid_stat_show},
     {"statm", .show = proc_pid_statm_show},
     {"status", .show = proc_pid_status_show},
@@ -1268,9 +910,6 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
 
 static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
     .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
-
-struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
-    .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
 
 static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,
     .children = &proc_tid_children, .getname = proc_pid_task_getname};

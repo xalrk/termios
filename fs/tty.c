@@ -1,6 +1,5 @@
 #define DEFAULT_CHANNEL debug
 #include "debug.h"
-#include <ctype.h>
 #include <string.h>
 #include "kernel/calls.h"
 #include "fs/poll.h"
@@ -20,8 +19,7 @@ struct tty_driver *tty_drivers[256] = {
 lock_t ttys_lock = LOCK_INITIALIZER;
 
 struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
-    // Cleared: the packet mode of a pty master is off until it is asked for.
-    struct tty *tty = calloc(1, sizeof(struct tty));
+    struct tty *tty = malloc(sizeof(struct tty));
     if (tty == NULL)
         return NULL;
 
@@ -38,17 +36,11 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
 
     tty->termios.iflags = ICRNL_ | IXON_;
     tty->termios.oflags = OPOST_ | ONLCR_;
-    tty->termios.cflags = CBAUD_38400_ | CS8_ | CREAD_;
+    tty->termios.cflags = 0;
     tty->termios.lflags = ISIG_ | ICANON_ | ECHO_ | ECHOE_ | ECHOK_ | ECHOCTL_ | ECHOKE_ | IEXTEN_;
     // from include/asm-generic/termios.h
     memcpy(tty->termios.cc, "\003\034\177\025\004\0\1\0\021\023\032\0\022\017\027\026\0\0\0", 19);
     memset(&tty->winsize, 0, sizeof(tty->winsize));
-    tty->input_speed = tty->output_speed = 38400;
-    tty->literal_next = false;
-    tty->column = tty->canon_column = 0;
-    tty->borrowers = 0;
-    tty->nameless = false;
-    tty->released = false;
 
     lock_init(&tty->lock);
     lock_init(&tty->fds_lock);
@@ -95,45 +87,6 @@ struct tty *tty_get(struct tty_driver *driver, int type, int num) {
     return tty;
 }
 
-// The other end of a pty, NULL for a terminal of the app's (whose driver
-// keeps its own data in the same place) and once the master is closed.
-static struct tty *pty_other(struct tty *tty) {
-    if (tty->driver != &pty_master && tty->driver != &pty_slave)
-        return NULL;
-    return tty->pty.other;
-}
-
-// The other end of a pty, kept until tty_give_back even if its last file is
-// closed meanwhile: a program that writes to a slave may sleep in the
-// master's buffer while the master is closed.
-struct tty *tty_borrow_other(struct tty *tty) {
-    lock(&ttys_lock);
-    lock(&tty->lock);
-    struct tty *other = pty_other(tty);
-    unlock(&tty->lock);
-    if (other != NULL) {
-        lock(&other->lock);
-        other->borrowers++;
-        unlock(&other->lock);
-    }
-    unlock(&ttys_lock);
-    return other;
-}
-
-static void tty_free(struct tty *tty) {
-    cond_destroy(&tty->produced);
-    cond_destroy(&tty->consumed);
-    free(tty);
-}
-
-void tty_give_back(struct tty *tty) {
-    lock(&tty->lock);
-    bool last = --tty->borrowers == 0 && tty->released;
-    unlock(&tty->lock);
-    if (last)
-        tty_free(tty);
-}
-
 static struct tty *get_slave_side_tty(struct tty *tty) {
   if (tty->type == TTY_PSEUDO_MASTER_MAJOR) {
       return tty->pty.other;
@@ -161,16 +114,9 @@ void tty_release(struct tty *tty) {
             driver->ops->cleanup(tty);
         if (driver->ttys[tty->num] == tty)
             driver->ttys[tty->num] = NULL;
-        // Whoever still sleeps in it wakes, and the last of them frees it.
-        tty->hung_up = tty->released = true;
-        bool borrowed = tty->borrowers != 0;
-        if (borrowed) {
-            notify(&tty->produced);
-            notify(&tty->consumed);
-        }
         unlock(&tty->lock);
-        if (!borrowed)
-            tty_free(tty);
+        cond_destroy(&tty->produced);
+        free(tty);
     } else {
         unlock(&tty->lock);
     }
@@ -317,166 +263,20 @@ static void tty_input_wakeup(struct tty *tty) {
     tty_poll_wakeup(tty, POLL_READ);
 }
 
-// A writer is told of room only once there is this much of it, as on Linux,
-// so that it does not wake for every byte that is read.
-#define TTY_WAKEUP_ROOM 256
-
-static bool tty_has_line(struct tty *tty) {
-    return memchr(tty->buf_flag, true, tty->bufsize) != NULL;
-}
-
-// Whether the other end can write without waiting. A line that has not ended
-// never keeps it waiting: what does not fit is dropped (see tty_make_room).
-static bool tty_takes_input(struct tty *tty) {
-    if (sizeof(tty->buf) - tty->bufsize >= TTY_WAKEUP_ROOM)
-        return true;
-    return tty->termios.lflags & ICANON_ && !tty_has_line(tty);
-}
-
-// What was read or dropped from the tty, which must not be locked, made room:
-// the other end of the pty may be waiting for it in poll.
-static void tty_tell_writer(struct tty *tty) {
-    struct tty *other = tty_borrow_other(tty);
-    if (other == NULL)
-        return;
-    lock(&other->lock);
-    tty_poll_wakeup(other, POLL_WRITE);
-    unlock(&other->lock);
-    tty_give_back(other);
-}
-
-static bool char_continues(struct tty *tty, char ch) {
-    return tty->termios.iflags & IUTF8_ && (ch & 0xc0) == 0x80;
-}
-
-static bool char_is_control(char ch) {
-    return (unsigned char) ch < ' ' || ch == '\x7f';
-}
-
-// The most bytes one character of output becomes: a tab made of spaces.
-#define TTY_OUTPUT_MAX 8
-
-// What a character written to the terminal becomes on its way out, and where
-// that leaves the cursor.
-static size_t tty_output_char(struct tty *tty, char ch, char *out) {
-    dword_t oflags = tty->termios.oflags;
-    if (!(oflags & OPOST_)) {
-        *out = ch;
-        return 1;
-    }
-    size_t size = 0;
-    switch (ch) {
-        case '\n':
-            if (oflags & ONLCR_)
-                out[size++] = '\r';
-            if (oflags & (ONLCR_ | ONLRET_))
-                tty->column = 0;
-            break;
-        case '\r':
-            if (oflags & ONOCR_ && tty->column == 0)
-                return 0;
-            if (oflags & OCRNL_) {
-                ch = '\n';
-                if (oflags & ONLRET_)
-                    tty->column = 0;
-            } else {
-                tty->column = 0;
-            }
-            break;
-        case '\t': {
-            unsigned spaces = 8 - tty->column % 8;
-            tty->column += spaces;
-            if ((oflags & TABDLY_) == XTABS_) {
-                memset(out, ' ', spaces);
-                return spaces;
-            }
-            break;
-        }
-        case '\b':
-            if (tty->column > 0)
-                tty->column--;
-            break;
-        default:
-            if (!char_is_control(ch) && !char_continues(tty, ch))
-                tty->column++;
-            break;
-    }
-    out[size++] = ch;
-    return size;
-}
-
-// What the terminal shows of the input. It is gathered with the tty locked
-// and written once it is not: the driver takes the lock of the other end.
-struct tty_echo {
-    char *text;
-    size_t size, room;
-};
-
-static void tty_echo(struct tty *tty, struct tty_echo *echo, const char *data, size_t size) {
-    size_t most = echo->size + size * TTY_OUTPUT_MAX;
-    if (most > echo->room) {
-        size_t room = most * 2 + 64;
-        char *text = realloc(echo->text, room);
-        if (text == NULL)
-            return;
-        echo->text = text;
-        echo->room = room;
-    }
-    for (size_t i = 0; i < size; i++)
-        echo->size += tty_output_char(tty, data[i], echo->text + echo->size);
-}
-
-static void tty_echo_char(struct tty *tty, struct tty_echo *echo, char ch) {
-    if (tty->termios.lflags & ECHOCTL_ && char_is_control(ch) && ch != '\t') {
-        char shown[2] = {'^', ch ^ '\100'};
-        tty_echo(tty, echo, shown, 2);
-    } else {
-        tty_echo(tty, echo, &ch, 1);
-    }
-}
-
-// Writes the echo, then wakes the readers: a program that is woken by a line
-// writes behind the echo of it. Call with the tty locked, which it is again
-// afterwards.
-static void tty_input_done(struct tty *tty, struct tty_echo *echo, bool wake) {
-    if (echo->size != 0) {
-        unlock(&tty->lock);
-        tty->driver->ops->write(tty, echo->text, echo->size, false);
-        echo->size = 0;
-        lock(&tty->lock);
-    }
-    if (wake)
-        tty_input_wakeup(tty);
-}
-
-// Waits until there is room for a character. In canonical mode a line longer
-// than the buffer loses what does not fit instead, so that its end can still
-// come.
-static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking) {
+static int tty_push_char(struct tty *tty, char ch, bool flag, int blocking) {
     while (tty->bufsize >= sizeof(tty->buf)) {
-        if (tty->termios.lflags & ICANON_ && !tty_has_line(tty)) {
-            tty->bufsize--;
-            break;
-        }
         if (!blocking)
             return _EAGAIN;
-        // The readers have not been told yet of what fills the buffer.
-        tty_input_done(tty, echo, true);
-        if (tty->bufsize < sizeof(tty->buf))
-            break;
-        if (tty->hung_up)
-            return _EIO;
         if (wait_for(&tty->consumed, &tty->lock, NULL))
             return _EINTR;
-        if (tty->hung_up)
-            return _EIO;
     }
+    tty->buf[tty->bufsize] = ch;
+    tty->buf_flag[tty->bufsize++] = flag;
     return 0;
 }
 
-static void tty_push_char(struct tty *tty, char ch, bool flag) {
-    tty->buf[tty->bufsize] = ch;
-    tty->buf_flag[tty->bufsize++] = flag;
+static void tty_echo(struct tty *tty, const char *data, size_t size) {
+    tty->driver->ops->write(tty, data, size, false);
 }
 
 static bool tty_send_input_signal(struct tty *tty, char ch, sigset_t_ *queue) {
@@ -496,219 +296,128 @@ static bool tty_send_input_signal(struct tty *tty, char ch, sigset_t_ *queue) {
         return false;
 
     if (tty->fg_group != 0) {
-        if (!(tty->termios.lflags & NOFLSH_)) {
+        if (!(tty->termios.lflags & NOFLSH_))
             tty->bufsize = 0;
-            notify(&tty->consumed);
-        }
         sigset_add(queue, sig);
     }
     return true;
 }
 
-// Where the line being typed starts in the buffer: after the last one that
-// has ended.
-static size_t tty_line_start(struct tty *tty) {
-    size_t start = tty->bufsize;
-    while (start > 0 && !tty->buf_flag[start - 1])
-        start--;
-    return start;
-}
+ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking) {
+    int err = 0;
+    size_t done_size = 0;
+    sigset_t_ queue = 0; // to prevent having to lock tty->lock and pids_lock at the same time
 
-// Takes back a tab on the screen: as many columns as it took there.
-static void tty_erase_tab(struct tty *tty, struct tty_echo *echo, size_t start) {
-    unsigned column = 0;
-    bool after_tab = false;
-    for (size_t i = tty->bufsize; i > start && !after_tab; i--) {
-        char ch = tty->buf[i - 1];
-        if (ch == '\t')
-            after_tab = true;
-        else if (char_is_control(ch))
-            column += tty->termios.lflags & ECHOCTL_ ? 2 : 0;
-        else if (!char_continues(tty, ch))
-            column++;
-    }
-    if (!after_tab)
-        column += tty->canon_column;
-    for (unsigned n = 8 - column % 8; n > 0; n--)
-        tty_echo(tty, echo, "\b", 1);
-}
-
-// The characters that take back a letter, a word, or the line, as Linux's
-// eraser does it.
-static void tty_erase(struct tty *tty, struct tty_echo *echo, char key) {
-    dword_t lflags = tty->termios.lflags;
-    unsigned char *cc = tty->termios.cc;
-    size_t start = tty_line_start(tty);
-    if (tty->bufsize == start)
-        return;
-    bool letter = key == (char) cc[VERASE_], word = !letter && key == (char) cc[VWERASE_];
-    if (!letter && !word) {
-        if (!(lflags & ECHO_)) {
-            tty->bufsize = start;
-            return;
-        }
-        if ((lflags & (ECHOK_ | ECHOKE_ | ECHOE_)) != (ECHOK_ | ECHOKE_ | ECHOE_)) {
-            tty->bufsize = start;
-            tty_echo_char(tty, echo, key);
-            if (lflags & ECHOK_)
-                tty_echo(tty, echo, "\n", 1);
-            return;
-        }
-    }
-
-    bool in_word = false;
-    while (tty->bufsize > start) {
-        size_t head = tty->bufsize;
-        do {
-            head--;
-        } while (head > start && char_continues(tty, tty->buf[head]));
-        char ch = tty->buf[head];
-        if (char_continues(tty, ch))
-            break;
-        if (word) {
-            if (isalnum((unsigned char) ch) || ch == '_')
-                in_word = true;
-            else if (in_word)
-                break;
-        }
-        tty->bufsize = head;
-        if (lflags & ECHO_) {
-            if (letter && !(lflags & ECHOE_)) {
-                tty_echo_char(tty, echo, key);
-            } else if (ch == '\t') {
-                tty_erase_tab(tty, echo, start);
-            } else {
-                if (char_is_control(ch) && lflags & ECHOCTL_)
-                    tty_echo(tty, echo, "\b \b", 3);
-                if (!char_is_control(ch) || lflags & ECHOCTL_)
-                    tty_echo(tty, echo, "\b \b", 3);
-            }
-        }
-        if (letter)
-            break;
-    }
-}
-
-// One character of input. Returns an error if there was no room for it; sets
-// *wake if there is something new to read.
-static int tty_input_char(struct tty *tty, char ch, struct tty_echo *echo, sigset_t_ *queue, bool *wake, bool blocking) {
-    // Read again for each character: a wait for room lets others change them.
+    lock(&tty->lock);
     dword_t lflags = tty->termios.lflags;
     dword_t iflags = tty->termios.iflags;
     unsigned char *cc = tty->termios.cc;
-    int err;
 
-    if (iflags & ISTRIP_)
-        ch &= 0x7f;
-    bool literal = tty->literal_next;
-    if (literal)
-        goto plain;
-    if (tty_send_input_signal(tty, ch, queue)) {
-        if (lflags & ECHO_)
-            tty_echo_char(tty, echo, ch);
-        return 0;
-    }
-    if (ch == '\r') {
-        if (iflags & IGNCR_)
-            return 0;
-        if (iflags & ICRNL_)
-            ch = '\n';
-    } else if (ch == '\n' && iflags & INLCR_) {
-        ch = '\r';
-    }
+#define SHOULD_ECHOCTL(ch) \
+    (lflags & ECHOCTL_ && \
+     ((0 <= ch && ch < ' ') || ch == '\x7f') && \
+     !(ch == '\t' || ch == '\n' || ch == cc[VSTART_] || ch == cc[VSTOP_]))
 
-    // '\0' is used to disable cc entries
-    if (lflags & ICANON_ && ch != '\0') {
-        bool extended = lflags & IEXTEN_;
-        if (ch == (char) cc[VERASE_] || ch == (char) cc[VKILL_] || (extended && ch == (char) cc[VWERASE_])) {
-            tty_erase(tty, echo, ch);
-            return 0;
-        }
-        if (extended && ch == (char) cc[VLNEXT_]) {
-            tty->literal_next = true;
-            if (lflags & ECHO_ && lflags & ECHOCTL_)
-                tty_echo(tty, echo, "^\b", 2);
-            return 0;
-        }
-        if (extended && lflags & ECHO_ && ch == (char) cc[VREPRINT_]) {
-            tty_echo_char(tty, echo, ch);
-            tty_echo(tty, echo, "\n", 1);
-            for (size_t i = tty_line_start(tty); i < tty->bufsize; i++)
-                tty_echo_char(tty, echo, tty->buf[i]);
-            return 0;
-        }
-        bool eof = ch == (char) cc[VEOF_];
-        if (eof || ch == '\n' || ch == (char) cc[VEOL_] || (extended && ch == (char) cc[VEOL2_])) {
-            err = tty_make_room(tty, echo, blocking);
-            if (err < 0)
-                return err;
-            if (ch == '\n') {
-                if (lflags & (ECHO_ | ECHONL_))
-                    tty_echo(tty, echo, "\n", 1);
-            } else if (!eof && lflags & ECHO_) {
-                tty_echo_char(tty, echo, ch);
+    if (lflags & ICANON_) {
+        for (size_t i = 0; i < size; i++) {
+            done_size++;
+            char ch = input[i];
+            bool echo = lflags & ECHO_;
+
+            if (iflags & INLCR_ && ch == '\n')
+                ch = '\r';
+            else if (iflags & ICRNL_ && ch == '\r')
+                ch = '\n';
+            if (iflags & IGNCR_ && ch == '\r')
+                continue;
+
+            if (ch == '\0') {
+                // '\0' is used to disable cc entries
+                goto no_special;
+            } else if (ch == cc[VERASE_] || ch == cc[VKILL_]) {
+                // FIXME ECHOE and ECHOK are supposed to enable these
+                // ECHOKE enables erasing the line instead of echoing the kill char and outputting a newline
+                echo = lflags & ECHOK_;
+                int count = tty->bufsize;
+                if (ch == cc[VERASE_] && tty->bufsize > 0) {
+                    echo = lflags & ECHOE_;
+                    count = 1;
+                }
+                if (!(lflags & ECHO_))
+                    echo = false;
+                for (int i = 0; i < count; i++) {
+                    // don't delete past a flag
+                    if (tty->buf_flag[tty->bufsize - 1])
+                        break;
+                    tty->bufsize--;
+                    if (echo) {
+                        tty_echo(tty, "\b \b", 3);
+                        if (SHOULD_ECHOCTL(tty->buf[tty->bufsize]))
+                            tty_echo(tty, "\b \b", 3);
+                    }
+                }
+                echo = false;
+            } else if (ch == cc[VEOF_]) {
+                ch = '\0';
+                goto canon_wake;
+            } else if (ch == '\n' || ch == cc[VEOL_]) {
+                // echo it now, before the read call goes through
+                if (echo)
+                    tty_echo(tty, "\r\n", 2);
+canon_wake:
+                err = tty_push_char(tty, ch, /*flag*/true, blocking);
+                if (err < 0) {
+                    done_size--;
+                    break;
+                }
+                echo = false;
+                tty_input_wakeup(tty);
+            } else {
+                if (!tty_send_input_signal(tty, ch, &queue)) {
+no_special:
+                    err = tty_push_char(tty, ch, /*flag*/false, blocking);
+                    if (err < 0) {
+                        done_size--;
+                        break;
+                    }
+                }
             }
-            // A null byte with a flag is the end of the file.
-            tty_push_char(tty, eof ? '\0' : ch, true);
-            *wake = true;
-            return 0;
+
+            if (echo) {
+                if (SHOULD_ECHOCTL(ch)) {
+                    tty_echo(tty, "^", 1);
+                    ch ^= '\100';
+                }
+                tty_echo(tty, &ch, 1);
+            }
         }
-    }
-
-plain:
-    err = tty_make_room(tty, echo, blocking);
-    if (err < 0)
-        return err;
-    tty->literal_next = false;
-    if (lflags & ECHO_) {
-        if (tty->bufsize == 0 || tty->buf_flag[tty->bufsize - 1])
-            tty->canon_column = tty->column;
-        if (ch == '\n' && !literal)
-            tty_echo(tty, echo, "\n", 1);
-        else
-            tty_echo_char(tty, echo, ch);
-    }
-    tty_push_char(tty, ch, false);
-    if (!(lflags & ICANON_))
-        *wake = true;
-    return 0;
-}
-
-ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking) {
-    int err = 0;
-    size_t done = 0;
-    sigset_t_ queue = 0; // to prevent having to lock tty->lock and pids_lock at the same time
-    struct tty_echo echo = {};
-    bool wake = false;
-
-    lock(&tty->lock);
-    while (done < size && err == 0) {
-        // Nothing to look for in the bytes: the output of a program, on its
-        // way to the master of its pty.
-        if (!(tty->termios.lflags & (ISIG_ | ICANON_ | ECHO_)) &&
-                !(tty->termios.iflags & (INLCR_ | IGNCR_ | ICRNL_ | ISTRIP_)) && !tty->literal_next) {
-            err = tty_make_room(tty, &echo, blocking);
-            if (err < 0)
+    } else {
+        for (size_t i = 0; i < size; i++) {
+            done_size++;
+            if (tty_send_input_signal(tty, input[i], &queue))
+                continue;
+            while (tty->bufsize >= sizeof(tty->buf)) {
+                err = _EAGAIN;
+                if (!blocking)
+                    break;
+                err = wait_for(&tty->consumed, &tty->lock, NULL);
+                if (err < 0)
+                    break;
+            }
+            if (err < 0) {
+                done_size--;
                 break;
-            size_t n = sizeof(tty->buf) - tty->bufsize;
-            if (n > size - done)
-                n = size - done;
-            memcpy(tty->buf + tty->bufsize, input + done, n);
-            memset(tty->buf_flag + tty->bufsize, false, n);
-            tty->bufsize += n;
-            done += n;
-            wake = true;
-            continue;
+            }
+            assert(tty->bufsize < sizeof(tty->buf));
+            tty->buf[tty->bufsize++] = input[i];
         }
-        err = tty_input_char(tty, input[done], &echo, &queue, &wake, blocking);
-        if (err == 0)
-            done++;
+        if (tty->bufsize > 0)
+            tty_input_wakeup(tty);
     }
-    tty_input_done(tty, &echo, wake);
+
     pid_t_ fg_group = tty->fg_group;
     assert(tty->bufsize <= sizeof(tty->buf));
     unlock(&tty->lock);
-    free(echo.text);
 
     if (fg_group != 0) {
         for (int sig = 1; sig < NUM_SIGS; sig++) {
@@ -717,8 +426,8 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
         }
     }
 
-    if (done > 0)
-        return done;
+    if (done_size > 0)
+        return done_size;
     return err;
 }
 
@@ -743,10 +452,12 @@ static bool pty_is_half_closed_master(struct tty *tty) {
     if (tty->driver != &pty_master)
         return false;
 
-    // The master keeps the slave. Its last close wakes the master once these
-    // have changed.
     struct tty *slave = tty->pty.other;
-    return slave->ever_opened && (__atomic_load_n(&slave->open_fds, __ATOMIC_ACQUIRE) == 0 || slave->hung_up);
+    // only time one tty lock is nested in another
+    lock(&slave->lock);
+    bool half_closed = slave->ever_opened && (slave->open_fds == 0 || slave->hung_up);
+    unlock(&slave->lock);
+    return half_closed;
 }
 
 static bool tty_is_current(struct tty *tty) {
@@ -789,7 +500,6 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
         return 0;
 
     int err = 0;
-    bool was_full = false;
     struct tty *tty = fd->tty;
     lock(&pids_lock);
     lock(&tty->lock);
@@ -831,9 +541,6 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
             err = _EIO;
             if (pty_is_half_closed_master(tty))
                 goto error;
-            err = 0;
-            if (tty->hung_up)
-                goto error;
             err = _EAGAIN;
             if (fd->flags & O_NONBLOCK_)
                 goto error;
@@ -850,41 +557,31 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     } else {
         dword_t min = tty->termios.cc[VMIN_];
         dword_t time = tty->termios.cc[VTIME_];
-        // time is in tenths of a second. With a minimum it runs between
-        // bytes, from the first one; without, it is the longest wait for
-        // any byte.
-        struct timespec timeout = {.tv_sec = time / 10, .tv_nsec = (time % 10) * 100000000};
-        bool any = min == 0;
-        if (any)
-            min = 1;
-        if (min > bufsize)
-            min = bufsize;
+
+        struct timespec timeout;
+        // time is in tenths of a second
+        timeout.tv_sec = time / 10;
+        timeout.tv_nsec = (time % 10) * 100000000;
+        struct timespec *timeout_ptr = &timeout;
+        if (time == 0)
+            timeout_ptr = NULL;
 
         while (tty->bufsize < min) {
             err = _EIO;
             if (pty_is_half_closed_master(tty))
                 goto error;
-            // Hung up while it waited: the end of the file.
-            err = 0;
-            if (tty->hung_up || (any && time == 0))
+            err = _EAGAIN;
+            if (fd->flags & O_NONBLOCK_)
                 goto error;
-            if (fd->flags & O_NONBLOCK_) {
-                if (tty->bufsize > 0)
-                    break;
-                err = _EAGAIN;
-                goto error;
-            }
-            bool timed = time != 0 && (any || tty->bufsize > 0);
-            err = wait_for(&tty->produced, &tty->lock, timed ? &timeout : NULL);
+            // there should be no timeout for the first character read
+            err = wait_for(&tty->produced, &tty->lock, tty->bufsize == 0 ? NULL : timeout_ptr);
             if (err == _ETIMEDOUT)
                 break;
             if (err == _EINTR)
                 goto error;
         }
-        err = 0;
     }
 
-    was_full = !tty_takes_input(tty);
     if (bufsize > tty->bufsize)
         bufsize = tty->bufsize;
     tty_read_into_buf(tty, buf, bufsize);
@@ -894,12 +591,8 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
         tty_read_into_buf(tty, &dummy, 1);
     }
 
-    was_full = was_full && tty_takes_input(tty);
-
 out:
     unlock(&tty->lock);
-    if (was_full)
-        tty_tell_writer(tty);
     return bufsize + bufsize_extra;
 error:
     unlock(&tty->lock);
@@ -929,116 +622,51 @@ static ssize_t tty_write(struct fd *fd, const void *buf, size_t bufsize) {
         if (err < 0)
             return err;
     }
+    lock(&tty->lock);
+    if (tty->hung_up || pty_is_half_closed_master(tty)) {
+        unlock(&tty->lock);
+        return _EIO;
+    }
 
     bool blocking = !(fd->flags & O_NONBLOCK_);
-    const char *text = buf;
-    char *changed = NULL;
-    size_t done = 0, room = 0;
-    int err = 0;
-    while (done < bufsize) {
-        lock(&tty->lock);
-        if (tty->hung_up) {
-            unlock(&tty->lock);
-            err = _EIO;
-            break;
-        }
-        // The driver is called without the lock, which it may take of the
-        // other end of a pty.
-        if (!(tty->termios.oflags & OPOST_)) {
-            unlock(&tty->lock);
-            err = tty->driver->ops->write(tty, text + done, bufsize - done, blocking);
-            if (err > 0)
-                done += err;
-            break;
-        }
+    dword_t oflags = tty->termios.oflags;
+    // we have to unlock it now to avoid lock ordering problems with ptys
+    // the code below is safe because it only accesses tty->driver which is immutable
+    // I reviewed real driver and ios driver and they're safe
+    unlock(&tty->lock);
 
-        // How far each piece goes: as much as there is memory for and, for a
-        // writer that does not wait, as the other end has room for. What is
-        // written then arrives whole, and what is not is not reported.
-        if (changed == NULL) {
-            room = (bufsize - done) * 2 + TTY_OUTPUT_MAX;
-            if (room > 1 << 17)
-                room = 1 << 17;
-            changed = malloc(room);
-            if (changed == NULL) {
-                unlock(&tty->lock);
-                err = _ENOMEM;
-                break;
-            }
+    int err = 0;
+    char *postbuf = NULL;
+    size_t postbufsize = bufsize;
+    if (oflags & OPOST_) {
+        postbuf = malloc(bufsize * 2);
+        postbufsize = 0;
+        const char *cbuf = buf;
+        for (size_t i = 0; i < bufsize; i++) {
+            char ch = cbuf[i];
+            if (ch == '\r' && oflags & ONLRET_)
+                continue;
+            else if (ch == '\r' && oflags & OCRNL_)
+                ch = '\n';
+            else if (ch == '\n' && oflags & ONLCR_)
+                postbuf[postbufsize++] = '\r';
+            postbuf[postbufsize++] = ch;
         }
-        size_t most = room;
-        struct tty *other = blocking ? NULL : pty_other(tty);
-        if (other != NULL) {
-            size_t used = __atomic_load_n(&other->bufsize, __ATOMIC_RELAXED);
-            size_t left = used < sizeof(other->buf) ? sizeof(other->buf) - used : 0;
-            if (left < most)
-                most = left;
-        }
-        unsigned column = tty->column;
-        size_t taken = 0, size = 0;
-        while (done + taken < bufsize) {
-            char out[TTY_OUTPUT_MAX];
-            unsigned before = tty->column;
-            size_t n = tty_output_char(tty, text[done + taken], out);
-            if (size + n > most) {
-                tty->column = before;
-                break;
-            }
-            memcpy(changed + size, out, n);
-            size += n;
-            taken++;
-        }
-        unlock(&tty->lock);
-        if (taken == 0) {
-            err = _EAGAIN;
-            break;
-        }
-        err = size == 0 ? 0 : tty->driver->ops->write(tty, changed, size, blocking);
-        if (err >= 0 && (size_t) err >= size) {
-            done += taken;
-            continue;
-        }
-        // Cut short, by a signal or by another writer: count the characters
-        // that went out whole.
-        lock(&tty->lock);
-        tty->column = column;
-        size_t written = 0;
-        while (err > 0) {
-            char out[TTY_OUTPUT_MAX];
-            unsigned before = tty->column;
-            written += tty_output_char(tty, text[done], out);
-            if (written > (size_t) err) {
-                tty->column = before;
-                break;
-            }
-            done++;
-        }
-        unlock(&tty->lock);
-        break;
+        buf = postbuf;
     }
-    free(changed);
-    if (done > 0)
-        return done;
-    return err;
+    err = tty->driver->ops->write(tty, buf, postbufsize, blocking);
+    if (postbuf)
+        free(postbuf);
+    if (err < 0)
+        return err;
+    return bufsize;
 }
 
 static int tty_poll(struct fd *fd) {
     struct tty *tty = fd->tty;
-    int types = POLL_WRITE;
-    // Whether there is room at the other end of a pty. The master keeps the
-    // slave, whose lock may be taken here; the slave has its master as long
-    // as its own lock is held, and only looks at how much it holds.
-    if (tty->driver == &pty_master) {
-        struct tty *slave = tty->pty.other;
-        lock(&slave->lock);
-        if (!tty_takes_input(slave))
-            types = 0;
-        unlock(&slave->lock);
-    }
     lock(&tty->lock);
-    if (tty->driver == &pty_slave && tty->pty.other != NULL &&
-            __atomic_load_n(&tty->pty.other->bufsize, __ATOMIC_RELAXED) > TTY_BUF_SIZE - TTY_WAKEUP_ROOM)
-        types = 0;
+    int types = 0;
+    types |= POLL_WRITE; // FIXME now that we have ptys, you can't always write without blocking
     if (tty->hung_up) {
         types |= POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
     } else if (pty_is_half_closed_master(tty)) {
@@ -1049,9 +677,7 @@ static int tty_poll(struct fd *fd) {
         if (tty_canon_size(tty) != (size_t) -1)
             types |= POLL_READ;
     } else {
-        // A program that waits for several bytes is told once they are there.
-        byte_t *cc = tty->termios.cc;
-        if (tty->bufsize >= (cc[VTIME_] == 0 && cc[VMIN_] > 1 ? cc[VMIN_] : 1))
+        if (tty->bufsize > 0)
             types |= POLL_READ;
     }
     if (tty->driver == &pty_master && tty->packet_flags != 0)
@@ -1064,20 +690,14 @@ static ssize_t tty_ioctl_size(int cmd) {
     switch (cmd) {
         case TCGETS_: case TCSETS_: case TCSETSF_: case TCSETSW_:
             return sizeof(struct termios_);
-        case TCGETS2_: case TCSETS2_: case TCSETSW2_: case TCSETSF2_:
-            return sizeof(struct termios2_);
-        case TCGETA_: case TCSETA_: case TCSETAF_: case TCSETAW_:
-            return sizeof(struct termio_);
         case TIOCGWINSZ_: case TIOCSWINSZ_:
             return sizeof(struct winsize_);
         case TIOCGPGRP_: case TIOCSPGRP_:
         case TIOCSPTLCK_: case TIOCGPTN_:
         case TIOCPKT_: case TIOCGPKT_:
-        case FIONREAD_: case TIOCOUTQ_: case TIOCGSID_:
-        case TIOCGETD_: case TIOCSETD_:
+        case FIONREAD_:
             return sizeof(dword_t);
-        case TCFLSH_: case TIOCSCTTY_: case TCSBRK_: case TCSBRKP_: case TCXONC_:
-        case TIOCEXCL_: case TIOCNXCL_: case TIOCNOTTY_: case TIOCGPTPEER_:
+        case TCFLSH_: case TIOCSCTTY_:
             return 0;
     }
     return -1;
@@ -1091,10 +711,10 @@ static int tiocsctty(struct tty *tty, int force) {
     lock(&pids_lock);
     lock(&tty->lock);
     // do nothing if this is already our controlling tty
-    if (current->group->sid == current->tgid && current->group->sid == tty->session)
+    if (current->group->sid == current->pid && current->group->sid == tty->session)
         goto out;
-    // must lead its session, and must not already have a tty
-    if (current->group->sid != current->tgid || current->group->tty != NULL) {
+    // must not already have a tty
+    if (current->group->tty != NULL) {
         err = _EPERM;
         goto out;
     }
@@ -1127,38 +747,6 @@ out:
     return err;
 }
 
-// A process gives up its terminal. If it leads the session, so does every
-// other process of it, and the foreground group is told as by a hang-up.
-static int tiocnotty(struct tty *tty) {
-    if (!tty_is_current(tty))
-        return _ENOTTY;
-    lock(&pids_lock);
-    pid_t_ sid = current->group->sid, fg_group = 0;
-    if (sid == current->tgid) {
-        lock(&tty->lock);
-        fg_group = tty->fg_group;
-        unlock(&tty->lock);
-        session_drop_tty(sid);
-    } else {
-        lock(&current->group->lock);
-        bool had = current->group->tty == tty;
-        if (had)
-            current->group->tty = NULL;
-        unlock(&current->group->lock);
-        if (had) {
-            lock(&ttys_lock);
-            tty_release(tty);
-            unlock(&ttys_lock);
-        }
-    }
-    unlock(&pids_lock);
-    if (fg_group != 0) {
-        send_group_signal(fg_group, SIGHUP_, SIGINFO_NIL);
-        send_group_signal(fg_group, SIGCONT_, SIGINFO_NIL);
-    }
-    return 0;
-}
-
 static int tiocgpgrp(struct tty *tty, pid_t_ *fg_group) {
     int err = 0;
     struct tty *slave = get_slave_side_tty(tty);
@@ -1179,46 +767,6 @@ error_no_ctrl_tty:
     return err;
 }
 
-// The speeds a terminal's flags name, in the order of their numbers: 0 to 15,
-// then 0010001 and up.
-static const dword_t tty_speeds[] = {
-    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400,
-    57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000,
-};
-
-static dword_t tty_speed(dword_t flags, dword_t other) {
-    flags &= CBAUD_;
-    if (flags == BOTHER_)
-        return other;
-    unsigned n = flags & BOTHER_ ? (flags & ~BOTHER_) + 15 : flags;
-    return n < sizeof(tty_speeds) / sizeof(tty_speeds[0]) ? tty_speeds[n] : 38400;
-}
-
-// Puts new settings in place. Input that is waiting changes with them, as on
-// Linux: what was typed ahead of a program in raw mode is a line for the next
-// one that reads lines, and a line that has not ended can be read in raw mode.
-static void tty_set_termios(struct tty *tty, const struct termios_ *termios) {
-    bool changed = (tty->termios.lflags ^ termios->lflags) & ICANON_;
-    tty->termios = *termios;
-    dword_t input = (termios->cflags >> IBSHIFT_) & CBAUD_;
-    tty->output_speed = tty_speed(termios->cflags, tty->output_speed);
-    tty->input_speed = input == 0 ? tty->output_speed : tty_speed(input, tty->input_speed);
-    if (!changed)
-        return;
-    tty->literal_next = false;
-    memset(tty->buf_flag, false, sizeof(tty->buf_flag));
-    if (tty->bufsize == 0)
-        return;
-    if (termios->lflags & ICANON_)
-        tty->buf_flag[tty->bufsize - 1] = true;
-    tty_input_wakeup(tty);
-}
-
-static void tty_flush_input(struct tty *tty) {
-    tty->bufsize = 0;
-    notify(&tty->consumed);
-}
-
 // These ioctls are separated out because they have to operate on the slave
 // side of a pseudoterminal pair even if the master is specified
 // *winch_group gets the group that TIOCSWINSZ must send SIGWINCH.
@@ -1235,85 +783,13 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
             *(struct termios_ *) arg = tty->termios;
             break;
         case TCSETSF_:
-            tty_flush_input(tty);
+            tty->bufsize = 0;
+            notify(&tty->consumed);
             fallthrough;
         case TCSETSW_:
             // we have no output buffer currently
         case TCSETS_:
-            tty_set_termios(tty, arg);
-            break;
-
-        // The same with the speeds as numbers.
-        case TCGETS2_:
-            *(struct termios2_ *) arg = (struct termios2_) {
-                .termios = tty->termios, .input_speed = tty->input_speed, .output_speed = tty->output_speed,
-            };
-            break;
-        case TCSETSF2_:
-            tty_flush_input(tty);
-            fallthrough;
-        case TCSETSW2_:
-        case TCSETS2_: {
-            const struct termios2_ *new = arg;
-            tty->input_speed = new->input_speed;
-            tty->output_speed = new->output_speed;
-            tty_set_termios(tty, &new->termios);
-            break;
-        }
-
-        case TCGETA_: {
-            struct termio_ old = {
-                .iflags = tty->termios.iflags, .oflags = tty->termios.oflags,
-                .cflags = tty->termios.cflags, .lflags = tty->termios.lflags,
-                .line = tty->termios.line,
-            };
-            memcpy(old.cc, tty->termios.cc, sizeof(old.cc));
-            *(struct termio_ *) arg = old;
-            break;
-        }
-        case TCSETAF_:
-            tty_flush_input(tty);
-            fallthrough;
-        case TCSETAW_:
-        case TCSETA_: {
-            // It has the low half of each word only.
-            const struct termio_ *new = arg;
-            struct termios_ changed = tty->termios, *termios = &changed;
-            termios->iflags = (termios->iflags & 0xffff0000) | new->iflags;
-            termios->oflags = (termios->oflags & 0xffff0000) | new->oflags;
-            termios->cflags = (termios->cflags & 0xffff0000) | new->cflags;
-            termios->lflags = (termios->lflags & 0xffff0000) | new->lflags;
-            termios->line = new->line;
-            memcpy(termios->cc, new->cc, sizeof(new->cc));
-            tty_set_termios(tty, termios);
-            break;
-        }
-
-        // Nothing waits to be sent, and there is no line to break.
-        case TCSBRK_: case TCSBRKP_:
-        case TIOCEXCL_: case TIOCNXCL_:
-            break;
-        case TCXONC_:
-            if ((uintptr_t) arg > 3)
-                err = _EINVAL;
-            break;
-        case TIOCOUTQ_:
-            *(dword_t *) arg = 0;
-            break;
-        case TIOCGETD_:
-            *(dword_t *) arg = 0; // N_TTY, the only line discipline
-            break;
-        case TIOCSETD_:
-            if (*(dword_t *) arg != 0)
-                err = _EINVAL;
-            break;
-        case TIOCGSID_:
-            if (tty == in_tty && (!tty_is_current(tty) || tty->session == 0))
-                err = _ENOTTY;
-            else if (tty->session == 0)
-                err = _ENOTTY;
-            else
-                *(dword_t *) arg = tty->session;
+            tty->termios = *(struct termios_ *) arg;
             break;
 
         case TIOCGWINSZ_:
@@ -1336,7 +812,6 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
 
 static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     int err = 0;
-    bool flushed = false;
     pid_t_ winch_group = 0;
     struct tty *tty = fd->tty;
     // Changes to the terminal from a background group, as Linux checks
@@ -1344,9 +819,6 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     // a pty pair, a flush on the side named.
     switch (cmd) {
         case TCSETS_: case TCSETSW_: case TCSETSF_: case TIOCSPGRP_:
-        case TCSETA_: case TCSETAW_: case TCSETAF_:
-        case TCSETS2_: case TCSETSW2_: case TCSETSF2_:
-        case TCSBRK_: case TCSBRKP_: case TIOCSETD_: case TCXONC_:
             err = tty_check_change(tty->driver == &pty_master ? tty->pty.other : tty);
             break;
         case TCFLSH_:
@@ -1355,11 +827,6 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     }
     if (err < 0)
         return err;
-    // These take locks that come before the tty's.
-    if (cmd == TIOCNOTTY_)
-        return tiocnotty(tty);
-    if (cmd == TIOCGPTPEER_)
-        return tty->driver == &pty_master ? pty_open_peer(tty, (int) (uintptr_t) arg) : _ENOTTY;
     lock(&tty->lock);
     if (tty->hung_up) {
         unlock(&tty->lock);
@@ -1374,8 +841,8 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             switch ((uintptr_t) arg) {
                 case TCIFLUSH_:
                 case TCIOFLUSH_:
-                    tty_flush_input(tty);
-                    flushed = true;
+                    tty->bufsize = 0;
+                    notify(&tty->consumed);
                     break;
                 case TCOFLUSH_:
                     break;
@@ -1399,36 +866,18 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             lock(&pids_lock);
             lock(&tty->lock);
             pid_t_ sid = current->group->sid;
-            // The new foreground group has to be one of this session.
-            pid_t_ pgid = *(dword_t *) arg;
-            struct pid *group_pid = pgid > 0 ? pid_get(pgid) : NULL;
-            int group_err = pgid < 0 ? _EINVAL : 0;
-            if (group_err == 0 && (group_pid == NULL || list_empty(&group_pid->pgroup)))
-                group_err = _ESRCH;
-            if (group_err == 0 && list_first_entry(&group_pid->pgroup, struct tgroup, pgroup)->sid != sid)
-                group_err = _EPERM;
             unlock(&pids_lock);
             if (!tty_is_current(tty) || sid != tty->session) {
                 err = _ENOTTY;
                 break;
             }
-            if ((err = group_err) < 0)
-                break;
-            tty->fg_group = pgid;
+            // TODO group must be in the right session
+            tty->fg_group = *(dword_t *) arg;
             STRACE("tty group set to = %d\n", tty->fg_group);
             break;
 
         case FIONREAD_:
-            // In canonical mode, the lines that have ended, without the
-            // marks of an end of file.
             *(dword_t *) arg = tty->bufsize;
-            if (tty->termios.lflags & ICANON_) {
-                size_t end = tty_line_start(tty);
-                *(dword_t *) arg = end;
-                for (size_t i = 0; i < end; i++)
-                    if (tty->buf_flag[i] && tty->buf[i] == '\0')
-                        --*(dword_t *) arg;
-            }
             break;
 
         default:
@@ -1441,14 +890,10 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     unlock(&tty->lock);
     if (winch_group != 0)
         send_group_signal(winch_group, SIGWINCH_, SIGINFO_NIL);
-    if (flushed)
-        tty_tell_writer(tty);
     return err;
 }
 
 pid_t_ tty_set_winsize(struct tty *tty, struct winsize_ winsize) {
-    if (memcmp(&tty->winsize, &winsize, sizeof(winsize)) == 0)
-        return 0;
     tty->winsize = winsize;
     return tty->fg_group;
 }
@@ -1470,7 +915,7 @@ void tty_hangup(struct tty *tty) {
     tty->hung_up = true;
     // Wake up any threads blocked in tty_read via condvar.
     notify(&tty->produced);
-    // Wake up poll waiters directly,
+    // Wake up poll waiters by writing to their notify pipes directly,
     // avoiding poll_wakeup which acquires fd->poll_lock and can deadlock
     // when called from [Terminal destroy] on the main thread during exit.
     unlock(&tty->lock);
@@ -1484,7 +929,8 @@ void tty_hangup(struct tty *tty) {
             list_for_each_entry(&fd->poll_fds, poll_fd, polls) {
                 struct poll *poll = poll_fd->poll;
                 if (pthread_mutex_trylock(&poll->lock.m) == 0) {
-                    poll_notify_locked(poll);
+                    if (poll->notify_pipe[1] != -1)
+                        write(poll->notify_pipe[1], "", 1);
                     unlock(&poll->lock);
                 }
             }

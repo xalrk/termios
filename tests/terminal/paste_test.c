@@ -77,42 +77,12 @@ int main(void) {
         failures++;
     }
 
-    // Lines, for the question before a paste.
-    static const struct { const char *text; size_t lines; } counts[] = {
-        {"", 0}, {"ls", 0}, {"\x1b[A", 0}, {"ls\n", 1}, {"ls\r\n", 1}, {"ls\r", 1},
-        {"a\nb", 2}, {"a\r\nb\r\n", 2}, {"a\rb", 2}, {"a\n\nb\n", 3}, {"a\n\n", 2}, {"a\n\rb", 3},
-    };
-    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
-        size_t got = terminal_paste_lines(counts[i].text, strlen(counts[i].text));
-        if (got != counts[i].lines) {
-            printf("FAIL lines %zu: %zu, not %zu\n", i, got, counts[i].lines);
-            failures++;
-        }
-    }
-
     // One line.
     char line[64];
     const char *lines = "git add .\r\ngit commit\n\x1b[31mx\ty\x7f\xc2\x9bz";
     n = terminal_paste_one_line(lines, strlen(lines), line);
     if (n != strlen("git add . git commit [31mx\tyz") || memcmp(line, "git add . git commit [31mx\tyz", n) != 0) {
         printf("FAIL one line: %.*s\n", (int) n, line);
-        failures++;
-    }
-
-    // A program that reads slowly keeps its paste; a line that can never
-    // complete is given up on.
-    int stalled = 0;
-    while (!terminal_paste_stalled(stalled, true))
-        stalled += terminal_paste_retry_delay(stalled);
-    if (stalled < 2000 || stalled > 2200) {
-        printf("FAIL line mode gave up after %d ms\n", stalled);
-        failures++;
-    }
-    int tries = 0;
-    for (stalled = 0; !terminal_paste_stalled(stalled, false); tries++)
-        stalled += terminal_paste_retry_delay(stalled);
-    if (stalled < 60000 || stalled > 60200 || tries > 1000) {
-        printf("FAIL raw mode gave up after %d ms and %d tries\n", stalled, tries);
         failures++;
     }
 

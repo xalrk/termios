@@ -9,7 +9,6 @@
 #import "TerminalView.h"
 #import "TerminalOutputBuffer.h"
 #import "TerminalArgs.h"
-#import "TerminalPaste.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -81,22 +80,18 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *pendingInput;
 @property (nonatomic) NSUInteger pendingInputOffset;
 @property (nonatomic) BOOL inputRetryScheduled;
-// How long the program has taken nothing, counted while the app runs.
-@property (nonatomic) int inputStalledMilliseconds;
+@property (nonatomic) CFAbsoluteTime lastInputProgress;
 // Recent output, replayed if the web content process has to be restarted;
 // main thread only
 @property (nonatomic) NSMutableData *replayData;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
-// The text restored from the previous run, kept as long as all output since
-// is: a reloaded page shows it again above that output.
-@property (nonatomic, copy) NSString *snapshot;
+@property (nonatomic, copy) NSString *pendingSnapshot;
 @property (nonatomic) TerminalMessageRelay *messageRelay;
-@property (nonatomic, copy) NSString *snapshotNote;
+@property (nonatomic, copy) NSString *pendingSnapshotNote;
 // Bumped when the web content process restarts, so a write still in flight
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
-@property (nonatomic) NSUInteger loadWatch;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -253,31 +248,6 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
         [target userContentController:message.webView.configuration.userContentController didReceiveScriptMessage:message];
 }
 @end
-
-#if !ISH_LINUX
-// The terminal's tty with a reference of its own, or NULL. The last process
-// of a session drops its reference on a guest thread, so without one the tty
-// could be freed while it is in use here. ttys_lock is taken first, as in
-// fs/tty.c: the tty's cleanup clears the property while it is held. Not to
-// be called inside @synchronized (terminal), which the cleanup takes.
-static tty_t retain_tty(Terminal *terminal) {
-    lock(&ttys_lock);
-    tty_t tty = terminal.tty;
-    if (tty != NULL) {
-        lock(&tty->lock);
-        tty->refcount++;
-        unlock(&tty->lock);
-    }
-    unlock(&ttys_lock);
-    return tty;
-}
-
-static void release_tty(tty_t tty) {
-    lock(&ttys_lock);
-    tty_release(tty);
-    unlock(&ttys_lock);
-}
-#endif
 
 @implementation Terminal
 @synthesize webView = _webView;
@@ -466,12 +436,9 @@ static CFAbsoluteTime spareCreated;
 // may have ended unseen, or the load stalled), load it again.
 - (void)watchForLoad:(int)attempts {
     __weak Terminal *weakSelf = self;
-    // Only the newest watch acts, so that two reloads close together do not
-    // interrupt each other's load.
-    NSUInteger watch = ++self.loadWatch;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         Terminal *terminal = weakSelf;
-        if (terminal == nil || terminal.loaded || attempts <= 0 || watch != terminal.loadWatch)
+        if (terminal == nil || terminal.loaded || attempts <= 0)
             return;
         NSLog(@"terminal: page did not load, loading it again");
         [terminal loadTerminalPage];
@@ -521,8 +488,6 @@ static CFAbsoluteTime spareCreated;
     }
 #endif
     [self loadTerminalPage];
-    // This load can stall too, as the first one can.
-    [self watchForLoad:2];
 }
 
 - (void)rememberOutput:(NSData *)data {
@@ -533,9 +498,6 @@ static CFAbsoluteTime spareCreated;
         NSUInteger drop = self.replayData.length - REPLAY_SIZE;
         [self.replayData replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
         self.replayTrimmed = YES;
-        // The text of the previous run came before what is gone now.
-        self.snapshot = nil;
-        self.snapshotNote = nil;
     }
 }
 
@@ -626,7 +588,7 @@ static CFAbsoluteTime spareCreated;
         _lineModeSent = -1;
         unlock(&_dataLock);
 #endif
-        [self showSnapshot];
+        [self flushPendingSnapshot];
         if (self.needsReplay) {
             self.needsReplay = NO;
             [self replayOutput];
@@ -746,29 +708,21 @@ static CFAbsoluteTime spareCreated;
             return;
         int cols = dimensions[0].intValue;
         int rows = dimensions[1].intValue;
-#if !ISH_LINUX
-        tty_t tty = retain_tty(self);
-        if (tty == NULL)
-            return;
-#else
-        tty_t tty = self.tty;
-#endif
-        BOOL changed = NO;
+        tty_t tty;
         @synchronized (self) {
-            if (requestID == self->_windowSizeRequestID && tty == self->_tty && cols > 0 && rows > 0 && tty != NULL &&
-                (cols != self->_lastWindowCols || rows != self->_lastWindowRows)) {
-                self->_lastWindowCols = cols;
-                self->_lastWindowRows = rows;
-                changed = YES;
-            }
+            if (requestID != self->_windowSizeRequestID)
+                return;
+            tty = self->_tty;
+            if (cols <= 0 || rows <= 0 || tty == NULL)
+                return;
+            if (cols == self->_lastWindowCols && rows == self->_lastWindowRows)
+                return;
+            self->_lastWindowCols = cols;
+            self->_lastWindowRows = rows;
         }
 #if !ISH_LINUX
-        if (changed)
-            tty_resize(tty, (struct winsize_) {.col = cols, .row = rows});
-        release_tty(tty);
+        tty_resize(tty, (struct winsize_) {.col = cols, .row = rows});
 #else
-        if (!changed)
-            return;
         async_do_in_workqueue(^{
             @synchronized (self) {
                 if (self->_tty != tty)
@@ -782,20 +736,15 @@ static CFAbsoluteTime spareCreated;
 
 - (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows {
 #if !ISH_LINUX
-    tty_t tty = retain_tty(self);
-    if (tty == NULL)
-        return;
-    BOOL changed = NO;
+    tty_t tty;
     @synchronized (self) {
-        if (tty == _tty && _lastWindowCols == 0 && columns > 0 && rows > 0) {
-            _lastWindowCols = columns;
-            _lastWindowRows = rows;
-            changed = YES;
-        }
+        tty = _tty;
+        if (tty == NULL || _lastWindowCols != 0 || columns <= 0 || rows <= 0)
+            return;
+        _lastWindowCols = columns;
+        _lastWindowRows = rows;
     }
-    if (changed)
-        tty_resize(tty, (struct winsize_) {.col = columns, .row = rows});
-    release_tty(tty);
+    tty_resize(tty, (struct winsize_) {.col = columns, .row = rows});
 #endif
 }
 
@@ -843,17 +792,19 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
-    self.snapshot = snapshot;
-    self.snapshotNote = note;
+    self.pendingSnapshot = snapshot;
+    self.pendingSnapshotNote = note;
     if (self.loaded)
-        [self showSnapshot];
+        [self flushPendingSnapshot];
 }
 
 // Runs before the first output is sent to a newly loaded page.
-- (void)showSnapshot {
-    if (self.snapshot == nil)
+- (void)flushPendingSnapshot {
+    if (self.pendingSnapshot == nil)
         return;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.snapshot, self.snapshotNote ?: @""] options:0 error:nil];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.pendingSnapshot, self.pendingSnapshotNote ?: @""] options:0 error:nil];
+    self.pendingSnapshot = nil;
+    self.pendingSnapshotNote = nil;
     if (json == nil)
         return;
     NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
@@ -998,7 +949,7 @@ static CFAbsoluteTime spareCreated;
     }
     if (self.pendingInput == nil) {
         self.pendingInput = [NSMutableData new];
-        self.inputStalledMilliseconds = 0;
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
     }
     // Input waiting for the program is capped; beyond that it is refused
     // with a bell rather than held without limit.
@@ -1031,7 +982,10 @@ static CFAbsoluteTime spareCreated;
 // how much that was. Keep the rest and offer it again once the program has
 // read some, so that large pastes are not cut short.
 - (void)drainPendingInput {
-    tty_t tty = retain_tty(self);
+    tty_t tty;
+    @synchronized (self) {
+        tty = self->_tty;
+    }
     if (tty == NULL) {
         [self discardPendingInput];
         return;
@@ -1043,18 +997,16 @@ static CFAbsoluteTime spareCreated;
         if (written <= 0)
             break;
         self.pendingInputOffset += (NSUInteger) written;
-        self.inputStalledMilliseconds = 0;
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
     }
-    lock(&tty->lock);
-    bool lineMode = (tty->termios.lflags & ICANON_) != 0;
-    unlock(&tty->lock);
-    release_tty(tty);
     if (self.pendingInputOffset >= pending.length) {
         [self discardPendingInput];
         return;
     }
-    // Give up on the rest, with a bell, so typing works again.
-    if (terminal_paste_stalled(self.inputStalledMilliseconds, lineMode)) {
+    // Nothing taken for two seconds: the program is not reading, or a pasted
+    // line longer than the terminal's 4 KiB line buffer can never complete in
+    // canonical mode. Give up on the rest, with a bell, so typing works again.
+    if (CFAbsoluteTimeGetCurrent() - self.lastInputProgress > 2) {
         NSLog(@"terminal: dropped %lu bytes of input the program did not read",
               (unsigned long) (pending.length - self.pendingInputOffset));
         [self discardPendingInput];
@@ -1067,10 +1019,8 @@ static CFAbsoluteTime spareCreated;
     }
     if (!self.inputRetryScheduled) {
         self.inputRetryScheduled = YES;
-        int delay = terminal_paste_retry_delay(self.inputStalledMilliseconds);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * (int64_t) NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             self.inputRetryScheduled = NO;
-            self.inputStalledMilliseconds += delay;
             [self drainPendingInput];
         });
     }
@@ -1203,14 +1153,10 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)destroy {
-#if !ISH_LINUX
-    tty_t tty = retain_tty(self);
-#else
     tty_t tty = self.tty;
-#endif
     if (tty != NULL) {
 #if !ISH_LINUX
-        {
+        if (tty != NULL) {
             lock(&tty->lock);
             pid_t_ session = tty->session;
             pid_t_ foreground = tty->fg_group;
@@ -1228,7 +1174,6 @@ static CFAbsoluteTime spareCreated;
                 send_group_signal(group, SIGCONT_, SIGINFO_NIL);
             }
         }
-        release_tty(tty);
 #else
         tty->ops->hangup(tty);
 #endif

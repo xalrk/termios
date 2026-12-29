@@ -26,11 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nullable, copy) NSString *customTitle;
 // A program's title from the previous run, shown until it sets a new one.
 @property (nullable, copy) NSString *restoredTitle;
-// The directory it was restored in, until its shell reports one.
-@property (nullable, copy) NSString *restoredDirectory;
 @property (readonly) NSString *displayTitle;
-// Its first process has exited, also when no window was there to notice.
-@property (readonly) BOOL ended;
 // The terminal's outputCount when its screen was last saved.
 @property NSUInteger savedOutputCount;
 // Why the session wants a look ("rang the bell"), while it was not on
@@ -46,15 +42,13 @@ NS_ASSUME_NONNULL_BEGIN
 // The groups of sessions of all windows, so a window that is reconnected in
 // the same process (iPad) gets its sessions back.
 @interface TerminalSessionRegistry : NSObject
-// window is the persistent identifier of the window's scene session.
-+ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group window:(nullable NSString *)window;
++ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group;
 + (void)unregisterGroup:(NSMutableArray<TerminalSession *> *)group;
 + (nullable NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid;
-+ (nullable NSMutableArray<TerminalSession *> *)groupForWindow:(nullable NSString *)window;
 // A window was discarded: hangs up every session of its group (as closing
-// a session does), forgets the group, and deletes its saved screens. Without
-// a group, only the terminal with that UUID.
-+ (void)endWindow:(NSString *)window terminalUUID:(nullable NSUUID *)uuid;
+// a session does) and forgets the group. Without a group, only the terminal
+// with that UUID.
++ (void)endWindowWithTerminalUUID:(nullable NSUUID *)uuid;
 // Every session of every window, in window order.
 + (NSArray<TerminalSession *> *)allSessions;
 @end

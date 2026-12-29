@@ -224,9 +224,6 @@ char *(*get_documents_directory)(void);
 }
 
 - (nullable instancetype)initWithName:(NSString *)name data:(NSData *)data {
-    // A file that could not be read has no data, which the parser throws on.
-    if (data == nil)
-        return nil;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![json isKindOfClass:NSDictionary.class]) {
         return nil;

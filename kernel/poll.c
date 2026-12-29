@@ -1,6 +1,5 @@
 #include <string.h>
 #include "debug.h"
-#include "kernel/personality.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/poll.h"
@@ -83,7 +82,7 @@ static dword_t select_sets(fd_t nfds, char *sets, addr_t readfds_addr, addr_t wr
            timeout_addr, timeout_addr ? timeout_addr->tv_sec : 0,
            timeout_addr ? timeout_addr->tv_nsec : 0);
 
-    struct poll *poll = poll_create_for_call();
+    struct poll *poll = poll_create();
     if (IS_ERR(poll))
         return PTR_ERR(poll);
 
@@ -219,7 +218,7 @@ static dword_t poll_entries(addr_t fds, dword_t nfds, struct timespec *timeout, 
     if (fds != 0 || nfds != 0)
         if (user_read(fds, polls, sizeof(struct pollfd_) * nfds))
             return _EFAULT;
-    struct poll *poll = poll_create_for_call();
+    struct poll *poll = poll_create();
     if (IS_ERR(poll))
         return PTR_ERR(poll);
 
@@ -300,8 +299,6 @@ out_poll:
 // zero goes back to the caller's timespec, whatever the result, so that a
 // wait restarted after a signal goes on with what is left.
 static void poll_timeout_left(addr_t timeout_addr, const struct timespec *timeout, struct timespec start) {
-    if (current->group->personality & STICKY_TIMEOUTS_)
-        return;
     if (timeout_addr == 0 || timeout == NULL || timespec_is_zero(*timeout) || timespec_is_forever(*timeout))
         return;
     struct timespec now;

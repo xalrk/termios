@@ -10,8 +10,7 @@
 //   3. threads: a writer sets the mode of one inode to 1, 2, 3, ... through
 //      one hard link while a reader reads it through the other; the reader
 //      must never see a value older than the last change whose section had
-//      ended. Run on one connection, across two, and with the writer in
-//      another process.
+//      ended. Run on one connection and across two.
 //   4. snapshot: once a section of one connection misses the cache, it reads
 //      what another connection committed after the section began, also
 //      where its cache held an older answer.
@@ -22,9 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -429,97 +426,6 @@ static void test_threads(const char *base, bool two_connections, long rounds) {
     conn_close(&a);
 }
 
-// The writer is another process with its own connection, as the app's file
-// provider is.
-static void test_processes(const char *base, long rounds) {
-    char dir[512];
-    snprintf(dir, sizeof(dir), "%s/race-process", base);
-    make_fs(dir);
-    struct { struct race race; _Atomic bool go; } *shared = mmap(NULL, sizeof(*shared), PROT_READ | PROT_WRITE,
-            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (shared == MAP_FAILED) {
-        FAIL("processes: mmap");
-        return;
-    }
-    struct race *r = &shared->race;
-    r->rounds = rounds;
-    fflush(stdout);
-    pid_t child = fork();
-    if (child == 0) {
-        while (!atomic_load(&shared->go))
-            usleep(1000);
-        struct conn b;
-        conn_open(&b, dir, true);
-        r->writer = &b.db;
-        race_writer(r);
-        conn_close(&b);
-        _exit(0);
-    }
-    struct conn a;
-    conn_open(&a, dir, true);
-    r->reader = &a.db;
-    struct ish_stat s = {.mode = 0, .uid = 0, .gid = 0, .rdev = 0};
-    db_begin_write(&a.db);
-    r->inode = path_create(&a.db, "/x", &s);
-    path_link(&a.db, "/x", "/y");
-    db_commit(&a.db);
-    atomic_store(&shared->go, true);
-    race_reader(r);
-    int status = -1;
-    waitpid(child, &status, 0);
-    printf("processes: %ld changes, %ld reads, %ld stale\n", rounds, r->reads, r->stale);
-    if (status != 0 || r->stale != 0 || r->reads == 0)
-        FAIL("processes: %ld stale of %ld reads, writer ended with %d", r->stale, r->reads, status);
-    conn_close(&a);
-    munmap(shared, sizeof(*shared));
-}
-
-// Commits of two connections in turn, each then read through the other: a
-// commit of the other just after this one's own is never taken for its own.
-static void test_own_commits(const char *base, long steps) {
-    char dir[512];
-    snprintf(dir, sizeof(dir), "%s/own", base);
-    make_fs(dir);
-    struct conn a, b;
-    conn_open(&a, dir, true);
-    conn_open(&b, dir, true);
-    struct ish_stat s = {.mode = S_IFREG, .uid = 0, .gid = 0, .rdev = 0}, out = {0};
-    db_begin_write(&a.db);
-    inode_t x = path_create(&a.db, "/x", &s);
-    db_commit(&a.db);
-    for (long step = 1; step <= steps; step++) {
-        db_begin_read(&a.db);
-        inode_read_stat_if_exist(&a.db, x, &out);
-        db_commit(&a.db);
-        // A section of a that commits a change, one that changes nothing
-        // though it wrote, or one that b commits in the middle of.
-        struct ish_stat other = {.mode = S_IFREG | 07, .uid = 0, .gid = 0, .rdev = 0};
-        uint32_t kind = rnd(3);
-        if (kind == 2)
-            db_begin_read(&a.db);
-        else
-            db_begin_write(&a.db);
-        s.uid = (uint32_t) step;
-        for (int i = 0; i < 2; i++) {
-            if (i == (kind == 2)) {
-                inode_write_stat(&a.db, kind == 0 ? x : 999, kind == 0 ? &out : &other);
-                db_commit(&a.db);
-            } else {
-                db_begin_write(&b.db);
-                inode_write_stat(&b.db, x, &s);
-                db_commit(&b.db);
-            }
-        }
-        db_begin_read(&a.db);
-        bool ok = inode_read_stat_if_exist(&a.db, x, &out);
-        db_commit(&a.db);
-        if (!ok || out.uid != step)
-            FAIL("own commits: step %ld reads %u", step, ok ? out.uid : 0);
-    }
-    conn_close(&a);
-    conn_close(&b);
-}
-
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -581,8 +487,6 @@ int main(int argc, char **argv) {
     test_snapshot(base);
     test_threads(base, false, scale);
     test_threads(base, true, scale / 4);
-    test_processes(base, scale / 4);
-    test_own_commits(base, scale / 8);
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);
     if (system(cmd) != 0)

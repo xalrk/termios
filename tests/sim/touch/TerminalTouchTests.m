@@ -540,62 +540,6 @@ static NSString *rectText(CGRect r) {
     [self swipeSideways:220];
 }
 
-// A command typed now runs, and its green block shows in the terminal.
-- (BOOL)commandRuns {
-    [self showKeyboard];
-    [self type:@"clear; sh c 5\n"];
-    return [self waitUntil:^BOOL {
-        return !CGRectIsNull([self find:isGreen in:[self shot:nil] rect:self.webView.frame]);
-    } timeout:15];
-}
-
-// With two sessions open: a program's title reaches the session's tab, and
-// both the background and a rotation leave the sessions as they were, with
-// the terminal its old size and taking input.
-- (void)checkSessionsStay {
-    [self showKeyboard];
-    [self type:@"printf '\\033]0;touch-title\\007'\n"];
-    XCUIElement *titled = [self.app.buttons matchingPredicate:
-            [NSPredicate predicateWithFormat:@"label CONTAINS 'touch-title'"]].firstMatch;
-    BOOL named = [titled waitForExistenceWithTimeout:10];
-    [self shot:@"titled-tab"];
-    [self check:@"title-reaches-tab" ok:named && titled.selected
-         detail:named ? rectText(titled.frame) : @"no tab has the title"];
-
-    CGFloat tab = self.activeTab;
-    CGRect before = self.webView.frame;
-    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
-    (void) [self.app waitForState:XCUIApplicationStateRunningBackground timeout:10];
-    [NSThread sleepForTimeInterval:3];
-    [self.app activate];
-    (void) [self.app waitForState:XCUIApplicationStateRunningForeground timeout:10];
-    [self settle];
-    BOOL runs = [self commandRuns];
-    [self shot:@"after-background"];
-    [self check:@"input-after-background" ok:runs detail:@"a command typed after coming back runs"];
-    [self check:@"layout-after-background" ok:self.activeTab == tab && CGRectEqualToRect(self.webView.frame, before)
-         detail:[NSString stringWithFormat:@"active tab at x %.0f, then %.0f; terminal %@, then %@", tab, self.activeTab,
-                 rectText(before), rectText(self.webView.frame)]];
-
-    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
-    BOOL turned = [self waitUntil:^BOOL { return CGRectGetWidth(self.app.frame) > CGRectGetHeight(self.app.frame); } timeout:10];
-    [self settle];
-    CGRect wide = self.webView.frame;
-    [self shot:@"landscape"];
-    [self check:@"terminal-fits-landscape" ok:turned && CGRectGetWidth(wide) > CGRectGetWidth(before) &&
-            CGRectGetHeight(wide) > 0 && CGRectGetMaxY(wide) <= self.coverTop + 0.5
-         detail:self.layoutText];
-    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
-    [self waitUntil:^BOOL { return CGRectGetWidth(self.app.frame) < CGRectGetHeight(self.app.frame); } timeout:10];
-    [self settle];
-    runs = [self commandRuns];
-    [self shot:@"after-rotation"];
-    [self check:@"input-after-rotation" ok:runs detail:@"a command typed after turning back runs"];
-    [self check:@"layout-after-rotation" ok:self.activeTab == tab && CGRectEqualToRect(self.webView.frame, before)
-         detail:[NSString stringWithFormat:@"active tab at x %.0f, then %.0f; terminal %@, then %@", tab, self.activeTab,
-                 rectText(before), rectText(self.webView.frame)]];
-}
-
 // A drag from the terminal down to three quarters of the way into the
 // keyboard: far enough that it hides, and clear of the home indicator at the
 // screen's bottom edge, where a touch can reach the system's own gestures.
@@ -1038,7 +982,6 @@ static NSString *rectText(CGRect r) {
     [self checkCopy];
     [self checkHeldDelete];
     [self checkSessionSwipes];
-    [self checkSessionsStay];
 
     // Permission prompts.
     [self checkConsentPrompts];

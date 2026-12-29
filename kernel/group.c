@@ -28,25 +28,6 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
         goto out;
     struct tgroup *tgroup = task->group;
 
-    // you can only change the process group of yourself or a child: of
-    // the caller's process, whichever thread forked it
-    err = _ESRCH;
-    if (tgroup != current->group) {
-        if (task->parent == NULL || task->parent->group != current->group)
-            goto out;
-        err = _EPERM;
-        if (tgroup->sid != current->group->sid)
-            goto out;
-        // A child that runs a program of its own chooses its group itself.
-        err = _EACCES;
-        if (task->did_exec)
-            goto out;
-    }
-    // a session leader cannot create a process group
-    err = _EPERM;
-    if (tgroup->sid == tgroup->leader->pid)
-        goto out;
-
     // The list of the group's processes, which kill(-pgid) and the signals
     // of a terminal walk: the one of pgid, which is pid's own only when
     // the process makes a group of its own.
@@ -61,6 +42,18 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
         if (tgroup->sid != group_first_tgroup->sid)
             goto out;
     }
+
+    // you can only change the process group of yourself or a child: of
+    // the caller's process, whichever thread forked it
+    err = _ESRCH;
+    if (tgroup != current->group && (task->parent == NULL || task->parent->group != current->group))
+        goto out;
+    // a session leader cannot create a process group
+    err = _EPERM;
+    if (tgroup->sid == tgroup->leader->pid)
+        goto out;
+
+    // TODO cannot set process group of a child that has done exec
 
     if (tgroup->pgid != pgid) {
         list_remove(&tgroup->pgroup);
@@ -99,7 +92,7 @@ pid_t_ sys_getpgid(pid_t_ pid) {
     lock(&pids_lock);
     struct task *task = current;
     if (pid != 0)
-        task = pid_get_task_zombie(pid); // until it is waited for
+        task = pid_get_task(pid);
     if (!task) {
         unlock(&pids_lock);
         return _ESRCH;
@@ -165,9 +158,7 @@ pid_t_ task_setsid(struct task *task) {
     lock(&pids_lock);
     struct tgroup *group = task->group;
     pid_t_ new_sid = group->leader->pid;
-    struct pid *pid = pid_get(new_sid);
-    // Also when the process left the group of its id with others still in it.
-    if (group->pgid == new_sid || group->sid == new_sid || !list_empty(&pid->pgroup)) {
+    if (group->pgid == new_sid || group->sid == new_sid) {
         unlock(&pids_lock);
         return _EPERM;
     }
@@ -175,6 +166,7 @@ pid_t_ task_setsid(struct task *task) {
     task_leave_session(task);
     // The session and group lists of the process's id, also when another
     // thread than the leader calls this (kill(-pid) looks there).
+    struct pid *pid = pid_get(new_sid);
     list_add(&pid->session, &group->session);
     group->sid = new_sid;
 
@@ -191,11 +183,10 @@ dword_t sys_setsid() {
     return task_setsid(current);
 }
 
-dword_t sys_getsid(pid_t_ pid) {
-    STRACE("getsid(%d)", pid);
+dword_t sys_getsid() {
+    STRACE("getsid()");
     lock(&pids_lock);
-    struct task *task = pid == 0 ? current : pid_get_task_zombie(pid);
-    pid_t_ sid = task == NULL ? _ESRCH : task->group->sid;
+    pid_t_ sid = current->group->sid;
     unlock(&pids_lock);
     return sid;
 }

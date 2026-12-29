@@ -5,40 +5,26 @@
 #include <pthread.h>
 #include <sys/time.h>
 #include "kernel/calls.h"
-#include "platform/platform.h"
 #include "kernel/errno.h"
 #include "kernel/resource.h"
 #include "kernel/time.h"
 #include "fs/poll.h"
 
 #define TIMER_ABSTIME_ (1 << 0)
-#define TFD_TIMER_CANCEL_ON_SET_ (1 << 1)
 
 static int clockid_to_real(uint_t clock, clockid_t *real) {
     switch (clock) {
         case CLOCK_REALTIME_:
         case CLOCK_REALTIME_COARSE_:
-        case CLOCK_REALTIME_ALARM_:
-        case CLOCK_TAI_: // no leap seconds were set, as on Linux after boot
             *real = CLOCK_REALTIME; break;
         case CLOCK_MONOTONIC_:
         case CLOCK_MONOTONIC_RAW_:
         case CLOCK_MONOTONIC_COARSE_:
         case CLOCK_BOOTTIME_:
-        case CLOCK_BOOTTIME_ALARM_:
             *real = CLOCK_MONOTONIC; break;
         default: return _EINVAL;
     }
     return 0;
-}
-
-// Clocks that can be read but not waited on, as on Linux.
-static bool clock_only_read(uint_t clock) {
-    return clock == CLOCK_MONOTONIC_RAW_ || clock == CLOCK_REALTIME_COARSE_ || clock == CLOCK_MONOTONIC_COARSE_;
-}
-
-static bool clock_is_alarm(uint_t clock) {
-    return clock == CLOCK_REALTIME_ALARM_ || clock == CLOCK_BOOTTIME_ALARM_;
 }
 
 static struct timer_spec timer_spec_to_real(struct itimerspec_ itspec) {
@@ -64,9 +50,7 @@ static int timer_spec_from_user(struct itimerspec_ itspec, int_t flags, clockid_
     *spec = timer_spec_to_real(itspec);
     if ((flags & TIMER_ABSTIME_) && !timespec_is_zero(spec->value)) {
         spec->value = timespec_subtract(spec->value, timespec_now(clockid));
-        // One in the past stays negative: it runs out at once, and the
-        // periods since then count.
-        if (timespec_is_zero(spec->value))
+        if (!timespec_positive(spec->value))
             spec->value = (struct timespec) {0, 1};
     }
     return 0;
@@ -160,219 +144,6 @@ static int cpu_clock_get(int_t clock, struct timespec *out) {
     return 0;
 }
 
-// --- Timers on CPU time ---
-//
-// The host tells how much CPU time was used, not when an amount is reached.
-// So a timer on wall time looks again after the shortest time the rest could
-// be used up in, and less and less often while the process sleeps.
-
-struct cpu_timer {
-    struct timer *wall;   // its lock guards all below but group
-    struct tgroup *group; // NULL once it goes (pids_lock)
-    pid_t_ thread;        // 0 for the whole process
-    bool user_only;
-    uint64_t end, interval; // ns of CPU time; end 0: not set
-    uint64_t last;
-    uint64_t pause;
-    // Called with pids_lock and the wall timer's lock held.
-    void (*fire)(void *data, uint64_t expirations);
-    void *data;
-};
-
-#define CPU_TIMER_PAUSE_MIN 1000000   // 1 ms
-#define CPU_TIMER_PAUSE_MAX 250000000 // 250 ms
-
-// pids_lock held. *threads: how many can use CPU time at once. group is the
-// timer's, read once: timer->group may be cleared meanwhile.
-static uint64_t cpu_timer_now(struct cpu_timer *timer, struct tgroup *group, unsigned *threads) {
-    struct cpu_time time;
-    *threads = 1;
-    if (timer->thread != 0) {
-        struct task *task = pid_get_task(timer->thread);
-        if (task == NULL || task->group != group)
-            return timer->last;
-        time = task_cpu_time(task);
-    } else {
-        time = group_cpu_time(group);
-        *threads = list_size(&group->threads);
-    }
-    return time.user + (timer->user_only ? 0 : time.system);
-}
-
-static void cpu_timer_wait(struct cpu_timer *timer, uint64_t now, unsigned threads) {
-    uint64_t wait = (timer->end - now) / (threads != 0 ? threads : 1);
-    if (now - timer->last < timer->pause / 10) {
-        timer->pause *= 2;
-        if (timer->pause > CPU_TIMER_PAUSE_MAX)
-            timer->pause = CPU_TIMER_PAUSE_MAX;
-    } else {
-        timer->pause = CPU_TIMER_PAUSE_MIN;
-    }
-    timer->last = now;
-    if (wait < timer->pause)
-        wait = timer->pause;
-    timer_set_locked(timer->wall, (struct timer_spec) {.value = timespec_from_ns(wait)}, NULL);
-}
-
-// Locks pids_lock from a timer's callback, which runs under the timer's lock.
-// When its process dies, exit_tgroup frees the timer while holding pids_lock,
-// and timer_free waits for the timer's lock: never block on pids_lock here.
-// exit_tgroup clears *group first, and a callback that sees it gives up
-// (NULL). The group returned stays while pids_lock is held, though a timer
-// being deleted may clear *group at any time.
-static struct tgroup *timer_lock_pids(struct tgroup **group) {
-    const struct timespec pause = {0, 20 * 1000};
-    while (trylock(&pids_lock) != 0) {
-        if (__atomic_load_n(group, __ATOMIC_ACQUIRE) == NULL)
-            return NULL;
-        nanosleep(&pause, NULL);
-    }
-    struct tgroup *found = __atomic_load_n(group, __ATOMIC_ACQUIRE);
-    if (found == NULL)
-        unlock(&pids_lock);
-    return found;
-}
-
-static void cpu_timer_callback(struct cpu_timer *timer) {
-    struct tgroup *group = timer_lock_pids(&timer->group);
-    if (group == NULL)
-        return;
-    unsigned threads;
-    uint64_t now = cpu_timer_now(timer, group, &threads);
-    if (timer->end != 0 && now >= timer->end) {
-        uint64_t expirations = 1;
-        if (timer->interval != 0) {
-            expirations += (now - timer->end) / timer->interval;
-            timer->end += expirations * timer->interval;
-        } else {
-            timer->end = 0;
-        }
-        timer->fire(timer->data, expirations);
-    }
-    if (timer->end != 0)
-        cpu_timer_wait(timer, now, threads);
-    unlock(&pids_lock);
-}
-
-static struct cpu_timer *cpu_timer_new(struct tgroup *group, pid_t_ thread, bool user_only,
-        void (*fire)(void *, uint64_t), void *data) {
-    struct cpu_timer *timer = calloc(1, sizeof(*timer));
-    if (timer == NULL)
-        return NULL;
-    timer->wall = timer_new(CLOCK_MONOTONIC, (timer_callback_t) cpu_timer_callback, timer);
-    timer->group = group;
-    timer->thread = thread;
-    timer->user_only = user_only;
-    timer->pause = CPU_TIMER_PAUSE_MIN;
-    timer->fire = fire;
-    timer->data = data;
-    return timer;
-}
-
-static struct timer_spec cpu_timer_get_locked(struct cpu_timer *timer, uint64_t now) {
-    struct timer_spec spec = {.interval = timespec_from_ns(timer->interval)};
-    // About to fire, it does not read as if it were not set.
-    if (timer->end != 0)
-        spec.value = timespec_from_ns(timer->end > now ? timer->end - now : 1);
-    return spec;
-}
-
-static uint64_t cpu_ns(struct timespec ts) {
-    __int128 ns = timespec_ns(ts);
-    return ns > INT64_MAX / 2 ? INT64_MAX / 2 : (uint64_t) ns;
-}
-
-// spec NULL only reads. absolute: the value is a time of the CPU clock. now
-// and threads are cpu_timer_now's. The wall timer's lock is held.
-static struct timer_spec cpu_timer_set_locked(struct cpu_timer *timer, const struct timer_spec *spec,
-        bool absolute, uint64_t now, unsigned threads) {
-    struct timer_spec old = cpu_timer_get_locked(timer, now);
-    if (spec != NULL) {
-        timer->interval = cpu_ns(spec->interval);
-        timer->end = 0;
-        if (!timespec_is_zero(spec->value)) {
-            timer->end = cpu_ns(spec->value) + (absolute ? 0 : now);
-            if (timer->end <= now)
-                timer->end = now + 1;
-            timer->last = now;
-            timer->pause = CPU_TIMER_PAUSE_MIN;
-            cpu_timer_wait(timer, now, threads);
-        } else {
-            timer_set_locked(timer->wall, (struct timer_spec) {}, NULL);
-        }
-    }
-    return old;
-}
-
-static struct timer_spec cpu_timer_set(struct cpu_timer *timer, const struct timer_spec *spec, bool absolute) {
-    unsigned threads;
-    lock(&pids_lock);
-    uint64_t now = cpu_timer_now(timer, timer->group, &threads);
-    unlock(&pids_lock);
-    lock(&timer->wall->lock);
-    struct timer_spec old = cpu_timer_set_locked(timer, spec, absolute, now, threads);
-    unlock(&timer->wall->lock);
-    return old;
-}
-
-static void cpu_timer_free(struct cpu_timer *timer) {
-    __atomic_store_n(&timer->group, NULL, __ATOMIC_RELEASE);
-    // Waits for a callback that runs. The wall timer's thread may outlive
-    // this, but does not call back again.
-    timer_free(timer->wall);
-    free(timer);
-}
-
-static void cpu_itimer_fire(struct tgroup *group, int sig) {
-    send_process_signal_locked(group->leader, sig, (struct siginfo_) {.code = SI_KERNEL_});
-}
-static void itimer_virtual_fire(void *data, uint64_t UNUSED(expirations)) {
-    cpu_itimer_fire(data, SIGVTALRM_);
-}
-static void itimer_prof_fire(void *data, uint64_t UNUSED(expirations)) {
-    cpu_itimer_fire(data, SIGPROF_);
-}
-
-// SIGXCPU at the soft limit and each second after it, SIGKILL at the hard one.
-static void cpu_limit_fire(void *data, uint64_t UNUSED(expirations)) {
-    struct tgroup *group = data;
-    rlim_t_ hard = __atomic_load_n(&group->limits[RLIMIT_CPU_].max, __ATOMIC_RELAXED);
-    struct cpu_time time = group_cpu_time(group);
-    bool over = hard != RLIM_INFINITY_ && (time.user + time.system) / 1000000000 >= hard;
-    cpu_itimer_fire(group, over ? SIGKILL_ : SIGXCPU_);
-}
-
-bool cpu_limit_set(struct tgroup *group) {
-    rlim_t_ soft = group->limits[RLIMIT_CPU_].cur;
-    if (soft == RLIM_INFINITY_ && group->cpu_limit == NULL)
-        return true;
-    if (group->cpu_limit == NULL)
-        group->cpu_limit = cpu_timer_new(group, 0, false, cpu_limit_fire, group);
-    if (group->cpu_limit == NULL)
-        return true;
-    struct timer_spec spec = {.interval.tv_sec = 1};
-    // Linux takes 0 for one second.
-    if (soft != RLIM_INFINITY_)
-        spec.value.tv_sec = soft == 0 ? 1 : soft > INT32_MAX ? INT32_MAX : soft;
-    struct cpu_timer *timer = group->cpu_limit;
-    if (trylock(&timer->wall->lock) != 0)
-        return false;
-    unsigned threads;
-    uint64_t now = cpu_timer_now(timer, group, &threads);
-    cpu_timer_set_locked(timer, &spec, true, now, threads);
-    unlock(&timer->wall->lock);
-    return true;
-}
-
-void cpu_timers_free(struct tgroup *group) {
-    struct cpu_timer **timers[] = {&group->cpu_itimers[0], &group->cpu_itimers[1], &group->cpu_limit};
-    for (int i = 0; i < 3; i++) {
-        if (*timers[i] != NULL)
-            cpu_timer_free(*timers[i]);
-        *timers[i] = NULL;
-    }
-}
-
 dword_t sys_clock_gettime(dword_t clock, addr_t tp) {
     STRACE("clock_gettime(%d, 0x%x)", clock, tp);
 
@@ -440,21 +211,14 @@ static void itimer_notify(struct task *task) {
 
 static int itimer_set(struct tgroup *group, int which, struct timer_spec spec, struct timer_spec *old_spec) {
     if (which == ITIMER_VIRTUAL_ || which == ITIMER_PROF_) {
-        struct cpu_timer **timer = &group->cpu_itimers[which == ITIMER_PROF_];
-        if (*timer == NULL) {
-            if (old_spec != NULL)
-                *old_spec = (struct timer_spec) {};
-            if (timespec_is_zero(spec.value))
-                return 0;
-            *timer = cpu_timer_new(group, 0, which == ITIMER_VIRTUAL_,
-                    which == ITIMER_VIRTUAL_ ? itimer_virtual_fire : itimer_prof_fire, group);
-            if (*timer == NULL)
-                return _ENOMEM;
-        }
-        struct timer_spec old = cpu_timer_set(*timer, &spec, false);
+        // CPU-time interval timers are not kept: turning one off (or
+        // reading it) is fine, since none is ever set.
         if (old_spec != NULL)
-            *old_spec = old;
-        return 0;
+            *old_spec = (struct timer_spec) {};
+        if (timespec_is_zero(spec.value))
+            return 0;
+        FIXME("unimplemented setitimer %d", which);
+        return _EINVAL;
     }
     if (which != ITIMER_REAL_)
         return _EINVAL;
@@ -470,9 +234,8 @@ static int itimer_set(struct tgroup *group, int which, struct timer_spec spec, s
 }
 
 int_t sys_setitimer(int_t which, addr_t new_val_addr, addr_t old_val_addr) {
-    // Linux takes a NULL new value for zero, which turns the timer off.
-    struct itimerval_ val = {};
-    if (new_val_addr != 0 && user_get(new_val_addr, val))
+    struct itimerval_ val;
+    if (user_get(new_val_addr, val))
         return _EFAULT;
     STRACE("setitimer(%d, {%llds %lldus, %llds %lldus}, 0x%x)",
         which,
@@ -522,8 +285,6 @@ int_t sys_getitimer(int_t which, addr_t val_addr) {
     lock(&group->timers_lock);
     if (which == ITIMER_REAL_ && group->itimer != NULL)
         spec = timer_get(group->itimer);
-    else if (which != ITIMER_REAL_ && group->cpu_itimers[which == ITIMER_PROF_] != NULL)
-        spec = cpu_timer_set(group->cpu_itimers[which == ITIMER_PROF_], NULL, false);
     unlock(&group->timers_lock);
     struct itimerval_ val = {
         .interval.sec = spec.interval.tv_sec,
@@ -702,39 +463,6 @@ dword_t sys_nanosleep(addr_t req_addr, addr_t rem_addr) {
     return nanosleep_interruptible(&req, rem_addr);
 }
 
-static struct timespec process_cpu_now(void) {
-    lock(&pids_lock);
-    struct cpu_time time = group_cpu_time(current->group);
-    unlock(&pids_lock);
-    uint64_t ns = time.user + time.system;
-    return (struct timespec) {.tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000};
-}
-
-// Sleeps until the process has used CPU time up to deadline. It is looked at
-// again at the earliest it can be so far, with every processor at work.
-static int sleep_process_cpu(struct timespec deadline, addr_t rem_addr) {
-    for (;;) {
-        struct timespec left = timespec_subtract(deadline, process_cpu_now());
-        if (!timespec_positive(left))
-            return 0;
-        struct timespec step = {.tv_nsec = 50000000};
-        if (left.tv_sec == 0) {
-            step.tv_nsec = left.tv_nsec / PLATFORM_GUEST_CPU_COUNT;
-            if (step.tv_nsec < 1000000)
-                step.tv_nsec = 1000000;
-            if (step.tv_nsec > 50000000)
-                step.tv_nsec = 50000000;
-        }
-        int err = nanosleep_interruptible(&step, 0);
-        if (err < 0) {
-            // Not restarted: it would go on by the wall clock.
-            current->restart_sleep = false;
-            struct timespec_ rem = {.sec = left.tv_sec, .nsec = left.tv_nsec};
-            return rem_addr != 0 && user_put(rem_addr, rem) ? _EFAULT : err;
-        }
-    }
-}
-
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_t rem_addr) {
     struct timespec_ req_ts;
     if (user_get(req_addr, req_ts))
@@ -743,18 +471,9 @@ dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_
            (long long)req_ts.sec, (long long)req_ts.nsec, rem_addr);
 
     clockid_t real_clock;
-    if (clock_only_read(clock) || clock == CLOCK_THREAD_CPUTIME_ID_)
-        return _EOPNOTSUPP;
-    bool process_cpu = clock == CLOCK_PROCESS_CPUTIME_ID_;
-    if ((!process_cpu && clockid_to_real(clock, &real_clock)) ||
+    if (clockid_to_real(clock, &real_clock) ||
             req_ts.sec < 0 || req_ts.nsec < 0 || req_ts.nsec >= 1000000000)
         return _EINVAL;
-    if (process_cpu) {
-        struct timespec until = {.tv_sec = req_ts.sec, .tv_nsec = req_ts.nsec};
-        if (flags & TIMER_ABSTIME_)
-            return sleep_process_cpu(until, 0);
-        return sleep_process_cpu(timespec_add_capped(process_cpu_now(), until), rem_addr);
-    }
 
     struct timespec req;
     req.tv_sec = req_ts.sec;
@@ -827,94 +546,51 @@ dword_t sys_settimeofday(addr_t UNUSED(tv), addr_t UNUSED(tz)) {
     return _EPERM;
 }
 
-// pids_lock held.
-static void posix_timer_fire(void *data, uint64_t expirations) {
-    struct posix_timer *timer = data;
+static void posix_timer_callback(struct posix_timer *timer) {
+    if (timer->tgroup == NULL)
+        return;
     struct siginfo_ info = {
         .code = SI_TIMER_,
         .timer.timer = timer->timer_id,
         .timer.overrun = 0,
         .timer.value = timer->sig_value,
     };
+    // This runs on the timer's thread under timer->lock. When its process
+    // dies, exit_tgroup frees the timer while holding pids_lock, and
+    // timer_free waits for timer->lock: never block on pids_lock here.
+    // exit_tgroup clears tgroup first, and a callback that sees it gives up.
+    const struct timespec pause = {0, 20 * 1000};
+    while (trylock(&pids_lock) != 0) {
+        if (__atomic_load_n(&timer->tgroup, __ATOMIC_ACQUIRE) == NULL)
+            return;
+        nanosleep(&pause, NULL);
+    }
+    if (timer->tgroup == NULL) {
+        unlock(&pids_lock);
+        return;
+    }
     struct task *thread = pid_get_task(timer->thread_pid);
     // TODO: solve pid reuse. currently we have two ways of referring to a task: pid_t_ and struct task *. pids get reused. task struct pointers get freed on exit or reap. need a third option for cases like this, like a refcount layer.
     // The thread id may have been reused by another process since.
-    if (thread == NULL || thread->group != timer->tgroup)
-        return;
-    // At most one signal of a timer is queued: the periods until it is taken
-    // are its overrun.
-    atomic_fetch_add(&timer->missed, expirations);
-    if (signal_timer_queued(thread, timer->timer_id))
-        return;
-    // SIGEV_THREAD_ID signals the thread, SIGEV_SIGNAL the process.
-    if (timer->to_thread)
-        send_signal(thread, timer->signal, info);
-    else
-        send_process_signal_locked(thread, timer->signal, info);
-}
-
-static void posix_timer_callback(struct posix_timer *timer) {
-    if (timer->tgroup == NULL || !timer_lock_pids(&timer->tgroup))
-        return;
-    posix_timer_fire(timer, timer->timer->expirations);
+    if (thread != NULL && thread->group == timer->tgroup) {
+        // SIGEV_THREAD_ID signals the thread, SIGEV_SIGNAL the process.
+        if (timer->to_thread)
+            send_signal(thread, timer->signal, info);
+        else
+            send_process_signal_locked(thread, timer->signal, info);
+    }
     unlock(&pids_lock);
 }
 
-int posix_timer_take_overrun(struct tgroup *group, int_t timer_id) {
-    // The number may be a program's own (sigqueue).
-    if (timer_id < 0 || timer_id >= TIMERS_MAX)
-        return 0;
-    struct posix_timer *timer = &group->posix_timers[timer_id];
-    uint64_t missed = atomic_exchange(&timer->missed, 0);
-    int overrun = missed == 0 ? 0 : missed - 1 > INT32_MAX ? INT32_MAX : (int) (missed - 1);
-    atomic_store(&timer->overrun, overrun);
-    return overrun;
-}
-
-static bool posix_timer_used(struct posix_timer *timer) {
-    return timer->timer != NULL || timer->cpu_timer != NULL;
-}
-
-void posix_timer_free(struct posix_timer *timer) {
-    __atomic_store_n(&timer->tgroup, NULL, __ATOMIC_RELEASE);
-    if (timer->timer != NULL)
-        timer_free(timer->timer);
-    if (timer->cpu_timer != NULL)
-        cpu_timer_free(timer->cpu_timer);
-    timer->timer = NULL;
-    timer->cpu_timer = NULL;
-}
-
-void posix_timers_exec(struct tgroup *group) {
-    lock(&group->timers_lock);
-    for (int i = 0; i < TIMERS_MAX; i++)
-        posix_timer_free(&group->posix_timers[i]);
-    unlock(&group->timers_lock);
-}
-
+#define SIGEV_SIGNAL_ 0
+#define SIGEV_NONE_ 1
 #define SIGEV_THREAD_ID_ 4
 
 int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     STRACE("timer_create(%d, %#x, %#x)", clock, sigevent_addr, timer_addr);
-    clockid_t real_clockid = 0;
-    bool cpu = clock_is_cpu((int_t) clock);
-    // Other processes' time cannot be waited for.
-    pid_t_ cpu_pid = 0;
-    if (cpu) {
-        int err = cpu_clock_get((int_t) clock, NULL);
-        if (err < 0)
-            return err;
-        if ((int_t) clock < 0)
-            cpu_pid = CPUCLOCK_PID_((int_t) clock);
-        if (cpu_pid != 0 && !CPUCLOCK_PERTHREAD_((int_t) clock) && cpu_pid != current->tgid)
-            return _EINVAL;
-    } else if (clockid_to_real(clock, &real_clockid)) {
+    clockid_t real_clockid;
+    if (clockid_to_real(clock, &real_clockid))
         return _EINVAL;
-    } else if (clock_only_read(clock)) {
-        return _EOPNOTSUPP;
-    } else if (clock_is_alarm(clock) && !superuser()) {
-        return _EPERM;
-    }
     struct sigevent_ sigev;
     if (sigevent_addr == 0) {
         // NULL sigevent: POSIX/Linux default is SIGEV_SIGNAL delivering SIGALRM
@@ -928,13 +604,10 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     } else if (user_get(sigevent_addr, sigev)) {
         return _EFAULT;
     }
-    // The C library makes the thread; to the kernel it is a signal.
-    if (sigev.method == SIGEV_THREAD_)
-        sigev.method = SIGEV_SIGNAL_;
     if (sigev.method != SIGEV_SIGNAL_ && sigev.method != SIGEV_NONE_ && sigev.method != SIGEV_THREAD_ID_)
         return _EINVAL;
     // A timer that sends a signal must name one iSH has (Linux: EINVAL
-    // unless 1..SIGRTMAX). The stored
+    // unless 1..SIGRTMAX; iSH's table stops at NUM_SIGS - 1). The stored
     // number is what posix_timer_callback hands to send_signal. SIGEV_NONE
     // sends nothing, so its number is not looked at.
     if (sigev.method != SIGEV_NONE_ && (sigev.signo < 1 || sigev.signo >= NUM_SIGS))
@@ -954,29 +627,21 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     lock(&group->timers_lock);
     unsigned timer_id;
     for (timer_id = 0; timer_id < TIMERS_MAX; timer_id++) {
-        if (!posix_timer_used(&group->posix_timers[timer_id]))
+        if (group->posix_timers[timer_id].timer == NULL)
             break;
     }
     if (timer_id >= TIMERS_MAX) {
         unlock(&group->timers_lock);
-        return _EAGAIN;
+        return _ENOMEM;
     }
+    if (user_put(timer_addr, timer_id)) {
+        unlock(&group->timers_lock);
+        return _EFAULT;
+    }
+
     struct posix_timer *timer = &group->posix_timers[timer_id];
     timer->timer_id = timer_id;
-    atomic_store(&timer->missed, 0);
-    atomic_store(&timer->overrun, 0);
-    if (cpu) {
-        bool thread = clock == CLOCK_THREAD_CPUTIME_ID_ || ((int_t) clock < 0 && CPUCLOCK_PERTHREAD_((int_t) clock));
-        bool user_only = (int_t) clock < 0 && CPUCLOCK_WHICH_((int_t) clock) == CPUCLOCK_VIRT_;
-        timer->cpu_timer = cpu_timer_new(group, !thread ? 0 : cpu_pid != 0 ? cpu_pid : current->pid,
-                user_only, posix_timer_fire, timer);
-        if (timer->cpu_timer == NULL) {
-            unlock(&group->timers_lock);
-            return _EAGAIN;
-        }
-    } else {
-        timer->timer = timer_new(real_clockid, (timer_callback_t) posix_timer_callback, timer);
-    }
+    timer->timer = timer_new(real_clockid, (timer_callback_t) posix_timer_callback, timer);
     timer->signal = sigev.signo;
     timer->sig_value = sigev.value;
     timer->tgroup = NULL;
@@ -995,20 +660,11 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         timer->thread_pid = sigev.tid;
     }
     unlock(&group->timers_lock);
-    // Not with the lock held: the write can wait for the address space.
-    if (user_put(timer_addr, timer_id)) {
-        lock(&group->timers_lock);
-        posix_timer_free(timer);
-        unlock(&group->timers_lock);
-        return _EFAULT;
-    }
     return 0;
 }
 
 int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, addr_t old_value_addr) {
     STRACE("timer_settime(%d, %d, %#x, %#x)", timer_id, flags, new_value_addr, old_value_addr);
-    if (new_value_addr == 0)
-        return _EINVAL;
     struct itimerspec_ value;
     if (user_get(new_value_addr, value))
         return _EFAULT;
@@ -1017,25 +673,18 @@ int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, ad
 
     lock(&current->group->timers_lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
-    if (!posix_timer_used(timer)) {
+    if (timer->timer == NULL) {
         unlock(&current->group->timers_lock);
         return _EINVAL;
     }
     struct timer_spec spec;
     struct timer_spec old_spec;
-    // A CPU-time timer takes an absolute time itself.
-    int err = timer->cpu_timer != NULL ? timer_spec_from_user(value, 0, CLOCK_MONOTONIC, &spec) :
-        timer_spec_from_user(value, flags, timer->timer->clockid, &spec);
+    int err = timer_spec_from_user(value, flags, timer->timer->clockid, &spec);
     if (err < 0) {
         unlock(&current->group->timers_lock);
         return err;
     }
-    atomic_store(&timer->missed, 0);
-    atomic_store(&timer->overrun, 0);
-    if (timer->cpu_timer != NULL)
-        old_spec = cpu_timer_set(timer->cpu_timer, &spec, flags & TIMER_ABSTIME_);
-    else
-        err = timer_set(timer->timer, spec, &old_spec);
+    err = timer_set(timer->timer, spec, &old_spec);
     unlock(&current->group->timers_lock);
     if (err < 0)
         return err;
@@ -1055,12 +704,22 @@ int_t sys_timer_gettime(dword_t timer_id, addr_t curr_value_addr) {
 
     lock(&current->group->timers_lock);
     struct posix_timer *pt = &current->group->posix_timers[timer_id];
-    if (!posix_timer_used(pt)) {
+    if (pt->timer == NULL) {
         unlock(&current->group->timers_lock);
         return _EINVAL;
     }
-    struct timer_spec spec = pt->cpu_timer != NULL ?
-        cpu_timer_set(pt->cpu_timer, NULL, false) : timer_get(pt->timer);
+
+    struct timer_spec spec;
+    spec.interval = pt->timer->interval;
+    if (pt->timer->active) {
+        struct timespec now = timespec_now(pt->timer->clockid);
+        if (timespec_positive(timespec_subtract(pt->timer->end, now)))
+            spec.value = timespec_subtract(pt->timer->end, now);
+        else
+            spec.value = (struct timespec) {0, 0};
+    } else {
+        spec.value = (struct timespec) {0, 0};
+    }
     unlock(&current->group->timers_lock);
 
     struct itimerspec_ value = timer_spec_from_real(spec);
@@ -1076,9 +735,12 @@ int_t sys_timer_getoverrun(dword_t timer_id) {
 
     lock(&current->group->timers_lock);
     struct posix_timer *pt = &current->group->posix_timers[timer_id];
-    int_t res = posix_timer_used(pt) ? atomic_load(&pt->overrun) : _EINVAL;
+    if (pt->timer == NULL) {
+        unlock(&current->group->timers_lock);
+        return _EINVAL;
+    }
     unlock(&current->group->timers_lock);
-    return res;
+    return 0;
 }
 
 int_t sys_timer_delete(dword_t timer_id) {
@@ -1087,11 +749,12 @@ int_t sys_timer_delete(dword_t timer_id) {
         return _EINVAL;
     lock(&current->group->timers_lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
-    if (!posix_timer_used(timer)) {
+    if (timer->timer == NULL) {
         unlock(&current->group->timers_lock);
         return _EINVAL;
     }
-    posix_timer_free(timer);
+    timer_free(timer->timer);
+    timer->timer = NULL;
     unlock(&current->group->timers_lock);
     return 0;
 }
@@ -1100,7 +763,7 @@ static struct fd_ops timerfd_ops;
 
 static void timerfd_callback(struct fd *fd) {
     lock(&fd->lock);
-    fd->timerfd.expirations += fd->timerfd.timer->expirations;
+    fd->timerfd.expirations++;
     notify(&fd->cond);
     unlock(&fd->lock);
     poll_wakeup(fd, POLL_READ);
@@ -1109,13 +772,9 @@ static void timerfd_callback(struct fd *fd) {
 fd_t sys_timerfd_create(int_t clockid, int_t flags) {
     STRACE("timerfd_create(%d, %#x)", clockid, flags);
     clockid_t real_clockid;
-    if ((flags & ~(O_NONBLOCK_ | O_CLOEXEC_)) || clock_only_read(clockid) || clockid == CLOCK_TAI_ ||
-            clockid_to_real(clockid, &real_clockid))
-        return _EINVAL;
-    if (clock_is_alarm(clockid) && !superuser())
-        return _EPERM;
+    if (clockid_to_real(clockid, &real_clockid)) return _EINVAL;
 
-    struct fd *fd = adhoc_fd_create_named(&timerfd_ops, "[timerfd]");
+    struct fd *fd = adhoc_fd_create(&timerfd_ops);
     if (fd == NULL)
         return _ENOMEM;
 
@@ -1125,9 +784,7 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags) {
 
 int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old_value_addr) {
     STRACE("timerfd_settime(%d, %d, %#x, %#x)", f, flags, new_value_addr, old_value_addr);
-    // The wall clock is never set from inside, so there is no change of it to
-    // end a wait for (TFD_TIMER_CANCEL_ON_SET).
-    if (flags & ~(TIMER_ABSTIME_ | TFD_TIMER_CANCEL_ON_SET_))
+    if (flags & ~(TIMER_ABSTIME_))
         return _EINVAL;
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
@@ -1174,7 +831,22 @@ int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr) {
     if (fd->ops != &timerfd_ops)
         return _EINVAL;
 
-    struct timer_spec spec = timer_get(fd->timerfd.timer);
+    struct timer_spec spec;
+    struct timer *timer = fd->timerfd.timer;
+    lock(&timer->lock);
+    spec.interval = timer->interval;
+    if (timer->active) {
+        struct timespec now = timespec_now(timer->clockid);
+        struct timespec remaining = timespec_subtract(timer->end, now);
+        if (timespec_positive(remaining))
+            spec.value = remaining;
+        else
+            spec.value = (struct timespec) {0, 0};
+    } else {
+        spec.value = (struct timespec) {0, 0};
+    }
+    unlock(&timer->lock);
+
     struct itimerspec_ value = timer_spec_from_real(spec);
     if (user_put(curr_value_addr, value))
         return _EFAULT;
@@ -1216,55 +888,7 @@ static int timerfd_close(struct fd *fd) {
 }
 
 static struct fd_ops timerfd_ops = {
-    .poll_plain = true,
     .read = timerfd_read,
     .poll = timerfd_poll,
-    .access = O_RDWR_,
-    .stays = true,
     .close = timerfd_close,
 };
-
-struct timex_ {
-    uint32_t modes;
-    int64_t offset, freq, maxerror, esterror;
-    int32_t status;
-    int64_t constant, precision, tolerance;
-    int64_t time_sec, time_usec;
-    int64_t tick;
-    int64_t ppsfreq, jitter;
-    int32_t shift;
-    int64_t stabil, jitcnt, calcnt, errcnt, stbcnt;
-    int32_t tai;
-    int32_t pad[11];
-};
-
-// The host keeps its clock right by itself: it can be looked at, not steered.
-int_t sys_clock_adjtime(dword_t clock, addr_t timex_addr) {
-    STRACE("clock_adjtime(%d, %#llx)", clock, (unsigned long long) timex_addr);
-    struct timex_ timex;
-    if (user_get(timex_addr, timex))
-        return _EFAULT;
-    if (clock != CLOCK_REALTIME_)
-        return clock > 11 ? _EINVAL : _EOPNOTSUPP;
-    if (timex.modes == 0x8001) // ADJ_OFFSET_SINGLESHOT
-        return superuser() ? _EINVAL : _EPERM;
-    if (timex.modes != 0 && timex.modes != 0xa001) // ADJ_OFFSET_SS_READ
-        return _EPERM;
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    timex = (struct timex_) {
-        .modes = timex.modes,
-        .maxerror = 16000,
-        .constant = 2,
-        .precision = 1,
-        .tolerance = 32768000,
-        .time_sec = now.tv_sec,
-        .time_usec = now.tv_nsec / 1000,
-        .tick = 10000,
-    };
-    return user_put(timex_addr, timex) ? _EFAULT : 0; // TIME_OK
-}
-
-int_t sys_adjtimex(addr_t timex_addr) {
-    return sys_clock_adjtime(CLOCK_REALTIME_, timex_addr);
-}
