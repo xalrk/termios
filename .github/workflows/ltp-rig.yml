@@ -145,14 +145,29 @@ jobs:
           musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
           cp /bin/busybox root/bin/busybox
           cat > root/shell.sh <<'S'
-          t=$(/bin/busybox date +%s%N); i=0
+          t=$(/pipebench clock); i=0
           while [ $i -lt 300 ]; do echo abc | /bin/busybox tr a b | /bin/busybox cat > /dev/null; i=$((i+1)); done
-          echo "300 pipelines: $(( ($(/bin/busybox date +%s%N) - t) / 1000000 )) ms"
+          echo "300 pipelines: $(( $(/pipebench clock) - t )) ms"
           S
           mkdir -p root/dev
       - run: |
+          clang -O2 -pthread rig/speed/hostbench.c -o hostbench -Wno-unused-result
+          nproc; ./hostbench
           echo "== native"; root/pipebench
           for round in 1 2; do for d in old new; do
-            echo "== $d"; timeout 300 $d/build-arm64-linux/ish -r root /pipebench || echo "failed $?"
+            echo "== $d"; timeout 400 $d/build-arm64-linux/ish -r root /pipebench || echo "failed $?"
             timeout 200 $d/build-arm64-linux/ish -r root /bin/busybox sh /shell.sh || echo "failed $?"
+          done; done
+      - name: Where the time goes
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends strace linux-tools-azure > /dev/null || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2> /dev/null | head -1)
+          for what in "ping 0" "ping 1" "4k"; do for d in old new; do
+            echo "== $d $what: host calls"
+            timeout 100 strace -f -c -S calls $d/build-arm64-linux/ish -r root /pipebench $what 2>&1 | head -22 || true
+            echo "== $d $what: profile"
+            timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench $what > /dev/null 2>&1 || true
+            $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -45 || true
           done; done
