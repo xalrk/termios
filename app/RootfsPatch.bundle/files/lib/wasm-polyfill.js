@@ -1,376 +1,296 @@
-"use strict";
-// WebAssembly polyfill for --jitless Node.js environments.
-// Provides a pure JS implementation of the llhttp HTTP response parser
-// that undici uses via WebAssembly. This allows undici-based libraries
-// (MCP servers, node-fetch, etc.) to work without real WebAssembly support.
+'use strict';
+// WebAssembly for node --jitless, as far as fetch() needs it. The kernel loads
+// this file into every node (kernel/exec.c).
+//
+// Node's fetch, and the undici package, keep their parser of HTTP answers
+// (llhttp) as a WebAssembly module, and there is no WebAssembly without a JIT.
+// This has the exports of that module in JavaScript. An answer comes in pieces
+// as the network cuts it, and undici takes a text by its place in the piece,
+// so names and values are told as they come.
+//
+// Whatever two readers could take in two ways is refused, also some that
+// llhttp lets pass: lines without CR, folded headers, and lengths told twice.
+//
+// Any other module can be loaded, but its functions throw an error that says why.
+if (typeof globalThis.WebAssembly === 'undefined') {
+  const OK = 0, CR_EXPECTED = 2, CLOSED = 5, TOO_LARGE = 6, NOT_HTTP = 8, BAD_HEADER = 10, BAD_LENGTH = 11, BAD_CHUNK = 12,
+    EARLY_END = 14, BAD_CODING = 15, PAUSED = 21, UPGRADE = 22;
+  const LINE = 0, NAME = 1, VALUE = 2, HEAD_END = 3, BODY = 4, UNTIL_END = 5, SIZE = 6, CHUNK = 7, CHUNK_END = 8, DONE = 9;
+  // Of a status line with its headers, of a chunk's line, and of all trailers.
+  // undici has a smaller limit of its own (maxHeaderSize).
+  const HEAD_MAX = 256 * 1024;
+  const CR = 13, LF = 10, TAB = 9, SPACE = 32, COLON = 58;
+  const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, CONTROL = /[\0-\x08\x0a-\x1f\x7f]/;
 
-if (typeof globalThis.WebAssembly === "undefined") {
+  function llhttp(env) {
+    const memory = {buffer: new ArrayBuffer(65536)};
+    const parsers = new Map(), blocks = new Map(), spare = [];
+    let bytes = new Uint8Array(memory.buffer), top = 4096, next = 1, reason = 'OK';
 
-// llhttp state machine states
-const S_START = 0, S_RES_H = 1, S_RES_LINE = 2, S_STATUS = 3,
-      S_HEADER_FIELD = 4, S_HEADER_VALUE = 5, S_HEADERS_DONE = 6,
-      S_BODY_IDENTITY = 7, S_BODY_CHUNKED_SIZE = 8, S_BODY_CHUNKED_DATA = 9,
-      S_BODY_CHUNKED_END = 10, S_COMPLETE = 11, S_DEAD = 12, S_PAUSED = 13;
+    const fresh = p => Object.assign(p, {
+      state: LINE, line: '', name: '', value: '', cr: false, size: 0, trailing: false, left: 0,
+      status: 0, old: false, length: -1, coding: '', chunked: false, close: false, stay: false, upgrade: false, protocol: false, keep: false,
+    });
+    const fail = (p, code, why, at) => { reason = why; p.at = at; p.dead = code; return code; };
+    const text = (from, to) => Buffer.from(memory.buffer, from, to - from).latin1Slice();
+    // Where the first of these bytes is, or end.
+    const find = (byte, from, end) => { const at = bytes.subarray(from, end).indexOf(byte); return at < 0 ? end : from + at; };
 
-const OK = 0, PAUSED = 21, PAUSED_UPGRADE = 22;
-
-// Simulated WebAssembly.Memory as a growable ArrayBuffer
-const INITIAL_MEM = 1024 * 1024; // 1MB
-let memBuf = new ArrayBuffer(INITIAL_MEM);
-let memU8 = new Uint8Array(memBuf);
-const memory = {
-  buffer: memBuf,
-  grow(pages) {
-    const newSize = memBuf.byteLength + pages * 65536;
-    const newBuf = new ArrayBuffer(newSize);
-    new Uint8Array(newBuf).set(memU8);
-    memBuf = newBuf;
-    memU8 = new Uint8Array(memBuf);
-    memory.buffer = memBuf;
-  }
-};
-
-// Simple bump allocator for wasm memory simulation
-let heapPtr = 4096; // start after null page
-function walloc(size) {
-  const aligned = (size + 7) & ~7;
-  if (heapPtr + aligned > memBuf.byteLength) {
-    memory.grow(Math.ceil(aligned / 65536) + 1);
-  }
-  const ptr = heapPtr;
-  heapPtr += aligned;
-  return ptr;
-}
-
-// Parser instance storage (indexed by pointer)
-const parsers = new Map();
-let nextParserId = 8192;
-
-// Callbacks from the env object - will be set by undici when instantiating
-let envCallbacks = {};
-
-function createParser(type) {
-  const id = nextParserId;
-  nextParserId += 256; // space between parsers
-  parsers.set(id, {
-    type, // 1=REQUEST, 2=RESPONSE
-    state: S_START,
-    statusCode: 0,
-    upgrade: false,
-    shouldKeepAlive: true,
-    contentLength: -1,
-    chunked: false,
-    remaining: 0,
-    chunkSize: 0,
-    errorReason: 0,
-    errorPos: 0,
-    paused: false
-  });
-  return id;
-}
-
-// Write a C string into wasm memory, return pointer
-function writeStr(str) {
-  const ptr = walloc(str.length + 1);
-  for (let i = 0; i < str.length; i++) memU8[ptr + i] = str.charCodeAt(i);
-  memU8[ptr + str.length] = 0;
-  return ptr;
-}
-
-// Parse HTTP response data
-function llhttp_execute(ptr, bufPtr, bufLen) {
-  const p = parsers.get(ptr);
-  if (!p) return 1; // INTERNAL error
-  if (p.paused) return PAUSED;
-
-  const data = new Uint8Array(memory.buffer, bufPtr, bufLen);
-  let i = 0;
-
-  while (i < bufLen) {
-    switch (p.state) {
-      case S_START: {
-        // Look for "HTTP/"
-        if (data[i] === 0x48) { // 'H'
-          p.state = S_RES_H;
-        } else {
-          i++;
-        }
-        break;
-      }
-
-      case S_RES_H: {
-        // Scan for end of status line (first \r\n)
-        const lineEnd = findCRLF(data, i, bufLen);
-        if (lineEnd === -1) { p.errorPos = bufPtr + i; return OK; } // need more data
-
-        // Parse "HTTP/x.x SSS Reason"
-        const line = decodeAscii(data, i - 1, lineEnd); // -1 to include 'H'
-        const match = line.match(/^HTTP\/\d\.\d\s+(\d{3})\s*(.*)/);
-        if (match) {
-          p.statusCode = parseInt(match[1], 10);
-          // Notify status
-          const statusStart = bufPtr + i - 1 + line.indexOf(match[2]);
-          const statusLen = match[2].length;
-          let rc = envCallbacks.wasm_on_message_begin(ptr);
-          if (rc) { p.errorPos = bufPtr + i; return rc; }
-          if (statusLen > 0) {
-            rc = envCallbacks.wasm_on_status(ptr, bufPtr + i - 1 + line.indexOf(match[1]) + match[1].length + 1, statusLen);
-            if (rc) { p.errorPos = bufPtr + i; return rc; }
-          }
-        }
-        i = lineEnd + 2; // skip \r\n
-        p.state = S_HEADER_FIELD;
-        p.chunked = false;
-        p.contentLength = -1;
-        p.upgrade = false;
-        p.shouldKeepAlive = true;
-        break;
-      }
-
-      case S_HEADER_FIELD: {
-        // Check for end of headers (\r\n)
-        if (i < bufLen && data[i] === 0x0d) {
-          if (i + 1 < bufLen && data[i + 1] === 0x0a) {
-            i += 2;
-            p.state = S_HEADERS_DONE;
-            break;
-          }
-        }
-        // Find ':'
-        const colonIdx = findByte(data, 0x3a, i, bufLen);
-        if (colonIdx === -1) { p.errorPos = bufPtr + i; return OK; }
-
-        const fieldStart = bufPtr + i;
-        const fieldLen = colonIdx - i;
-        const rc = envCallbacks.wasm_on_header_field(ptr, fieldStart, fieldLen);
-        if (rc) { p.errorPos = bufPtr + i; return rc; }
-
-        // Track transfer-encoding and content-length
-        const fieldName = decodeAscii(data, i, colonIdx).toLowerCase();
-        i = colonIdx + 1;
-        // skip optional spaces
-        while (i < bufLen && data[i] === 0x20) i++;
-
-        // Find end of header value
-        const valEnd = findCRLF(data, i, bufLen);
-        if (valEnd === -1) { p.errorPos = bufPtr + i; return OK; }
-
-        const valueStart = bufPtr + i;
-        const valueLen = valEnd - i;
-        const rc2 = envCallbacks.wasm_on_header_value(ptr, valueStart, valueLen);
-        if (rc2) { p.errorPos = bufPtr + i; return rc2; }
-
-        const value = decodeAscii(data, i, valEnd).toLowerCase().trim();
-        if (fieldName === "transfer-encoding" && value.includes("chunked")) p.chunked = true;
-        if (fieldName === "content-length") p.contentLength = parseInt(value, 10);
-        if (fieldName === "connection" && value === "close") p.shouldKeepAlive = false;
-        if (fieldName === "upgrade") p.upgrade = true;
-
-        i = valEnd + 2;
-        break;
-      }
-
-      case S_HEADERS_DONE: {
-        const rc = envCallbacks.wasm_on_headers_complete(ptr, p.statusCode,
-          p.upgrade ? 1 : 0, p.shouldKeepAlive ? 1 : 0);
-        if (rc === 1) {
-          // skip body
-          p.state = S_COMPLETE;
+    // What a header says of the message. Returns an error or 0.
+    function note(p) {
+      const value = p.value.replace(/[ \t]+$/, '').toLowerCase();
+      switch (p.name.toLowerCase()) {
+        case 'content-length':
+          if (!/^\d{1,15}$/.test(value) || p.length >= 0) return BAD_LENGTH;
+          p.length = +value;
+          break;
+        case 'transfer-encoding': {
+          p.coding += (p.coding && ',') + value;
+          // The chunks are the last coding, and there once: or nobody could
+          // tell where the message ends.
+          const at = p.coding.split(',').map(word => word.trim()).indexOf('chunked');
+          p.chunked = at >= 0;
+          if (p.chunked && at !== p.coding.split(',').length - 1) return BAD_CODING;
           break;
         }
-        if (rc === 2) {
-          p.upgrade = true;
-          p.errorPos = bufPtr + i;
-          return PAUSED_UPGRADE;
-        }
-        if (rc) { p.errorPos = bufPtr + i; return rc; }
+        case 'upgrade': p.protocol = true; break;
+        case 'connection': case 'proxy-connection':
+          for (const word of value.split(',').map(word => word.trim())) {
+            if (word === 'close') p.close = true;
+            else if (word === 'keep-alive') p.stay = true;
+            else if (word === 'upgrade') p.upgrade = true;
+          }
+      }
+      return p.length >= 0 && p.coding ? BAD_CODING : OK;
+    }
 
-        if (p.upgrade) {
-          p.errorPos = bufPtr + i;
-          return PAUSED_UPGRADE;
-        }
-
-        if (p.chunked) {
-          p.state = S_BODY_CHUNKED_SIZE;
-        } else if (p.contentLength > 0) {
-          p.state = S_BODY_IDENTITY;
-          p.remaining = p.contentLength;
-        } else if (p.contentLength === 0) {
-          p.state = S_COMPLETE;
-        } else {
-          // No content-length, no chunked: read until close (for responses)
-          // or no body (for 1xx, 204, 304)
-          if (p.statusCode === 204 || p.statusCode === 304 || (p.statusCode >= 100 && p.statusCode < 200)) {
-            p.state = S_COMPLETE;
-          } else {
-            p.state = S_BODY_IDENTITY;
-            p.remaining = Infinity;
+    function execute(ptr, start, size) {
+      const p = parsers.get(ptr), end = start + size;
+      let i = start, rc = 0;
+      if (p.dead) { p.at = i; return p.dead; }
+      const told = name => fail(p, rc, `\`${name}\` callback error`, i);
+      while (i < end || p.state === DONE || p.state === HEAD_END) {
+        switch (p.state) {
+          case LINE: case SIZE: {
+            const nl = find(LF, i, end), from = i;
+            if ((p.size += nl - i + 1) > HEAD_MAX) return fail(p, TOO_LARGE, 'Header overflow', i);
+            p.line += text(i, nl);
+            i = nl;
+            if (nl === end) break;
+            i++;
+            const line = p.line.slice(0, -1);
+            if (!p.line.endsWith('\r')) return fail(p, CR_EXPECTED, 'Missing expected CR before LF', from);
+            if (CONTROL.test(line)) return fail(p, NOT_HTTP, 'Invalid character in a line', from);
+            p.line = '';
+            if (p.state === SIZE) {
+              const m = /^([0-9a-f]{1,13})(;.*)?$/i.exec(line);
+              if (!m) return fail(p, BAD_CHUNK, 'Invalid character in chunk size', from);
+              p.left = parseInt(m[1], 16);
+              p.state = p.left > 0 ? CHUNK : NAME;
+              p.trailing = p.left === 0;
+              p.size = 0;
+            } else if (line !== '') {
+              const m = /^HTTP\/(0\.9|1\.0|1\.1|2\.0) ([1-9]\d\d)(?: (.*))?$/.exec(line);
+              if (!m) return fail(p, NOT_HTTP, 'Invalid status line', from);
+              p.status = +m[2];
+              p.old = m[1] < '1.1';
+              if ((rc = env.wasm_on_message_begin(ptr))) return told('on_message_begin');
+              // As much of it as is in this piece.
+              const stop = Math.max(start, nl - 1), at = Math.max(start, stop - (m[3] || '').length);
+              if (m[3] && (rc = env.wasm_on_status(ptr, at, stop - at))) return told('on_status');
+              p.state = NAME;
+            }
+            break;
+          }
+          case NAME: {
+            if (p.cr || p.name === '' && bytes[i] === CR) {
+              // The empty line.
+              if (!p.cr) { p.cr = true; i++; break; }
+              if (bytes[i++] !== LF) return fail(p, CR_EXPECTED, 'Expected LF after headers', i - 1);
+              p.cr = false;
+              p.state = p.trailing ? DONE : HEAD_END;
+              break;
+            }
+            const colon = find(COLON, i, end), part = text(i, colon);
+            if ((p.size += colon - i + 1) > HEAD_MAX) return fail(p, TOO_LARGE, 'Header overflow', i);
+            if (part ? !TOKEN.test(part) : p.name === '') return fail(p, BAD_HEADER, 'Invalid header token', i);
+            p.name += part;
+            if (colon > i && (rc = env.wasm_on_header_field(ptr, i, colon - i))) return told('on_header_field');
+            i = colon;
+            if (colon < end) { i++; p.state = VALUE; }
+            break;
+          }
+          case VALUE: {
+            if (p.value === '' && !p.cr && (bytes[i] === SPACE || bytes[i] === TAB)) {
+              if (++p.size > HEAD_MAX) return fail(p, TOO_LARGE, 'Header overflow', i);
+              i++;
+              break;
+            }
+            if (p.cr) {
+              if (bytes[i] !== LF) return fail(p, BAD_HEADER, 'Missing expected LF after header value', i);
+              i++;
+              p.cr = false;
+              if (!p.trailing && (rc = note(p)))
+                return fail(p, rc, rc === BAD_LENGTH ? 'Invalid Content-Length' : 'Invalid Transfer-Encoding, or one with a Content-Length', i - 1);
+              p.name = p.value = '';
+              p.state = NAME;
+              break;
+            }
+            const stop = find(CR, i, end), part = text(i, stop);
+            if ((p.size += stop - i + 1) > HEAD_MAX) return fail(p, TOO_LARGE, 'Header overflow', i);
+            if (CONTROL.test(part)) return fail(p, BAD_HEADER, 'Invalid header value char', i);
+            p.value += part;
+            // One without a value is told, too: undici wants pairs.
+            if ((stop > i || p.value === '') && (rc = env.wasm_on_header_value(ptr, i, stop - i))) return told('on_header_value');
+            i = stop;
+            if (stop < end) { i++; p.cr = true; }
+            break;
+          }
+          case HEAD_END: {
+            const none = p.status < 200 || p.status === 204 || p.status === 304;
+            p.keep = !p.close && (!p.old || p.stay) && (none || p.chunked || p.length >= 0);
+            const upgrade = p.status === 101 || p.upgrade && p.protocol;
+            rc = env.wasm_on_headers_complete(ptr, p.status, upgrade ? 1 : 0, p.keep ? 1 : 0);
+            p.at = i;
+            p.left = p.length;
+            p.size = 0;
+            p.state = rc === 1 || none ? DONE : p.chunked ? SIZE : p.length > 0 ? BODY : p.length === 0 ? DONE : UNTIL_END;
+            if (rc === 2 || upgrade && rc === OK) return UPGRADE;
+            if (rc === PAUSED) return PAUSED;
+            if (rc !== OK && rc !== 1) return told('on_headers_complete');
+            break;
+          }
+          case BODY: case CHUNK: case UNTIL_END: {
+            const n = p.state === UNTIL_END ? end - i : Math.min(end - i, p.left);
+            rc = env.wasm_on_body(ptr, i, n);
+            p.at = i += n;
+            p.left -= n;
+            if (p.state !== UNTIL_END && p.left === 0) p.state = p.state === BODY ? DONE : CHUNK_END;
+            if (rc === PAUSED) return PAUSED;
+            if (rc) return told('on_body');
+            break;
+          }
+          case CHUNK_END:
+            if (bytes[i] !== (p.cr ? LF : CR)) return fail(p, CR_EXPECTED, 'Expected CRLF after chunk data', i);
+            i++;
+            if (p.cr) p.state = SIZE;
+            p.cr = !p.cr;
+            break;
+          case DONE: {
+            const last = !p.keep && p.status >= 200;
+            fresh(p);
+            p.at = i;
+            rc = env.wasm_on_message_complete(ptr);
+            if (rc === PAUSED) return PAUSED;
+            if (rc) return told('on_message_complete');
+            if (last && i < end) return fail(p, CLOSED, 'Data after `Connection: close`', i);
           }
         }
-        break;
       }
+      p.at = end;
+      return OK;
+    }
 
-      case S_BODY_IDENTITY: {
-        const available = bufLen - i;
-        const toConsume = p.remaining === Infinity ? available : Math.min(available, p.remaining);
-        if (toConsume > 0) {
-          const rc = envCallbacks.wasm_on_body(ptr, bufPtr + i, toConsume);
-          if (rc) { p.errorPos = bufPtr + i; return rc; }
-          i += toConsume;
-          if (p.remaining !== Infinity) p.remaining -= toConsume;
+    return {
+      memory,
+      malloc(size) {
+        const at = spare.findIndex(ptr => blocks.get(ptr) >= size);
+        if (at >= 0) return spare.splice(at, 1)[0];
+        const ptr = top;
+        top += size + 7 & ~7;
+        if (top > bytes.length) {
+          const larger = new Uint8Array(Math.max(top, 2 * bytes.length));
+          larger.set(bytes);
+          bytes = larger;
+          memory.buffer = larger.buffer;
         }
-        if (p.remaining === 0) p.state = S_COMPLETE;
-        if (i >= bufLen) { p.errorPos = bufPtr + i; return OK; }
-        break;
-      }
+        blocks.set(ptr, size);
+        return ptr;
+      },
+      free(ptr) { if (blocks.has(ptr) && !spare.includes(ptr)) spare.push(ptr); },
+      llhttp_alloc() { parsers.set(next, fresh({at: 0, dead: 0})); return next++; },
+      llhttp_free(ptr) { parsers.delete(ptr); },
+      llhttp_resume() {}, // The state is the one to go on with.
+      llhttp_execute: execute,
+      // The connection has ended.
+      llhttp_finish(ptr) {
+        const p = parsers.get(ptr);
+        if (p.dead) return p.dead;
+        if (p.state === LINE && p.line === '') return OK;
+        if (p.state !== UNTIL_END) return fail(p, EARLY_END, 'Invalid EOF state', p.at);
+        fresh(p);
+        return env.wasm_on_message_complete(ptr);
+      },
+      llhttp_get_error_pos(ptr) { return parsers.get(ptr).at; },
+      llhttp_get_error_reason() {
+        const ptr = 1024;
+        bytes.fill(0, ptr, ptr + 256);
+        bytes.set(Buffer.from(reason).subarray(0, 255), ptr);
+        return ptr;
+      },
+    };
+  }
 
-      case S_BODY_CHUNKED_SIZE: {
-        const lineEnd = findCRLF(data, i, bufLen);
-        if (lineEnd === -1) { p.errorPos = bufPtr + i; return OK; }
-        const sizeStr = decodeAscii(data, i, lineEnd).replace(/;.*/, "").trim();
-        p.chunkSize = parseInt(sizeStr, 16);
-        i = lineEnd + 2;
-        if (p.chunkSize === 0) {
-          p.state = S_BODY_CHUNKED_END;
-        } else {
-          p.state = S_BODY_CHUNKED_DATA;
-          p.remaining = p.chunkSize;
-        }
-        break;
-      }
+  class CompileError extends Error { get name() { return 'CompileError'; } }
+  class LinkError extends Error { get name() { return 'LinkError'; } }
+  class RuntimeError extends Error { get name() { return 'RuntimeError'; } }
+  const refusal = () => new CompileError('This node runs without a JIT (--jitless), and so without WebAssembly');
+  const known = new WeakSet();
 
-      case S_BODY_CHUNKED_DATA: {
-        const available = bufLen - i;
-        const toConsume = Math.min(available, p.remaining);
-        if (toConsume > 0) {
-          const rc = envCallbacks.wasm_on_body(ptr, bufPtr + i, toConsume);
-          if (rc) { p.errorPos = bufPtr + i; return rc; }
-          i += toConsume;
-          p.remaining -= toConsume;
-        }
-        if (p.remaining === 0) {
-          // Expect \r\n after chunk data
-          if (i + 1 < bufLen) {
-            i += 2; // skip \r\n
-            p.state = S_BODY_CHUNKED_SIZE;
-          } else {
-            p.errorPos = bufPtr + i;
-            return OK; // need more data
-          }
-        } else {
-          p.errorPos = bufPtr + i;
-          return OK;
-        }
-        break;
-      }
+  // Many programs load a module as they start and use it later or never, and
+  // would end here if that failed: it fails where the module is used. The one
+  // refused at once is node's own parser of CommonJS files, as node then takes
+  // the one it has in JavaScript.
+  async function compile(data) {
+    const bytes = ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
+    if (bytes.includes('parseCJS')) throw refusal();
+    const module = Object.create(Module.prototype);
+    if (bytes.includes('llhttp_execute')) known.add(module);
+    return module;
+  }
+  async function instantiate(data, imports) {
+    if (data instanceof Module) return new Instance(data, imports);
+    const module = await compile(data);
+    return {module, instance: new Instance(module, imports)};
+  }
+  const download = async source => (await source).arrayBuffer();
 
-      case S_BODY_CHUNKED_END: {
-        // Trailing headers or final \r\n
-        if (data[i] === 0x0d && i + 1 < bufLen && data[i + 1] === 0x0a) {
-          i += 2;
-          p.state = S_COMPLETE;
-        } else {
-          // Skip trailing headers
-          const lineEnd = findCRLF(data, i, bufLen);
-          if (lineEnd === -1) { p.errorPos = bufPtr + i; return OK; }
-          i = lineEnd + 2;
-        }
-        break;
-      }
-
-      case S_COMPLETE: {
-        const rc = envCallbacks.wasm_on_message_complete(ptr);
-        if (rc) { p.errorPos = bufPtr + i; return rc; }
-        p.state = S_START; // ready for next message (keep-alive)
-        p.errorPos = bufPtr + i;
-        return OK;
-      }
-
-      default:
-        p.errorPos = bufPtr + i;
-        return 1; // INTERNAL
+  class Module {
+    constructor() { throw refusal(); }
+  }
+  class Instance {
+    constructor(module, imports) {
+      this.exports = known.has(module) ? llhttp(imports.env) : new Proxy({memory: new Memory({initial: 1})}, {
+        get: (own, name) => name in own || typeof name === 'symbol' || name === 'then' ? own[name] : () => { throw refusal(); },
+      });
     }
   }
-
-  p.errorPos = bufPtr + bufLen;
-  return OK;
-}
-
-function findCRLF(data, from, to) {
-  for (let j = from; j < to - 1; j++) {
-    if (data[j] === 0x0d && data[j + 1] === 0x0a) return j;
-  }
-  return -1;
-}
-
-function findByte(data, byte, from, to) {
-  for (let j = from; j < to; j++) {
-    if (data[j] === byte) return j;
-  }
-  return -1;
-}
-
-function decodeAscii(data, from, to) {
-  let s = "";
-  for (let j = from; j < to; j++) s += String.fromCharCode(data[j]);
-  return s;
-}
-
-// Build the fake WebAssembly module exports
-const wasmExports = {
-  memory,
-  llhttp_alloc(type) { return createParser(type); },
-  llhttp_free(ptr) { parsers.delete(ptr); },
-  llhttp_execute,
-  llhttp_resume(ptr) {
-    const p = parsers.get(ptr);
-    if (p) p.paused = false;
-  },
-  llhttp_get_error_pos(ptr) {
-    const p = parsers.get(ptr);
-    return p ? p.errorPos : 0;
-  },
-  llhttp_get_error_reason(ptr) {
-    const p = parsers.get(ptr);
-    if (!p) return 0;
-    if (!p.errorReasonPtr) p.errorReasonPtr = writeStr("OK");
-    return p.errorReasonPtr;
-  },
-  malloc(size) { return walloc(size); },
-  free(ptr) { /* bump allocator, no-op */ }
-};
-
-// Create a fake compiled WebAssembly module token
-const fakeModule = Symbol("llhttp-js-module");
-
-globalThis.WebAssembly = {
-  async compile(bytes) { return fakeModule; },
-  async instantiate(mod, importObj) {
-    if (importObj && importObj.env) {
-      envCallbacks = importObj.env;
+  class Memory {
+    constructor({initial = 0}) { this.buffer = new ArrayBuffer(initial * 65536); }
+    grow(pages) {
+      const before = this.buffer.byteLength, larger = new Uint8Array(before + pages * 65536);
+      larger.set(new Uint8Array(this.buffer));
+      this.buffer = larger.buffer;
+      return before / 65536;
     }
-    const instance = { exports: wasmExports };
-    // Spec compatibility:
-    // - instantiate(bufferSource, imports) resolves to { module, instance }
-    // - instantiate(module, imports) resolves to instance
-    // Some bundled CLIs use the first form and expect `.instance.exports`,
-    // while undici/llhttp-style callers use compile()+instantiate() and expect
-    // `.exports` directly. Preserve both paths for the fake module token.
-    if (mod === fakeModule)
-      return instance;
-    return { module: fakeModule, instance };
-  },
-  Module: function() {},
-  Instance: function() {},
-  Memory: function(desc) {
-    return memory;
-  },
-  Table: function() {},
-  validate(bytes) { return true; },
-  compileStreaming() { return Promise.resolve(fakeModule); },
-  instantiateStreaming(source, importObj) {
-    return Promise.resolve({ module: fakeModule, instance: { exports: wasmExports } });
   }
-};
+  class Table {
+    #entries;
+    constructor({initial = 0}) { this.#entries = new Array(initial).fill(null); }
+    get length() { return this.#entries.length; }
+    get(at) { return this.#entries[at]; }
+    set(at, value) { this.#entries[at] = value; }
+    grow(by) { const before = this.length; for (; by > 0; by--) this.#entries.push(null); return before; }
+  }
+  class Global {
+    constructor(kind, value) { this.value = value; }
+    valueOf() { return this.value; }
+  }
 
-} // end if WebAssembly undefined
+  Object.defineProperty(globalThis, 'WebAssembly', {configurable: true, writable: true, enumerable: false, value: {
+    Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError, compile, instantiate,
+    compileStreaming: async source => compile(await download(source)),
+    instantiateStreaming: async (source, imports) => instantiate(await download(source), imports),
+    validate: () => false,
+  }});
+}

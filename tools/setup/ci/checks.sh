@@ -45,6 +45,7 @@ gh-api|github-cli|300|60|gh api (authenticated HTTPS request from a Go program)
 sqlite-queries|sqlite|600|60|sqlite3: 200k-row insert, index, group-by and join
 glibc-hello|glibc-compat|120|10|run a small C program built against glibc
 glibc-jq|glibc-compat|120|10|run Ubuntu's jq (glibc build with its libraries)
+node-fetch|node|600|120|node: fetch() from servers on 127.0.0.1, with answers it must take and answers it must refuse
 npm-ci-default|node|1800|300|tuning: npm ci of the project with npm's default settings (cold cache)
 npm-ci-tuned|node|1800|300|tuning: npm ci of the project with the profile's ~/.npmrc (cold cache)
 npm-ci-test|node|1800|300|npm ci of a small pure-JavaScript project with the profile's ~/.npmrc (cold cache), then npm test
@@ -235,6 +236,7 @@ prepare() {
 
 run() {
     case $1 in
+        node-fetch) node "$ASSETS/fixtures/fetch.mjs" ;;
         git-clone)
             git clone -q "file://$ASSETS/repo.git" "$W/repo" &&
                 echo "commits: $(git -C "$W/repo" rev-list --count HEAD), files: $(git -C "$W/repo" ls-files | wc -l)" ;;
