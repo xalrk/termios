@@ -2324,7 +2324,9 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count
             break;
         total += res;
         offset += res;
-        if (res < nread)
+        // A signal ends it, as on Linux: two gigabytes to a slow reader, or
+        // of zeros, could not be stopped.
+        if (res < nread || realfs_should_surface_eintr())
             break;
     }
     free(buf);
@@ -2434,7 +2436,7 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
         out_pos += nwritten;
         total += nwritten;
         remaining -= nwritten;
-        if (nwritten < nread)
+        if (nwritten < nread || signal_fatal_pending())
             break;
     }
     if (total == 0 && err < 0)

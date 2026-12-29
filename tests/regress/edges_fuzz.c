@@ -18,6 +18,7 @@
 #include <sys/mount.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
+#include <sys/sendfile.h>
 #include <sys/shm.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
@@ -400,6 +401,55 @@ static void emptied_without_access(void) {
     munmap(at, SIZE);
 }
 
+// A thread's open files after those of its process: the kernel took one entry
+// to be in two directories, and ended.
+static void files_of_a_thread(void) {
+    char name[80], to[80];
+    struct stat st;
+    for (int i = 0; i < 2; i++) {
+        CHECK(lstat("/proc/self/fd/0", &st) == 0 && S_ISLNK(st.st_mode), "/proc/self/fd/0");
+        CHECK(lstat("/proc/self/fdinfo/0", &st) == 0 && S_ISREG(st.st_mode), "/proc/self/fdinfo/0");
+        snprintf(name, sizeof(name), "/proc/self/task/%d/fd/0", getpid());
+        CHECK(lstat(name, &st) == 0 && S_ISLNK(st.st_mode) && readlink(name, to, sizeof(to)) > 0, "a thread's fd/0");
+        snprintf(name, sizeof(name), "/proc/self/task/%d/fdinfo/0", getpid());
+        CHECK(lstat(name, &st) == 0 && S_ISREG(st.st_mode), "a thread's fdinfo/0");
+    }
+}
+
+// Terabytes of a file, or locked: refused or not, that takes no more memory
+// than there is.
+static void huge_mappings(void) {
+    size_t size = (size_t) 8 << 40;
+    FILE *file = tmpfile();
+    CHECK(file != NULL, "tmpfile");
+    for (int i = 0; i < 4; i++) {
+        char *at = i < 2 ? mmap(NULL, size, PROT_NONE, i == 0 ? MAP_SHARED : MAP_PRIVATE, fileno(file), 0) :
+            mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | (i == 2 ? MAP_NORESERVE : 0), -1, 0);
+        if (at == MAP_FAILED) {
+            CHECK(errno == ENOMEM, "a huge mapping");
+            continue;
+        }
+        CHECK(madvise(at, size, MADV_DONTFORK) == 0 || errno == ENOMEM, "MADV_DONTFORK of a huge mapping");
+        CHECK(munmap(at, size) == 0, "munmap of a huge mapping");
+    }
+    fclose(file);
+}
+
+// A sendfile of two gigabytes that a terminal swallows ends with its process.
+static void endless_sendfile(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int master = open("/dev/ptmx", O_RDWR | O_NOCTTY), zero = open("/dev/zero", O_RDONLY);
+        for (;;)
+            if (sendfile(master, zero, NULL, 0x7ffff000) < 0)
+                pause();
+    }
+    usleep(200000);
+    kill(pid, SIGKILL);
+    int status = status_in_time(pid);
+    CHECK(status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "SIGKILL during a long sendfile");
+}
+
 // New settings for a pty, made on its master while others poll both ends and
 // write to them: this stopped the whole kernel.
 static int pty_ends[2];
@@ -464,6 +514,9 @@ int main(void) {
     attachments();
     store_in_a_segment();
     emptied_without_access();
+    files_of_a_thread();
+    huge_mappings();
+    endless_sendfile();
     settings_under_poll();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
