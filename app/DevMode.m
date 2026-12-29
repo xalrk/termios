@@ -60,6 +60,7 @@
 
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
+#include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +77,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/init.h"
+#include "GuestFileReplace.h"
 #include "GuestRegularFile.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
@@ -336,33 +338,17 @@ static void make_parents(const char *path) {
     }
 }
 
-// Writes a fresh copy at path: whatever is there (a file, a link) is removed
-// and the new file created exclusively, so nothing is written through a link.
+// Puts a fresh copy at path, root's and with mode: written beside it and
+// renamed over whatever is there (a file, a link) once it is complete, so a
+// full disk or an app that ends half way leaves the old file, and nothing is
+// written through a link (GuestFileReplace.h).
 static int put_guest_file(const char *path, NSData *data, unsigned mode) {
+    static pthread_mutex_t replacing = PTHREAD_MUTEX_INITIALIZER;
     make_parents(path);
-    struct statbuf stat;
-    if (generic_statat(AT_PWD, path, &stat, false) == 0) {
-        if ((stat.mode & S_IFMT) == S_IFDIR)
-            return _EISDIR;
-        int err = generic_unlinkat(AT_PWD, path);
-        if (err < 0)
-            return err;
-    }
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, mode & 07777);
-    if (IS_ERR(fd))
-        return (int) PTR_ERR(fd);
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
-    ssize_t n = 0;
-    while (remaining > 0 && fd->ops->write != NULL && (n = fd->ops->write(fd, bytes, remaining)) > 0) {
-        bytes += n;
-        remaining -= (size_t) n;
-    }
-    fd_close(fd);
-    if (remaining > 0)
-        return n < 0 ? (int) n : _EIO;
-    generic_setattrat(AT_PWD, path, make_attr(mode, (mode_t_) (mode & 07777)), false);
-    return 0;
+    pthread_mutex_lock(&replacing);
+    int err = guest_put_file_whole(path, data.bytes, data.length, mode);
+    pthread_mutex_unlock(&replacing);
+    return err;
 }
 
 // --- The files developer mode looks after ---

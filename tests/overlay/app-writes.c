@@ -24,6 +24,7 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "app/GuestAppWrites.h"
+#include "app/GuestFileReplace.h"
 #include "app/GuestSudoChecks.h"
 
 static int failures;
@@ -230,6 +231,27 @@ int main(void) {
     check(guest_doas_rule_sync(true) && stat_of("/usr/bin/doas", &info) && (info.mode & 07777) == 04755 &&
             stat_of(GUEST_DOAS_RULE, &info), "approval Off again: doas is set-user-ID and the rule is back");
     check(guest_doas_rule_sync(false) && !stat_of(GUEST_DOAS_RULE, &info), "and on again: the rule is gone");
+
+    // A system file is replaced in one step (app/GuestFileReplace.h): the new
+    // one has the mode asked for and is root's, and nothing is left beside it.
+    make_dir("/usr/libexec", 0755);
+    assert(make_file("/usr/libexec/tool", 0600, 0) == 0);
+    check(guest_put_file_whole("/usr/libexec/tool", "text", 4, 0755) == 0 && stat_of("/usr/libexec/tool", &info) &&
+            info.size == 4 && (info.mode & 07777) == 0755 && info.uid == 0 &&
+            !stat_of("/usr/libexec/.tool.termios-new", &info), "a system file is replaced in one step");
+    // A finished import takes a name only when it is free.
+    assert(make_file("/usr/libexec/new", 0644, 0) == 0);
+    check(guest_partial_publish("/usr/libexec/new", "/usr/libexec/tool") == _EEXIST &&
+            stat_of("/usr/libexec/tool", &info) && info.size == 4, "a file with the name is not replaced");
+    check(guest_partial_publish("/usr/libexec/new", "/usr/libexec/tool-2") == 0 &&
+            stat_of("/usr/libexec/tool-2", &info) && !stat_of("/usr/libexec/new", &info), "a free name is taken");
+    // What an unfinished import left is removed without following its links.
+    make_dir("/usr/libexec/left", 0755);
+    make_dir("/usr/libexec/left/sub", 0755);
+    assert(make_file("/usr/libexec/left/sub/file", 0644, 0) == 0);
+    assert(generic_symlinkat("/usr/libexec/tool", AT_PWD, "/usr/libexec/left/link") == 0);
+    check(guest_remove_tree("/usr/libexec/left") == 0 && !stat_of("/usr/libexec/left", &info) &&
+            stat_of("/usr/libexec/tool", &info), "an unfinished folder is removed, what its links lead to is not");
 
     char command[700];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
