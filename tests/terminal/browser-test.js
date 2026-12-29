@@ -876,6 +876,20 @@ async function main() {
             await write(`${ESC}[?2004l`);
         });
 
+        await check('a flood of titles reaches the app as a few, with the last', async () => {
+            await sleep(150);
+            await clear();
+            await write(Array.from({length: 5000}, (_, i) => `${ESC}]2;title ${i}\x07${ESC}]9;4;1;${i % 100}\x07`).join(''));
+            await sleep(300);
+            const sent = await named('propUpdate');
+            const titles = sent.filter(([name]) => name === 'title').map(([, value]) => value);
+            expectEqual(titles[titles.length - 1], 'title 4999', 'the last title');
+            expectEqual(sent.filter(([name]) => name === 'progressValue').pop()[1], 99, 'the last progress');
+            expectEqual(titles.length < 30, true, `few messages, not ${titles.length}`);
+            await write(`${ESC}]2;\x07${ESC}]9;4;0\x07`);
+            await sleep(150);
+        });
+
         await check('modes end with the program that set them', async () => {
             const writer = (group, token = 'secret') => `${ESC}]6975;${token};${group};100\x07`;
             const last = {};

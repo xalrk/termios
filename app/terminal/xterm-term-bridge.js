@@ -1415,7 +1415,7 @@ if (typeof module === 'object' && module.exports)
         return false;
     });
     // Window title (OSC 0 and 2), for the session's tab.
-    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    term.onTitleChange((title) => syncPropLater('title', TerminalBridgeHelpers.cleanText(title, 100)));
     // The bell, for the session overview and an optional notification.
     // At most one bell message per 250 ms, so a flood of BEL bytes cannot
     // swamp the app.
@@ -1431,7 +1431,7 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(7, (data) => {
         const path = TerminalBridgeHelpers.parseOsc7(data);
         if (path !== null)
-            syncProp('workingDirectory', path);
+            syncPropLater('workingDirectory', path);
         return true;
     });
     // Shell integration marks (OSC 133): prompts and command output.
@@ -1456,7 +1456,7 @@ if (typeof module === 'object' && module.exports)
             shellMarks = next;
             syncProp('hasPromptMarks', true);
             // A or B: the shell waits for a command; C: one is running.
-            syncProp('shellState', type);
+            syncPropLater('shellState', type);
         }
         return true;
     });
@@ -1465,8 +1465,8 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(9, (data) => {
         const progress = TerminalBridgeHelpers.parseProgress(data);
         if (progress) {
-            syncProp('progressState', progress.state);
-            syncProp('progressValue', progress.value);
+            syncPropLater('progressState', progress.state);
+            syncPropLater('progressValue', progress.value);
             return true;
         }
         postNotification(TerminalBridgeHelpers.parseNotification(9, data));
@@ -2397,6 +2397,7 @@ if (typeof module === 'object' && module.exports)
         scheduleAnnouncement();
         scheduleScrollSync();
         syncModes();
+        flushLaterProps(); // the timer of a hidden page can be very late
     }
 
     function syncModes() {
@@ -2420,6 +2421,34 @@ if (typeof module === 'object' && module.exports)
             modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
             cursorHidden: term._core?.coreService?.isCursorHidden,
         }));
+    }
+
+    // For what output can change thousands of times a second and the app only
+    // shows: at once, then at most ten times a second, always the last value.
+    const laterProps = new Map();
+    let laterPropsTimer = null;
+    let laterPropsSent = -Infinity;
+
+    function syncPropLater(name, value) {
+        laterProps.set(name, value);
+        flushLaterProps();
+    }
+
+    function flushLaterProps() {
+        if (laterProps.size === 0)
+            return;
+        const wait = laterPropsSent + 100 - performance.now();
+        if (wait > 0) {
+            laterPropsTimer ??= setTimeout(() => {
+                laterPropsTimer = null;
+                flushLaterProps();
+            }, wait);
+            return;
+        }
+        laterPropsSent = performance.now();
+        for (const [name, value] of laterProps)
+            syncProp(name, value);
+        laterProps.clear();
     }
 
     function syncProp(name, value) {
