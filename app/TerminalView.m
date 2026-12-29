@@ -714,6 +714,8 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     return [super becomeFirstResponder];
 }
 - (BOOL)resignFirstResponder {
+    // The key's release goes to whatever has the keyboard then.
+    self.capsLockHeld = NO;
     [self syncTerminalRenderFocus];
     return [super resignFirstResponder];
 }
@@ -747,6 +749,7 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     [self syncTerminalRenderFocus];
 }
 - (void)applicationWillResignActive:(NSNotification *)notif {
+    self.capsLockHeld = NO;
     self.terminalFocused = NO;
 }
 
