@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/sem.h>
 #include <sys/stat.h>
@@ -135,6 +136,53 @@ static void waits(void) {
     CHECK(errno == ECHILD, "SA_NOCLDWAIT leaves nothing to wait for");
     CHECK(caught == 1, "SA_NOCLDWAIT still sends SIGCHLD");
     signal(SIGCHLD, SIG_DFL);
+}
+
+// A child that has ended does not stop or go on any more: a wait for that
+// alone finds none, also one that slept as the child ended.
+static void waits_without_exits(void) {
+    siginfo_t info;
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(5);
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0, "a child has ended");
+    FAILS(waitid(P_ALL, 0, &info, WSTOPPED), ECHILD, "WSTOPPED of ended children");
+    FAILS(waitid(P_ALL, 0, &info, WNOHANG | WCONTINUED), ECHILD, "WCONTINUED of ended children");
+    FAILS(waitid(P_PID, pid, &info, WSTOPPED | WCONTINUED), ECHILD, "WSTOPPED of one that ended");
+    FAILS(waitid(P_PGID, getpgrp(), &info, WSTOPPED), ECHILD, "WSTOPPED of a group that ended");
+    int fd = syscall(SYS_pidfd_open, pid, 0);
+    FAILS(waitid((idtype_t) 3, fd, &info, WSTOPPED), ECHILD, "WSTOPPED through a pidfd");
+    close(fd);
+    // Beside one that runs, the wait is for that one.
+    pid_t other = fork();
+    if (other == 0) {
+        pause();
+        _exit(0);
+    }
+    info.si_pid = 1;
+    CHECK(waitid(P_ALL, 0, &info, WSTOPPED | WNOHANG) == 0 && info.si_pid == 0, "WSTOPPED with another that runs");
+    kill(other, SIGSTOP);
+    CHECK(waitid(P_ALL, 0, &info, WSTOPPED) == 0 && info.si_pid == other && info.si_status == SIGSTOP,
+            "which then stops");
+    kill(other, SIGKILL);
+    int status;
+    CHECK(waitpid(other, &status, 0) == other && WTERMSIG(status) == SIGKILL, "and is killed");
+    CHECK(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 5, "the ended one is still there");
+
+    for (int i = 0; i < 3; i++) {
+        pid = fork();
+        if (pid == 0) {
+            if (i == 2)
+                ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+            pause_ms(100);
+            _exit(0);
+        }
+        fd = syscall(SYS_pidfd_open, pid, 0);
+        FAILS(i == 0 ? waitid(P_ALL, 0, &info, WSTOPPED) : i == 1 ? waitid((idtype_t) 3, fd, &info, WCONTINUED) :
+                waitid(P_PID, pid, &info, WSTOPPED), ECHILD, "a wait that slept as the child ended");
+        close(fd);
+        CHECK(waitpid(pid, &status, 0) == pid && status == 0, "its end is there to wait for");
+    }
 }
 
 // --- subreaper and the parent's death ---
@@ -1014,6 +1062,7 @@ int main(int argc, char **argv) {
     alarm(100);
     setvbuf(stdout, NULL, _IONBF, 0);
     waits();
+    waits_without_exits();
     reaping();
     ended();
     job_control();

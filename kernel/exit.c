@@ -984,8 +984,11 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
 
 // Whether a wait with these options is for the child (pids_lock held). As on
 // Linux, one whose end is not told with SIGCHLD is waited for with __WCLONE
-// or __WALL only, and __WNOTHREAD leaves out the other threads' children.
+// or __WALL only, and __WNOTHREAD leaves out the other threads' children. One
+// that has ended will not stop or go on any more: a wait for that alone fails.
 static bool wait_is_for(struct task *task, int options) {
+    if (task->zombie && !(options & WEXITED_))
+        return false;
     if ((options & __WNOTHREAD_) && task->parent != current)
         return false;
     if ((options & __WALL_) || task->ptrace.traced)
