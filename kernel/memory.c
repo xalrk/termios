@@ -1464,7 +1464,11 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         // and TLB enforce guest protection. Anonymous backing therefore
         // becomes read-write whenever access is added, so that making one
         // guest page readable never takes write access from a neighbour.
-        if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS)) prot |= PROT_WRITE;
+        // The same for a shared file that may be written: other processes and
+        // other guest pages use this host page too.
+        if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS) ||
+                ((old_flags & P_SHARED) && backing->fd != NULL && (backing->fd->flags & O_ACCMODE_) != O_RDONLY_))
+            prot |= PROT_WRITE;
 
         // Deferred pages change all at once.
         pages_t step = deferred != NULL ? run_end - page : 1;
