@@ -30,6 +30,8 @@ static bool plain_rename_only;   // RENAME_NOREPLACE is EINVAL
 static bool rename_fails;
 static const char *watched;      // its size just before each rename
 static long size_at_rename;
+static int unsynced;             // files written and not synced since
+static int unsynced_renames;
 
 static const char *host(const char *path) {
     static char names[4][512];
@@ -67,7 +69,13 @@ static ssize_t test_write(struct fd *fd, const void *buffer, size_t size) {
     ssize_t n = write(fd->real_fd, buffer, size);
     if (space > 0)
         space -= n;
+    unsynced = 1;
     return n;
+}
+
+static int test_fsync(struct fd *fd) {
+    unsynced = 0;
+    return fsync(fd->real_fd) == 0 ? 0 : _EIO;
 }
 
 struct test_fd {
@@ -86,7 +94,7 @@ static int test_readdir(struct fd *fd, struct dir_entry *entry) {
     return 1;
 }
 
-static const struct fd_ops test_ops = {.write = test_write, .readdir = test_readdir};
+static const struct fd_ops test_ops = {.write = test_write, .readdir = test_readdir, .fsync = test_fsync};
 
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode) {
     int host_flags = (flags & O_WRONLY_) ? O_WRONLY : O_RDONLY;
@@ -149,6 +157,7 @@ int generic_renameat2(struct fd *src_at, const char *src, struct fd *dst_at, con
     }
     if (rename_fails)
         return _EIO;
+    unsynced_renames += unsynced;
     return result(rename(host(src), host(dst)));
 }
 int generic_renameat(struct fd *src_at, const char *src, struct fd *dst_at, const char *dst) {
@@ -266,6 +275,7 @@ static void test_replace(void) {
     assert(chmod(host("/bin/tool"), 0600) == 0);
     watched = "/bin/tool";
     check(guest_put_file_whole("/bin/tool", "new", 3, 0755) == 0 && holds("/bin/tool", "new"), "a file is replaced");
+    check(unsynced_renames == 0, "its content is on the storage before it has its name");
     check(size_at_rename == 11, "the old file is whole until the new one takes its place");
     watched = NULL;
     check(mode_of("/bin/tool") == 0755 && entries("/bin") == 1, "with the mode asked for, and nothing left over");
@@ -288,6 +298,72 @@ static void test_replace(void) {
     assert(guest_remove_tree("/bin") == 0 && guest_remove_tree("/target") == 0);
 }
 
+// One launch as CurrentRoot.m does it: writes the files of version that are
+// due (all, or those the last attempt left), and records the result.
+static int launch(int version, const char *const *paths, size_t count, const char *content) {
+    char installed[16] = "0", left[256] = "", first[32], pending[256];
+    FILE *file = fopen(host(GUEST_OVERLAY_VERSION), "r");
+    if (file != NULL) {
+        installed[fread(installed, 1, sizeof(installed) - 1, file)] = '\0';
+        fclose(file);
+    }
+    if (atoi(installed) >= version)
+        return 0;
+    file = fopen(host(GUEST_OVERLAY_PENDING), "r");
+    if (file != NULL) {
+        left[fread(left, 1, sizeof(left) - 1, file)] = '\0';
+        fclose(file);
+    }
+    snprintf(first, sizeof(first), "version %d\n", version);
+    bool retry = strncmp(left, first, strlen(first)) == 0;
+    int failed = 0;
+    strcpy(pending, first);
+    for (size_t i = 0; i < count; i++) {
+        if (retry && strstr(left, paths[i]) == NULL)
+            continue;
+        if (guest_update_file_whole(paths[i], content, strlen(content), 0755) < 0) {
+            failed++;
+            strcat(strcat(pending, paths[i]), "\n");
+        }
+    }
+    guest_overlay_record(version, failed > 0 ? pending : NULL);
+    return failed;
+}
+
+static void test_launch(void) {
+    static const char *const paths[] = {"/bin/login-as", "/bin/other"};
+    assert(mkdir(host("/bin"), 0755) == 0 && mkdir(host("/ish"), 0755) == 0);
+    check(launch(1, paths, 2, "one") == 0 && holds("/bin/login-as", "one") && holds(GUEST_OVERLAY_VERSION, "1\n"),
+            "a first launch writes the files and the version");
+    space = 0;
+    check(launch(2, paths, 2, "two") == 2 && holds("/bin/login-as", "one") && mode_of("/bin/login-as") == 0755 &&
+            holds("/bin/other", "one"), "full storage: every old file stays whole");
+    check(holds(GUEST_OVERLAY_VERSION, "1\n") && entries("/bin") == 2 && entries("/ish") == 1,
+            "full storage: the new version is not recorded and nothing is left over");
+    space = 3; // one file fits, the other and the list of what is missing do not
+    check(launch(2, paths, 2, "two") == 1 && holds("/bin/login-as", "two") && holds("/bin/other", "one") &&
+            holds(GUEST_OVERLAY_VERSION, "1\n"), "storage for one file: the other stays whole");
+    space = -1;
+    check(launch(2, paths, 2, "two") == 0 && holds("/bin/other", "two") && holds(GUEST_OVERLAY_VERSION, "2\n"),
+            "with space again the next launch repairs it");
+
+    // Something else where a file goes is refused, and only that is retried.
+    assert(unlink(host("/bin/other")) == 0 && symlink("login-as", host("/bin/other")) == 0);
+    check(launch(3, paths, 2, "three") == 1 && holds("/bin/login-as", "three") && there("/bin/other") &&
+            holds(GUEST_OVERLAY_PENDING, "version 3\n/bin/other\n") && holds(GUEST_OVERLAY_VERSION, "2\n"),
+            "a link where a file goes is refused and listed");
+    check(guest_update_file_whole("/bin/other", "x", 1, 0644) == _EINVAL && guest_update_file_whole("/bin", "x", 1, 0644) ==
+            _EISDIR, "a link and a folder are refused");
+    assert(unlink(host("/bin/other")) == 0 && mkfifo(host("/bin/other"), 0644) == 0);
+    check(launch(3, paths, 2, "three") == 1, "a FIFO is refused without waiting");
+    put("/bin/login-as", "edited");
+    assert(unlink(host("/bin/other")) == 0);
+    check(launch(3, paths, 2, "three") == 0 && holds("/bin/other", "three") && holds("/bin/login-as", "edited") &&
+            holds(GUEST_OVERLAY_VERSION, "3\n") && holds(GUEST_OVERLAY_PENDING, ""),
+            "the retry writes only what was missing and empties the list");
+    assert(guest_remove_tree("/bin") == 0 && guest_remove_tree("/ish") == 0);
+}
+
 int main(void) {
     alarm(30);
     snprintf(root, sizeof(root), "/tmp/termios-imports-XXXXXX");
@@ -297,6 +373,7 @@ int main(void) {
     test_publish();
     test_remove();
     test_replace();
+    test_launch();
     rmdir(root);
     printf("file replace: %s\n", failures ? "FAILED" : "ok");
     return failures != 0;

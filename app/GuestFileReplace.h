@@ -23,6 +23,7 @@
 #include "kernel/errno.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
+#include "GuestRegularFile.h"
 
 // --- Imports: a hidden name of the import's own ---
 
@@ -162,9 +163,9 @@ static inline int guest_remove_tree(const char *path) {
 
 // Puts a regular file with data at path, with exactly mode and owned by the
 // current task's user, in a folder only that user can change. It is written
-// under a hidden name beside path, checked for its length and renamed over
-// path: until then what was there stays as it was, also when the storage is
-// full or the app ends. A link at path is replaced, never written through; a
+// under a hidden name beside path, checked for its length, handed to the
+// storage and renamed over path: until then what was there stays as it was,
+// also when the storage is full, the app ends or the power goes. A link at path is replaced, never written through; a
 // folder there is an error. What an earlier attempt left under the hidden
 // name is removed first, so two calls for one path must not overlap.
 static inline int guest_put_file_whole(const char *path, const void *data, size_t length, unsigned mode) {
@@ -196,6 +197,10 @@ static inline int guest_put_file_whole(const char *path, const void *data, size_
             remaining -= (size_t) n;
         }
     }
+    // Before the rename, or the new name could survive a loss of power
+    // without the content.
+    if (err == 0 && fd->ops->fsync != NULL)
+        err = fd->ops->fsync(fd);
     fd_close(fd);
     if (err == 0)
         err = generic_setattrat(AT_PWD, partial, make_attr(mode, (mode_t_) (mode & 07777)), false);
@@ -208,6 +213,43 @@ static inline int guest_put_file_whole(const char *path, const void *data, size_
     if (err < 0)
         generic_unlinkat(AT_PWD, partial);
     return err < 0 ? err : 0;
+}
+
+// The same for a file the app updates only where it finds a regular file or
+// nothing: a link (_EINVAL), a folder (_EISDIR) or anything else there is
+// refused. Nothing at path is opened, so a FIFO cannot stop the app.
+static inline int guest_update_file_whole(const char *path, const void *data, size_t length, unsigned mode) {
+    int err = guest_regular_check(path, false);
+    if (err < 0 && err != _ENOENT)
+        return err;
+    return guest_put_file_whole(path, data, length, mode);
+}
+
+// --- What a launch records about the app's own files ---
+
+#define GUEST_OVERLAY_VERSION "/ish/overlay-version"
+#define GUEST_OVERLAY_PENDING "/ish/overlay-pending"
+
+// Records the end of an attempt to write the files of version. pending: the
+// text for GUEST_OVERLAY_PENDING when files failed, else NULL. The version
+// is recorded only without any, so the next launch tries again; a record
+// that cannot be written (full storage) stays as it was, which leads there
+// too. Returns 0 or the error of the record that says how it ended.
+static inline int guest_overlay_record(int version, const char *pending) {
+    if (pending != NULL)
+        return guest_put_file_whole(GUEST_OVERLAY_PENDING, pending, strlen(pending), 0644);
+    char text[16];
+    int length = snprintf(text, sizeof(text), "%d\n", version);
+    int err = guest_put_file_whole(GUEST_OVERLAY_VERSION, text, (size_t) length, 0644);
+    if (err < 0)
+        return err;
+    // Empty the list, also one left by an earlier version, and put a file in
+    // place of anything else found there.
+    struct statbuf info;
+    if (generic_statat(AT_PWD, GUEST_OVERLAY_PENDING, &info, false) == 0 &&
+            ((info.mode & S_IFMT) != S_IFREG || info.size != 0))
+        guest_put_file_whole(GUEST_OVERLAY_PENDING, "", 0, 0644);
+    return 0;
 }
 
 #endif
