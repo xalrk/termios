@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks that run inside the guest on bind-mounted host directories; started
 # by run-mounts.sh. Prints one "check NAME ok|no DETAIL" line per check.
-# Usage: guest.sh 1|2   (2 is a later session, after the host changed files)
+# Usage: guest.sh 1|2|paths|owner1|owner2|owner3
+#   (2 is a later session, after the host changed files)
 #
 #   /mnt/host    read-write, on the same host filesystem as the guest root
 #   /mnt/tmpfs   read-write, on another host filesystem
@@ -349,7 +350,66 @@ t_target() { w=$(cat /mnt/$1/.mounts-where 2>&1); echo "/mnt/$1 shows '$w'"; tes
 t_unicode_refused() { if [ -e "/mnt/café" ]; then echo "/mnt/café mounted"; return 1; fi; echo "not mounted"; }
 t_dotdot_refused() { if [ -e /etc/escape ]; then echo "/etc/escape exists"; return 1; fi; echo "not mounted"; }
 
-if [ "$PHASE" = paths ]; then
+# Sessions "owner1" to "owner3": who owns a mounted folder. The first has no
+# login user; the others name uid and gid 1000 (ISH_BIND_OWNER), as the app
+# does for the user its setup screen makes.
+#   /mnt/own      read-write
+#   /mnt/own-ro   read-only
+#   /mnt/own.txt  a single file
+O=/mnt/own
+owner() { stat -c '%u:%g %a' "$1"; }
+owned() { # PATH OWNER:GROUP MODE
+    o=$(owner "$1") && echo "$1 $o" && test "$o" = "$2 $3"
+}
+as() { # UID COMMAND: every id of the program is the user's
+    case $1 in 1000) u=walker ;; *) u=visitor ;; esac
+    su -s /bin/sh "$u" -c "$2" 2>&1
+}
+refused() { # UID COMMAND
+    if out=$(as "$1" "$2"); then echo "allowed: $2"; return 1; fi
+    echo "$out" | tail -n 1
+}
+t_owner_none() { owned $O 0:0 755 && owned $O-ro 0:0 555 && owned $O.txt 0:0 644 && owned $O/seen 0:0 644 && refused 1000 "echo x > $O/new"; }
+t_owner_point() { owned $O 1000:1000 755 && owned $O-ro 1000:1000 555 && owned $O.txt 1000:1000 644; }
+t_owner_files() {
+    owned $O/doc.txt 1000:1000 644 && owned $O/tool.sh 1000:1000 755 && owned $O/sub 1000:1000 755 &&
+        o=$(stat -c %u:%g $O/hostlink) && echo "link $o" && test "$o" = 1000:1000
+}
+t_owner_create() { as 1000 "echo hi > $O/hi.txt && mkdir $O/made && echo in > $O/made/in && cat $O/hi.txt" && owned $O/hi.txt 1000:1000 644; }
+t_owner_edit() { as 1000 "echo more >> $O/doc.txt && echo in > $O/sub/new && echo one >> $O.txt" && test "$(tail -n 1 $O/doc.txt)" = more; }
+t_owner_rename_delete() { as 1000 "mv $O/old.txt $O/sub/moved.txt && rm $O/gone.txt" && test ! -e $O/gone.txt && owned $O/sub/moved.txt 1000:1000 644; }
+t_owner_others_refused() {
+    refused 1001 "echo x > $O/visitor" && refused 1001 "echo x >> $O/doc.txt" && refused 1001 "rm $O/doc.txt" &&
+        refused 1001 "chmod 777 $O" && as 1001 "cat $O/doc.txt > /dev/null"
+}
+t_owner_read_only() {
+    refused 1000 "echo x > $O-ro/new" && refused 1000 "echo x >> $O-ro/doc.txt" && refused 1000 "chmod 755 $O-ro" &&
+        refused 1000 "rm $O-ro/doc.txt" && owned $O-ro/doc.txt 1000:1000 444 && owned $O-ro 1000:1000 555
+}
+t_owner_root_fs() { # nothing beside the mounts changed hands
+    owned /mnt 0:0 755 && owned /etc/passwd 0:0 644 && refused 1000 "echo x > /mnt/new" && refused 1000 "chown 1001 $O/doc.txt"
+}
+t_owner_seen_kept() { owned $O/seen 0:0 644 && refused 1000 "echo x >> $O/seen"; }
+t_owner_chown_wins() {
+    chown 0:0 $O/theirs.txt && owned $O/theirs.txt 0:0 644 && refused 1000 "echo x >> $O/theirs.txt" &&
+        echo x > $O/by-root && owned $O/by-root 0:0 644
+}
+t_owner_point_chown() { chown 0:0 $O && owned $O 0:0 755 && refused 1000 "echo x > $O/after"; }
+t_owner_point_chown_kept() { owned $O 0:0 755 && refused 1000 "echo x > $O/after" && owned $O-ro 1000:1000 555; }
+t_owner_chown_kept() { owned $O/theirs.txt 0:0 644 && owned $O/by-root 0:0 644 && owned $O/late.txt 1000:1000 644; }
+
+if [ "$PHASE" = owner1 ]; then
+    adduser -D -u 1000 walker && adduser -D -u 1001 visitor || exit 1
+    check owner_none t_owner_none
+elif [ "$PHASE" = owner2 ]; then
+    for t in point files create edit rename_delete others_refused read_only root_fs seen_kept chown_wins point_chown; do
+        check "owner_$t" "t_owner_$t"
+    done
+elif [ "$PHASE" = owner3 ]; then
+    for t in point_chown_kept chown_kept; do
+        check "owner_$t" "t_owner_$t"
+    done
+elif [ "$PHASE" = paths ]; then
     for t in anc-parent anc-fakefs anc-data same sibling desc trail dot; do
         check "target_$t" t_target "$t"
     done

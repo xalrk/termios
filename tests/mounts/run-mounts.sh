@@ -208,6 +208,34 @@ if ! grep -q '^guest phase paths done' "$WORK/guest-paths.out"; then
     exit 2
 fi
 
+# --- The owner of a mounted folder ---
+# Three sessions over the same folders: without a login user, as an existing
+# installation has them, then with one, and once more after root took the
+# mount point back.
+
+OWN=$WORK/own
+mkdir -p "$OWN/sub" "$WORK/own-ro"
+for name in seen doc.txt old.txt gone.txt theirs.txt; do echo host > "$OWN/$name"; done
+printf '#!/bin/sh\necho tool\n' > "$OWN/tool.sh"
+chmod 755 "$OWN/tool.sh"
+ln -s doc.txt "$OWN/hostlink"
+echo host > "$WORK/own-ro/doc.txt"
+echo one > "$WORK/own.txt"
+spec="/mnt/own=$OWN,/mnt/own-ro=$WORK/own-ro:ro,/mnt/own.txt=$WORK/own.txt,/mnt/ro-paths=$RODIR:ro"
+for session in owner1 owner2 owner3; do
+    login=1000:1000
+    [ "$session" = owner1 ] && login=
+    [ "$session" = owner3 ] && echo late > "$OWN/late.txt"
+    ISH_BIND_MOUNTS=$spec ISH_BIND_OWNER=$login timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" \
+        /bin/sh /mnt/ro-paths/guest.sh "$session" > "$WORK/guest-$session.out" 2> "$WORK/guest-$session.err"
+    grep '^check ' "$WORK/guest-$session.out" >> "$RESULTS"
+    if ! grep -q "^guest phase $session done" "$WORK/guest-$session.out"; then
+        echo "guest session $session did not finish" >&2
+        tail -n 20 "$WORK/guest-$session.out" "$WORK/guest-$session.err" >&2
+        exit 2
+    fi
+done
+
 # --- Report ---
 
 failed=0
