@@ -114,7 +114,7 @@ static void upgrade(void) {
         "create index inode_to_path on paths (inode, path);"
         "pragma user_version=3;");
     start();
-    CHECK(number("pragma user_version") == 5);
+    CHECK(number("pragma user_version") == 6);
     inode_t old = make_file("/old");
     CHECK(set(old, "user.a", "1", 1, 0) == 0);
     stop();
@@ -267,7 +267,7 @@ static void full_disk_mount(void) {
     CHECK(inode_of("/early") == f);
     stop();
     start();
-    CHECK(number("pragma user_version") == 5);
+    CHECK(number("pragma user_version") == 6);
     CHECK(inode_of("/early") == f && set(f, "user.a", "1", 1, 0) == 0);
 
     // Hard links and enough files for a rebuild to need space.
@@ -303,7 +303,7 @@ static void full_disk_mount(void) {
     CHECK(start_limited(0) == _ENOSPC && fs.db == NULL);
     CHECK(number("pragma user_version") == 0 && number("select count(*) from paths") == paths);
     start();
-    CHECK(number("pragma user_version") == 5 && number("select count(*) from paths") == paths);
+    CHECK(number("pragma user_version") == 6 && number("select count(*) from paths") == paths);
     stop();
 }
 
