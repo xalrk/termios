@@ -1,0 +1,50 @@
+name: Fork race
+on:
+  push:
+    branches: [work/edge3-mem-rig]
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: |
+          sudo apt-get update > /dev/null
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config libsqlite3-dev libarchive-dev musl-tools > /dev/null
+      - name: Build
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          for v in second:c1db3194 joined:7843b261e7e7fde44fbee6e75ee913f8284d5724 fixed:f804840569288bb3a2d0183172552a4b9ec990a6; do
+            git -C "$GITHUB_WORKSPACE" worktree add --detach "$PWD/${v%%:*}" "${v#*:}" > /dev/null 2>&1
+            make -C "${v%%:*}" build-arm64-linux build-arm64-linux-debug CC=clang > "${v%%:*}.log" 2>&1 || { tail -30 "${v%%:*}.log"; exit 1; }
+          done
+          conf=fixed/app/GuestARM64.xcconfig
+          curl -fsSL --retry 3 -o root.tar.gz "https://$(sed -n 's/^ROOTFS_URL = //p' $conf)"
+          echo "$(sed -n 's/^ROOTFS_SHA256 = //p' $conf)  root.tar.gz" | sha256sum -c
+          fixed/build-arm64-linux/tools/fakefsify root.tar.gz root > /dev/null
+          mkdir t
+          musl-gcc -O0 -static -pthread -o t/edges_speed fixed/tests/regress/edges_speed.c
+          musl-gcc -O0 -static -pthread -o t/edges_mem2 fixed/tests/regress/edges_mem2.c
+          printf '#define main whole\n#include "%s"\n#undef main\nint main(void) { page = sysconf(_SC_PAGESIZE); alarm(60); forked_writes(); if (failures == 0) puts("ok"); return failures != 0; }\n' \
+            "$PWD/fixed/tests/regress/edges_mem2.c" > forked.c
+          musl-gcc -O0 -static -pthread -o t/forked forked.c
+          tar -C t -cf - . | fixed/build-arm64-linux/ish -f root /bin/sh -c 'mkdir -p /tmp/t && tar -xf - -C /tmp/t'
+          t/forked
+      - name: Run
+        run: |
+          cd "$RUNNER_TEMP"
+          for v in fixed joined second; do for b in build-arm64-linux-debug build-arm64-linux; do
+            for t in forked:40 edges_speed:300; do
+              name=${t%%:*} bad=0; : > all.log; start=$SECONDS
+              for i in $(seq "${t#*:}"); do
+                s=0; timeout -k 5 90 "$v/$b/ish" -f root "/tmp/t/$name" > one.log 2>&1 < /dev/null || s=$?
+                [ "$s" = 0 ] || { bad=$((bad + 1)); echo "exit $s" >> all.log; cat one.log >> all.log; }
+              done
+              echo "RESULT $v $b $name: $bad of ${t#*:} failed, $((SECONDS - start)) s"
+              sed 's/0x[0-9a-f]*/ADDR/g; s/pid=[0-9]*/pid/g' all.log | cut -c1-90 | sort | uniq -c | sort -rn | head -6
+            done
+          done; done
