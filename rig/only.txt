@@ -1,12 +1,1 @@
-*xattr*
-open*
-pipe*
-splice*
-tee*
-vmsplice*
-fcntl*
-sendfile*
-poll*
-select*
-epoll*
-mq_notify*
+none
