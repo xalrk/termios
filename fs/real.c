@@ -1127,6 +1127,10 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
 }
 
 int realfs_flock(struct fd *fd, int operation) {
+    // One of the three, as Linux checks it: Darwin has another error for none.
+    int kind = operation & ~LOCK_NB_;
+    if (kind != LOCK_SH_ && kind != LOCK_EX_ && kind != LOCK_UN_)
+        return _EINVAL;
     int real_op = 0;
     if (operation & LOCK_SH_) real_op |= LOCK_SH;
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
