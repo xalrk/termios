@@ -295,9 +295,13 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
 #define SYNCHRONOUS_MASK (sig_mask(SIGSEGV_) | sig_mask(SIGBUS_) | sig_mask(SIGILL_) | \
         sig_mask(SIGTRAP_) | sig_mask(SIGFPE_) | sig_mask(SIGSYS_))
 
+// Those whose default action on Linux is to leave a core.
+#define COREDUMP_MASK (SYNCHRONOUS_MASK | sig_mask(SIGQUIT_) | sig_mask(SIGABRT_) | \
+        sig_mask(SIGXCPU_) | sig_mask(SIGXFSZ_))
+
 // Takes from one queue the entry Linux's next_signal picks: of the signals
 // of set queued, a synchronous one first, else the lowest numbered, and of
-// that signal the first sent. (The first entry of set was taken, whatever
+// that signal the first sent. SIGKILL goes before them all. (The first entry of set was taken, whatever
 // its number: a SIGINT sent before a SIGSEGV went first.)
 static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
     // pending has the bit of every signal queued (sigqueue_add sets it):
@@ -314,6 +318,8 @@ static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queu
     }
     if (queued == 0)
         return NULL;
+    if (sigset_has(queued, SIGKILL_))
+        queued = sig_mask(SIGKILL_);
     sigset_t_ first = (queued & SYNCHRONOUS_MASK) ? (queued & SYNCHRONOUS_MASK) : queued;
     int sig = __builtin_ctzll(first) + 1;
     list_for_each_entry(queue, sigqueue, queue) {
@@ -2092,6 +2098,21 @@ int_t sys_pause() {
     return _EINTR;
 }
 
+// Which signals of set a wait for them takes, with the sighand lock held. One
+// that is not blocked and ends the process does so also during the wait, as
+// Linux's complete_signal has it, but for those that would leave a core.
+static sigset_t_ sigwait_takes(struct sighand *sighand, sigset_t_ set) {
+    // Nothing may end init this way.
+    if (current->ptrace.traced || current->tgid == 1)
+        return set;
+    sigset_t_ open = set & ~current->blocked & ~COREDUMP_MASK;
+    for (int sig = 1; open != 0 && sig < NUM_SIGS; sig++) {
+        if (sigset_has(open, sig) && signal_action(sighand, sig) == SIGNAL_KILL)
+            sigset_del(&set, sig);
+    }
+    return set;
+}
+
 int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr, uint_t set_size) {
     sigset_t_ set;
     int err = user_get_sigset(set_addr, set_size, &set);
@@ -2147,7 +2168,7 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     int wait_err = 0;
     struct sigqueue *sigqueue;
     for (;;) {
-        sigqueue = sigqueue_take_locked(set);
+        sigqueue = sigqueue_take_locked(sigwait_takes(sighand, set));
         if (sigqueue != NULL || wait_err != 0)
             break;
         struct timespec left, *timeout_left = NULL;
@@ -2219,8 +2240,11 @@ static bool signal_refusable(int sig, struct siginfo_ info) {
 }
 
 // Sends sig with info to task's process, or with to_thread to that thread
-// alone, if the caller may signal it. Called with pids_lock held.
+// alone, if the caller may signal it. Called with pids_lock held. Whether
+// there is such a signal comes after whether there is such a process.
 static int kill_task(struct task *task, int sig, struct siginfo_ info, bool to_thread) {
+    if (sig < 0 || sig >= NUM_SIGS)
+        return _EINVAL;
     if (!kill_permitted(task))
         return _EPERM;
     // Until it is waited for, an ended process still takes (and ignores) one.
@@ -2259,6 +2283,13 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
     return err;
 }
 
+int kill_process_group(pid_t_ pgid, int sig) {
+    lock(&pids_lock);
+    int err = kill_group(pgid, sig, kill_info(SI_USER_));
+    unlock(&pids_lock);
+    return err;
+}
+
 // Every process but init and the caller's own.
 static int kill_everything(int sig, struct siginfo_ info) {
     int err = _ESRCH;
@@ -2281,8 +2312,6 @@ static int kill_everything(int sig, struct siginfo_ info) {
 // process tgid when that is nonzero.
 static int do_kill(pid_t_ pid, int sig, pid_t_ tgid, struct siginfo_ info, bool to_thread) {
     STRACE("kill(%d, %d)", pid, sig);
-    if (sig < 0 || sig >= NUM_SIGS)
-        return _EINVAL;
     if (pid == 0)
         pid = -current->group->pgid;
 

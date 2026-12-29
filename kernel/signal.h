@@ -225,6 +225,8 @@ struct sigaction_ signal_child_action(struct task *task);
 // action has SA_NOCLDSTOP.
 void signal_notify_parent_cldstop(int code, int status);
 // send a signal to all processes in a group, could return ESRCH
+// kill(-pgid, sig) by the caller, with its permissions.
+int kill_process_group(pid_t_ pgid, int sig);
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info);
 // The same, with pids_lock held.
 int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
