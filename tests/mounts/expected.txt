@@ -138,3 +138,6 @@ owner_chown_kept ok So do the files, while a new file from another app is the lo
 owner_swap_race ok A user who swaps names in their folder meanwhile gains neither root's files nor its directories
 owner_hand_over ok Root hands a folder over with chown -hR while files in it come and go, and what a link leads to keeps its owner
 owner_places ok A folder mounted below the login user's home is theirs, and one at /opt/own or /mntx stays root's with its files
+owner_private ok Root's file with mode 600 is closed to the login user
+owner_second_name ok A second name of such a file, made outside the guest, has its owner and mode, and a chmod by it holds for both
+owner_spelling ok So has another spelling of a name or of the folder above, on a volume that ignores case

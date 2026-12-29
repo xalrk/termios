@@ -223,11 +223,24 @@ ln -s doc.txt "$OWN/hostlink"
 echo host > "$WORK/own-ro/doc.txt"
 echo one > "$WORK/own.txt"
 spec="/mnt/own=$OWN,/mnt/own-ro=$WORK/own-ro:ro,/mnt/own.txt=$WORK/own.txt,/mnt/ro-paths=$RODIR:ro"
+# A volume that ignores case, where this machine can make one.
+FAT=$WORK/fat
+mkdir -p "$FAT"
+if truncate -s 16M "$WORK/fat.img" && mkfs.vfat "$WORK/fat.img" > /dev/null 2>&1 &&
+        sudo -n mount -o "loop,uid=$(id -u),gid=$(id -g)" "$WORK/fat.img" "$FAT" 2> /dev/null; then
+    trap 'rm -rf "$SHMDIR"; sudo -n umount "$FAT"' EXIT
+    spec="$spec,/mnt/fat=$FAT"
+fi
 spec="$spec,/opt/own=$WORK/own-opt,/mntx=$WORK/own-mntx,/home/walker/own=$WORK/own-home"
 for session in owner1 owner2 owner3; do
     login=1000:1000:/home/walker
     [ "$session" = owner1 ] && login=
-    [ "$session" = owner3 ] && echo late > "$OWN/late.txt"
+    if [ "$session" = owner3 ]; then
+        echo late > "$OWN/late.txt"
+        # Second names, made here, for files the guest made.
+        ln "$OWN/private" "$OWN/private-2"
+        ln "$OWN/closed/inner" "$OWN/inner-2"
+    fi
     ISH_BIND_MOUNTS=$spec ISH_BIND_OWNER=$login timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" \
         /bin/sh /mnt/ro-paths/guest.sh "$session" > "$WORK/guest-$session.out" 2> "$WORK/guest-$session.err"
     grep '^check ' "$WORK/guest-$session.out" >> "$RESULTS"

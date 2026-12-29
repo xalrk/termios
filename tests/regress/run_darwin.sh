@@ -219,6 +219,55 @@ if [ -z "${ONLY:-}" ] || [[ user-boundary =~ $ONLY ]]; then
     FIXTURES="$dir/user-boundary" ROOTFS_ARCHIVE="$dir/root.tar.gz" FAKEFSIFY="$BUILD_DIR/tools/fakefsify" \
         bash "$PROJECT/tests/user-boundary/run.sh" || failed=1
 fi
+# Folders mounted from the Mac's own disk, which takes a name in other case or
+# Unicode form for the same file. Its temporary folder is below /var, a link
+# to /private/var; each of the two is mounted by one of these names.
+mounted_names() {
+    local mac session failed=0 spec
+    mac=$(cd "$work" && pwd -P)
+    mkdir "$mac/names" "$mac/names/plain" "$mac/names/private" "$mac/names/tools"
+    cp "$PROJECT/tests/mounts/spelling.sh" "$mac/names/tools/"
+    test -e "$mac/names/PLAIN" || { echo 'note the disk tells names apart by case'; return 1; }
+    spec="/mnt/plain=${mac#/private}/names/plain,/mnt/private=$mac/names/private,/mnt/tools=$mac/names/tools:ro"
+    echo "mounted: $spec"
+    # What the volume does with the time a file was made (fs/fake.c, bind_set_times).
+    touch "$mac/names/born"
+    echo "made at $(stat -f %B "$mac/names/born")"
+    touch -t 200001010000 "$mac/names/born"
+    echo "made at $(stat -f %B "$mac/names/born") with a change in 2000"
+    for session in 1 2 3; do
+        local folder name=host
+        [ "$session" = 1 ] || name=next
+        if [ "$session" = 3 ]; then
+            name=third
+            for folder in plain private; do
+                mkdir "$mac/names/$folder/Docs"
+                echo 'new text' > "$mac/names/$folder/Docs/plan"
+                echo 'new text' > "$mac/names/$folder/moved" && mv "$mac/names/$folder/moved" "$mac/names/$folder/pair-b"
+            done
+            # Another inode number, as in a copied system.
+            cp "$ROOTFS/meta.db" "$ROOTFS/meta.copy" && mv "$ROOTFS/meta.copy" "$ROOTFS/meta.db"
+        fi
+        for folder in plain private; do
+            echo mac > "$mac/names/$folder/$name.txt"
+            echo mac > "$mac/names/$folder/$name-$(printf 'caf\303\251')"
+            mkdir "$mac/names/$folder/$name-dir"
+            echo mac > "$mac/names/$folder/$name-dir/inner.txt"
+        done
+        for folder in plain private; do
+            ISH_BIND_MOUNTS=$spec ISH_BIND_OWNER=1000:1000:/home/walker timeout -k 5 300 "$ISH_BIN" -f "$ROOTFS" \
+                /bin/sh /mnt/tools/spelling.sh "$session" "/mnt/$folder" < /dev/null 2>&1 || failed=1
+        done
+    done
+    return "$failed"
+}
+if [ -z "${ONLY:-}" ] || [[ mounted-names =~ $ONLY ]]; then
+    echo '--- the names of files in mounted folders'
+    status=ok
+    mounted_names || { status=FAIL; failed=1; }
+    echo "$status mounted-names (guest)"
+    [ -z "${RESULTS:-}" ] || echo "mounted-names|guest|$status" >> "$RESULTS"
+fi
 if [ "$failed" != 0 ]; then
     echo 'darwin-kernel: FAILED'
     exit 1

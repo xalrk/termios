@@ -72,6 +72,91 @@ static int is(const char *path, uid_t_ uid, uid_t_ gid, mode_t_ mode) {
     return 0;
 }
 
+static void chown_to(const char *path, uid_t_ uid);
+
+static void run_sql(const char *sql) {
+    db_begin_write(&g_fakefs_mount->fakefs);
+    assert(sqlite3_exec(g_fakefs_mount->fakefs.db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    db_commit(&g_fakefs_mount->fakefs);
+}
+
+static void make_private(const char *path) {
+    struct fd *fd = generic_openat(AT_PWD, path, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0600);
+    assert(!IS_ERR(fd));
+    fd_close(fd);
+}
+
+// A second name that the host makes for a file of the guest.
+static void host_link(const char *folder, const char *from, const char *to) {
+    char a[700], b[700];
+    snprintf(a, sizeof(a), "%s/%s", folder, from);
+    snprintf(b, sizeof(b), "%s/%s", folder, to);
+    assert(link(a, b) == 0);
+}
+
+static void set_mode(const char *path, mode_t_ mode) {
+    assert(generic_setattrat(AT_PWD, path, make_attr(mode, mode), false) == 0);
+}
+
+// All names of one host file have one owner and mode.
+static void names(void) {
+    char folder[600], alias[700];
+    strcpy(folder, folder_new("names"));
+    assert(fakefs_bind_set_owner(1000, 1001, "/home/u") == 0);
+    assert(fakefs_bind_mount("/mnt/names", folder, false) == 0);
+    make_private("/mnt/names/one");
+    host_link(folder, "one", "two");
+    check(is("/mnt/names/two", 0, 0, 0600), "a second name shows the owner and mode of the first");
+    set_mode("/mnt/names/two", 0640);
+    chown_to("/mnt/names/one", 7);
+    check(is("/mnt/names/one", 7, 7, 0640) && is("/mnt/names/two", 7, 7, 0640), "a change by either name holds for both");
+    assert(generic_unlinkat(AT_PWD, "/mnt/names/one") == 0);
+    check(is("/mnt/names/two", 7, 7, 0640), "removing one name leaves the other as it was");
+    make_private("/mnt/names/one");
+    check(is("/mnt/names/one", 0, 0, 0600) && is("/mnt/names/two", 7, 7, 0640), "a new file of the first name is another");
+    assert(generic_renameat(AT_PWD, "/mnt/names/two", AT_PWD, "/mnt/names/three") == 0);
+    host_link(folder, "three", "four");
+    check(is("/mnt/names/four", 7, 7, 0640), "a name made after a rename");
+
+    make_private("/mnt/names/old");
+    run_sql("delete from bind_meta");
+    host_link(folder, "old", "old2");
+    assert(fakefs_bind_mount("/mnt/names", folder, false) == 0);
+    check(is("/mnt/names/old2", 0, 0, 0600), "an entry without a record is found as well");
+    make_private("/mnt/names/moved");
+    run_sql("update bind_meta set host_dev = host_dev + 1");
+    host_link(folder, "moved", "moved2");
+    assert(fakefs_bind_mount("/mnt/names", folder, false) == 0);
+    check(is("/mnt/names/moved2", 0, 0, 0600), "and one made when the volume had another number");
+
+    // The same folder twice: other names for all in it, folders included.
+    assert(generic_mkdirat(AT_PWD, "/mnt/names/dir", 0700) == 0);
+    make_private("/mnt/names/dir/inner");
+    assert(fakefs_bind_mount("/mnt/names2", folder, false) == 0 && fakefs_bind_mount("/opt/names", folder, false) == 0);
+    check(is("/mnt/names2/dir", 0, 0, 0700) && is("/mnt/names2/dir/inner", 0, 0, 0600) && is("/mnt/names2/one", 0, 0, 0600),
+            "a folder mounted twice shows the same in both places");
+    check(is("/mnt/names/unseen", 1000, 1001, 0644) && is("/opt/names/unseen", 0, 0, 0644), "but is root's at /opt");
+    assert(fakefs_bind_unmount("/mnt/names2") == 0 && fakefs_bind_unmount("/opt/names") == 0);
+
+    // Another spelling, where the volume takes one.
+    snprintf(alias, sizeof(alias), "%s/DIR/INNER", folder);
+    if (access(alias, F_OK) != 0) {
+        printf("  skip  other spellings (the volume tells them apart)\n");
+        return;
+    }
+    check(is("/mnt/names/DIR", 0, 0, 0700) && is("/mnt/names/DIR/INNER", 0, 0, 0600) && is("/mnt/names/ONE", 0, 0, 0600),
+            "another spelling of a name or of the folder above");
+    run_sql("delete from bind_meta");
+    check(is("/mnt/names/Dir", 0, 0, 0700) && is("/mnt/names/Dir/Inner", 0, 0, 0600), "also without records");
+    set_mode("/mnt/names/Dir/Inner", 0604);
+    check(is("/mnt/names/dir/inner", 0, 0, 0604), "a chmod by it is one of the file");
+    assert(generic_renameat(AT_PWD, "/mnt/names/one", AT_PWD, "/mnt/names/ONE") == 0);
+    check(is("/mnt/names/ONE", 0, 0, 0600) && is("/mnt/names/one", 0, 0, 0600), "a rename to another spelling");
+    assert(generic_unlinkat(AT_PWD, "/mnt/names/DIR/INNER") == 0);
+    make_private("/mnt/names/dir/inner");
+    check(is("/mnt/names/DIR/INNER", 0, 0, 0600), "a new file after one spelling was removed");
+}
+
 static void chown_to(const char *path, uid_t_ uid) {
     assert(generic_setattrat(AT_PWD, path, make_attr(uid, uid), false) == 0);
     assert(generic_setattrat(AT_PWD, path, make_attr(gid, uid), false) == 0);
@@ -177,6 +262,8 @@ int main(void) {
         printf("  %s: mounting answers %d\n", linked[i], err);
         check(entry.uid == 0 && entry.gid == 0, linked[i]);
     }
+
+    names();
 
     char cmd[sizeof(dir) + 16];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
