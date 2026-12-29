@@ -34,7 +34,21 @@ struct stat_arm64 stat_convert_arm64(struct statbuf stat) {
     return arm64stat;
 }
 
-int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bool follow_links) {
+// The mount of what statx is asked for, and whether it is what is mounted.
+struct stat_mount {
+    unsigned id;
+    bool root;
+};
+
+// path is in the file system of mount.
+static void stat_mount_set(struct stat_mount *seen, struct mount *mount, const char *path) {
+    seen->id = mount->id;
+    lock(&mounts_lock);
+    seen->root = strcmp(path, mount->root != NULL ? mount->root : "") == 0;
+    unlock(&mounts_lock);
+}
+
+static int statat(struct fd *at, const char *path_raw, struct statbuf *stat, bool follow_links, struct stat_mount *seen) {
     char path[MAX_PATH];
     path_link_pid = 0;
     int err = path_normalize(at, path_raw, path, follow_links ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
@@ -44,15 +58,28 @@ int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bo
         if (fd == NULL)
             return err == _EPERM ? _EACCES : _ENOENT;
         memset(stat, 0, sizeof(*stat));
+        if (seen != NULL)
+            seen->id = fd_mount(fd)->id;
         return fd->mount->fs->fstat(fd, stat);
     }
     if (err < 0)
         return err;
-    struct mount *mount = find_mount_and_trim_path(path);
+    struct mount *mount, *on = NULL;
+    if (seen != NULL) {
+        mount = mount_lookup(path, &on);
+        stat_mount_set(seen, on, path);
+        mount_release(on);
+    } else {
+        mount = find_mount_and_trim_path(path);
+    }
     memset(stat, 0, sizeof(*stat));
     err = mount->fs->stat(mount, path, stat);
     mount_release(mount);
     return err;
+}
+
+int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bool follow_links) {
+    return statat(at, path_raw, stat, follow_links, NULL);
 }
 
 #define AT_NO_AUTOMOUNT_ 0x800
@@ -139,6 +166,7 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
     STRACE("statx(at=%d, path=\"%s\", flags=%d, mask=%d, statx=0x%x)", at_f, path, flags, mask, statx_addr);
 
     struct statbuf stat = {};
+    struct stat_mount seen = {0};
 
     // AT_FDCWD with "" names the working directory, which has no descriptor
     // here: it takes the path branch below as ".".
@@ -147,17 +175,24 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
         int err = fd->mount->fs->fstat(fd, &stat);
         if (err < 0)
             return err;
+        char name[MAX_PATH + 1];
+        seen.id = fd_mount(fd)->id;
+        if (S_ISDIR(stat.mode) && fd->mount->fs->getpath != NULL && fd->mount->fs->getpath(fd, name) == 0)
+            stat_mount_set(&seen, fd_mount(fd), name);
     } else {
         bool follow_links = !(flags & AT_SYMLINK_NOFOLLOW_);
         bool cwd = (flags & AT_EMPTY_PATH_) && path[0] == '\0';
-        int err = generic_statat(at, cwd ? "." : path, &stat, follow_links);
+        int err = statat(at, cwd ? "." : path, &stat, follow_links, &seen);
         if (err < 0)
             return err;
     }
 
     // for now, ignore the requested mask and just fill in the same fields as stat returns
     struct statx_ statx = {};
-    statx.mask = STATX_BASIC_STATS_;
+    statx.mask = STATX_BASIC_STATS_ | STATX_MNT_ID_;
+    statx.mnt_id = seen.id;
+    statx.attributes_mask = STATX_ATTR_MOUNT_ROOT_;
+    statx.attributes = seen.root ? STATX_ATTR_MOUNT_ROOT_ : 0;
     statx.blksize = stat.blksize;
     statx.nlink = stat.nlink;
     statx.uid = stat.uid;

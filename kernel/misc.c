@@ -18,6 +18,7 @@
 #define PR_SET_NO_NEW_PRIVS_ 38
 #define PR_GET_NO_NEW_PRIVS_ 39
 #define PR_GET_SECCOMP_ 21
+#define PR_SET_SECCOMP_ 22
 #define PR_GET_TIMING_ 13
 #define PR_SET_TIMING_ 14
 #define PR_GET_SECUREBITS_ 27
@@ -32,6 +33,8 @@
 #define PR_CAP_AMBIENT_RAISE_ 2
 #define PR_CAP_AMBIENT_LOWER_ 3
 #define PR_CAP_AMBIENT_CLEAR_ALL_ 4
+#define SECBIT_NO_CAP_AMBIENT_RAISE_ (1 << 6)
+#define SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED_ (1 << 7)
 #define DEFAULT_TIMER_SLACK_NS 50000
 
 int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t arg5) {
@@ -44,7 +47,11 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
         case PR_GET_KEEPCAPS_:
             return current->keep_caps;
         case PR_GET_SECCOMP_:
-            return 0; // disabled: there is none
+            return current->seccomp_mode;
+        case PR_SET_SECCOMP_:
+            if (arg2 == SECCOMP_MODE_STRICT_)
+                return seccomp_set_strict();
+            return arg2 == SECCOMP_MODE_FILTER_ ? seccomp_set_filter(0, arg3) : _EINVAL;
         case PR_SET_TIMERSLACK_:
             // Kept and reported; the host's timers have their own.
             if ((int64_t) arg2 <= 0)
@@ -113,24 +120,41 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
             current->cap_bset_dropped |= UINT64_C(1) << arg2;
             return 0;
         case PR_CAP_AMBIENT_:
-            // None can be raised: a program without root has no permitted
-            // capability to pass on.
-            if (arg2 == PR_CAP_AMBIENT_CLEAR_ALL_)
-                return arg3 != 0 || arg4 != 0 || arg5 != 0 ? _EINVAL : 0;
+            // Kept and reported, and nothing is allowed for it: a program
+            // without root has no permitted capability to raise.
+            if (arg2 == PR_CAP_AMBIENT_CLEAR_ALL_) {
+                if (arg3 != 0 || arg4 != 0 || arg5 != 0)
+                    return _EINVAL;
+                current->cap_ambient = 0;
+                return 0;
+            }
             if (arg3 > CAP_LAST_CAP_ || arg4 != 0 || arg5 != 0)
                 return _EINVAL;
             switch (arg2) {
                 case PR_CAP_AMBIENT_IS_SET_:
+                    return task_cap_ambient(current) >> arg3 & 1;
                 case PR_CAP_AMBIENT_LOWER_:
+                    current->cap_ambient &= ~(UINT64_C(1) << arg3);
                     return 0;
                 case PR_CAP_AMBIENT_RAISE_:
-                    return _EPERM;
+                    if (!(task_cap_permitted(current) & current->cap_inheritable & (UINT64_C(1) << arg3)) ||
+                            (current->securebits & SECBIT_NO_CAP_AMBIENT_RAISE_))
+                        return _EPERM;
+                    current->cap_ambient = task_cap_ambient(current) | UINT64_C(1) << arg3;
+                    return 0;
             }
             return _EINVAL;
         case PR_GET_SECUREBITS_:
-            return 0;
+            return current->securebits;
         case PR_SET_SECUREBITS_:
-            return _EPERM;
+            // Only what can be kept: root's own rights do not come from its
+            // capabilities here, so they cannot be taken from it.
+            if (!(task_cap_effective(current) >> CAP_SETPCAP_ & 1) ||
+                    (arg2 & ~(addr_t) (SECBIT_NO_CAP_AMBIENT_RAISE_ | SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED_)) ||
+                    ((current->securebits & SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED_) && arg2 != current->securebits))
+                return _EPERM;
+            current->securebits = (dword_t) arg2;
+            return 0;
         case PR_GET_TIMING_:
             return 0; // statistical, the only one
         case PR_SET_TIMING_:

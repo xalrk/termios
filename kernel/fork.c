@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "debug.h"
 #include "kernel/task.h"
+#include "kernel/seccomp.h"
 #include "fs/fd.h"
 #include "kernel/calls.h"
 #include "fs/tty.h"
@@ -48,6 +49,8 @@
 
 static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     struct tgroup *group = malloc(sizeof(struct tgroup));
+    if (group == NULL)
+        return NULL;
     *group = *old_group;
     list_init(&group->threads);
     list_add(&old_group->pgroup, &group->pgroup);
@@ -75,6 +78,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     // A new process starts at no CPU time, and with no children's.
     group->ended_cpu_time = (struct cpu_time) {0};
     group->children_cpu_time = (struct cpu_time) {0};
+    group->max_resident = group->children_max_resident = 0;
     cond_init(&group->child_exit);
     cond_init(&group->thread_left);
     group->exec_ending_threads = false;
@@ -182,7 +186,14 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         goto fail_free_sighand;
     }
     if (!(flags & CLONE_THREAD_)) {
-        task->group = tgroup_copy(old_group);
+        struct tgroup *group = tgroup_copy(old_group);
+        if (group == NULL) {
+            unlock(&old_group->lock);
+            unlock(&pids_lock);
+            err = _ENOMEM;
+            goto fail_free_sighand;
+        }
+        task->group = group;
         task->group->leader = task;
         task->tgid = task->pid;
         task->parent_exec = old_group->exec_count;
@@ -192,11 +203,12 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         if ((flags & CLONE_PARENT_) && parent != NULL) {
             list_remove(&task->siblings);
             task->parent = parent;
-            list_add(&parent->children, &task->siblings);
+            list_add_tail(&parent->children, &task->siblings);
             task->exit_signal = current->group->leader->exit_signal;
             task->parent_exec = current->group->leader->parent_exec;
         }
     }
+    seccomp_inherit(task);
     // Signal delivery walks the threads under the sighand lock alone.
     lock(&task->sighand->lock);
     list_add(&task->group->threads, &task->group_links);
@@ -266,6 +278,17 @@ int_t sys_unshare(dword_t flags) {
         unlock(&pids_lock);
         if (!alone)
             return _EINVAL;
+    }
+    if (flags & CLONE_FILES_) {
+        // As on Linux, a table wider than fs.nr_open allows is not copied.
+        fd_t limit = atomic_load(&nr_open);
+        lock(&current->files->lock);
+        bool wide = false;
+        for (fd_t f = limit; (unsigned) f < current->files->size; f++)
+            wide |= current->files->files[f] != NULL;
+        unlock(&current->files->lock);
+        if (wide)
+            return _EMFILE;
     }
     if (flags & (CLONE_FS_ | CLONE_FILES_)) {
         int err = task_unshare(flags & CLONE_FILES_, flags & CLONE_FS_);

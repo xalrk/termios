@@ -2,6 +2,7 @@
 #include <time.h>
 #include "util/timer.h"
 #include "misc.h"
+#include "kernel/errno.h"
 
 struct timer *timer_new(clockid_t clockid, timer_callback_t callback, void *data) {
 //    assert(clockid == CLOCK_MONOTONIC || clockid == CLOCK_REALTIME);
@@ -159,8 +160,13 @@ int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_s
     if (timer->thread_running) {
         notify(&timer->cond);
     } else if (timer->active) {
+        // A Darwin process has only a few thousand threads. A timer taken for
+        // a running one without a thread never fired and was never freed.
+        if (pthread_create(&timer->thread, NULL, timer_thread, timer) != 0) {
+            timer->active = false;
+            return _EAGAIN;
+        }
         timer->thread_running = true;
-        pthread_create(&timer->thread, NULL, timer_thread, timer);
         pthread_detach(timer->thread);
     }
     return 0;

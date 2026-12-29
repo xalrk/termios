@@ -11,7 +11,7 @@ fd_t sys_epoll_create(int_t flags) {
     if (flags & ~(O_CLOEXEC_))
         return _EINVAL;
 
-    struct fd *fd = adhoc_fd_create(&epoll_ops);
+    struct fd *fd = adhoc_fd_create_named(&epoll_ops, "[eventpoll]");
     if (fd == NULL)
         return _ENOMEM;
     struct poll *poll = poll_create();
@@ -195,7 +195,19 @@ static int epoll_close(struct fd *fd) {
     return 0;
 }
 
+// None is known: EINVAL, where other descriptors say ENOTTY.
+static ssize_t epoll_ioctl_size(int UNUSED(cmd)) {
+    return 0;
+}
+static int epoll_ioctl(struct fd *UNUSED(fd), int UNUSED(cmd), void *UNUSED(arg)) {
+    return _EINVAL;
+}
+
 static struct fd_ops epoll_ops = {
+    .ioctl_size = epoll_ioctl_size,
+    .ioctl = epoll_ioctl,
     .close = epoll_close,
     .poll = poll_nested_poll,
+    .access = O_RDWR_,
+    .stays = true,
 };

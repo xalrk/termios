@@ -403,6 +403,8 @@ static struct offload_entry *offload_find(const char *guest_path) {
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp, bool *generic_out) {
     if (generic_out) *generic_out = false;
     if (guest_path == NULL) return NULL;
+    // What runs on the host makes no system calls that seccomp could refuse.
+    if (current != NULL && current->seccomp_mode != 0) return NULL;
     struct offload_entry *e = offload_find(guest_path);
     if (!e || !native_offload_path_allowed(e->guest_name, guest_path) ||
             native_offload_env_disabled(e->guest_name, envp))
@@ -906,8 +908,14 @@ long long native_offload_output_stalled_ms(void) {
 static ssize_t forward_write(struct pipe_fwd *fwd, const char *buf, size_t len) {
     if (fwd->drop_priv)
         fd_priv_drop(fwd->drop_priv);
-    ssize_t w = fwd->guest_fd ? fwd->guest_fd->ops->write(fwd->guest_fd, buf, len) :
-        write(fwd->dest_fd, buf, len);
+    ssize_t w;
+    if (fwd->guest_fd && fd_rw_allowed(fwd->guest_fd, true) < 0) {
+        errno = EBADF;
+        w = -1;
+    } else {
+        w = fwd->guest_fd ? fwd->guest_fd->ops->write(fwd->guest_fd, buf, len) :
+            write(fwd->dest_fd, buf, len);
+    }
     int saved = errno;
     // Set again during the write.
     if (fwd->drop_priv)

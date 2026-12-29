@@ -58,6 +58,7 @@ struct attr {
 
 #define AT_SYMLINK_NOFOLLOW_ 0x100
 #define AT_EMPTY_PATH_ 0x1000
+#define AT_SYMLINK_FOLLOW_ 0x400
 
 struct fd *generic_open(const char *path, int flags, int mode);
 // openat2(2)'s RESOLVE_ flags: N_ flags for the walk (fs/path.h).
@@ -93,6 +94,14 @@ bool path_strip_root(char *path, const char *root);
 // Linux shows the full path in /proc links and getcwd(2) prefixes
 // "(unreachable)".
 int generic_getpath_seen(struct fd *fd, char *buf, bool *outside);
+// A first name for the file fd is open on, made with O_TMPFILE.
+int generic_link_open(struct fd *fd, struct fd *dst_at, const char *dst_raw);
+// The key of a file handle for the file fd is open on: EOPNOTSUPP where there
+// are none. generic_open_handle opens the file such a handle names, on the
+// mount in is on, for the caller to have checked the right to it: ESTALE if
+// it is gone or cannot be seen from here.
+int fd_handle_key(struct fd *fd, uint64_t *key);
+struct fd *generic_open_handle(struct fd *in, ino_t inode, uint64_t key, int flags);
 int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow_links);
 int generic_unlinkat(struct fd *at, const char *path);
 int generic_rmdirat(struct fd *at, const char *path);
@@ -251,6 +260,11 @@ bool mount_param_flag(const char *info, const char *flag);
 #define O_NOATIME_ (1 << 18)
 #define O_CLOEXEC_ (1 << 19)
 #define O_PATH_ (1 << 21)
+#define O_TMPFILE_BIT_ (1 << 22) // O_TMPFILE is this with O_DIRECTORY
+
+#define FALLOC_FL_KEEP_SIZE_ 0x01
+#define FALLOC_FL_PUNCH_HOLE_ 0x02
+#define FALLOC_FL_ZERO_RANGE_ 0x10
 
 // generic ioctls
 #define FIONREAD_ 0x541b
@@ -319,6 +333,16 @@ struct fs_ops {
     ssize_t (*listxattr)(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size);
     int (*removexattr)(struct mount *mount, const char *path, struct fd *fd, const char *name);
 
+    // Optional: a new file without a name in the directory at path, open with
+    // flags (O_TMPFILE).
+    struct fd *(*open_nameless)(struct mount *mount, const char *path, int flags, int mode);
+
+    // Optional, both or none, for name_to_handle_at: a number that with the
+    // inode number names the file fd is open on, now and later, and no file
+    // that gets the inode number after it; and a path the inode has now.
+    int (*handle_key)(struct fd *fd, uint64_t *key);
+    int (*handle_path)(struct mount *mount, ino_t inode, char *path);
+
     // If present, called when all references to an inode_data for this
     // filesystem go away.
     void (*inode_orphaned)(struct mount *mount, ino_t inode);
@@ -328,6 +352,7 @@ struct mount *find_mount_and_trim_path(char *path);
 
 // adhoc fs
 struct fd *adhoc_fd_create(const struct fd_ops *ops);
+struct fd *adhoc_fd_create_named(const struct fd_ops *ops, const char *name);
 // this is for the "wtf is apple smoking" section
 bool is_adhoc_fd(struct fd *fd);
 
@@ -351,6 +376,10 @@ int tmpfs_get_seals(struct fd *fd);
 // A new open of the regular file fd is open on, for one that has no name (a
 // memfd, a deleted file). NULL if fd is not such a file.
 struct fd *tmpfs_reopen(struct fd *fd, int flags);
+// Gives the file fd is open on, which has no name, the name dst on its mount:
+// ENOENT unless it was made with O_TMPFILE and may have one.
+int tmpfs_link_open(struct fd *fd, const char *dst);
+bool tmpfs_is_nameless(struct fd *fd);
 // The inotify group of a descriptor, NULL for any other one.
 struct fsnotify_group *inotify_group(struct fd *fd);
 extern const struct fs_ops fusefs;

@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <sys/time.h>
 #include "kernel/calls.h"
+#include "platform/platform.h"
 #include "kernel/errno.h"
 #include "kernel/resource.h"
 #include "kernel/time.h"
@@ -701,6 +702,39 @@ dword_t sys_nanosleep(addr_t req_addr, addr_t rem_addr) {
     return nanosleep_interruptible(&req, rem_addr);
 }
 
+static struct timespec process_cpu_now(void) {
+    lock(&pids_lock);
+    struct cpu_time time = group_cpu_time(current->group);
+    unlock(&pids_lock);
+    uint64_t ns = time.user + time.system;
+    return (struct timespec) {.tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000};
+}
+
+// Sleeps until the process has used CPU time up to deadline. It is looked at
+// again at the earliest it can be so far, with every processor at work.
+static int sleep_process_cpu(struct timespec deadline, addr_t rem_addr) {
+    for (;;) {
+        struct timespec left = timespec_subtract(deadline, process_cpu_now());
+        if (!timespec_positive(left))
+            return 0;
+        struct timespec step = {.tv_nsec = 50000000};
+        if (left.tv_sec == 0) {
+            step.tv_nsec = left.tv_nsec / PLATFORM_GUEST_CPU_COUNT;
+            if (step.tv_nsec < 1000000)
+                step.tv_nsec = 1000000;
+            if (step.tv_nsec > 50000000)
+                step.tv_nsec = 50000000;
+        }
+        int err = nanosleep_interruptible(&step, 0);
+        if (err < 0) {
+            // Not restarted: it would go on by the wall clock.
+            current->restart_sleep = false;
+            struct timespec_ rem = {.sec = left.tv_sec, .nsec = left.tv_nsec};
+            return rem_addr != 0 && user_put(rem_addr, rem) ? _EFAULT : err;
+        }
+    }
+}
+
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_t rem_addr) {
     struct timespec_ req_ts;
     if (user_get(req_addr, req_ts))
@@ -711,9 +745,16 @@ dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_
     clockid_t real_clock;
     if (clock_only_read(clock) || clock == CLOCK_THREAD_CPUTIME_ID_)
         return _EOPNOTSUPP;
-    if (clockid_to_real(clock, &real_clock) ||
+    bool process_cpu = clock == CLOCK_PROCESS_CPUTIME_ID_;
+    if ((!process_cpu && clockid_to_real(clock, &real_clock)) ||
             req_ts.sec < 0 || req_ts.nsec < 0 || req_ts.nsec >= 1000000000)
         return _EINVAL;
+    if (process_cpu) {
+        struct timespec until = {.tv_sec = req_ts.sec, .tv_nsec = req_ts.nsec};
+        if (flags & TIMER_ABSTIME_)
+            return sleep_process_cpu(until, 0);
+        return sleep_process_cpu(timespec_add_capped(process_cpu_now(), until), rem_addr);
+    }
 
     struct timespec req;
     req.tv_sec = req_ts.sec;
@@ -920,11 +961,6 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         unlock(&group->timers_lock);
         return _EAGAIN;
     }
-    if (user_put(timer_addr, timer_id)) {
-        unlock(&group->timers_lock);
-        return _EFAULT;
-    }
-
     struct posix_timer *timer = &group->posix_timers[timer_id];
     timer->timer_id = timer_id;
     atomic_store(&timer->missed, 0);
@@ -959,6 +995,13 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         timer->thread_pid = sigev.tid;
     }
     unlock(&group->timers_lock);
+    // Not with the lock held: the write can wait for the address space.
+    if (user_put(timer_addr, timer_id)) {
+        lock(&group->timers_lock);
+        posix_timer_free(timer);
+        unlock(&group->timers_lock);
+        return _EFAULT;
+    }
     return 0;
 }
 
@@ -1072,7 +1115,7 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags) {
     if (clock_is_alarm(clockid) && !superuser())
         return _EPERM;
 
-    struct fd *fd = adhoc_fd_create(&timerfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&timerfd_ops, "[timerfd]");
     if (fd == NULL)
         return _ENOMEM;
 
@@ -1173,8 +1216,11 @@ static int timerfd_close(struct fd *fd) {
 }
 
 static struct fd_ops timerfd_ops = {
+    .poll_plain = true,
     .read = timerfd_read,
     .poll = timerfd_poll,
+    .access = O_RDWR_,
+    .stays = true,
     .close = timerfd_close,
 };
 

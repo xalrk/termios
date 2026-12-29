@@ -52,6 +52,7 @@ build "$HERE/regress_listen_twice.c"
 build "$HERE/regress_long_strings.c"
 build "$HERE/regress_flock_kinds.c"
 build "$HERE/regress_mknod_exist.c"
+build "$HERE/edges_mem2.c"
 build "$PROJECT/tests/arm64/fuse/fusetest.c"
 tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures && tar -xf - -C /tmp/sanitizer-fixtures'
 
@@ -65,6 +66,9 @@ check regress_long_strings 'long-strings: 0 failure(s)'
 check regress_flock_kinds 'flock-kinds: 0 failure(s)'
 check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup /tmp/sanitizer-mknod-exist
 check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify /tmp/sanitizer-mknod-exist
+
+# Mappings moved, dropped, shared and looked at, by several threads too.
+check edges_mem2 'edges_mem2: ok'
 
 # Host-linked checks against the sanitizer build's own libraries.
 host() {

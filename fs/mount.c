@@ -174,10 +174,40 @@ static void mount_free_one(struct mount *mount) {
     free(mount);
 }
 
-// Drops one reference; whether it was the last one of a mount off the list.
+// Unmounted file systems that only inotify watches still hold, each with a
+// reference of this list: watches do not keep one, so they end.
+static struct list watched_only = LIST_INITIALIZER(watched_only);
+
+// Puts a mount off the list of mounts on that one if it belongs there.
 // mounts_lock held.
+static void mount_check_watched(struct mount *mount) {
+    if (mount->detached && mount->refcount > 0 && fsnotify_mount_watch_refs(mount) == mount->refcount) {
+        mount->refcount++;
+        list_add_tail(&watched_only, &mount->mounts);
+    }
+}
+
+// Ends those watches, with IN_UNMOUNT and IN_IGNORED. mounts_lock not held.
+static void mounts_end_watched(void) {
+    lock(&mounts_lock);
+    while (!list_empty(&watched_only)) {
+        struct mount *mount = list_first_entry(&watched_only, struct mount, mounts);
+        list_remove(&mount->mounts);
+        unlock(&mounts_lock);
+        fsnotify_mount_unmounting(mount);
+        mount_release(mount);
+        lock(&mounts_lock);
+    }
+    unlock(&mounts_lock);
+}
+
+// Drops one reference; whether it was the last one of a mount off the list.
+// mounts_lock held; mounts_end_watched has to follow without it.
 static bool mount_put_locked(struct mount *mount) {
-    return --mount->refcount == 0 && mount->detached;
+    if (--mount->refcount == 0)
+        return mount->detached;
+    mount_check_watched(mount);
+    return false;
 }
 
 // Takes a bind mount's reference on its origin back: the origin, when that
@@ -202,7 +232,10 @@ void mount_release(struct mount *mount) {
     lock(&mounts_lock);
     bool last = mount_put_locked(mount);
     struct mount *origin = last ? mount_drop_origin(mount) : NULL;
+    bool ends = !list_empty(&watched_only);
     unlock(&mounts_lock);
+    if (ends)
+        mounts_end_watched();
     if (last)
         mount_free_one(mount);
     if (origin != NULL)
@@ -373,10 +406,12 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
 // the mount_release that drops the last one.
 static void mount_detach(struct mount *mount) {
     list_remove(&mount->mounts);
-    if (mount->refcount == 0)
+    if (mount->refcount == 0) {
         mount_free(mount);
-    else
+    } else {
         mount->detached = true;
+        mount_check_watched(mount);
+    }
 }
 
 int mount_remove(struct mount *mount) {
@@ -710,7 +745,7 @@ static int user_read_mount_string(addr_t addr, char *buf, size_t size) {
     return addr != 0 && user_read_string(addr, buf, size) ? _EFAULT : 0;
 }
 
-dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
+static int mount_for_guest(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
     char type[100], source[MAX_PATH], data[MAX_PATH] = "";
     if (user_read_mount_string(type_addr, type, sizeof(type)) < 0 ||
             user_read_mount_string(source_addr, source, sizeof(source)) < 0)
@@ -746,6 +781,18 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     err = path_normalize(AT_PWD, point_raw, point, N_SYMLINK_FOLLOW);
     if (err < 0)
         return err;
+
+    // A descriptor in /proc that is open on such a link itself (O_PATH with
+    // O_NOFOLLOW) leads to no place in a file system, only to that link.
+    char link[MAX_PATH];
+    int link_pid, link_fd, end = 0;
+    if (path_normalize(AT_PWD, point_raw, link, N_SYMLINK_NOFOLLOW) == 0 &&
+            sscanf(link, "/proc/%d/fd/%d%n", &link_pid, &link_fd, &end) == 2 && link[end] == '\0') {
+        int fd_err;
+        struct fd *fd FD_REF = task_fd_take(link_pid, link_fd, NULL, NULL, &fd_err);
+        if (fd != NULL && S_ISLNK(fd->type))
+            return _ENOENT;
+    }
 
     if (flags & MS_REMOUNT_) {
         lock(&mounts_lock);
@@ -803,6 +850,13 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     return err;
 }
 
+dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
+    int err = mount_for_guest(source_addr, point_addr, type_addr, flags, data_addr);
+    if (err == 0)
+        proc_mounts_changed();
+    return err;
+}
+
 #define UMOUNT_NOFOLLOW_ 8
 
 // do_umount found the mount busy. As on Linux, inotify watches do not keep
@@ -815,6 +869,12 @@ static int umount_watched(const char *point) {
     if (mount == NULL || mount->point[0] == '\0' || mount->refcount == mount->binds || mount_has_submounts(mount) ||
             fsnotify_mount_watch_refs(mount) != mount->refcount - mount->binds)
         return _EBUSY;
+    // Where a bind mount still shows the file system, the watches stay until
+    // that is unmounted too.
+    if (mount->binds != 0) {
+        mount_detach(mount);
+        return 0;
+    }
     mount->refcount++;
     unlock(&mounts_lock);
     fsnotify_mount_unmounting(mount);
@@ -860,6 +920,7 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     if (err == _EBUSY && !(flags & MNT_DETACH_))
         err = umount_watched(target);
     unlock(&mounts_lock);
+    mounts_end_watched();
     if (err == _EINVAL) {
         // Not a mount point. A missing target is ENOENT; path_normalize
         // accepts it.
@@ -868,6 +929,8 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
         if (missing < 0)
             err = missing;
     }
+    if (err == 0)
+        proc_mounts_changed();
     return err;
 }
 

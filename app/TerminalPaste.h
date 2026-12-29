@@ -142,4 +142,19 @@ static inline size_t terminal_paste_one_line(const char *text, size_t length, ch
     return n;
 }
 
+// Whether to give up on input the program has not taken, after `stalled`
+// milliseconds without it taking any. A pasted line longer than the
+// terminal's 4 KiB line buffer never completes while the program reads whole
+// lines (canonical mode), so that ends after two seconds. Otherwise the
+// program is only busy, as a large paste makes it, and gets a minute.
+static inline bool terminal_paste_stalled(int stalled, bool line_mode) {
+    return stalled > (line_mode ? 2000 : 60000);
+}
+
+// Milliseconds until the program is offered the rest again: soon while it is
+// reading, less often once it has stopped.
+static inline int terminal_paste_retry_delay(int stalled) {
+    return stalled < 2000 ? 10 : 100;
+}
+
 #endif

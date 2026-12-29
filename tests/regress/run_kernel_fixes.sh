@@ -756,6 +756,8 @@ host_check host_net_listen_revoke net-listen-revoke-ok
 host_check host_net_listen_late net-listen-late-ok bind accept
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
+# Every error of the host is an error to the guest.
+host_check host_errors errors-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
@@ -772,10 +774,8 @@ else
     result fakefs_xattr_archive host FAIL
 fi
 # What Linux answers at the edges of its calls: processes, memory, files,
-# mounts, extended attributes, signals about descriptors, pipes, mappings changed by
-# many threads, what a Darwin host does otherwise, that every wake-up of a poll
-# arrives at once, and what random calls found.
-for edges in process memory files mounts xattrs signals pipes speed review darwin poll fuzz; do
+# signals, sockets, programs, and the rest, each in a fixture of its own.
+for edges in process memory files mounts xattrs signals pipes speed review darwin poll start mem2 proc2 fuzz hostcalls programs; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done
@@ -793,6 +793,9 @@ if [ "$(uname)" = Darwin ]; then
 else
     host_check host_reader_pause reader-pause-ok
 fi
+# Names, holes, leases, handles, links, and times of files.
+build edges_files2
+LANES="native guest-fakefs" check edges_files2 "edges_files2: ok"
 # getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
 host_check host_sock_so_error sock-so-error-ok getsockopt
 

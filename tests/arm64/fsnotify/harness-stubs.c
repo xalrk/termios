@@ -10,6 +10,7 @@
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/poll.h"
 #include "fs/proc.h"
 
@@ -28,6 +29,19 @@ void mount_release(struct mount *mount) {
 bool inode_in_use(struct mount *mount, ino_t ino) {
     (void) mount;
     (void) ino;
+    return false;
+}
+
+void inode_name_gone(struct mount *mount, ino_t ino, ino_t dir, const char *name) {
+    (void) mount;
+    (void) ino;
+    (void) dir;
+    (void) name;
+}
+
+bool inode_gone_name(struct inode_data *inode, struct gone_name *out) {
+    (void) inode;
+    (void) out;
     return false;
 }
 

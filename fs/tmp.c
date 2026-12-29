@@ -126,6 +126,7 @@ struct tmp_inode {
     // path of the last name, kept when the last name goes while the inode
     // is still open, for getpath (fs->lock)
     char *deleted_path;
+    bool nameless; // made with O_TMPFILE: may get its first name (fs->lock)
 };
 
 // An extended attribute, charged like the rest of the metadata: the names and
@@ -172,6 +173,20 @@ static void inode_touch_locked(struct tmp_inode *inode, int which) {
     if (which & TOUCH_A) stat_set_now(&inode->stat.atime, &inode->stat.atime_nsec);
     if (which & TOUCH_M) stat_set_now(&inode->stat.mtime, &inode->stat.mtime_nsec);
     if (which & TOUCH_C) stat_set_now(&inode->stat.ctime, &inode->stat.ctime_nsec);
+}
+
+// What was read moves the access time as relatime has it: only when that was
+// not after the last change, or a day ago. Caller holds inode->lock.
+static void inode_accessed_locked(struct tmp_inode *inode, struct mount *mount, int flags) {
+    if ((flags & O_NOATIME_) || (mount->flags & MS_NOATIME_) ||
+            ((mount->flags & MS_NODIRATIME_) && S_ISDIR(inode->stat.mode)))
+        return;
+    struct statbuf *stat = &inode->stat;
+    bool after_m = stat->atime != stat->mtime ? stat->atime > stat->mtime : stat->atime_nsec > stat->mtime_nsec;
+    bool after_c = stat->atime != stat->ctime ? stat->atime > stat->ctime : stat->atime_nsec > stat->ctime_nsec;
+    if (after_m && after_c && (dword_t) time(NULL) - stat->atime < 24 * 60 * 60)
+        return;
+    inode_touch_locked(inode, TOUCH_A);
 }
 
 static void inode_touch(struct tmp_inode *inode, int which) {
@@ -248,7 +263,7 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     inode->stat.mode = mode;
     inode->stat.nlink = S_ISDIR(mode) ? 2 : 1;
     inode->stat.uid = current ? current->fsuid : 0;
-    inode->stat.gid = current ? current->egid : 0;
+    inode->stat.gid = current ? current->fsgid : 0;
     inode->stat.blksize = TMPFS_BLOCK;
     if (S_ISDIR(mode))
         inode->stat.size = 2 * BOGO_DIRENT_SIZE;
@@ -655,6 +670,46 @@ static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint6
     return freed;
 }
 
+// Frees the data pages from first to before end below node, and returns how
+// many. Nodes stay: the file keeps its length.
+static uint64_t page_tree_punch(void **slot, unsigned level, uint64_t base, uint64_t first, uint64_t end) {
+    if (*slot == NULL)
+        return 0;
+    if (level == 0) {
+        free(*slot);
+        *slot = NULL;
+        return 1;
+    }
+    uint64_t span = 1ull << (PAGE_TREE_SHIFT * (level - 1));
+    uint64_t freed = 0;
+    for (unsigned i = 0; i < PAGE_TREE_FANOUT; i++) {
+        uint64_t child = base + i * span;
+        if (child + span > first && child < end)
+            freed += page_tree_punch(&((struct page_node *) *slot)->slot[i], level - 1, child, first, end);
+    }
+    return freed;
+}
+
+// The first index from from on with a data page, or without one, below node,
+// which covers span indexes from base on; UINT64_MAX if there is none.
+static uint64_t page_tree_next(void *node, unsigned level, uint64_t base, uint64_t from, bool data) {
+    uint64_t start = from > base ? from : base;
+    if (node == NULL)
+        return data ? UINT64_MAX : start;
+    if (level == 0)
+        return data ? start : UINT64_MAX;
+    uint64_t span = 1ull << (PAGE_TREE_SHIFT * (level - 1));
+    for (unsigned i = 0; i < PAGE_TREE_FANOUT; i++) {
+        uint64_t child = base + i * span;
+        if (child + span <= from)
+            continue;
+        uint64_t found = page_tree_next(((struct page_node *) node)->slot[i], level - 1, child, from, data);
+        if (found != UINT64_MAX)
+            return found;
+    }
+    return UINT64_MAX;
+}
+
 // Frees every data page and the charge of the file. Caller holds the inode's
 // lock or the last reference.
 static void touched_free(struct tmp_inode *inode);
@@ -915,6 +970,68 @@ static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
     // Growing allocates nothing: a hole reads as zeros.
     file_set_size_locked(inode, size);
     return 0;
+}
+
+// Makes from..to read as zeros and gives the room of whole pages back. That
+// of a mapped file stays charged, as in file_host_resize_locked.
+static int file_punch_locked(struct tmp_inode *inode, uint64_t from, uint64_t to) {
+    if (inode->host_fd >= 0) {
+        uint64_t end = to < inode->host_length ? to : inode->host_length;
+        return from < end ? host_zero_range(inode->host_fd, from, end) : 0;
+    }
+    uint64_t first = size_blocks(from), end = to / TMPFS_BLOCK;
+    if (first < end && first < page_tree_span(inode->pages_height)) {
+        uint64_t freed = page_tree_punch(&inode->pages, inode->pages_height, 0, first, end);
+        pages_uncharge(inode->fs, freed);
+        inode->charged -= freed;
+    }
+    // The ends, inside a page each, or both in one.
+    char *page;
+    if (from % TMPFS_BLOCK != 0 && (page = page_lookup(inode, from / TMPFS_BLOCK)) != NULL) {
+        size_t in = from % TMPFS_BLOCK;
+        memset(page + in, 0, to - from < TMPFS_BLOCK - in ? to - from : TMPFS_BLOCK - in);
+    }
+    if (to % TMPFS_BLOCK != 0 && (from % TMPFS_BLOCK == 0 || to / TMPFS_BLOCK != from / TMPFS_BLOCK) &&
+            (page = page_lookup(inode, to / TMPFS_BLOCK)) != NULL)
+        memset(page, 0, to % TMPFS_BLOCK);
+    file_set_size_locked(inode, inode->stat.size);
+    return 0;
+}
+
+// Takes the room for from..to. What could be had stays when the rest cannot.
+static int file_reserve_locked(struct tmp_inode *inode, uint64_t from, uint64_t to) {
+    if (inode->host_fd >= 0) {
+        int err = file_host_cover_locked(inode, to);
+        if (err == 0 && inode->touch_charge)
+            err = touched_charge_locked(inode, from, to);
+        return err;
+    }
+    uint64_t first = from / TMPFS_BLOCK, end = size_blocks(to);
+    if (end - first > inode->fs->size_limit / TMPFS_BLOCK)
+        return _ENOSPC;
+    uint64_t missing = 0;
+    for (uint64_t index = first; index < end; index++)
+        missing += page_lookup(inode, index) == NULL;
+    int err = pages_charge(inode->fs, missing);
+    if (err < 0)
+        return err;
+    for (uint64_t index = first; index < end && missing > 0; index++) {
+        void **slot = page_slot(inode, index, &err);
+        if (slot == NULL)
+            break;
+        if (*slot != NULL)
+            continue;
+        *slot = calloc(1, TMPFS_BLOCK);
+        if (*slot == NULL) {
+            err = _ENOMEM;
+            break;
+        }
+        inode->charged++;
+        missing--;
+    }
+    pages_uncharge(inode->fs, missing);
+    file_set_size_locked(inode, inode->stat.size);
+    return err;
 }
 
 static ssize_t file_read_locked(struct tmp_inode *inode, void *buf, size_t bufsize, uint64_t off) {
@@ -1419,6 +1536,49 @@ fail:
     return ERR_PTR(err);
 }
 
+// O_TMPFILE. With O_EXCL the file never gets a name.
+static struct fd *tmpfs_open_nameless(struct mount *mount, const char *path, int flags, int mode) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    char name[MAX_PATH + 64];
+    lock(&fs->lock);
+    struct tmp_inode *dir = walk(fs, path), *inode = NULL;
+    int err = IS_ERR(dir) ? PTR_ERR(dir) : !S_ISDIR(dir->stat.mode) ? _ENOTDIR :
+        !inode_may(dir, AC_W | AC_X) ? _EACCES : build_path(fs, dir, name, MAX_PATH);
+    if (err == 0) {
+        mode_t_ new_mode = S_IFREG | (mode & 07777);
+        uid_t_ gid = new_file_gid(dir->stat.mode, dir->stat.gid, &new_mode);
+        inode = inode_new(fs, new_mode);
+        if (IS_ERR(inode)) {
+            err = PTR_ERR(inode);
+        } else {
+            inode->stat.gid = gid;
+            inode->stat.nlink = 0;
+            inode->nameless = !(flags & O_EXCL_);
+            tmp_inode_get(inode);
+            // What /proc/PID/fd shows of it.
+            size_t n = strlen(name);
+            snprintf(name + n, sizeof(name) - n, "/#%llu (deleted)", (unsigned long long) inode->stat.inode);
+            if (strlen(name) < MAX_PATH && meta_charge(fs, strlen(name) + 1) == 0) {
+                inode->deleted_path = strdup(name);
+                if (inode->deleted_path == NULL)
+                    meta_uncharge(fs, strlen(name) + 1);
+            }
+        }
+    }
+    unlock(&fs->lock);
+    if (err < 0) {
+        free(fd);
+        return ERR_PTR(err);
+    }
+    fd->tmpfs.inode = inode;
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    return fd;
+}
+
 static void stat_copy(struct tmp_inode *inode, struct statbuf *stat) {
     lock(&inode->lock);
     *stat = inode->stat;
@@ -1553,6 +1713,9 @@ static ssize_t tmpfs_readlink(struct mount *mount, const char *path, char *buf, 
             n = bufsize;
         memcpy(buf, inode->target, n);
         res = n;
+        lock(&inode->lock);
+        inode_accessed_locked(inode, mount, 0);
+        unlock(&inode->lock);
     }
     unlock(&fs->lock);
     return res;
@@ -1589,6 +1752,79 @@ static int tmpfs_link(struct mount *mount, const char *src, const char *dst) {
     if (err == 0)
         inode_add_nlink(inode, 1);
 out:
+    unlock(&fs->lock);
+    return err;
+}
+
+bool tmpfs_is_nameless(struct fd *fd) {
+    if (fd->ops != &tmpfs_fdops || !S_ISREG(fd->tmpfs.inode->stat.mode))
+        return false;
+    struct statbuf stat;
+    stat_copy(fd->tmpfs.inode, &stat);
+    return stat.nlink == 0;
+}
+
+int tmpfs_link_open(struct fd *fd, const char *dst) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    struct tmp_fs *fs = inode->fs;
+    char name[MAX_NAME + 1];
+    lock(&fs->lock);
+    struct tmp_inode *dir = walk_parent(fs, dst, name);
+    int err = dir == ERR_PTR(_EBUSY) ? _EEXIST : IS_ERR(dir) ? PTR_ERR(dir) :
+        dir_find(dir, name) != NULL ? _EEXIST : !inode->nameless ? _ENOENT : dir_link(dir, name, inode);
+    if (err == 0) {
+        inode->nameless = false;
+        inode_add_nlink(inode, 1);
+        // Its place is that name's from now on, also once it is deleted.
+        if (inode->deleted_path != NULL) {
+            meta_uncharge(fs, strlen(inode->deleted_path) + 1);
+            free(inode->deleted_path);
+            inode->deleted_path = NULL;
+        }
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
+// Inode numbers are never given twice (inode_new): they need no key.
+static int tmpfs_handle_key(struct fd *UNUSED(fd), uint64_t *key) {
+    *key = 0;
+    return 0;
+}
+
+static int tmpfs_handle_path(struct mount *mount, ino_t number, char *path) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err = fs->root->stat.inode == number ? 0 : _ENOENT;
+    path[0] = '\0';
+    // Through every directory and its entries, and up again by the entry that
+    // names the directory.
+    struct tmp_inode *dir = fs->root;
+    struct list *at = dir->children.next;
+    while (err < 0) {
+        if (at == &dir->children) {
+            if (dir == fs->root)
+                break;
+            struct tmp_dirent *up = inode_name(dir);
+            if (up == NULL)
+                break;
+            dir = up->dir;
+            at = up->dir_link.next;
+            continue;
+        }
+        struct tmp_dirent *entry = list_entry(at, struct tmp_dirent, dir_link);
+        at = at->next;
+        if (entry->removed)
+            continue;
+        if (entry->inode->stat.inode == number) {
+            err = build_path(fs, entry->inode, path, MAX_PATH);
+            break;
+        }
+        if (S_ISDIR(entry->inode->stat.mode)) {
+            dir = entry->inode;
+            at = dir->children.next;
+        }
+    }
     unlock(&fs->lock);
     return err;
 }
@@ -1823,16 +2059,8 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
         // do anything else.
         if ((err = setattr_check(inode->stat.uid, inode->stat.gid, &attr)) < 0)
             break;
-        if (*field == value) {
-            inode_touch_locked(inode, TOUCH_C);
-            break;
-        }
         *field = value;
-        if (!S_ISDIR(inode->stat.mode)) {
-            inode->stat.mode &= ~S_ISUID;
-            if (inode->stat.mode & S_IXGRP)
-                inode->stat.mode &= ~S_ISGID;
-        }
+        inode->stat.mode = setattr_chown_mode(inode->stat.mode);
         inode_touch_locked(inode, TOUCH_C);
         break;
     }
@@ -1855,12 +2083,9 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
             err = _EINVAL;
             break;
         }
-        if (fd != NULL) {
-            if (!(fd->flags & (O_WRONLY_ | O_RDWR_))) {
-                err = _EINVAL;
-                break;
-            }
-        } else if (access_check(&inode->stat, AC_W) < 0) {
+        // An open file was checked when it was opened: ftruncate asks for one
+        // open for writing, and O_TRUNC works with O_RDONLY too.
+        if (fd == NULL && access_check(&inode->stat, AC_W) < 0) {
             err = _EACCES;
             break;
         }
@@ -1905,9 +2130,8 @@ static void set_time(dword_t *sec, dword_t *nsec, struct timespec t) {
 static int inode_utime(struct tmp_inode *inode, struct timespec atime, struct timespec mtime) {
     int err = 0;
     lock(&inode->lock);
-    // Setting times to now needs write access; any other time, ownership.
-    bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
-        (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_);
+    // Setting both times to now needs write access; anything else, ownership.
+    bool only_now = atime.tv_nsec == UTIME_NOW_ && mtime.tv_nsec == UTIME_NOW_;
     if (!fs_superuser() && current->fsuid != inode->stat.uid &&
             (!only_now || access_check(&inode->stat, AC_W) < 0)) {
         err = only_now ? _EACCES : _EPERM;
@@ -2174,6 +2398,8 @@ static ssize_t tmpfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) 
         return _EINVAL;
     lock(&inode->lock);
     ssize_t res = file_read_locked(inode, buf, bufsize, (uint64_t) off);
+    if (res > 0)
+        inode_accessed_locked(inode, fd_mount(fd), fd->flags);
     unlock(&inode->lock);
     return res;
 }
@@ -2185,6 +2411,9 @@ static ssize_t tmpfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_
     if (off < 0)
         return _EINVAL;
     lock(&inode->lock);
+    // At the end with O_APPEND, whatever the offset, as on Linux.
+    if (fd->flags & O_APPEND_)
+        off = (off_t) inode->stat.size;
     ssize_t res = file_write_sealed_locked(inode, buf, bufsize, (uint64_t) off);
     if (res > 0)
         inode_touch_locked(inode, TOUCH_M | TOUCH_C);
@@ -2198,8 +2427,10 @@ static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
         return _EISDIR;
     lock(&inode->lock);
     ssize_t res = file_read_locked(inode, buf, bufsize, fd->offset);
-    if (res > 0)
+    if (res > 0) {
         fd->offset += res;
+        inode_accessed_locked(inode, fd_mount(fd), fd->flags);
+    }
     unlock(&inode->lock);
     return res;
 }
@@ -2220,8 +2451,66 @@ static ssize_t tmpfs_write(struct fd *fd, const void *buf, size_t bufsize) {
     return res;
 }
 
+static int tmpfs_fallocate(struct fd *fd, int mode, off_t_ offset, off_t_ len) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    uint64_t from = (uint64_t) offset, to = from + (uint64_t) len;
+    if (to > (uint64_t) LLONG_MAX / 2)
+        return _EFBIG;
+    lock(&inode->lock);
+    int err = mode & (FALLOC_FL_PUNCH_HOLE_ | FALLOC_FL_ZERO_RANGE_) ?
+        file_punch_locked(inode, from, to) : file_reserve_locked(inode, from, to);
+    if (err == 0)
+        inode_touch_locked(inode, mode != 0 ? TOUCH_M | TOUCH_C : TOUCH_C);
+    unlock(&inode->lock);
+    return err;
+}
+
+// SEEK_DATA and SEEK_HOLE: where the next data or hole from off on begins. The
+// end of the file counts as a hole.
+static off_t_ file_seek_data(struct tmp_inode *inode, off_t_ off, bool data) {
+    lock(&inode->lock);
+    off_t_ size = (off_t_) inode->stat.size, found = _ENXIO;
+    if (off >= 0 && off < size) {
+        if (inode->host_fd >= 0) {
+#if defined(__linux__)
+            found = lseek(inode->host_fd, (off_t) off, data ? LSEEK_DATA : LSEEK_HOLE);
+#elif defined(SEEK_DATA) && defined(SEEK_HOLE)
+            found = lseek(inode->host_fd, (off_t) off, data ? SEEK_DATA : SEEK_HOLE);
+#else
+            found = -1, errno = EINVAL;
+#endif
+            // A host that cannot tell: all of it is data.
+            if (found < 0)
+                found = errno == ENXIO ? (data ? _ENXIO : size) : data ? off : size;
+        } else {
+            uint64_t index = (uint64_t) off / TMPFS_BLOCK, next = UINT64_MAX;
+            if (index < page_tree_span(inode->pages_height))
+                next = page_tree_next(inode->pages, inode->pages_height, 0, index, data);
+            // Past the last page of the tree all is hole.
+            if (!data && next == UINT64_MAX) {
+                uint64_t span = page_tree_span(inode->pages_height);
+                next = index > span ? index : span;
+            }
+            if (next == UINT64_MAX)
+                found = data ? _ENXIO : size;
+            else
+                found = next == index ? off : (off_t_) (next * TMPFS_BLOCK);
+        }
+        if (found >= size)
+            found = data ? _ENXIO : size;
+    }
+    unlock(&inode->lock);
+    return found;
+}
+
 static off_t_ tmpfs_lseek(struct fd *fd, off_t_ off, int whence) {
     struct tmp_inode *inode = fd->tmpfs.inode;
+    if ((whence == LSEEK_DATA || whence == LSEEK_HOLE) && S_ISREG(inode->stat.mode)) {
+        off_t_ found = file_seek_data(inode, off, whence == LSEEK_DATA);
+        if (found >= 0)
+            fd->offset = found;
+        return found;
+    }
     qword_t size = 0;
     if (whence == LSEEK_END) {
         lock(&inode->lock);
@@ -2257,6 +2546,9 @@ static int tmpfs_readdir(struct fd *fd, struct dir_entry *entry) {
         entry->type = DT_DIR;
         strcpy(entry->name, pos == 0 ? "." : "..");
         fd->offset = pos + 1;
+        lock(&dir->lock);
+        inode_accessed_locked(dir, fd_mount(fd), fd->flags);
+        unlock(&dir->lock);
         res = 1;
         goto out;
     }
@@ -2453,8 +2745,10 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->inode = old->inode;
     // Counted as open for writing before anything is changed: no program is
     // started from the file from here on, and none runs from it (ETXTBSY).
-    if (writes || (flags & O_TRUNC_))
+    if (flags & O_TRUNC_)
         err = fd_write_hold_file(fd);
+    if (err == 0)
+        err = fd_hold_file(fd, flags);
     if (err == 0 && (flags & O_TRUNC_)) {
         lock(&fs->lock);
         lock(&inode->lock);
@@ -2491,6 +2785,9 @@ const struct fs_ops tmpfs = {
     .rmdir = tmpfs_rmdir,
     .rename = tmpfs_rename,
     .rename2 = tmpfs_rename2,
+    .open_nameless = tmpfs_open_nameless,
+    .handle_key = tmpfs_handle_key,
+    .handle_path = tmpfs_handle_path,
     .symlink = tmpfs_symlink,
     .mknod = tmpfs_mknod,
     .mkdir = tmpfs_mkdir,
@@ -2518,5 +2815,6 @@ const struct fd_ops tmpfs_fdops = {
     .readdir = tmpfs_readdir,
     .mmap = tmpfs_mmap,
     .charge_write = tmpfs_charge_write,
+    .fallocate = tmpfs_fallocate,
     .fsync = tmpfs_fsync,
 };
