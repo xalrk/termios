@@ -761,8 +761,9 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
     if (whole_stack) {
         start = stack_start(mem, start);
         if (start == BAD_PAGE) {
+            bool mapped = mem_range_is_mapped(mem, PAGE(addr), 1);
             write_wrunlock(&mem->lock);
-            return mem_range_is_mapped(mem, PAGE(addr), 1) ? _EINVAL : _ENOMEM;
+            return mapped ? _EINVAL : _ENOMEM;
         }
     }
     // As on Linux, the pages before the first that cannot change do change:
