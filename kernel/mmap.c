@@ -417,14 +417,14 @@ int_t sys_munmap(addr_t addr, addr_t len) {
 #ifdef ISH_PROFILE_COUNTERS
     uint64_t held_from = prof_now_ns();
 #endif
-    int err = pt_unmap_always(current->mem, PAGE(addr), pages);
+    struct data *unused = NULL;
+    pt_unmap_later(current->mem, PAGE(addr), pages, &unused);
 #ifdef ISH_PROFILE_COUNTERS
     prof_add(PROF_MUNMAP_HOLD_NS, prof_now_ns() - held_from);
 #endif
     write_wrunlock(&current->mem->lock);
+    mem_free_unused(unused);
     mem_close_unmapped_files();
-    if (err < 0)
-        return _EINVAL;
     return 0;
 }
 

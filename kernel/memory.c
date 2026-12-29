@@ -773,7 +773,7 @@ bool pt_is_hole(struct mem *mem, page_t start, pages_t pages) {
     return i == mem->extent_count || mem->extents[i].start >= page_range_end(start, pages);
 }
 
-static bool unmap_pages(struct mem *mem, page_t start, page_t end, bool keep_tables);
+static bool unmap_pages(struct mem *mem, page_t start, page_t end, bool keep_tables, struct data **unused);
 
 // Below this many pages the entries of a new mapping are made at once: that
 // costs less than a microsecond, and small mappings are mostly used whole.
@@ -842,7 +842,7 @@ static int pt_map_accounted(struct mem *mem, page_t start, pages_t pages, void *
 
     // Nothing can fail from here on: replace what was mapped. One change is
     // published for it, and its host pages are released together.
-    bool replaced = unmap_pages(mem, start, start + pages, true);
+    bool replaced = unmap_pages(mem, start, start + pages, true, NULL);
     enter_pages(mem, start, pages, data, offset, flags, defer);
 #if ANON_MMAP_LIMIT_PAGES > 0
     if (!precharged && anon_page_is_charged(flags))
@@ -887,6 +887,7 @@ static void release_host_pages(uintptr_t lo, uintptr_t hi) {
 struct unmap_state {
     struct data *run_data, *free_data;
     uintptr_t run_page, free_lo, free_hi;
+    struct data **unused; // where destroyed backings go, or NULL
 };
 
 // Mapped files whose last mapping an unmap under mem->lock removed. Their
@@ -921,6 +922,8 @@ void mem_close_unmapped_files(void) {
     unmapped_capacity = 0;
 }
 
+static void backing_destroy(struct data *data);
+
 // Gives back count page references of a backing at once, and destroys it
 // when they were the last. A destroyed backing's host pages are not released
 // separately: the munmap gives them all back.
@@ -935,6 +938,24 @@ static void unmap_put_backing(struct unmap_state *st, struct data *data, uint64_
     }
     if (st->run_data == data)
         st->run_data = NULL;
+    data->next_unused = NULL;
+    if (st->unused != NULL) {
+        data->next_unused = *st->unused;
+        *st->unused = data;
+    } else {
+        mem_free_unused(data);
+    }
+}
+
+void mem_free_unused(struct data *unused) {
+    while (unused != NULL) {
+        struct data *data = unused;
+        unused = data->next_unused;
+        backing_destroy(data);
+    }
+}
+
+static void backing_destroy(struct data *data) {
     // vdso wasn't allocated with mmap, it's just in our data segment
     if (data->data != vdso_data) {
         if (munmap(data->data, data->size) == 0)
@@ -948,13 +969,13 @@ static void unmap_put_backing(struct unmap_state *st, struct data *data, uint64_
 // Unmaps the pages, deferred ones included, and leaves them marked taken.
 // True when one had an entry: something may then have been cached of it, and
 // the caller publishes the change.
-static bool unmap_pages(struct mem *mem, page_t start, page_t end, bool keep_tables) {
+static bool unmap_pages(struct mem *mem, page_t start, page_t end, bool keep_tables, struct data **unused) {
     // A private anonymous entry that is neither CoW nor shared is the only
     // user of its offset in its backing. Once every guest page of a host page
     // has been removed here, nothing can reach that host page again. Emptied
     // host pages are collected into one range per backing and released after
     // the walk, unless the whole backing is unmapped anyway.
-    struct unmap_state st = {0};
+    struct unmap_state st = {.unused = unused};
     size_t run_seen = 0, per_host_page = real_page_size / PAGE_SIZE;
 
     // Deferred pages have used no host memory.
@@ -1051,15 +1072,19 @@ static bool unmap_pages(struct mem *mem, page_t start, page_t end, bool keep_tab
     return any;
 }
 
-int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
+void pt_unmap_later(struct mem *mem, page_t start, pages_t pages, struct data **unused) {
     page_t end = page_range_end(start, pages);
     remove_reservations(mem, start, pages);
-    bool any = unmap_pages(mem, start, end, false);
+    bool any = unmap_pages(mem, start, end, false, unused);
     extents_remove(mem, start, end);
     if (any)
         mem_range_changed(mem, start, pages);
     else
         mem_counts_changed(mem);
+}
+
+int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
+    pt_unmap_later(mem, start, pages, NULL);
     return 0;
 }
 

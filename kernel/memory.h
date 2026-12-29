@@ -171,6 +171,7 @@ struct data {
     // Some of its pages were moved by mremap: neighbours in it need not be
     // neighbours in the address space.
     bool moved;
+    struct data *next_unused; // see pt_unmap_later
 #if LEAK_DEBUG
     int pid;
     addr_t dest;
@@ -254,6 +255,11 @@ int pt_map_nothing(struct mem *mem, page_t page, pages_t pages, unsigned flags);
 int pt_unmap(struct mem *mem, page_t start, pages_t pages);
 // like pt_unmap but doesn't care if part of the range isn't mapped
 int pt_unmap_always(struct mem *mem, page_t start, pages_t pages);
+// The same, but backings that nothing maps any more go on the *unused list
+// instead of back to the host: that takes several times as long as all the
+// rest, and with mem->lock released (mem_free_unused) it holds nobody up.
+void pt_unmap_later(struct mem *mem, page_t start, pages_t pages, struct data **unused);
+void mem_free_unused(struct data *unused);
 // Moves the mapped pages of a range to another, which must be unmapped, with
 // their backing, flags and charges. Call with mem write-locked. When it
 // fails for lack of memory, nothing has moved.
