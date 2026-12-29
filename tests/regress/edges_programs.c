@@ -1657,10 +1657,18 @@ static void typing(int master, int slave) {
         much[i] = i % 71 == 70 ? '\n' : 'a' + i % 26;
     ssize_t taken = write(again, much, sizeof(much));
     CHECK(taken > 0 && taken < (ssize_t) sizeof(much), "a part of much");
+    // Linux moves what was written to the master in the background, which can
+    // make room again between the write and the poll: then once more.
     ssize_t more;
-    while ((more = write(again, much + taken, sizeof(much) - taken)) > 0)
-        taken += more;
-    CHECK(more == -1 && errno == EAGAIN && ready(again, POLLOUT, 0) == 0, "until it is full");
+    int room = 0;
+    for (int i = 0; i < 20; i++) {
+        while ((more = write(again, much + taken, sizeof(much) - taken)) > 0)
+            taken += more;
+        if (more != -1 || errno != EAGAIN || (room = ready(again, POLLOUT, 0)) == 0)
+            break;
+        nap(10);
+    }
+    CHECK(more == -1 && errno == EAGAIN && room == 0, "until it is full");
     fcntl(master, F_SETFL, O_NONBLOCK);
     size_t arrived = 0;
     int full = 0;
@@ -1800,11 +1808,16 @@ static void terminals(void) {
         // The terminal goes away.
         catch(SIGHUP, SA_RESTART);
         ssize_t n;
-        CHECK(write(up[1], "h", 1) == 1 && ((n = read(tty, &c, 1)) == 0 || errno == EIO) && n <= 0 && read(tty, &c, 1) == 0,
-                "the end of the terminal");
+        CHECK(write(up[1], "h", 1) == 1 && ((n = read(tty, &c, 1)) == 0 || errno == EIO) && n <= 0, "the end of the terminal");
+        // Linux wakes the reader first, with EIO, and hangs up after that:
+        // from the signal on, a read gives the end of the file.
+        for (int i = 0; i < 500 && seen[SIGHUP] == 0; i++)
+            nap(10);
         CHECK(seen[SIGHUP] == 1, "SIGHUP");
+        CHECK(read(tty, &c, 1) == 0, "the end of the file after it");
         FAILS(write(tty, "x", 1), EIO, "write to it");
         CHECK(ready(slave, POLLIN, 0) & POLLHUP, "poll it");
+        CHECK(seen[SIGHUP] == 1, "no second SIGHUP");
         _exit(failures != before);
     }
     close(slave), close(up[1]), close(down[0]);
@@ -1835,8 +1848,14 @@ static void terminals(void) {
         _exit(foreground(slave) != getpid() || write(slave, "bye\n", 4) != 4);
     }
     CHECK(status_of(pid) == 0, "opened without O_NOCTTY");
-    CHECK(ready(master, POLLIN, 1000) == (POLLIN | POLLHUP) && read(master, text, 64) == 5 && memcmp(text, "bye\r\n", 5) == 0, "its last words");
-    FAILS(read(master, text, 64), EIO, "then nobody is there");
+    CHECK(ready(master, POLLIN, 1000) == (POLLIN | POLLHUP), "its last words are there");
+    // Linux can hand them over in two pieces.
+    size_t words = 0;
+    ssize_t piece;
+    while ((piece = read(master, text + words, 64)) > 0 && words < 64)
+        words += piece;
+    CHECK(piece == -1 && errno == EIO, "then nobody is there");
+    CHECK(words == 5 && memcmp(text, "bye\r\n", 5) == 0, "its last words");
     CHECK(ready(master, POLLIN, 0) == POLLHUP, "poll tells it too");
     // It works again when another program opens it.
     slave = open(name, O_RDWR | O_NOCTTY);
