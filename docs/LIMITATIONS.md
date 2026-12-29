@@ -53,7 +53,11 @@ The runtime implements Linux interfaces in user space. The following classes are
 
 Some calls that exist answer less than Linux does:
 
-- `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
+- `O_TMPFILE` makes a file on tmpfs only. On the root file system it fails with `EOPNOTSUPP`, for which programs have a fallback;
+- file leases (`F_SETLEASE`) and file handles (`name_to_handle_at`, `open_by_handle_at`) work on the root file system and on tmpfs. Another app that opens a file in a mounted folder does not break a lease, and the handle of a deleted file that is still open fails with `ESTALE`;
+- a deleted file on the root file system cannot be opened again through `/proc/PID/fd` (`ENOENT`). On tmpfs it can;
+- the attributes of `chattr`, such as immutable and append-only, are refused (`ENOTTY`);
+- names on the root file system must be UTF-8 on iOS, and the Unicode normal forms of one name cannot name two files there: making or renaming a file to the second one fails with `EEXIST`;
 - a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
 - `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
 - all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
@@ -72,7 +76,7 @@ Some calls that exist answer less than Linux does:
 - nothing can be mounted on `/`, and a folder that the app mounted as a file system of its own cannot be moved (`EPERM`);
 - a bind mount finds what it shows by name. It follows a rename. Removing the source, or renaming another file over it, fails with `EBUSY`, where Linux allows both and the mount keeps the original;
 - a file open through a bind mount also keeps the file system it belongs to busy;
-- `noatime`, `nodiratime`, `relatime`, and `sync` are accepted and change nothing. A remount changes the size limits of a tmpfs; other file systems ignore new options;
+- `noatime`, `nodiratime`, and `relatime` have an effect on tmpfs only, and `sync` has none. A remount changes the size limits of a tmpfs; other file systems ignore new options;
 - the flags the app mounted a file system with, and `nosuid` and `nodev` of a FUSE mount that is not root's, stay through every remount and bind.
 
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.

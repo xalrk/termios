@@ -16,6 +16,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -784,6 +787,49 @@ static bool opened_is_at(struct mount *mount, const char *path, struct fd *fd) {
 }
 
 // NULL if the file was replaced or removed during the open.
+// Apple's file system takes the Unicode normal forms of a name for one name, so
+// what it finds under path may be the file of another guest name. Whether the
+// host file fd is open on is called something else than path says.
+static bool host_name_differs(int fd, const char *path) {
+#ifdef __APPLE__
+    struct attrlist wanted = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_NAME};
+    struct {
+        u_int32_t length;
+        attrreference_t name;
+        char room[MAX_NAME * 3 + 4];
+    } __attribute__((aligned(4), packed)) found;
+    if (fgetattrlist(fd, &wanted, &found, sizeof(found), 0) < 0)
+        return false;
+    const char *name = (const char *) &found.name + found.name.attr_dataoffset;
+    const char *slash = strrchr(path, '/');
+    return strcmp(name, slash != NULL ? slash + 1 : path) != 0;
+#else
+    (void) fd;
+    (void) path;
+    return false;
+#endif
+}
+
+// Whether the host has the file of another guest name under path, which has no
+// entry of its own. One that is src's own, to be renamed, is not another.
+static bool host_has_other(struct mount *mount, const char *src, const char *path) {
+#ifdef __APPLE__
+    int fd = realfs_host_openat(mount, path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW, 0);
+    if (fd < 0)
+        return false;
+    struct stat found, moved;
+    bool other = host_name_differs(fd, path) && !(fstat(fd, &found) == 0 &&
+            realfs_host_lstat(mount, src, &moved) == 0 && found.st_dev == moved.st_dev && found.st_ino == moved.st_ino);
+    close(fd);
+    return other;
+#else
+    (void) mount;
+    (void) src;
+    (void) path;
+    return false;
+#endif
+}
+
 static struct fd *fakefs_open_once(struct mount *mount, const char *path, int flags, int mode) {
     struct fakefs_db *fs = &mount->fakefs;
 
@@ -877,6 +923,12 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
         struct ish_stat ishstat;
         ishstat.mode = mode | S_IFREG;
         ishstat.rdev = 0;
+        // Two names must not share one file.
+        if (fd->fake_inode == 0 && !creates && !is_under_bind_mount(path) && host_name_differs(fd->real_fd, path)) {
+            db_rollback(fs);
+            fd_close(fd);
+            return ERR_PTR(_EEXIST);
+        }
         if (fd->fake_inode == 0) {
             new_owner(fs, path, &ishstat);
             path_create(fs, path, &ishstat);
@@ -1075,6 +1127,11 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
     }
     ino_t replaced = path_get_inode(fs, dst);
     if ((flags & RENAME_NOREPLACE_) && replaced != 0) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
+    // The host would replace the file of another name.
+    if (replaced == 0 && !is_under_bind_mount(dst) && host_has_other(mount, src, dst)) {
         db_rollback(fs);
         return _EEXIST;
     }
