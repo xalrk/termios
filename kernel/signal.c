@@ -301,7 +301,7 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
 
 // Takes from one queue the entry Linux's next_signal picks: of the signals
 // of set queued, a synchronous one first, else the lowest numbered, and of
-// that signal the first sent. (The first entry of set was taken, whatever
+// that signal the first sent. SIGKILL goes before them all. (The first entry of set was taken, whatever
 // its number: a SIGINT sent before a SIGSEGV went first.)
 static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queue, sigset_t_ set) {
     // pending has the bit of every signal queued (sigqueue_add sets it):
@@ -318,6 +318,8 @@ static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queu
     }
     if (queued == 0)
         return NULL;
+    if (sigset_has(queued, SIGKILL_))
+        queued = sig_mask(SIGKILL_);
     sigset_t_ first = (queued & SYNCHRONOUS_MASK) ? (queued & SYNCHRONOUS_MASK) : queued;
     int sig = __builtin_ctzll(first) + 1;
     list_for_each_entry(queue, sigqueue, queue) {
@@ -2238,8 +2240,11 @@ static bool signal_refusable(int sig, struct siginfo_ info) {
 }
 
 // Sends sig with info to task's process, or with to_thread to that thread
-// alone, if the caller may signal it. Called with pids_lock held.
+// alone, if the caller may signal it. Called with pids_lock held. Whether
+// there is such a signal comes after whether there is such a process.
 static int kill_task(struct task *task, int sig, struct siginfo_ info, bool to_thread) {
+    if (sig < 0 || sig >= NUM_SIGS)
+        return _EINVAL;
     if (!kill_permitted(task))
         return _EPERM;
     // Until it is waited for, an ended process still takes (and ignores) one.
@@ -2300,8 +2305,6 @@ static int kill_everything(int sig, struct siginfo_ info) {
 // process tgid when that is nonzero.
 static int do_kill(pid_t_ pid, int sig, pid_t_ tgid, struct siginfo_ info, bool to_thread) {
     STRACE("kill(%d, %d)", pid, sig);
-    if (sig < 0 || sig >= NUM_SIGS)
-        return _EINVAL;
     if (pid == 0)
         pid = -current->group->pgid;
 

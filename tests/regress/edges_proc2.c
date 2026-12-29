@@ -528,6 +528,48 @@ static void sending(void) {
     CHECK(old.sa_handler == SIG_DFL, "SA_RESETHAND");
 }
 
+// A signal number that is none is looked at after the process it is for, and
+// SIGKILL goes before what a stopped process has waiting.
+static void odd_signals(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        pause();
+        _exit(0);
+    }
+    int fd = (int) syscall(SYS_pidfd_open, pid, 0), status;
+    siginfo_t info = {.si_code = SI_QUEUE};
+    FAILS(kill(pid, 65), EINVAL, "kill with signal 65");
+    FAILS(kill(pid, -1), EINVAL, "kill with signal -1");
+    FAILS(syscall(SYS_tgkill, pid, pid, 65), EINVAL, "tgkill with signal 65");
+    FAILS(syscall(SYS_rt_sigqueueinfo, pid, 65, &info), EINVAL, "rt_sigqueueinfo with signal 65");
+    FAILS(syscall(SYS_pidfd_send_signal, fd, 65, NULL, 0), EINVAL, "pidfd_send_signal with signal 65");
+    FAILS(kill(-getpgrp(), 65), EINVAL, "kill of a group with signal 65");
+
+    kill(pid, SIGSTOP);
+    CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status), "the process stops");
+    kill(pid, SIGTERM);
+    syscall(SYS_tgkill, pid, pid, SIGQUIT);
+    kill(pid, SIGKILL);
+    struct pollfd poll_fd = {.fd = fd};
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_status == SIGKILL,
+            "SIGKILL goes before SIGQUIT");
+    CHECK(poll(&poll_fd, 1, 0) == 0, "a pidfd before the wait");
+    waitpid(pid, &status, 0);
+    // POLLHUP came with Linux 6.9.
+    poll_fd.events = POLLIN;
+    CHECK(poll(&poll_fd, 1, 1000) == 1 && (poll_fd.revents & ~POLLHUP) == POLLIN, "a pidfd after the wait");
+#ifdef __aarch64__
+    CHECK(poll_fd.revents & POLLHUP, "which is hung up");
+#endif
+    info = (siginfo_t) {.si_code = SI_QUEUE};
+    FAILS(kill(pid, 65), ESRCH, "kill of no process with signal 65");
+    FAILS(kill(-pid, 65), ESRCH, "kill of no group with signal 65");
+    FAILS(syscall(SYS_tgkill, pid, pid, 65), ESRCH, "tgkill of no thread with signal 65");
+    FAILS(syscall(SYS_rt_sigqueueinfo, pid, 65, &info), ESRCH, "rt_sigqueueinfo of no process with signal 65");
+    FAILS(syscall(SYS_pidfd_send_signal, fd, 65, NULL, 0), ESRCH, "pidfd_send_signal of no process with signal 65");
+    close(fd);
+}
+
 // A signal that ends the process does so also while it waits for that signal,
 // unless it is blocked, or would leave a core.
 static void waiting_for_the_end(void) {
@@ -1146,6 +1188,7 @@ int main(int argc, char **argv) {
     job_control();
     alternate_stacks();
     sending();
+    odd_signals();
     waiting_for_the_end();
     inheritance_locks();
     across_exec(argv[0]);

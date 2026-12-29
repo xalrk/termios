@@ -296,6 +296,7 @@ static int end_stuck_threads(struct tgroup *group, _Atomic bool *stop) {
 // Frees an ended process, its leader and its group (pids_lock held): what
 // reaping it leaves.
 static void release_zombie(struct task *leader) {
+    pidfd_notify_reaped(leader->pid);
     cond_destroy(&leader->group->child_exit);
     cond_destroy(&leader->group->thread_left);
     task_leave_session(leader);
