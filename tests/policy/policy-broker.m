@@ -848,9 +848,9 @@ static void test_host_bus_requests(void) {
     }) == 0);
     end_grants_in_prompt = false;
     prompts = 3;
-    unsigned long before = guest_policy_departures();
+    unsigned long departures = guest_policy_departures();
     guest_policy_clear_session();
-    CHECK(guest_policy_departures() == before + 1);
+    CHECK(guest_policy_departures() == departures + 1);
     guest_policy_clear_session();
     CHECK(!guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF));
