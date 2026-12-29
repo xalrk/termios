@@ -390,9 +390,10 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     bool has_umask = task->fs != NULL;
     mode_t_ umask = 0;
     if (has_umask) {
-        lock(&task->fs->lock);
-        umask = task->fs->umask;
-        unlock(&task->fs->lock);
+        struct fs_info *fs = task->fs; // read once, as in proc_fs_readlink
+        lock(&fs->lock);
+        umask = fs->umask;
+        unlock(&fs->lock);
     }
 
     char comm[sizeof(task->comm)];
@@ -1088,9 +1089,12 @@ static int proc_fs_readlink(struct proc_entry *entry, char *buf, bool root) {
         proc_put_task(task);
         return err;
     }
-    lock(&task->fs->lock);
-    struct fd *dir = fd_retain(root ? task->fs->root : task->fs->pwd);
-    unlock(&task->fs->lock);
+    // Read once: a child still being made shares its parent's until it gets
+    // its own, and the lock taken here must be the one released.
+    struct fs_info *fs = task->fs;
+    lock(&fs->lock);
+    struct fd *dir = fd_retain(root ? fs->root : fs->pwd);
+    unlock(&fs->lock);
     proc_put_task(task);
     int err = generic_getpath_seen(dir, buf, NULL);
     fd_close(dir);
