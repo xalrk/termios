@@ -18,6 +18,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestConsent.h"
 #import "ImportedFonts.h"
+#import "InboundFiles.h"
 #define HAVE_IMPORTED_FONTS 1
 #endif
 
@@ -1311,6 +1312,13 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark Keyboard Actions
 
 - (void)paste:(id)sender {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // Asked without reading the clipboard, so iOS shows no question of its own.
+    if (!UIPasteboard.generalPasteboard.hasStrings && !UIPasteboard.generalPasteboard.hasURLs) {
+        inbound_files_show_notice(@"The clipboard holds no text");
+        return;
+    }
+#endif
     [self pasteText:UIPasteboard.generalPasteboard.string];
 }
 
