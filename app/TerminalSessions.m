@@ -400,7 +400,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     cell.accessibilityLabel = [NSString stringWithFormat:@"%@%@", session.displayTitle,
                                session.attentionReason.length ? @", needs attention" : @""];
     cell.accessibilityValue = [@[status ?: @"", preview ?: @""] componentsJoinedByString:@", "];
-    cell.accessibilityTraits = session == self.active ? UIAccessibilityTraitSelected : UIAccessibilityTraitNone;
+    cell.accessibilityTraits = UIAccessibilityTraitButton | (session == self.active ? UIAccessibilityTraitSelected : 0);
     return cell;
 }
 
