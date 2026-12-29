@@ -328,7 +328,8 @@ restart:;
 }
 
 int path_normalize(struct fd *at, const char *path, char *out, int flags) {
-    if (strcmp(path, "") == 0)
+    // Without a task, as when the app could not open the root, there is no path.
+    if (strcmp(path, "") == 0 || current == NULL)
         return _ENOENT;
 
     // start with root or cwd, depending on whether it starts with a slash;

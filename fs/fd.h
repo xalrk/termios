@@ -305,6 +305,9 @@ void fd_priv_drop(struct fd *fd);
 // Counts a descriptor as open for writing on the mount it was reached through,
 // until its last close: EROFS if that is read-only. fd_mount_put is that end.
 int fd_write_hold(struct fd *fd);
+// The same for an open regular file and its inode, which no program is started
+// from then: ETXTBSY if one runs. For a file system that counts them.
+int fd_write_hold_file(struct fd *fd);
 void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;

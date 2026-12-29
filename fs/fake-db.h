@@ -44,6 +44,11 @@ struct fakefs_db {
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd);
 int fake_db_deinit(struct fakefs_db *fs);
+// For the steps of fake_db_init. The first logs the database's last error and
+// returns the errno for it, ENOSPC for a full disk; the second ends a
+// transaction that is open, if one is.
+int fake_db_error(struct fakefs_db *fs, const char *what);
+void fake_db_undo(struct fakefs_db *fs);
 
 // A locked section: db_begin_read or db_begin_write, then db_commit or
 // db_rollback. Every function below that takes a struct fakefs_db must be
@@ -105,11 +110,13 @@ void inode_try_cleanup(struct fakefs_db *fs, inode_t inode);
         "primary key (inode, name)) without rowid;" \
     "create trigger if not exists xattrs_cleanup after delete on stats " \
     "begin delete from xattrs where inode = old.inode; end;"
+#define FAKEFS_HAS_XATTRS_SQL "select 1 from sqlite_master where type = 'table' and name = 'xattrs'"
 // What one inode's values may add up to.
 #define FAKEFS_XATTRS_MAX (1 << 20)
 
 // The results are those of the operations in struct fs_ops (kernel/fs.h).
-// They never end the app: a guest can fill the disk with values, and is told
+// Without space for the table (fs/fake-migrate.c) no file has any, and a new
+// one is ENOSPC. They never end the app: a guest can fill the disk with values, and is told
 // ENOSPC. After an error the section must end with db_finish, whose result
 // is the operation's.
 ssize_t inode_xattr_get(struct fakefs_db *fs, inode_t inode, const char *name, void *value, size_t size);

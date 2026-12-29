@@ -1939,9 +1939,18 @@ static int tmpfs_futime(struct fd *fd, struct timespec atime, struct timespec mt
 
 // ======== EXTENDED ATTRIBUTES ========
 
-// The inode of a call: the open file's, or path's. Caller holds fs->lock.
-static struct tmp_inode *xattr_inode(struct tmp_fs *fs, const char *path, struct fd *fd) {
-    return fd != NULL ? fd->tmpfs.inode : walk(fs, path);
+// The inode of a call: the open file's, or path's, which must let the caller
+// at the attribute name (NULL for all of them). Caller holds fs->lock.
+static struct tmp_inode *xattr_inode(struct tmp_fs *fs, const char *path, struct fd *fd, const char *name, bool write) {
+    if (fd != NULL)
+        return fd->tmpfs.inode;
+    struct tmp_inode *inode = walk(fs, path);
+    if (IS_ERR(inode) || name == NULL)
+        return inode;
+    struct statbuf stat;
+    stat_copy(inode, &stat);
+    int err = xattr_check(stat.mode, stat.uid, stat.gid, name, write);
+    return err < 0 ? ERR_PTR(err) : inode;
 }
 
 // The pointer to the attribute, or to the NULL at the end of the list.
@@ -1956,7 +1965,7 @@ static ssize_t tmpfs_getxattr(struct mount *mount, const char *path, struct fd *
         size_t size) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
-    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, false);
     ssize_t res;
     if (IS_ERR(inode)) {
         res = PTR_ERR(inode);
@@ -1973,7 +1982,7 @@ static ssize_t tmpfs_getxattr(struct mount *mount, const char *path, struct fd *
 static ssize_t tmpfs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
-    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, NULL, false);
     ssize_t res = IS_ERR(inode) ? PTR_ERR(inode) : 0;
     for (struct tmp_xattr *xattr = res == 0 ? inode->xattrs : NULL; xattr != NULL; xattr = xattr->next) {
         if (!xattr_listed(xattr->data))
@@ -2034,7 +2043,7 @@ static int tmpfs_setxattr(struct mount *mount, const char *path, struct fd *fd, 
         size_t size, int flags) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
-    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, true);
     int err = IS_ERR(inode) ? PTR_ERR(inode) : xattr_set_locked(inode, name, value, size, flags);
     unlock(&fs->lock);
     return err;
@@ -2043,7 +2052,7 @@ static int tmpfs_setxattr(struct mount *mount, const char *path, struct fd *fd, 
 static int tmpfs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
-    struct tmp_inode *inode = xattr_inode(fs, path, fd);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, true);
     int err = IS_ERR(inode) ? PTR_ERR(inode) : 0;
     if (err == 0) {
         struct tmp_xattr **at = xattr_find(inode, name), *xattr = *at;
@@ -2420,8 +2429,6 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
         return ERR_PTR(_EROFS);
     if ((flags & O_NOATIME_) && !fs_superuser() && current->fsuid != stat.uid)
         return ERR_PTR(_EPERM);
-    if (writes && inode_is_executing(old->mount, stat.inode))
-        return ERR_PTR(_ETXTBSY);
     int err = access_check(&stat, ((flags & O_WRONLY_) ? 0 : AC_R) | (writes || (flags & O_TRUNC_) ? AC_W : 0));
     if (err < 0)
         return ERR_PTR(err);
@@ -2433,16 +2440,6 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->tmpfs.inode = tmp_inode_get(inode);
     fd->tmpfs.dir_pos = NULL;
     fd->tmpfs.flock = FLOCK_NONE;
-    if (writes && (flags & O_TRUNC_)) {
-        lock(&inode->lock);
-        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
-            err = _EPERM;
-        else
-            err = file_resize_locked(inode, 0);
-        if (err == 0)
-            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
-        unlock(&inode->lock);
-    }
     unlock(&fs->lock);
     mount_retain(old->mount);
     fd->mount = old->mount;
@@ -2454,8 +2451,22 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->flags = flags;
     inode_retain(old->inode);
     fd->inode = old->inode;
-    if (err == 0 && writes)
-        err = fd_write_hold(fd);
+    // Counted as open for writing before anything is changed: no program is
+    // started from the file from here on, and none runs from it (ETXTBSY).
+    if (writes || (flags & O_TRUNC_))
+        err = fd_write_hold_file(fd);
+    if (err == 0 && (flags & O_TRUNC_)) {
+        lock(&fs->lock);
+        lock(&inode->lock);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        unlock(&inode->lock);
+        unlock(&fs->lock);
+    }
     // As in generic_openat: opened for writing by someone other than root,
     // it loses its set-user-ID and set-group-ID bits.
     if (err == 0 && writes && !fs_superuser() && setattr_chown_mode(stat.mode) != stat.mode)

@@ -58,7 +58,7 @@ Some calls that exist answer less than Linux does:
 - `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
 - all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
-- extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
+- extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. When an update of the app has no space left to add them to its database, setting one fails with `ENOSPC` until a later start of the app finds the space. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;
 - the number of mappings is not limited (`vm.max_map_count`);
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
@@ -70,7 +70,7 @@ Some calls that exist answer less than Linux does:
 
 - there is one mount namespace, and every mount is private: `MS_SHARED` and `MS_UNBINDABLE` fail with `EINVAL`, and so does unmounting with `MNT_EXPIRE`;
 - nothing can be mounted on `/`, and a folder that the app mounted as a file system of its own cannot be moved (`EPERM`);
-- a bind mount finds what it shows by name. It follows a rename, but it is empty once the source is removed, and shows what is made there later under the same name;
+- a bind mount finds what it shows by name. It follows a rename. Removing the source, or renaming another file over it, fails with `EBUSY`, where Linux allows both and the mount keeps the original;
 - a file open through a bind mount also keeps the file system it belongs to busy;
 - `noatime`, `nodiratime`, `relatime`, and `sync` are accepted and change nothing. A remount changes the size limits of a tmpfs; other file systems ignore new options;
 - the flags the app mounted a file system with, and `nosuid` and `nodev` of a FUSE mount that is not root's, stay through every remount and bind.
