@@ -9,6 +9,7 @@
 #import "TerminalView.h"
 #import "TerminalOutputBuffer.h"
 #import "TerminalArgs.h"
+#import "TerminalPaste.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -80,7 +81,8 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *pendingInput;
 @property (nonatomic) NSUInteger pendingInputOffset;
 @property (nonatomic) BOOL inputRetryScheduled;
-@property (nonatomic) CFAbsoluteTime lastInputProgress;
+// How long the program has taken nothing, counted while the app runs.
+@property (nonatomic) int inputStalledMilliseconds;
 // Recent output, replayed if the web content process has to be restarted;
 // main thread only
 @property (nonatomic) NSMutableData *replayData;
@@ -987,7 +989,7 @@ static CFAbsoluteTime spareCreated;
     }
     if (self.pendingInput == nil) {
         self.pendingInput = [NSMutableData new];
-        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
+        self.inputStalledMilliseconds = 0;
     }
     // Input waiting for the program is capped; beyond that it is refused
     // with a bell rather than held without limit.
@@ -1032,16 +1034,18 @@ static CFAbsoluteTime spareCreated;
         if (written <= 0)
             break;
         self.pendingInputOffset += (NSUInteger) written;
-        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
+        self.inputStalledMilliseconds = 0;
     }
+    lock(&tty->lock);
+    bool lineMode = (tty->termios.lflags & ICANON_) != 0;
+    unlock(&tty->lock);
+    release_tty(tty);
     if (self.pendingInputOffset >= pending.length) {
         [self discardPendingInput];
         return;
     }
-    // Nothing taken for two seconds: the program is not reading, or a pasted
-    // line longer than the terminal's 4 KiB line buffer can never complete in
-    // canonical mode. Give up on the rest, with a bell, so typing works again.
-    if (CFAbsoluteTimeGetCurrent() - self.lastInputProgress > 2) {
+    // Give up on the rest, with a bell, so typing works again.
+    if (terminal_paste_stalled(self.inputStalledMilliseconds, lineMode)) {
         NSLog(@"terminal: dropped %lu bytes of input the program did not read",
               (unsigned long) (pending.length - self.pendingInputOffset));
         [self discardPendingInput];
@@ -1054,8 +1058,10 @@ static CFAbsoluteTime spareCreated;
     }
     if (!self.inputRetryScheduled) {
         self.inputRetryScheduled = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        int delay = terminal_paste_retry_delay(self.inputStalledMilliseconds);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * (int64_t) NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             self.inputRetryScheduled = NO;
+            self.inputStalledMilliseconds += delay;
             [self drainPendingInput];
         });
     }
