@@ -294,6 +294,10 @@ bool proc_fd_is_mounts(struct fd *fd) {
     return fd->ops == &proc_mounts_fdops;
 }
 
+bool proc_fd_is_file(struct fd *fd) {
+    return fd->ops == &procfs_fdops || proc_fd_is_mounts(fd);
+}
+
 static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char *buf, size_t bufsize) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);

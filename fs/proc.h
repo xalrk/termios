@@ -86,6 +86,8 @@ void proc_mounts_changed(void);
 struct fd;
 // Whether fd is such a table, the one regular file epoll takes.
 bool proc_fd_is_mounts(struct fd *fd);
+// Whether fd is a file of /proc.
+bool proc_fd_is_file(struct fd *fd);
 struct task;
 bool proc_task_waits(struct task *task);
 struct mm;

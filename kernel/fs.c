@@ -703,10 +703,12 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
     if (fd->ops->read) {
         res = fd->ops->read(fd, buf, size);
     } else if (fd->ops->pread) {
+        lock(&fd->lock); // the position, and what /proc keeps with the file
         res = fd->ops->pread(fd, buf, size, fd->offset);
         if (res > 0) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
+        unlock(&fd->lock);
     } else {
         return fd_no_rw(fd);
     }
@@ -731,10 +733,12 @@ static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
     if (fd->ops->write) {
         res = fd->ops->write(fd, buf, size);
     } else if (fd->ops->pwrite) {
+        lock(&fd->lock);
         res = fd->ops->pwrite(fd, buf, size, fd->offset);
         if (res > 0) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
+        unlock(&fd->lock);
     } else {
         return fd_no_rw(fd);
     }

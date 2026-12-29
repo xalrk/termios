@@ -1131,7 +1131,10 @@ static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf)
     if (fd == NULL)
         return err == _EPERM ? _EACCES : err == _EBADF ? _ENOENT : err;
     off_t_ pos = 0;
-    if (S_ISREG(fd->type) && fd->ops->lseek != NULL && !(fd->flags & O_PATH_)) {
+    if (proc_fd_is_file(fd)) {
+        // Perhaps the very file being read, which is locked.
+        pos = __atomic_load_n(&fd->offset, __ATOMIC_RELAXED);
+    } else if (S_ISREG(fd->type) && fd->ops->lseek != NULL && !(fd->flags & O_PATH_)) {
         lock(&fd->lock);
         pos = fd->ops->lseek(fd, 0, LSEEK_CUR);
         unlock(&fd->lock);
