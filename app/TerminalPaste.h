@@ -79,6 +79,22 @@ static inline bool terminal_paste_needs_confirmation(const char *text, size_t le
     return false;
 }
 
+// How many lines a paste enters: CR LF, LF, and CR each end one, and a break
+// at the very end starts no further line. 0 when there is no line break.
+static inline size_t terminal_paste_lines(const char *text, size_t length) {
+    size_t breaks = 0;
+    bool ended = false;
+    for (size_t i = 0; i < length; i++) {
+        ended = text[i] == '\n' || text[i] == '\r';
+        if (!ended)
+            continue;
+        breaks++;
+        if (text[i] == '\r' && i + 1 < length && text[i + 1] == '\n')
+            i++;
+    }
+    return breaks == 0 || ended ? breaks : breaks + 1;
+}
+
 // A preview of at most maxChars characters of text for the confirmation,
 // with control characters written as escapes (\n, \r, \t, \e, \xHH) so
 // they can be seen. Returns the bytes written to out, which must hold
@@ -140,6 +156,21 @@ static inline size_t terminal_paste_one_line(const char *text, size_t length, ch
         out[n++] = (char) c;
     }
     return n;
+}
+
+// Whether to give up on input the program has not taken, after `stalled`
+// milliseconds without it taking any. A pasted line longer than the
+// terminal's 4 KiB line buffer never completes while the program reads whole
+// lines (canonical mode), so that ends after two seconds. Otherwise the
+// program is only busy, as a large paste makes it, and gets a minute.
+static inline bool terminal_paste_stalled(int stalled, bool line_mode) {
+    return stalled > (line_mode ? 2000 : 60000);
+}
+
+// Milliseconds until the program is offered the rest again: soon while it is
+// reading, less often once it has stopped.
+static inline int terminal_paste_retry_delay(int stalled) {
+    return stalled < 2000 ? 10 : 100;
 }
 
 #endif

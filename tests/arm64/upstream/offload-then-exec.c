@@ -7,7 +7,8 @@
 // at the exec, and a umask with 022 set. Those become the handler's own
 // before it runs, so a process sharing them cannot move the working folder
 // while the handler asks (sudo's prompt). A handler that works on host files
-// (no NATIVE_HANDLER_GUEST_ARGS) runs for root only.
+// (no NATIVE_HANDLER_GUEST_ARGS) runs for root only, and none runs for a task
+// that another thread gave a seccomp filter after the command was looked up.
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -79,7 +80,7 @@ int __wrap_do_execve(const char *file, size_t argc, const char *argv, const char
     return exec_result;
 }
 
-static bool as_root, ask;
+static bool as_root, ask, talk;
 // A process of the user sharing the handler's fs state and descriptor table
 // (CLONE_FS, CLONE_FILES), which acts while the handler asks.
 static struct fs_info *peer_fs;
@@ -95,6 +96,10 @@ static int handler(void *context, const char *file, int argc, char **argv, int i
         assert(!IS_ERR(elsewhere));
         fs_chdir(peer_fs, elsewhere);
         peer_fs->umask = 0;
+    }
+    if (talk) {
+        assert(write(out, "output", 6) == 6);
+        return 0;
     }
     if (!ask)
         return 3;
@@ -162,6 +167,14 @@ int main(int argc, char **argv) {
     assert(exec_calls == 1 && strcmp(exec_path, "/bin/prog") == 0);
     assert(strcmp(exec_args, "prog one two") == 0 && strcmp(exec_env, "A=1 B=2") == 0);
     assert(seen_uid == 1000 && seen_euid == 1000 && seen_gid == 1000 && !seen_secure);
+
+    // With a seccomp filter the handler does not run: the caller goes on to
+    // the guest's own file.
+    user_ids();
+    current->seccomp_mode = SECCOMP_MODE_FILTER_;
+    as_root = true;
+    assert(run() == _ENOEXEC && exec_calls == 0 && exit_status == -1 && current->euid == 1000);
+    current->seccomp_mode = 0;
 
     // As root: every id, and secure mode for that exec only.
     user_ids();
@@ -250,6 +263,37 @@ int main(int argc, char **argv) {
         native_offload_exec("[builtin]", "/bin/hostprog", 2, host_packed, "");
     assert(host_calls == 1 && exit_status == 0);
     current->euid = 1000;
+
+    // Its output into a set-user-ID file: a user's takes the bit away, as a
+    // write of the user's would; root's leaves it. Either run is a new
+    // program for whatever counts them. In a tmpfs, whose modes no host kernel
+    // sees: one that runs this test for a user takes the bit away by itself.
+    user_ids();
+    current->euid = current->fsuid = 0;
+    assert(generic_mkdirat(AT_PWD, "/mem", 0755) == 0);
+    assert(do_mount(&tmpfs, "tmpfs", "/mem", "", 0) == 0);
+    talk = true;
+    for (int root = 0; root < 2; root++) {
+        user_ids();
+        current->euid = current->fsuid = 0;
+        struct fd *tool = generic_open("/mem/tool", O_RDWR_ | O_CREAT_ | O_TRUNC_, 0755);
+        assert(!IS_ERR(tool));
+        struct attr mode = make_attr(mode, 04755);
+        fs_priv_changed(&mode);
+        assert(tool->mount->fs->fsetattr(tool, mode) == 0);
+        f_close(1);
+        assert(f_install(fd_retain(tool), 0) == 1);
+        if (!root)
+            user_ids();
+        unsigned programs = current->group->exec_count;
+        assert(run() == -1000 && exit_status == 0);
+        soft(current->group->exec_count == programs + 1, "native-new-program: a native command did not count as one");
+        struct statbuf stat;
+        assert(tool->mount->fs->fstat(tool, &stat) == 0 && stat.size == 6);
+        soft((stat.mode & 07777) == (root ? 04755 : 0755), root ? "native-output-root: root's output took the set-user-ID bit" :
+                "native-output-user: a user's output left the set-user-ID bit");
+        fd_close(tool);
+    }
 
     if (soft_failures > 0) {
         printf("offload-then-exec: %d failure(s)\n", soft_failures);

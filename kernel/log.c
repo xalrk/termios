@@ -35,8 +35,10 @@ static lock_t log_lock = LOCK_INITIALIZER;
 #define SYSLOG_ACTION_SIZE_BUFFER_ 10
 
 static int syslog_read(addr_t buf_addr, int_t len, int flags) {
-    if (len < 0)
+    if (buf_addr == 0 || len < 0)
         return _EINVAL;
+    if (len == 0)
+        return 0;
     if ((flags & FIFO_LAST) && (size_t) len > log_max_since_clear)
         len = log_max_since_clear;
     // Never more than the buffer holds: fifo_read copies nothing when asked
@@ -56,6 +58,9 @@ static int syslog_read(addr_t buf_addr, int_t len, int flags) {
 
 static int do_syslog(int type, addr_t buf_addr, int_t len) {
     int res;
+    // Anyone may read the whole log and its size (dmesg); the rest is root's.
+    if (type != SYSLOG_ACTION_READ_ALL_ && type != SYSLOG_ACTION_SIZE_BUFFER_ && !superuser())
+        return _EPERM;
     switch (type) {
         case SYSLOG_ACTION_READ_:
             return syslog_read(buf_addr, len, 0);
@@ -80,8 +85,9 @@ static int do_syslog(int type, addr_t buf_addr, int_t len) {
         case SYSLOG_ACTION_OPEN_:
         case SYSLOG_ACTION_CONSOLE_OFF_:
         case SYSLOG_ACTION_CONSOLE_ON_:
-        case SYSLOG_ACTION_CONSOLE_LEVEL_:
             return 0;
+        case SYSLOG_ACTION_CONSOLE_LEVEL_:
+            return len < 1 || len > 8 ? _EINVAL : 0;
         default:
             return _EINVAL;
     }

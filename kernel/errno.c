@@ -92,10 +92,19 @@ int err_map(int err) {
         ERRCASE(EINPROGRESS)
         ERRCASE(ESTALE)
         ERRCASE(EDQUOT)
+        ERRCASE(ECANCELED)
+#ifdef __APPLE__
+        // Errors that only Darwin has.
+        case ENOATTR: return _ENODATA;
+        case EFTYPE: return _EINVAL;
+        case EPROCLIM: return _EAGAIN;
+#endif
     }
 #undef ERRCASE
     printk("unknown error %d\n", err);
-    return -(err | 0x1000);
+    // Within the 4095 numbers that programs know as errors: anything beyond
+    // them is the result of a call that succeeded, such as a length.
+    return _EIO;
 }
 
 int errno_map() {

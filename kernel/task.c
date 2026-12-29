@@ -57,15 +57,29 @@ uint64_t task_boot_clock_ns(void) {
     return (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+_Atomic int pid_last = 0;
+#define PIDS_RESERVED 300
+
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
-    static int cur_pid = 0;
+    int cur_pid = pid_last;
+    int tried = 0;
     do {
+        // Every number taken: looking on would keep pids_lock for ever.
+        if (tried++ == 2 * MAX_PID) {
+            unlock(&pids_lock);
+            return NULL;
+        }
+        // As on Linux, pid_max itself is no number, and the lowest ones are
+        // not used again: those of what started first.
         cur_pid++;
-        if (cur_pid > MAX_PID) cur_pid = 1;
+        if (cur_pid >= MAX_PID)
+            cur_pid = PIDS_RESERVED;
     } while (!pid_empty(&pids[cur_pid]));
+    pid_last = cur_pid;
     struct pid *pid = &pids[cur_pid];
     pid->id = cur_pid;
+    pid->serial++;
     list_init(&pid->session);
     list_init(&pid->pgroup);
 
@@ -96,6 +110,10 @@ struct task *task_create_(struct task *parent) {
     task->sighand_release_deferred = NULL;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
+    task->exit_signal = EXIT_SIGNAL_NONE; // clone sets it
+    // Taken over as the task joins its process (seccomp_inherit).
+    task->seccomp_mode = 0;
+    task->seccomp_filter = NULL;
     // Offload state belongs to one execution, never a copied/forked child.
     task->native_pid = 0;
     task->is_native_proxy = false;
@@ -120,16 +138,12 @@ struct task *task_create_(struct task *parent) {
     task->blocking = false;
     // A new thread starts in user code, not in its parent's clone().
     task->in_syscall = false;
-    {
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        task->last_unblocked_ns = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-    }
+    task->in_handler = false;
     list_init(&task->children);
     list_init(&task->siblings);
     if (parent != NULL) {
         task->parent = parent;
-        list_add(&parent->children, &task->siblings);
+        list_add_tail(&parent->children, &task->siblings); // a wait takes the oldest
     }
     unlock(&pids_lock);
 
@@ -144,6 +158,14 @@ struct task *task_create_(struct task *parent) {
     task->futex_pipe[0] = -1;
     task->futex_pipe[1] = -1;
     task->did_exec = false;
+    task->default_timer_slack_ns = task->timer_slack_ns;
+    if (task->sched.reset_on_fork) {
+        task->sched.reset_on_fork = false;
+        task->sched.policy = 0;
+        task->sched.priority = 0;
+        if (task->sched.nice < 0)
+            task->sched.nice = 0;
+    }
     lock_init(&task->general_lock);
 
     task->sockrestart = (struct task_sockrestart) {};
@@ -180,6 +202,7 @@ static void flush_deferred_frees(void) {
 void task_destroy(struct task *task) {
     list_remove(&task->siblings);
     pid_get(task->pid)->task = NULL;
+    seccomp_drop(task); // of one that never ran
 
     // Flush old deferred frees first — they've had time to quiesce.
     flush_deferred_frees();
@@ -225,6 +248,14 @@ static void task_run_tlb_cleanup(void *arg) {
 }
 
 void task_run_current() {
+    // Only now is task->thread surely this thread's own id: until
+    // pthread_create has stored it (it may return after this thread runs),
+    // it may be the id copied from the parent (init's, the app's thread),
+    // which a halt must never signal. The same value either way.
+    // The command-line build runs its first process on the main thread, whose
+    // CPU time others read by this id as well.
+    current->thread = pthread_self();
+    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     native_offload_freeze_registry();
     struct cpu_state *cpu = &current->cpu;
     struct tlb *tlb = calloc(1, sizeof(struct tlb));
@@ -285,12 +316,6 @@ void task_run_current() {
 
 static void *task_thread(void *vtask) {
     current = vtask;
-    // Only now is task->thread surely this thread's own id: until
-    // pthread_create has stored it (it may return after this thread runs),
-    // it may be the id copied from the parent (init's, the app's thread),
-    // which a halt must never signal. The same value either way.
-    current->thread = pthread_self();
-    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     // A new thread inherits the signal mask of the thread that created it.
     // An app that starts guest processes from a GCD worker hands every guest
     // thread a mask with SIGUSR1 blocked (Darwin workqueue threads block all
@@ -356,6 +381,7 @@ void task_discard_unstarted(struct task *task) {
         sighand_release(sighand);
     }
     if (group_dead) {
+        cpu_timers_free(group);
         task_leave_session(task);
         list_remove(&group->pgroup);
         cond_destroy(&group->child_exit);

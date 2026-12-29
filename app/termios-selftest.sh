@@ -22,6 +22,9 @@ HEARTBEAT=${TERMIOS_SELFTEST_HEARTBEAT:-90}
 
 # termios doctor terminal: the app answers OSC 6973 "?" on the terminal with
 # its layout report, base64-encoded, as input; it is read here in raw mode.
+# The query carries the time: the app leaves one that waited behind output for
+# longer than the reads below last unanswered, as the answer would arrive on
+# the shell's command line.
 terminal_report() {
     if ! saved=$(stty -g < /dev/tty 2>/dev/null); then
         echo "termios doctor terminal: needs to run in a terminal" >&2
@@ -33,7 +36,7 @@ terminal_report() {
     # terminal is still drawing. Gives up after 15 s without a byte.
     stty raw -echo min 0 time 50 < /dev/tty
     bel=$(printf '\007')
-    printf '\033]6973;?\007' > /dev/tty
+    printf '\033]6973;?;%s\007' "$(date +%s)" > /dev/tty
     reply= waits=0
     while [ "$waits" -lt 3 ]; do
         chunk=$(dd bs=4096 count=1 < /dev/tty 2>/dev/null)
@@ -397,6 +400,23 @@ c_memory_entitlements() {
 c_memory() {
     f=$(facts)
     info "$(echo "$f" | json_value available | awk '{ printf "%d", $1 / 1048576 }') MiB available, footprint $(echo "$f" | json_value footprint | awk '{ printf "%d", $1 / 1048576 }') MiB, limit about $(echo "$f" | json_value limit_estimate | awk '{ printf "%d", $1 / 1048576 }') MiB of $(echo "$f" | json_value physical | awk '{ printf "%d", $1 / 1048576 }') MiB"
+}
+c_dev_links() {
+    got=$(echo in | cat /dev/stdin 2>&1)
+    [ "$got" = in ] || { fail "/dev/stdin: $got"; return; }
+    got=$( (echo out > /dev/stdout) 2>&1)
+    [ "$got" = out ] || { fail "/dev/stdout: $got"; return; }
+    got=$( (echo err > /dev/stderr) 2>&1)
+    [ "$got" = err ] || { fail "/dev/stderr: $got"; return; }
+    got=$(cat /dev/fd/7 7< /proc/self/comm 2>&1)
+    [ -n "$got" ] && [ -d /dev/fd ] || { fail "/dev/fd: $got"; return; }
+    shared=/dev/shm/termios-selftest-$$
+    if (: > "$shared") 2> /dev/null; then
+        rm -f "$shared"
+        pass "stdin, stdout, stderr, fd, and shm"
+    else
+        fail "/dev/shm: $(ls -ld /dev/shm 2>&1)"
+    fi
 }
 c_protection() {
     roots=$(facts | sed -n 's/.*"roots":\(\[[^]]*\]\).*/\1/p')
@@ -770,6 +790,7 @@ automatic() {
     check signature.keychain-groups 5 c_fact keychain_access_groups ""
     check signature.profile-expiry 5 c_profile_expiry
     check memory.now 5 c_memory
+    check state.dev-links 15 c_dev_links
     check state.data-protection 5 c_protection
     check state.debugger 5 c_fact debugger_attached "attached: "
     check state.thermal 5 c_fact thermal_state "thermal state "

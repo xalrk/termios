@@ -10,6 +10,9 @@ struct proc_entry {
     char **child_names;
     char *name;
     pid_t_ pid;
+    // Which holder of the number a /proc/PID directory is (struct pid), as a
+    // later process may get the same one.
+    dword_t pid_serial;
     sdword_t fd; // typedef might not have been read yet
     // The address space an open /proc/PID/mem is bound to (retained), as on
     // Linux: after the process runs a new program the descriptor no longer
@@ -32,6 +35,9 @@ struct proc_dir_entry {
 
     // file with custom show data function
     int (*show)(struct proc_entry *entry, struct proc_data *data);
+    // a read that goes on where another ended sees the same data, not the
+    // rest of newer data: a line would be cut by a change in between
+    bool kept;
     
     // file with a custom write function
     int (*update)(struct proc_entry *entry, struct proc_data *data);
@@ -73,8 +79,23 @@ struct proc_children {
 
 extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
+extern const struct fd_ops procfs_fdops;
+// Something was mounted or unmounted: tells who polls a table of mounts. No
+// locks held.
+void proc_mounts_changed(void);
+struct task;
+bool proc_task_waits(struct task *task);
+struct mm;
+// The pages an address space has now, as VmRSS counts them. Without wait, 0
+// when it is being changed.
+uint64_t mm_resident_pages(struct mm *mm, bool wait);
+extern struct proc_dir_entry proc_pid_fdinfo; // a file of /proc/PID/fdinfo
 extern struct proc_children proc_ish_children;
-extern struct proc_children proc_sys_fs_children; // /proc/sys/fs, kernel/fsnotify.c
+extern struct proc_children proc_sys_fs_inotify_children; // kernel/fsnotify.c
+extern struct proc_children proc_sys_children;
+
+// /proc/filesystems, fs/mount.c
+int proc_show_filesystems(struct proc_entry *entry, struct proc_data *buf);
 
 // /proc/mounts and /proc/PID/mountinfo, also shown under each PID.
 int proc_show_mounts(struct proc_entry *entry, struct proc_data *buf);

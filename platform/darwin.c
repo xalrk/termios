@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <limits.h>
 #include <stdio.h>
 #include <CommonCrypto/CommonCrypto.h>
@@ -198,8 +199,20 @@ void platform_set_thread_name(const char *name) {
     pthread_setname_np(name);
 }
 
-void platform_release_thread_memory_pressure(void) {
-    // Ask Darwin malloc zones to drop thread-local caches after guest thread
-    // groups exit; this is a host memory-pressure hint, not guest semantics.
+// Ask Darwin malloc zones to drop thread-local caches after guest thread
+// groups exit; this is a host memory-pressure hint, not guest semantics. It
+// comes a little later and on another thread: the threads that ended are still
+// giving back their stacks and caches, and the program that ended waits for
+// none of it. (It slept 50 ms here, and every program with threads took that
+// much longer to end.) One request serves all that end meanwhile.
+static atomic_bool relief_due;
+static void relieve_memory_pressure(void *UNUSED(context)) {
+    atomic_store(&relief_due, false);
     malloc_zone_pressure_relief(NULL, 0);
+}
+void platform_release_thread_memory_pressure(void) {
+    if (atomic_exchange(&relief_due, true))
+        return;
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, relieve_memory_pressure);
 }

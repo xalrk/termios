@@ -102,11 +102,16 @@ void handle_interrupt(int interrupt) {
         current->syscall_restart_nohand = false;
         current->syscall_restart_block = false;
         current->syscall_restart_untaken = false;
+        current->syscall_restart_always = false;
         current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
         bool fast_path_taken = false;
+
+        // A call seccomp refuses is over: x0 is its result.
+        if (current->seccomp_mode != 0 && !seccomp_allows(cpu))
+            goto syscall_made;
 
         // Fast path 1: fstat64 (syscall 80) - most common during Python import
         if (syscall_num == 80) {
@@ -179,8 +184,8 @@ void handle_interrupt(int interrupt) {
                 // restart their full timeout: a `timeout N` sleep never ends.)
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     switch (syscall_num) {
-                        case 98:  // futex: only an untimed wait
-                            current->syscall_restartable = cpu->regs[3] == 0;
+                        case 98:  // futex: only an untimed wait, or a lock's
+                            current->syscall_restartable = cpu->regs[3] == 0 || current->syscall_restart_always;
                             break;
                         case 25:  // fcntl: only a waiting lock (F_SETLKW, F_SETLKW64, F_OFD_SETLKW)
                             current->syscall_restartable = cpu->regs[1] == 7 ||
@@ -191,6 +196,9 @@ void handle_interrupt(int interrupt) {
                             break;
                         case 72:  // pselect6
                         case 73:  // ppoll: their timeout was written back
+                        case 133: // rt_sigsuspend
+                        case 188: // msgrcv
+                        case 189: // msgsnd
                             current->syscall_restartable = true;
                             current->syscall_restart_nohand = true;
                             break;
@@ -211,13 +219,21 @@ void handle_interrupt(int interrupt) {
                             current->syscall_restart_untaken = true;
                             break;
                         case 29:  // ioctl (a terminal change from the background)
+                        case 45:  // truncate (a lease)
+                        case 56:  // openat (a FIFO without its other end, a lease)
+                        case 182: // mq_timedsend, with an absolute deadline
+                        case 183: // mq_timedreceive
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
                         case 66:  // writev
+                        case 75:  // vmsplice
+                        case 76:  // splice
+                        case 77:  // tee
                         case 95:  // waitid
                         case 260: // wait4
                         case 202: // accept
+                        case 203: // connect
                         case 242: // accept4
                         case 206: // sendto
                         case 207: // recvfrom
@@ -231,7 +247,7 @@ void handle_interrupt(int interrupt) {
                     // A socket wait with a timeout ends with EINTR on Linux.
                     if (current->syscall_restartable) {
                         bool sending = syscall_num == 64 || syscall_num == 66 ||
-                            syscall_num == 206 || syscall_num == 211;
+                            syscall_num == 203 || syscall_num == 206 || syscall_num == 211;
                         bool socket_call = sending || syscall_num == 63 || syscall_num == 65 ||
                             syscall_num == 202 || syscall_num == 242 ||
                             syscall_num == 207 || syscall_num == 212;
@@ -269,6 +285,7 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+syscall_made:
         current->in_syscall = false;
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
@@ -307,21 +324,6 @@ void handle_interrupt(int interrupt) {
         // group may already be freed.
         if (current->exiting || current->group == NULL) {
             pthread_exit(NULL);
-        }
-        // Update deadlock detection state.
-        atomic_fetch_add(&current->group->syscall_count, 1);
-        // Update last_unblocked_ns for non-blocking syscalls only.
-        // Blocking calls (futex, epoll, ppoll, waitid, nanosleep) that
-        // return and retry should NOT refresh the timestamp, as they
-        // don't represent real forward progress.
-        if (syscall_num != 22 && syscall_num != 73 && syscall_num != 95 &&
-            syscall_num != 98 && syscall_num != 101) {
-            struct timespec _ts;
-            clock_gettime(CLOCK_MONOTONIC, &_ts);
-            uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-            current->last_unblocked_ns = now;
-            atomic_store_explicit(&current->group->last_progress_ns, now,
-                                  memory_order_relaxed);
         }
         // Check for pending group exit. When do_exit_group sends SIGKILL to
         // all threads, a thread stuck in a retrying syscall (e.g., musl's
