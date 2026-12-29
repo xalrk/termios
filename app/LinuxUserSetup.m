@@ -352,7 +352,8 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
     self.userField.text = @"mobile";
     self.userField.textContentType = UITextContentTypeUsername;
     self.userField.returnKeyType = UIReturnKeyNext;
-    self.passwordField = [self fieldWithPlaceholder:@"Password" label:@"Password" identifier:@"setup.password"];
+    self.passwordField = [self fieldWithPlaceholder:@"Password, at least 8 characters" label:@"Password"
+            identifier:@"setup.password"];
     self.confirmField = [self fieldWithPlaceholder:@"Password again" label:@"Password again"
             identifier:@"setup.confirm"];
     for (UITextField *field in @[self.passwordField, self.confirmField]) {
