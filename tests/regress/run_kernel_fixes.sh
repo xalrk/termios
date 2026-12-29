@@ -783,6 +783,8 @@ done
 host_check host_fakefs_nobind fakefs-nobind-ok pthread_rwlock_rdlock
 # A mount point is mounted, for the guest, from the moment its link exists.
 host_check host_bind_mount_link bind-mount-link-ok symlinkat
+# Who owns a mounted folder, and that it changes once.
+host_check host_bind_owner bind-owner-ok
 # Guest writes to the vDSO never reach the app's copy, and its host pages
 # keep their protection.
 host_check host_vdso_private vdso-private-ok

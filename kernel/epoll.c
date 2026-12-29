@@ -3,6 +3,7 @@
 #include "kernel/calls.h"
 #include "fs/poll.h"
 #include "fs/mem.h"
+#include "fs/proc.h"
 
 static struct fd_ops epoll_ops;
 
@@ -61,7 +62,7 @@ int_t sys_epoll_ctl(fd_t epoll_f, int_t op, fd_t f, addr_t event_addr) {
     if ((epoll->flags & O_PATH_) || fd == NULL || (fd->flags & O_PATH_))
         goto out;
     // Keep regular-file readiness in poll/select, not guest epoll.
-    if ((S_ISREG(fd->type) || S_ISDIR(fd->type) || mem_fd_lacks_poll(fd))) {
+    if ((S_ISREG(fd->type) && !proc_fd_is_mounts(fd)) || S_ISDIR(fd->type) || mem_fd_lacks_poll(fd)) {
         res = _EPERM;
         goto out;
     }

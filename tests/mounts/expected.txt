@@ -121,3 +121,19 @@ type_change_seen ok A file replaced by a folder on the host is a folder in the g
 host_long_path_nothing_created ok No file appears on the host under a shortened name
 cwd_moved_away ok A process whose folder moved out of the mount gets errors for relative paths, nothing in the guest root
 target_unicode_refused ok A mount point outside ASCII is refused
+owner_none ok Without a login user a mounted folder and its files are root's, and others cannot write there
+owner_point ok The mount point becomes the login user's, once, with its mode unchanged
+owner_files ok Files, folders, and links the guest has not seen before belong to the login user
+owner_create ok The login user makes files and folders in a mounted folder
+owner_edit ok The login user changes files made by other apps, also in a subfolder and a single mounted file
+owner_rename_delete ok The login user renames and deletes files made by other apps
+owner_others_refused ok Another user reads there and changes nothing
+owner_read_only ok A read-only mount refuses the login user, whose files there have no write bits
+owner_root_fs ok The directory that holds the mounts and the root file system stay root's, and the login user gives nothing away
+owner_seen_kept ok A file the guest already knew as root's stays root's
+owner_chown_wins ok A chown by root and files that root makes stay root's
+owner_point_chown ok Root can take the mount point back
+owner_point_chown_kept ok A mount point that root took back stays root's in the next session
+owner_chown_kept ok So do the files, while a new file from another app is the login user's
+owner_swap_race ok A user who swaps names in their folder meanwhile gains neither root's files nor its directories
+owner_hand_over ok Root hands a folder over with chown -hR while files in it come and go, and what a link leads to keeps its owner

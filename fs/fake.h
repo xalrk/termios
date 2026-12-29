@@ -34,6 +34,13 @@ struct fd *fakefs_open_inode(struct mount *mount, ino_t inode);
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
 int fakefs_bind_unmount(const char *linux_path);
 
+/* Names the user mounted folders are for, the one the app logs in as: files
+ * there without guest metadata show this owner and group instead of root's.
+ * Mount points, those mounted now included, are given to that user once,
+ * and only while they are as mounting made them; a later chown stays. Modes
+ * do not change. May be called at any time after boot; uid 0 means nobody. */
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid);
+
 /* Translate a resolved host path back to a Linux path via bind mount table.
  * Returns true and writes to out_path if a match was found. */
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size);

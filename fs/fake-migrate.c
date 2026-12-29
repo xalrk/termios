@@ -56,6 +56,13 @@ static struct migration {
         FAKEFS_XATTRS_SQL,
         .optional = true,
     },
+    // version 6: the bind mount points whose owner is decided (see
+    // bind_point_own in fs/fake.c). By path, so that a rebuild, which gives
+    // every file a new inode number, does not forget them.
+    {
+        "create table if not exists bind_points (path text primary key);",
+        .optional = true,
+    },
 };
 
 int fakefs_migrate(struct fakefs_db *fs, int UNUSED(root_fd)) {
