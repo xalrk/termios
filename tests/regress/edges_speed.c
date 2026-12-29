@@ -268,6 +268,54 @@ static void taken_away(void) {
     munmap(p - PAGE, 3 * PAGE);
 }
 
+// The si_code of the SIGSEGV that a call of the code gets, or 0.
+static int call_faults(char *code) {
+    fault_code = 0;
+    fault_wanted = 1;
+    if (sigsetjmp(fault_back, 1) == 0)
+        ((void (*)(void)) code)();
+    fault_wanted = 0;
+    return fault_code;
+}
+
+// A jump to a page that is not mapped faults; once code is mapped there, by a
+// signal handler that loads it for one, the same jump runs it.
+static void code_arrives(void) {
+#ifdef __aarch64__
+    static const unsigned ret = 0xd65f03c0, nop = 0xd503201f;
+    char name[] = "/tmp/edges_speed_XXXXXX";
+    int fd = mkstemp(name);
+    unlink(name);
+    static unsigned page[PAGE / 4];
+    for (unsigned i = 0; i < PAGE / 4; i++)
+        page[i] = i % 2 ? ret : nop;
+    CHECK(write(fd, page, sizeof(page)) == PAGE, "write code");
+    for (int from_file = 0; from_file < 2; from_file++) {
+        char *p = map(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, 0);
+        ((unsigned *) (p + PAGE))[-1] = nop;
+        __builtin___clear_cache(p, p + PAGE);
+        mprotect(p, PAGE, PROT_READ | PROT_EXEC);
+        munmap(p + PAGE, PAGE);
+        CHECK(call_faults(p + PAGE) == SEGV_MAPERR, "a call of no page");
+        CHECK(call_faults(p + PAGE + 64) == SEGV_MAPERR, "a call into no page");
+        CHECK(call_faults(p + PAGE - 4) == SEGV_MAPERR, "code that runs into no page");
+        if (from_file) {
+            CHECK(mmap(p + PAGE, PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, 0) == p + PAGE, "map code");
+        } else {
+            map(p + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED);
+            memcpy(p + PAGE, page, PAGE);
+            __builtin___clear_cache(p + PAGE, p + 2 * PAGE);
+            mprotect(p + PAGE, PAGE, PROT_READ | PROT_EXEC);
+        }
+        CHECK(call_faults(p + PAGE) == 0, "a call of code mapped after a fault");
+        CHECK(call_faults(p + PAGE + 64) == 0, "a call into code mapped after a fault");
+        CHECK(call_faults(p + PAGE - 4) == 0, "code that runs into code mapped after a fault");
+        munmap(p, 3 * PAGE);
+    }
+    close(fd);
+#endif
+}
+
 int main(void) {
     alarm(100);
     struct sigaction action = {.sa_sigaction = on_fault, .sa_flags = SA_SIGINFO};
@@ -276,6 +324,7 @@ int main(void) {
     one_thread();
     places();
     taken_away();
+    code_arrives();
     many_threads();
     if (failures == 0)
         puts("edges_speed: ok");
