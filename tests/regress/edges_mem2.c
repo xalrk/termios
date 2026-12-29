@@ -345,7 +345,10 @@ static void files(void) {
     close(zero);
     CHECK(ftruncate(fd, 16 * page) == 0 && pwrite(fd, "new", 3, 8 * page) == 3, "grow the file");
     CHECK(touch(at + 8 * page, 0) == 0 && memcmp(at + 8 * page, "new", 3) == 0, "the mapping shows it");
-    CHECK(touch(copy + 8 * page, 0) == 0 && memcmp(copy + 8 * page, "new", 3) == 0, "the private one too");
+    CHECK(touch(copy + 8 * page, 0) == 0, "the private one has the page");
+    CHECK(touch(copy + 8 * page, 0) == 0 && memcmp(copy + 8 * page, "new", 3) == 0, "and shows it too");
+    CHECK(touch(copy + 12 * page, 1) == 0 && copy[12 * page] == 'w' && copy[12 * page + 1] == 0 &&
+        pread(fd, &byte, 1, 12 * page) == 1 && byte == 0, "a new page of it can be written");
     CHECK(touch(reads + 8 * page, 0) == 0 && memcmp(reads + 8 * page, "new", 3) == 0, "and one for reading");
     at[9 * page] = 'x';
     CHECK(pread(fd, &byte, 1, 9 * page) == 1 && byte == 'x', "what is written there is in the file");
@@ -365,6 +368,8 @@ static void files(void) {
     CHECK(region(at + 2 * page, &r) && r.offset == 2 * page && r.start == (uintptr_t) at + 2 * page, "its place in the file");
     CHECK(r.inode == st.st_ino, "its file");
     CHECK(strstr(r.name, "edges-mem") != NULL && strstr(r.name, " (deleted)") != NULL, "its name");
+    if (strstr(r.name, " (deleted)") == NULL)
+        printf("named '%s'\n", r.name);
 
     // Dropped, a private page is the file's again.
     at[2 * page] = 'X';
@@ -548,6 +553,8 @@ static void limits(void) {
     char *at = anon(4, RW);
     getrlimit(RLIMIT_AS, &limit);
     struct rlimit before = limit;
+    // The first look may make the stack larger, by a page of it.
+    address_space();
     limit.rlim_cur = address_space();
     setrlimit(RLIMIT_AS, &limit);
     FAILS(anon(1, PROT_NONE), ENOMEM, "map over the limit");

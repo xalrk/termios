@@ -1780,6 +1780,20 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
     return err;
 }
 
+bool mem_map_file_again(struct mem *mem, page_t page) {
+    size_t offset;
+    bool mapped = false;
+    write_wrlock(&mem->lock);
+    struct pt_entry *entry = mem_pt(mem, page);
+    // Even a page counted as written holds nothing: the write faulted.
+    if (entry != NULL && !(entry->flags & (P_SHARED | P_ANONYMOUS)) &&
+            mem_page_file(entry->data, entry->offset, &offset) != NULL)
+        mapped = discard_file_pages(mem, page, page + 1) > 0;
+    write_wrunlock(&mem->lock);
+    mem_close_unmapped_files();
+    return mapped;
+}
+
 int pt_move(struct mem *mem, page_t from, page_t to, pages_t pages) {
     // The memory it needs comes first: a failure moves nothing.
     page_t end = page_range_end(from, pages);

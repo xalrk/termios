@@ -794,8 +794,15 @@ static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const ch
         if (region.data != NULL && region.data->name != NULL) {
             strcpy(path, region.data->name);
         } else if (file != NULL) {
-            if (generic_getpath(file, path) == 0)
+            if (generic_getpath(file, path) == 0) {
                 path_strip_root(path, root);
+#ifdef __APPLE__
+                // Linux itself says so in the path of a host file.
+                struct stat host;
+                if (fstat(file->real_fd, &host) == 0 && host.st_nlink == 0 && strlen(path) + 11 <= sizeof(path))
+                    strcat(path, " (deleted)");
+#endif
+            }
             if (file->inode != NULL) {
                 inode = file->inode->number;
                 struct mount *mount = file->inode->mount;
