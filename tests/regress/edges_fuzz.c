@@ -3,22 +3,30 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ipc.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
+#include <sys/un.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -207,7 +215,137 @@ static void other_names(void) {
     close(p[0]), close(p[1]), close(sv[0]), close(sv[1]), close(number), close(ep);
 }
 
+// A Unix socket bound where none can be made is refused: this ended the kernel.
+static int bound(const char *name) {
+    struct sockaddr_un at = {.sun_family = AF_UNIX};
+    snprintf(at.sun_path, sizeof(at.sun_path), "%s", name);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int err = bind(fd, (struct sockaddr *) &at, offsetof(struct sockaddr_un, sun_path) + strlen(name) + 1) < 0 ? errno : 0;
+    close(fd);
+    return err;
+}
+static void bound_sockets(void) {
+    int err = bound("/proc/edges-fuzz");
+    CHECK((errno = err) == ENOENT, "bind in /proc");
+    err = bound("/proc/self/edges-fuzz");
+    CHECK((errno = err) == ENOENT, "bind in /proc/self");
+    err = bound("/dev/pts/edges-fuzz");
+    CHECK((errno = err) == (geteuid() == 0 ? EPERM : EACCES), "bind in /dev/pts");
+
+    char folder[] = "/tmp/edges-fuzz-XXXXXX", old[64], new[64], news[512];
+    CHECK(mkdtemp(folder) != NULL, "mkdtemp");
+    snprintf(old, sizeof(old), "%s/old", folder);
+    snprintf(new, sizeof(new), "%s/new", folder);
+    int watch = inotify_init1(IN_NONBLOCK);
+    CHECK(inotify_add_watch(watch, folder, IN_CREATE) >= 0, "watch a folder");
+    CHECK(bound(old) == 0 && read(watch, news, sizeof(news)) > 0, "inotify hears of a bind");
+    close(watch);
+    unlink(old);
+    // Only where it is allowed: not for the user of a Linux host.
+    if (mount("tmpfs", folder, "tmpfs", 0, NULL) == 0) {
+        CHECK(bound(old) == 0, "bind on a tmpfs");
+        CHECK(mount(NULL, folder, NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0, "make it read-only");
+        err = bound(new);
+        CHECK((errno = err) == EROFS, "bind on a read-only mount");
+        err = bound(old);
+        CHECK((errno = err) == EADDRINUSE, "bind to a name in use on a read-only mount");
+        CHECK(umount(folder) == 0, "umount");
+    }
+    rmdir(folder);
+}
+
+// How a child ended, which is killed after ten seconds: -1.
+static int status_in_time(pid_t pid) {
+    int status;
+    for (int i = 0; i < 1000; i++) {
+        if (waitpid(pid, &status, WNOHANG) == pid)
+            return status;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    return -1;
+}
+
+// Older versions of Linux take any low byte as the signal for the end of a
+// child, newer ones refuse what is no signal. One that is taken is not sent:
+// this ended the kernel.
+static void strange_exit_signal(void) {
+    int status = 0;
+    pid_t pid = syscall(SYS_clone, 180UL, 0UL, 0UL, 0UL, 0UL);
+    if (pid == 0)
+        _exit(7);
+    if (pid < 0) {
+        CHECK(errno == EINVAL, "clone with an exit signal of 180");
+        return;
+    }
+    CHECK(waitpid(pid, &status, 0) == -1 && errno == ECHILD, "wait for it as for a child of fork");
+    CHECK(waitpid(pid, &status, __WCLONE) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7, "wait for it with __WCLONE");
+}
+
+// What one mapping of a shared file may do is no matter of another: a store
+// here never came to an end.
+static void shared_store(int neighbour) {
+    char name[] = "/tmp/edges-fuzz-XXXXXX";
+    int fd = mkstemp(name), size = 4096;
+    CHECK(fd >= 0 && unlink(name) == 0 && ftruncate(fd, 2 * size) == 0, "a file of two pages");
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *at = mmap(NULL, 2 * size, neighbour ? PROT_READ | PROT_WRITE : PROT_WRITE, MAP_SHARED, fd, 0);
+        if (at == MAP_FAILED)
+            _exit(1);
+        if (neighbour) {
+            if (mprotect(at + size, size, PROT_NONE) < 0 || mprotect(at + size, size, PROT_READ) < 0)
+                _exit(2);
+        } else {
+            pid_t other = fork();
+            if (other == 0)
+                _exit(mprotect(at, size, PROT_READ) < 0);
+            int status;
+            if (waitpid(other, &status, 0) != other || status != 0)
+                _exit(3);
+        }
+        *(volatile char *) at = 'x';
+        _exit(0);
+    }
+    int status = status_in_time(pid);
+    char byte = 0;
+    CHECK(status == 0 && pread(fd, &byte, 1, 0) == 1 && byte == 'x', neighbour ?
+        "a store beside a page made read-only" : "a store after mprotect in a child");
+    close(fd);
+}
+
+// A terminal that any thread of a session's leader opens is the session's.
+static void *open_slave(void *name) {
+    return (void *) (intptr_t) open(name, O_RDWR);
+}
+static void terminal_of_a_thread(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        signal(SIGHUP, SIG_IGN);
+        setsid();
+        int master = posix_openpt(O_RDWR | O_NOCTTY);
+        char *name = master < 0 || grantpt(master) < 0 || unlockpt(master) < 0 ? NULL : ptsname(master);
+        pthread_t thread;
+        void *slave;
+        if (name == NULL || pthread_create(&thread, NULL, open_slave, name) != 0)
+            _exit(1);
+        pthread_join(thread, &slave);
+        if ((intptr_t) slave < 0)
+            _exit(2);
+        if (tcgetsid((intptr_t) slave) != getpid())
+            _exit(3);
+        _exit(open("/dev/tty", O_RDWR | O_NOCTTY) < 0 ? 4 : 0);
+    }
+    CHECK(status_in_time(pid) == 0, "the terminal that a second thread opened");
+}
+
 int main(void) {
+    bound_sockets();
+    strange_exit_signal();
+    shared_store(0);
+    shared_store(1);
+    terminal_of_a_thread();
     other_names();
     new_timers();
     full_fifo();
