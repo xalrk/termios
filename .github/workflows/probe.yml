@@ -1,0 +1,57 @@
+name: Darwin probe
+on:
+  push:
+    branches: [work/edge3-mem-rig]
+permissions: {}
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Look at a private map of a file that grows
+        run: |
+          cat > probe.c <<'PROBE'
+          #include <fcntl.h>
+          #include <setjmp.h>
+          #include <signal.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/mman.h>
+          #include <unistd.h>
+          #define P 16384
+          static sigjmp_buf back;
+          static void caught(int sig) { siglongjmp(back, sig); }
+          static void look(const char *what, volatile char *at) {
+              int sig = sigsetjmp(back, 1);
+              if (sig == 0) { char c = *at; printf("probe %s: %s\n", what, c == 'n' ? "new" : c == 0 ? "zero" : "other"); }
+              else printf("probe %s: signal %d\n", what, sig);
+              fflush(stdout);
+          }
+          static char *map(int fd, int prot, int flags) { return mmap(0, 4 * P, prot, flags, fd, 0); }
+          int main(void) {
+              signal(SIGBUS, caught); signal(SIGSEGV, caught);
+              for (int touched = 0; touched < 2; touched++) {
+                  char name[] = "/tmp/probe-XXXXXX", text[P];
+                  int fd = mkstemp(name); unlink(name);
+                  memset(text, 'a', P); write(fd, text, P);
+                  char *rw = map(fd, 3, MAP_PRIVATE), *ro = map(fd, 1, MAP_PRIVATE), *sh = map(fd, 1, MAP_SHARED);
+                  printf("probe touched before: %d\n", touched);
+                  if (touched) { look("rw before", rw + 2 * P); look("ro before", ro + 2 * P); look("shared before", sh + 2 * P); }
+                  ftruncate(fd, 4 * P); pwrite(fd, "n", 1, 2 * P);
+                  look("rw grown", rw + 2 * P); look("ro grown", ro + 2 * P); look("shared grown", sh + 2 * P);
+                  char *again = map(fd, 3, MAP_PRIVATE);
+                  look("second private map", again + 2 * P);
+                  mmap(rw + 2 * P, P, 3, MAP_PRIVATE | MAP_FIXED, fd, 2 * P);
+                  look("the page mapped again", rw + 2 * P);
+                  munmap(rw, 4 * P); munmap(ro, 4 * P); munmap(again, 4 * P);
+                  look("private map without the old ones", map(fd, 3, MAP_PRIVATE) + 2 * P);
+                  char *late = map(fd, 1, MAP_SHARED); mprotect(late, 4 * P, 1);
+                  pwrite(fd, "a", 1, 3 * P); pwrite(fd, "n", 1, 3 * P);
+                  look("shared, written later", late + 3 * P);
+                  close(fd);
+              }
+              return 0;
+          }
+          PROBE
+          clang -w probe.c -o probe && ./probe
