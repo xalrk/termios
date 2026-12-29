@@ -4246,16 +4246,24 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
 
     // msg_iovec (no initial content)
 #ifdef GUEST_ARM64
-    struct iovec64_ msg_iov_fake64[msg_fake.msg_iovlen];
-    if (user_read(msg_fake.msg_iov, msg_iov_fake64, sizeof(msg_iov_fake64)))
+    size_t iov_room = msg_fake.msg_iovlen != 0 ? msg_fake.msg_iovlen : 1; // no array is empty
+    struct iovec64_ msg_iov_fake64[iov_room];
+    if (user_read(msg_fake.msg_iov, msg_iov_fake64, msg_fake.msg_iovlen * sizeof(msg_iov_fake64[0])))
         return _EFAULT;
-    struct iovec msg_iov[msg_fake.msg_iovlen];
+    for (size_t i = 0; i < msg_fake.msg_iovlen; i++)
+        if ((int64_t) msg_iov_fake64[i].len < 0)
+            return _EINVAL;
+    struct iovec msg_iov[iov_room];
     msg.msg_iov = msg_iov;
     msg.msg_iovlen = msg_fake.msg_iovlen;
-    addr_t msg_iov_bases[msg_fake.msg_iovlen]; // save guest base addrs for writeback
+    addr_t msg_iov_bases[iov_room]; // save guest base addrs for writeback
+    // No more than Linux gives at once, nor than a socket of the host holds
+    // when what is there will do.
+    size_t iov_left = flags & MSG_WAITALL_ ? 0x7ffff000 : 16 << 20;
     for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
         msg_iov_bases[i] = (addr_t)msg_iov_fake64[i].base;
-        msg_iov[i].iov_len = (size_t)msg_iov_fake64[i].len;
+        msg_iov[i].iov_len = msg_iov_fake64[i].len < iov_left ? (size_t) msg_iov_fake64[i].len : iov_left;
+        iov_left -= msg_iov[i].iov_len;
         msg_iov[i].iov_base = malloc(msg_iov[i].iov_len);
         if (msg_iov[i].iov_len != 0 && msg_iov[i].iov_base == NULL) {
             for (size_t j = 0; j < i; j++)
