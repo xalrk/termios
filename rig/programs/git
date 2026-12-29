@@ -1,0 +1,18 @@
+export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
+rm -rf /tmp/g && mkdir /tmp/g && cd /tmp/g
+git config --global user.email t@example.org; git config --global user.name T; git config --global init.defaultBranch main
+git config --global advice.detachedHead false; git config --global protocol.file.allow always
+set -x
+git init repo 2>&1; cd repo; cat .git/config
+for i in $(seq 1 60); do echo "file $i" > f$i; done; mkdir d; echo x > d/x; ln -s d/x link; printf '#!/bin/sh\necho hi\n' > run.sh; chmod +x run.sh
+git add -A; git commit -q -m one; git ls-files -s | sha1sum; git log --stat --format='%H %s' | tail -3
+git checkout -q -b topic; echo topic >> f1; git mv f2 renamed; git commit -q -a -m two
+git checkout -q main; echo main >> f1; git commit -q -a -m three
+git merge topic; git status --short; git diff | head -20; echo both > f1; git add f1; git commit -q -m merged; git log --graph --oneline
+git rebase topic; echo wip >> f3; git stash; git stash list; git stash pop; git checkout f3
+git worktree add ../wt topic; git worktree list | sed 's/ .*//'; git tag -a v1 -m v1; git describe
+git gc --quiet; ls .git/objects/pack | sed 's/.*\.//' | sort; git fsck --full; git count-objects -v | grep -v size
+git clone -q . ../local; git clone -q file:///tmp/g/repo ../remote; cd ../remote; echo r > r; git add r; git commit -q -m r; git push -q origin main:pushed; git ls-remote origin | sort
+git submodule add -q file:///tmp/g/local sub; git submodule status; git commit -q -m sub; git archive HEAD | tar t | wc -l; git bundle create ../b main; git bundle verify -q ../b; git log --oneline | wc -l
+git grep -n topic; git blame f1 | cut -c1-9; git reset -q --hard HEAD~1; git clean -fdxq; git status --short; git reflog | wc -l
+(git daemon --reuseaddr --base-path=/tmp/g --export-all --listen=127.0.0.1 --port=9777 & echo $! > ../pid) ; sleep 2; git clone -q git://127.0.0.1:9777/repo ../viadaemon; ls ../viadaemon | wc -l; kill $(cat ../pid)

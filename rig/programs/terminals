@@ -1,0 +1,48 @@
+rm -rf /tmp/t && mkdir /tmp/t && cd /tmp/t
+cat > drive.py <<'P'
+import os, pty, sys, time, select, struct, fcntl, termios, signal, re
+def drive(argv, steps, env={}):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(env); os.execvp(argv[0], argv)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0)); out = b''
+    def pump(t):
+        nonlocal out
+        end = time.time() + t
+        while time.time() < end:
+            if select.select([fd], [], [], 0.1)[0]:
+                try: d = os.read(fd, 65536)
+                except OSError: return False
+                if not d: return False
+                out += d
+                end = max(end, time.time() + 0.3)
+        return True
+    pump(3)
+    for s in steps: os.write(fd, s.encode()); pump(1.5)
+    pump(1)
+    try: os.kill(pid, 0); os.kill(pid, signal.SIGHUP)
+    except OSError: pass
+    os.close(fd)
+    return os.waitpid(pid, 0)[1], out.decode(errors='replace')
+def show(name, r, grep=None):
+    st, out = r; out = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b[()=>].?|\x1b\][^\x07]*\x07', '', out)
+    print('--', name, 'status', st); 
+    if grep: print('\n'.join(m for m in re.findall(grep, out)))
+show('vim', drive(['vim', '-u', 'NONE', 'v.txt'], ['ihello\rworld', '\x1b', ':w\r', 'dd', 'u', ':%s/hello/bye/\r', ':wq\r'])); print(open('v.txt').read())
+show('vim shell', drive(['vim', '-u', 'NONE', 'v.txt'], [':r !echo from shell\r', ':!sleep 0\r', '\r', ':x\r'])); print(open('v.txt').read())
+show('nano', drive(['nano', '-I', 'n.txt'], ['typed text\r', '\x0f', '\r', '\x18'])); print(open('n.txt').read())
+show('bash jobs', drive(['bash', '--norc', '-i'], ['PS1=P:\r', 'cat\r', 'line\r', '\x1a', 'jobs\r', 'bg; sleep 1\r', '\r', 'fg\r', '\x04', 'read -n1 k; echo "[$k]"\r', 'z', 'stty -a | grep -c icanon\r', 'exit 5\r']), r'(?:Stopped|\[z\]|^line|^\d)[^\r\n]*')
+show('less', drive(['less', '/etc/services'], ['/https\r', 'G', 'q']))
+show('top', drive(['top', '-b', '-n1'], []), r'Tasks:|%Cpu')
+show('python', drive(['python3', '-q'], ['import getpass\r', 'p = getpass.getpass()\r', 'secret\r', 'print(len(p))\r', 'exit()\r'], {'PYTHON_BASIC_REPL': '1'}), r'(?m)^\d+')
+show('tmux', drive(['tmux', '-f', '/dev/null', 'new', '-s', 'x'], ['echo one two\r', '\x02%', 'tty | sed s/[0-9]*$//\r', '\x02d']), r'\[detached[^\r\n]*')
+os.system('tmux list-panes -t x | sed "s/ .*//"; tmux resize-window -t x -x 100 -y 30; tmux send-keys -t x "stty size" Enter; sleep 1; tmux capture-pane -p -t x | grep "^[0-9]"; tmux kill-server; sleep 1; tmux ls 2>&1 | sed "s/ on .*//"')
+show('script', drive(['script', '-q', '-c', 'tty > /dev/null && echo yes', 'typescript'], []), r'yes')
+P
+python3 drive.py
+ssh-keygen -q -t ed25519 -N '' -f key; eval $(ssh-agent) > /dev/null; ssh-add -q key && ssh-add -l | cut -d' ' -f1,4; mkdir -p /run/sshd ~/.ssh; cp key.pub ~/.ssh/authorized_keys; chmod 700 ~/.ssh
+/usr/sbin/sshd -p 9822 -o ListenAddress=127.0.0.1 -o PidFile=/tmp/t/pid -o UsePAM=no -o StrictModes=no -h /tmp/t/key; sleep 1
+S="-p 9822 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+ssh $S 127.0.0.1 'echo in ssh; exit 4'; echo $?; echo data | ssh $S 127.0.0.1 cat; ssh -tt $S 127.0.0.1 'tty | sed s/[0-9]*$//; stty size' < /dev/null; head -c 3000000 /dev/zero | ssh $S 127.0.0.1 wc -c
+ssh -A $S 127.0.0.1 'ssh-add -l | wc -l'; ssh -MNf -S /tmp/t/ctl $S 127.0.0.1; ssh -S /tmp/t/ctl $S 127.0.0.1 echo muxed; ssh -S /tmp/t/ctl -O exit x 2>&1
+printf 'put /etc/services s1\nls s1\n' | (cd /tmp/t; sftp -q -b - -P 9822 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR 127.0.0.1:/tmp/t) 2>&1; cmp /etc/services s1; rsync -a -e "ssh $S" 127.0.0.1:/etc/apt/ apt/ && ls apt | head -3; kill $(cat pid) $SSH_AGENT_PID

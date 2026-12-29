@@ -1,0 +1,8 @@
+rm -rf /tmp/c && mkdir /tmp/c && cd /tmp/c
+set -x
+export CARGO_HOME=/tmp/c/home CARGO_TERM_COLOR=never
+cargo new --vcs none --lib dep 2>&1; cargo new --vcs none app 2>&1; cd app
+echo 'dep = { path = "../dep" }' >> Cargo.toml
+echo 'fn main() { println!("{}", dep::add(2, 3)); }' > src/main.rs
+cargo build --offline 2>&1 | sed 's/ in [0-9.]*s//;s/ target(s).*//'; ./target/debug/app; cargo build --offline 2>&1 | sed 's/ in [0-9.]*s//;s/ target(s).*//'
+(cd ../dep; cargo test --offline 2>&1 | grep '^test ' | sed 's/finished in.*//')

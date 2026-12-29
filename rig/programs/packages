@@ -1,0 +1,11 @@
+rm -rf /tmp/p && mkdir /tmp/p && cd /tmp/p
+set -x
+for v in 1 2; do mkdir -p k$v/DEBIAN k$v/usr/share/tpkg k$v/etc; printf "Package: tpkg\nVersion: $v\nArchitecture: all\nMaintainer: T <t@example.org>\nDescription: t\n" > k$v/DEBIAN/control
+echo "conf $v" > k$v/etc/tpkg.conf; echo /etc/tpkg.conf > k$v/DEBIAN/conffiles; for i in $(seq 1 30); do echo "$v $i" > k$v/usr/share/tpkg/f$i; done; ln -s f$v k$v/usr/share/tpkg/link
+printf "#!/bin/sh\necho postinst \$1\n" > k$v/DEBIAN/postinst; chmod 755 k$v/DEBIAN/postinst; dpkg-deb --root-owner-group -b k$v t$v.deb; done
+dpkg -i t1.deb; dpkg -s tpkg | head -3; dpkg -i t2.deb; cat /usr/share/tpkg/link /etc/tpkg.conf; dpkg -V tpkg; dpkg -L tpkg | wc -l
+mkdir repo; cp t2.deb repo; (cd repo; dpkg-scanpackages . 2>/dev/null > Packages); dpkg --purge tpkg
+echo "deb [trusted=yes] file:/tmp/p/repo ./" > /etc/apt/sources.list.d/t.list
+apt-get -o Dir::Etc::sourcelist=sources.list.d/t.list -o Dir::Etc::sourceparts=- update 2>&1 | grep -v '^Get\|^Fetched\|^Ign\|^Hit\|^Reading'; apt-get install -y tpkg 2>&1 | grep -v 'database\|^Get\|^Fetched\|disk space\|debconf'; apt-get remove --purge -y tpkg 2>&1 | grep -v 'database\|disk space'; rm /etc/apt/sources.list.d/t.list
+mkdir -p py/tmod; echo 'x = 1' > py/tmod/__init__.py; printf '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n[project]\nname = "tmod"\nversion = "1"\n[project.scripts]\ntmod = "tmod:main"\n' > py/pyproject.toml
+python3 -m venv --system-site-packages venv && venv/bin/pip install --no-build-isolation --no-index ./py 2>&1 | grep -v '^  \|created\|whl'; venv/bin/python -c 'import tmod; print(tmod.x)'; venv/bin/pip install --no-build-isolation --no-index --force-reinstall ./py 2>&1 | tail -1; venv/bin/pip uninstall -y tmod

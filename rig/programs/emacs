@@ -1,0 +1,5 @@
+rm -rf /tmp/e && mkdir /tmp/e && cd /tmp/e
+echo one > a.txt
+emacs -Q --batch a.txt --eval '(progn (goto-char (point-max)) (insert "two\n") (setq make-backup-files t) (save-buffer) (princ (shell-command-to-string "echo sub; tty")) (princ (process-lines "sort" "a.txt")))' 2>&1
+cat a.txt a.txt~; ls
+emacs -Q --batch --eval '(let ((p (start-process "p" nil "sh" "-c" "read x; echo got $x; exit 3"))) (set-process-filter p (lambda (_ s) (princ s))) (process-send-string p "hey\n") (while (process-live-p p) (accept-process-output p 1)) (princ (process-exit-status p)))' 2>&1

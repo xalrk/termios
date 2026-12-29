@@ -1,0 +1,31 @@
+rm -rf /tmp/n && mkdir /tmp/n && cd /tmp/n
+cat > t.js <<'J'
+const fs = require('fs'), cp = require('child_process'), net = require('net'), http = require('http'), os = require('os'), path = require('path'), dgram = require('dgram');
+const log = (...a) => console.log(...a);
+(async () => {
+  fs.mkdirSync('a/b/c', {recursive: true}); fs.writeFileSync('a/b/c/f', 'hello');
+  fs.cpSync('a', 'copy', {recursive: true}); fs.renameSync('copy', 'moved'); fs.copyFileSync('a/b/c/f', 'g', fs.constants.COPYFILE_EXCL);
+  try { fs.copyFileSync('a/b/c/f', 'g', fs.constants.COPYFILE_EXCL); } catch (e) { log(e.code); }
+  log(fs.readdirSync('.', {recursive: true}).sort().join()); fs.rmSync('moved', {recursive: true}); log(fs.existsSync('moved'));
+  const st = fs.statSync('g', {bigint: true}); log(st.size, st.nlink, st.birthtimeMs > 0n);
+  const seen = []; const w = fs.watch('.', (e, f) => seen.push(e + ':' + f)); await new Promise(r => setTimeout(r, 200));
+  fs.writeFileSync('w1', 'x'); await new Promise(r => setTimeout(r, 100)); fs.renameSync('w1', 'w2'); await new Promise(r => setTimeout(r, 300)); w.close(); log(seen.join());
+  log(cp.execSync('echo out; echo err >&2; exit 0', {stdio: 'pipe'}).toString()); log(cp.spawnSync('sh', ['-c', 'exit 3']).status, cp.spawnSync('sh', ['-c', 'kill -9 $$']).signal, cp.spawnSync('nope').error.code);
+  const cat = cp.spawn('cat'); let got = 0; cat.stdout.on('data', d => got += d.length); cat.stdin.end(Buffer.alloc(3000000)); await new Promise(r => cat.on('close', r)); log(got);
+  const f = cp.fork('./child.js'); f.send({n: 1}); log(await new Promise(r => f.on('message', r))); f.disconnect(); await new Promise(r => f.on('exit', r));
+  const s = http.createServer((q, r) => { r.end('hi ' + q.url); }); await new Promise(r => s.listen(0, '127.0.0.1', r));
+  log(await (await fetch(`http://127.0.0.1:${s.address().port}/x`)).text()); s.closeAllConnections(); await new Promise(r => s.close(r));
+  await new Promise(r => net.connect(1, '127.0.0.1').on('error', e => { log(e.code); r(); }));
+  const u = net.createServer(c => c.pipe(c)); await new Promise(r => u.listen('/tmp/n/sock', r)); const c = net.connect('/tmp/n/sock'); c.write('ping'); log(String(await new Promise(r => c.once('data', r)))); c.end(); await new Promise(r => u.close(r));
+  await new Promise(r => net.createServer().listen('/no/such/dir', () => {}).on('error', e => { log(e.code); r(); }));
+  const d = dgram.createSocket('udp4'); await new Promise(r => d.bind(0, '127.0.0.1', r)); d.setMulticastTTL(3); d.setTTL(9); d.setBroadcast(true); log(d.getRecvBufferSize() > 0); d.send('dg', d.address().port, '127.0.0.1'); log(String(await new Promise(r => d.once('message', r)))); d.close();
+  process.on('SIGUSR2', () => log('usr2')); process.kill(process.pid, 'SIGUSR2'); await new Promise(r => setTimeout(r, 100));
+  const {Worker} = require('worker_threads'); const wk = new Worker('require("worker_threads").parentPort.postMessage(42)', {eval: true}); log(await new Promise(r => wk.on('message', r)));
+  log((await fs.promises.readFile('/proc/self/stat', 'utf8')).split(' ').length); log(os.cpus().length > 0, os.networkInterfaces().lo[0].address, os.userInfo().username);
+  fs.symlinkSync('g', 'sl'); log(fs.readlinkSync('sl'), fs.realpathSync('sl')); const fd = fs.openSync('g', 'r+'); fs.ftruncateSync(fd, 2); fs.fdatasyncSync(fd); fs.futimesSync(fd, 1, 2); log(fs.fstatSync(fd).mtimeMs, fs.readFileSync('g', 'utf8')); fs.closeSync(fd);
+})().catch(e => { console.log('FAILED', e); process.exit(1); });
+J
+echo "process.on('message', m => process.send({n: m.n + 1}))" > child.js
+node t.js
+mkdir -p dep app; echo '{"name":"dep","version":"1.0.0","bin":{"dep":"x.js"}}' > dep/package.json; printf '#!/usr/bin/env node\nconsole.log("dep runs")\n' > dep/x.js
+if command -v npm > /dev/null; then (cd dep && npm pack --silent); cd app; npm init -y > /dev/null; npm install --offline --no-audit --no-fund ../dep-1.0.0.tgz 2>&1 | sed 's/ in .*//'; npx --no-install dep; npm ls | tail -2; npm uninstall --no-audit --no-fund dep 2>&1 | sed 's/ in .*//'; ls; fi

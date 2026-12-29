@@ -1,0 +1,10 @@
+rm -rf /tmp/b && mkdir /tmp/b && cd /tmp/b
+set -x
+for i in $(seq 1 12); do echo "int f$i(void) { return $i; }" > f$i.c; done
+echo '#include <stdio.h>
+int f1(void), f12(void); int main(void) { printf("%d\n", f1() + f12()); return 0; }' > main.c
+printf 'OBJ = $(patsubst %%.c,%%.o,$(wildcard *.c))\nprog: $(OBJ)\n\t@$(CC) -o $@ $^\n%%.o: %%.c\n\t@$(CC) -O0 -c $< -o $@\nsub:\n\t@$(MAKE) --no-print-directory -C . prog\n' > Makefile
+make -j4 sub; ./prog; make -j4; touch f3.c; make -j4 --shuffle; rm -f *.o; make -j3 --jobserver-style=fifo; make -j3 --jobserver-style=pipe sub; ./prog
+printf 'rule cc\n  command = cc -c $in -o $out -MD -MF $out.d\n  depfile = $out.d\n  deps = gcc\nrule ld\n  command = cc $in -o $out\nbuild m.o: cc main.c\nbuild a.o: cc f1.c\nbuild b.o: cc f12.c\nbuild nprog: ld m.o a.o b.o\n' > build.ninja
+ninja; ninja; ./nprog; touch f1.c; ninja -v | tail -1; ninja -t clean
+cc -flto -o l main.c f1.c f12.c; ./l; ar rcs libf.a f*.o; ranlib libf.a; cc -shared -fPIC -o libs.so f1.c f12.c; cc -o dyn main.c ./libs.so; ./dyn; strip dyn; ./dyn
