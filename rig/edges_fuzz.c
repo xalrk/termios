@@ -553,6 +553,31 @@ static void endless_line(void) {
     close(slave), close(master);
 }
 
+// A set of signals has eight bytes.
+static void sizes_of_signal_sets(void) {
+    static const size_t sizes[] = {0, 4, 7, 9, 16, 128, 0x7ffffff8};
+    static unsigned long set[64], action[8];
+    struct timespec now = {0};
+    for (int i = 0; i < 7; i++) {
+        size_t size = sizes[i];
+        CHECK(syscall(SYS_rt_sigaction, SIGUSR1, NULL, action, size) == -1 && errno == EINVAL, "rt_sigaction with another size");
+        CHECK(syscall(SYS_rt_sigprocmask, SIG_BLOCK, NULL, set, size) == -1 && errno == EINVAL, "rt_sigprocmask with another size");
+        CHECK(syscall(SYS_rt_sigtimedwait, set, NULL, &now, size) == -1 && errno == EINVAL, "rt_sigtimedwait with another size");
+        CHECK(syscall(SYS_rt_sigsuspend, set, size) == -1 && errno == EINVAL, "rt_sigsuspend with another size");
+        CHECK(syscall(SYS_ppoll, NULL, 0, &now, set, size) == -1 && errno == EINVAL, "ppoll with another size");
+        memset(set, 0xff, sizeof(set));
+        long result = syscall(SYS_rt_sigpending, set, size);
+        CHECK(size > 8 ? result == -1 && errno == EINVAL : result == 0, "rt_sigpending with another size");
+        for (size_t at = size > 8 ? 0 : size; at < sizeof(set); at++)
+            if (((unsigned char *) set)[at] != 0xff) {
+                CHECK(false, "rt_sigpending wrote more than asked for");
+                break;
+            }
+        memset(set, 0, sizeof(set));
+    }
+    CHECK(syscall(SYS_rt_sigprocmask, SIG_BLOCK, NULL, set, 8) == 0, "rt_sigprocmask");
+}
+
 // Lengths no buffer has.
 static void huge_messages(void) {
     int two[2];
@@ -660,6 +685,7 @@ int main(void) {
     mapped_far_out();
     access_taken_while_read();
     endless_line();
+    sizes_of_signal_sets();
     huge_messages();
     settings_under_poll();
     if (failures == 0)
