@@ -93,7 +93,6 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
-@property int lastStartedPid;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -479,6 +478,27 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 }
 #endif
 
+#if !ISH_LINUX
+// The task that current still names on the main thread, for all windows: the
+// one that started it can be gone when it exits, and current must not outlive
+// it. Main thread only.
+static int lastStartedPid;
+
+static void remember_started_pid(int pid) {
+    lastStartedPid = pid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:ProcessExitedNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            if ([notification.userInfo[@"pid"] intValue] != lastStartedPid || lastStartedPid == 0)
+                return;
+            current = NULL; // it's been freed
+            lastStartedPid = 0;
+        }];
+    });
+}
+#endif
+
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = linux_setup_launch_command();
     if (command.count == 0) {
@@ -544,7 +564,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
         [self reloadSessionStrip];
         return err;
     }
-    self.lastStartedPid = pid;
+    remember_started_pid(pid);
 #else
     const char *argv_arr[command.count + 1];
     for (NSUInteger i = 0; i < command.count; i++)
@@ -1304,10 +1324,6 @@ static BOOL previousRunEndedUncleanly(void) {
 #if !ISH_LINUX
 - (void)processExited:(NSNotification *)notif {
     int pid = [notif.userInfo[@"pid"] intValue];
-    if (pid == self.lastStartedPid) {
-        current = NULL; // it's been freed
-        self.lastStartedPid = 0;
-    }
     TerminalSession *session = [self sessionWithPid:pid];
     if (session == nil)
         return;
