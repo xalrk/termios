@@ -954,6 +954,7 @@ static CFAbsoluteTime spareCreated;
         while (terminal_output_writer_must_wait(&_output, _onScreen, BUF_SIZE))
             wait_for_ignore_signals(&_dataConsumed, &_dataLock, NULL);
     }
+    unsigned long long dropped = _output.dropped;
     if (lineMode >= 0 && lineMode != _lineModeSent) {
         char mode[16];
         int length = snprintf(mode, sizeof(mode), "\x1b]6974;%d\a", lineMode);
@@ -968,6 +969,11 @@ static CFAbsoluteTime spareCreated;
             _writerGroupSent = writerGroup;
     }
     terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
+    if (_output.dropped != dropped) {
+        // The notes above can be in what was skipped: write them again.
+        _lineModeSent = -1;
+        _writerGroupSent = 0;
+    }
     _lastOutputTime = CFAbsoluteTimeGetCurrent();
     [self.refreshTask schedule];
     unlock(&_dataLock);
