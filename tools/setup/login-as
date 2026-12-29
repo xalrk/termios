@@ -100,46 +100,128 @@ tl_create_user() {
     return 0
 }
 
+# Asks the package server for its list of packages, for at most TL_WAIT
+# seconds. Returns 0 when it answers, 2 when the time ran out, and 1 when
+# there was no connection or no usable answer.
 tl_online() {
     if [ -n "${TERMIOS_LOGIN_ONLINE:-}" ]; then
         [ "$TERMIOS_LOGIN_ONLINE" = 1 ]
         return
     fi
-    # Bounded: on a network that does not answer, a new session waits at
-    # most this long before it logs in.
-    if command -v timeout >/dev/null 2>&1; then
-        timeout "${TERMIOS_LOGIN_ONLINE_WAIT:-10}" apk update --quiet >/dev/null 2>&1
-    else
+    if ! command -v timeout >/dev/null 2>&1; then
         apk update --quiet >/dev/null 2>&1
+        return
     fi
+    # Without the lock (9): the process that counts the time can outlive apk
+    # by a second.
+    timeout "$TL_WAIT" apk update --quiet >/dev/null 2>&1 9>&-
+    case $? in
+        0) return 0 ;;
+        124|137|143) return 2 ;; # timeout's own status, or apk ended by it
+        *) return 1 ;;
+    esac
 }
 
-# Installs pending tools, once, in the first session that gets there.
+# Seconds since FILE was written; fails when there is none, and when it is
+# dated ahead of a clock that was set back.
+tl_age() {
+    _made=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    _age=$(($(date +%s) - _made))
+    [ "$_age" -ge 0 ] && printf '%s\n' "$_age"
+}
+
+# Installs pending tools, in the first session that gets there.
+#
+# One session at a time, by a lock that ends with the processes that hold it.
+# iOS can end Termios at any instant, a tab can be closed, and Ctrl-C can be
+# pressed: each time the kernel drops the lock, and the next session goes on
+# at once. Nothing stays behind whose age or process id would have to be
+# judged, and two sessions can never both take it. The programs that install
+# inherit the lock, so it also holds while one of them outlives this script.
+#
+# The lock is on a FIFO, whose locks Termios keeps in its own memory. One on
+# a regular file would be a lock on the device's file, and iOS may end an app
+# that is suspended while it holds such a lock in a shared folder.
 tl_apply_pending() {
-    _pending=$TL_STATE/pending-profiles
-    [ -s "$_pending" ] || return 0
-    # A lock left by a session that ended half way lapses after an hour.
-    find "$TL_STATE/applying" -maxdepth 0 -mmin +60 -exec rmdir {} \; 2>/dev/null
-    mkdir "$TL_STATE/applying" 2>/dev/null || return 0
-    _profiles=$(cat "$_pending")
-    tl_valid_profiles "$_profiles" || _profiles=base
-    if ! tl_online; then
-        tl_say "no network: the chosen tools ($_profiles) install at the next session start with network"
-        rmdir "$TL_STATE/applying"
+    TL_PENDING=$TL_STATE/pending-profiles
+    [ -s "$TL_PENDING" ] || return 0
+    _lock=$TL_STATE/install.lock
+    [ -p "$_lock" ] || mkfifo -m 600 "$_lock" 2>/dev/null
+    if [ ! -p "$_lock" ]; then
+        tl_say "the chosen tools are not installed: $_lock cannot be made"
         return 0
     fi
+    # Ctrl-C stops the program that runs, and this script goes on to the
+    # login, which gets the default action back (exec).
+    TL_STOPPED=
+    trap 'TL_STOPPED=1' INT QUIT
+    { tl_apply_locked "$1"; } 9<>"$_lock"
+}
+
+tl_apply_locked() {
+    _profiles=$(cat "$TL_PENDING" 2>/dev/null)
+    tl_valid_profiles "$_profiles" || _profiles=base
+    # A system without flock has only the lock of apk itself.
+    if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
+        tl_say "another session is installing the chosen tools ($_profiles); they appear here when it is done"
+        return 0
+    fi
+    # The session that held the lock until now may have done the work.
+    [ -s "$TL_PENDING" ] || return 0
+    # The lock of earlier versions, which a session that was cut off left.
+    rmdir "$TL_STATE/applying" 2>/dev/null
+    _now="or now with: sudo termios setup apply $_profiles"
+
+    # The first wait may take a minute. When that was not enough, the network
+    # is slow or something blocks it: sessions of the next ten minutes do not
+    # wait at all, and later ones only for a moment.
+    _slow=$TL_STATE/slow-network
+    TL_WAIT=${TERMIOS_LOGIN_FIRST_WAIT:-60}
+    if [ -e "$_slow" ]; then
+        TL_WAIT=${TERMIOS_LOGIN_ONLINE_WAIT:-10}
+        if _age=$(tl_age "$_slow") && [ "$_age" -lt "${TERMIOS_LOGIN_RETRY_AFTER:-600}" ]; then
+            tl_say "the chosen tools ($_profiles) are not installed yet, because the package server was too slow; they are tried again in a later session, $_now"
+            return 0
+        fi
+    fi
+    tl_say "waiting for the package server, up to $TL_WAIT seconds (Ctrl-C skips this)"
+    tl_online
+    _answer=$?
+    if [ -n "$TL_STOPPED" ]; then
+        printf '\n'
+        tl_say "skipped: the chosen tools ($_profiles) install at the next session start, $_now"
+        return 0
+    fi
+    case $_answer in
+        0) rm -f "$_slow" ;;
+        2)
+            : > "$_slow"
+            tl_say "the package server did not answer within $TL_WAIT seconds; the chosen tools ($_profiles) are tried again in a session opened ten minutes from now or later, $_now"
+            return 0 ;;
+        *)
+            tl_say "the package server cannot be reached; the chosen tools ($_profiles) install at the next session start with a connection"
+            return 0 ;;
+    esac
+
+    # An installation that was cut off is finished by doing it again: apk
+    # lists a package as installed only once its files are in place, and the
+    # lock on its database ends with it too.
     tl_say "installing the chosen tools: $_profiles"
     if ! command -v doas >/dev/null 2>&1; then
-        apk add --quiet doas || tl_say "doas could not be installed: sudo approves on the screen only"
+        apk add --quiet doas || [ -n "$TL_STOPPED" ] ||
+            tl_say "doas could not be installed: sudo approves on the screen only"
     fi
     # shellcheck disable=SC2086 # one profile per word
-    if TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles; then
-        rm -f "$_pending"
+    if [ -z "$TL_STOPPED" ] && TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles; then
+        rm -f "$TL_PENDING"
         tl_say "setup finished"
+    elif [ -n "$TL_STOPPED" ]; then
+        printf '\n'
+        tl_say "stopped: the installation of the chosen tools ($_profiles) goes on at the next session start, $_now"
     else
-        tl_say "some tools did not install; they are tried again at the next session start (or run: sudo termios setup apply $_profiles)"
+        tl_say "some tools did not install; they are tried again at the next session start, $_now"
     fi
-    rmdir "$TL_STATE/applying"
+    return 0
 }
 
 main() {

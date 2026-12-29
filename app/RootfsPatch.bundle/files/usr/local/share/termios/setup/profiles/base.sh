@@ -101,7 +101,7 @@ base_repositories() {
         return 0
     fi
     [ -f /etc/apk/repositories ] && cp /etc/apk/repositories /etc/apk/repositories.termios-setup.bak
-    printf '%s\n' "$_new" > /etc/apk/repositories
+    printf '%s\n' "$_new" > /etc/apk/repositories.new && mv -f /etc/apk/repositories.new /etc/apk/repositories || return 1
     ts_info "wrote /etc/apk/repositories (previous list saved as repositories.termios-setup.bak)"
     rm -f /var/cache/apk/APKINDEX.*.tar.gz 2>/dev/null
     TS_UPDATED=0
@@ -140,8 +140,10 @@ base_set_shell() {
         return 0
     fi
     grep -qx "$_path" /etc/shells 2>/dev/null || printf '%s\n' "$_path" >> /etc/shells
+    # Renamed into place: writing into /etc/passwd itself would leave it empty
+    # when the app is ended at that instant.
     awk -F: -v OFS=: -v u="$_user" -v s="$_path" '$1 == u { $7 = s } { print }' /etc/passwd > /etc/passwd.termios-setup &&
-        cat /etc/passwd.termios-setup > /etc/passwd && rm -f /etc/passwd.termios-setup
+        chmod 644 /etc/passwd.termios-setup && mv -f /etc/passwd.termios-setup /etc/passwd || return 1
     ts_info "login shell of $_user: $_path"
 }
 
@@ -247,6 +249,12 @@ base_git() {
     if [ -L "$_cfg" ]; then
         ts_warn "$_cfg is a link; git settings not written"
         return 0
+    fi
+    # A run that was cut off can leave git's lock on the file, and every
+    # later setting would fail. git holds it for an instant only.
+    if [ "$TS_DRY" = 0 ] && [ -e "$_cfg.lock" ]; then
+        sleep 2
+        ts_as_owner "$_cfg" rm -f "$_cfg.lock"
     fi
     [ -n "$TS_GIT_NAME" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.name "$TS_GIT_NAME"
     [ -n "$TS_GIT_EMAIL" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.email "$TS_GIT_EMAIL"
