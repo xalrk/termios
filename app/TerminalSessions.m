@@ -20,6 +20,7 @@
         _terminal = terminal;
         _pid = pid;
         _number = number;
+        _startUptime = NSProcessInfo.processInfo.systemUptime;
     }
     return self;
 }

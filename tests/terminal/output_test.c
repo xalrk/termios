@@ -26,7 +26,25 @@ static size_t count_occurrences(const char *data, size_t length, const char *nee
     return found;
 }
 
+static void test_reset_memory(void) {
+    TerminalOutputBuffer b;
+    terminal_output_init(&b, 4 << 20, 1000);
+    CHECK(terminal_output_append(&b, "small", 5, true), "append");
+    size_t capacity = b.capacity;
+    terminal_output_reset(&b);
+    CHECK(b.capacity == capacity && b.length == 0, "a small buffer is kept");
+    char block[4096];
+    memset(block, 'x', sizeof(block));
+    for (int i = 0; i < 300; i++)
+        CHECK(terminal_output_append(&b, block, sizeof(block), true), "append");
+    terminal_output_reset(&b);
+    CHECK(b.capacity == 0 && b.data == NULL && b.length == 0, "a large one is freed");
+    CHECK(terminal_output_append(&b, "again", 5, true) && b.length == 5, "and works again");
+    terminal_output_free(&b);
+}
+
 int main(void) {
+    test_reset_memory();
     // On screen: everything is kept and the writer waits above the threshold.
     TerminalOutputBuffer b;
     terminal_output_init(&b, 1000, 200);

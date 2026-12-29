@@ -44,6 +44,9 @@ enum OverrideAppearance {
                     columns:(int *)columns rows:(int *)rows;
 // Pastes text as if it came from the clipboard, with the same safeguards
 // (bracketed paste, confirmation), without touching the clipboard.
+// Text of the key bar, whose keys the user confirmed: inserted as typed,
+// without the question insertText: puts before several lines.
+- (void)insertConfirmedText:(NSString *)text;
 - (void)pasteText:(NSString *)text;
 // The find bar for searching the scrollback.
 - (void)showFindBar;

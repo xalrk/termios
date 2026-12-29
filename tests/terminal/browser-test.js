@@ -860,6 +860,58 @@ async function main() {
             await settle();
         });
 
+        await check('a paste goes only into the mode it was asked for', async () => {
+            const paste = async (expected) => {
+                await clear();
+                const result = await devtools.evaluate(`exports.paste('a\\nb', ${expected})`);
+                await sleep(100);
+                return JSON.stringify([result, await named('sendInput')]);
+            };
+            await write(`${ESC}[?2004l`);
+            expectEqual(await paste(false), JSON.stringify([true, ['a\rb']]), 'plain as expected');
+            expectEqual(await paste(true), JSON.stringify(['mode', []]), 'plain, not as expected');
+            await write(`${ESC}[?2004h`);
+            expectEqual(await paste(true), JSON.stringify([true, [`${ESC}[200~a\rb${ESC}[201~`]]), 'bracketed as expected');
+            expectEqual(await paste(false), JSON.stringify(['mode', []]), 'bracketed, not as expected');
+            await write(`${ESC}[?2004l`);
+        });
+
+        await check('modes end with the program that set them', async () => {
+            const writer = (group, token = 'secret') => `${ESC}]6975;${token};${group};100\x07`;
+            const last = {};
+            const props = async (name) => {
+                for (const [key, value] of await named('propUpdate'))
+                    last[key] = value;
+                return last[name];
+            };
+            const modes = async () => {
+                const prefix = await props('modePrefix');
+                return JSON.stringify([prefix.includes('[?2004h'), prefix.includes('[?1003h') ? 'any' : 'none', prefix.includes('[?1004h')]);
+            };
+            const all = `${ESC}[?2004h${ESC}[?1003;1006h${ESC}[?1004h${ESC}[>1u${ESC}[>4;2m`;
+            const on = JSON.stringify([true, 'any', true]), off = JSON.stringify([false, 'none', false]);
+            await devtools.evaluate(`exports.setWriterToken('secret')`);
+            // A program sets them all and is gone: the shell starts without.
+            await write(`${writer(100)}${ESC}c$ ${writer(200)}${all}`);
+            expectEqual(await modes(), on, 'set by the program');
+            await write(`${writer(200)}more`);
+            expectEqual(await modes(), on, 'the same program goes on');
+            await write(`${writer(100, 'guess')}`);
+            expectEqual(await modes(), on, 'a word that is not the app\'s');
+            await write(`${writer(100)}$ `);
+            expectEqual(await modes(), off, 'the shell writes again');
+            expectEqual(await props('bracketedPaste'), false, 'the app is told');
+            expectEqual(await props('kittyKeyboardFlags'), 0, 'kitty flags');
+            expectEqual(await props('modifyOtherKeys'), 0, 'modifyOtherKeys');
+            // One that sets a mode at its prompt keeps it, also in one write
+            // with the change, and also while other programs run.
+            await write(`${writer(200)}${all}${writer(100)}${ESC}[?2004h$ `);
+            expectEqual(await modes(), JSON.stringify([true, 'none', false]), 'set at the prompt');
+            await write(`${writer(200)}out${writer(100)}`);
+            expectEqual(await modes(), JSON.stringify([true, 'none', false]), 'after another program ran');
+            await write(`${ESC}c`);
+        });
+
         await check('a layout query is answered while the program still waits', async () => {
             const seconds = () => Math.floor(Date.now() / 1000);
             const ask = async (query) => {

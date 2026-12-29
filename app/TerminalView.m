@@ -1158,7 +1158,21 @@ static BOOL consumeStickyKey(UIButton *key) {
         [self sendString:sequence];
 }
 
+// Keyboards insert whole texts too: a clipboard panel, scanned text, a text
+// replacement. One with line breaks is a paste like any other.
 - (void)insertText:(NSString *)text {
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (terminal_insertion_is_paste(utf8.bytes, utf8.length)) {
+        self.markedText = nil;
+        self.deletesInRow = 0;
+        self.heldDeleteRange = nil;
+        [self pasteText:text];
+        return;
+    }
+    [self insertConfirmedText:text];
+}
+
+- (void)insertConfirmedText:(NSString *)text {
     self.markedText = nil;
     self.deletesInRow = 0;
     self.heldDeleteRange = nil;
@@ -1182,6 +1196,11 @@ static BOOL consumeStickyKey(UIButton *key) {
     ScrollbarView *scroll = self.scrollbarView;
     if (scroll.scrollEnabled && scroll.contentOffset.y < scroll.contentSize.height - scroll.bounds.size.height - 0.5)
         [self.terminal.webView evaluateJavaScript:@"exports.scrollToBottom()" completionHandler:nil];
+    if (self.terminal.endedInput != nil) {
+        self.terminal.endedInput(data);
+        return;
+    }
+    self.terminal.userTyped = YES;
     [self.terminal sendInput:data];
 }
 
@@ -1327,23 +1346,26 @@ static BOOL consumeStickyKey(UIButton *key) {
 - (void)pasteText:(NSString *)string {
     if (string.length == 0)
         return;
+    [self pasteText:string into:self.terminal bracketed:self.terminal.bracketedPaste];
+}
+
+- (void)pasteText:(NSString *)string into:(Terminal *)terminal bracketed:(BOOL)bracketed {
     // A program without bracketed paste takes line breaks as Enter, so a
     // multi-line paste could run commands; ask first unless turned off.
     NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
     id confirm = [NSUserDefaults.standardUserDefaults objectForKey:@"Confirm Multi-line Paste"];
     // In bracketed mode escape characters are removed from the paste; text
     // that holds them is unusual enough to show first.
-    BOOL bracketed = self.terminal.bracketedPaste;
     BOOL risky = bracketed ? terminal_paste_has_escapes(utf8.bytes, utf8.length)
                            : terminal_paste_needs_confirmation(utf8.bytes, utf8.length);
     if ((confirm == nil || [confirm boolValue]) && risky) {
-        [self confirmPaste:string utf8:utf8 bracketed:bracketed];
+        [self confirmPaste:string utf8:utf8 into:terminal bracketed:bracketed];
         return;
     }
-    [self deliverPaste:string];
+    [self deliverPaste:string into:terminal bracketed:bracketed];
 }
 
-- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 bracketed:(BOOL)bracketed {
+- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 into:(Terminal *)terminal bracketed:(BOOL)bracketed {
     const size_t previewChars = 300;
     NSMutableData *preview = [NSMutableData dataWithLength:4 * previewChars + 4];
     size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
@@ -1361,38 +1383,54 @@ static BOOL consumeStickyKey(UIButton *key) {
                                                             preferredStyle:UIAlertControllerStyleAlert];
     __weak TerminalView *weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Paste" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        [weakSelf deliverPaste:string];
+        [weakSelf deliverPaste:string into:terminal bracketed:bracketed];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Paste as One Line" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSMutableData *line = [NSMutableData dataWithLength:utf8.length];
         line.length = terminal_paste_one_line(utf8.bytes, utf8.length, line.mutableBytes);
         NSString *oneLine = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
         if (oneLine.length > 0)
-            [weakSelf deliverPaste:oneLine];
+            [weakSelf deliverPaste:oneLine into:terminal bracketed:bracketed];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentAlert:alert];
 }
 
-- (void)deliverPaste:(NSString *)string {
-    // The web view knows whether the program asked for bracketed paste.
-    NSData *json = self.terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string] options:0 error:nil] : nil;
+// Into the terminal the paste was meant for, in the mode the question went
+// by. Another session can be on screen by now, when that one ended.
+- (void)deliverPaste:(NSString *)string into:(Terminal *)terminal bracketed:(BOOL)bracketed {
+    if (terminal != self.terminal) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+        inbound_files_show_notice(@"Not pasted: the session it was meant for is no longer on screen");
+#endif
+        return;
+    }
+    if (terminal.endedInput != nil)
+        return;
+    terminal.userTyped = YES;
+    // The web view knows the program's mode at this moment.
+    NSData *json = terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string, @(bracketed)] options:0 error:nil] : nil;
     if (json == nil) {
-        [self sendPastedText:string];
+        [self sendPastedText:string into:terminal bracketed:bracketed];
         return;
     }
     NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
     __weak TerminalView *weakSelf = self;
-    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.paste.apply(null, %@)", args]
-                            completionHandler:^(id result, NSError *error) {
-        if (error != nil || ![result isKindOfClass:NSNumber.class] || ![result boolValue])
-            [weakSelf sendPastedText:string];
+    [terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.paste.apply(null, %@)", args]
+                       completionHandler:^(id result, NSError *error) {
+        // The mode changed since the question was decided: decide it again.
+        if ([result isEqual:@"mode"])
+            [weakSelf pasteText:string into:terminal bracketed:!bracketed];
+        else if (error != nil || ![result isKindOfClass:NSNumber.class] || ![result boolValue])
+            [weakSelf sendPastedText:string into:terminal bracketed:bracketed];
     }];
 }
 
-- (void)sendPastedText:(NSString *)string {
-    string = [string stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\r"];
-    [self sendString:[string stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"]];
+- (void)sendPastedText:(NSString *)string into:(Terminal *)terminal bracketed:(BOOL)bracketed {
+    NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *data = [NSMutableData dataWithLength:utf8.length + 2 * TERMINAL_PASTE_MARKER_LENGTH];
+    data.length = terminal_prepare_paste(utf8.bytes, utf8.length, bracketed, data.mutableBytes);
+    [terminal sendInput:data];
 }
 
 - (void)copy:(id)sender {
