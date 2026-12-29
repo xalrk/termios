@@ -32,3 +32,4 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     echo "notify store, journal record and roots backup: skipped (needs macOS)"
 fi
+CC="$cc" sh tests/imports/run.sh

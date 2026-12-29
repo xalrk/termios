@@ -24,6 +24,8 @@
 #import "GuestActivity.h"
 #import "InboxHook.h"
 #include "GuestAppWrites.h"
+#include "GuestFileReplace.h"
+#include "BackgroundHold.h"
 #import "GuestBanner.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
@@ -95,7 +97,7 @@ struct copy_context {
 // root made it, as a link could have redirected it). Only the times are set.
 static void apply_times(NSString *guest, const struct stat *st) {
     if (!S_ISLNK(st->st_mode))
-        generic_utime(AT_PWD, guest.UTF8String, st->st_atimespec, st->st_mtimespec, true);
+        generic_utime(AT_PWD, guest.UTF8String, st->st_atimespec, st->st_mtimespec, false);
 }
 
 static int copy_file(const char *host, NSString *guest, const struct stat *st, const struct copy_context *context) {
@@ -198,26 +200,159 @@ static int copy_tree(NSString *host, NSString *guest, int depth, const struct co
     return 0;
 }
 
+// Background time for one import (BackgroundHold.h): without it iOS pauses
+// Termios some seconds after the user leaves, in the middle of a large file.
+// When the time runs out the import is paused with the app, not cancelled.
+@interface TermiosImportTime : NSObject
+- (void)end;
+@end
+
+@implementation TermiosImportTime {
+    struct background_hold _hold;
+    UIBackgroundTaskIdentifier _task;
+}
+
+- (instancetype)init {
+    if (self = [super init]) {
+        _task = UIBackgroundTaskInvalid;
+        // The handler keeps this object, and iOS keeps the handler only until
+        // the time ends.
+        UIBackgroundTaskIdentifier task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"Termios import"
+                expirationHandler:^{
+            [self end];
+        }];
+        BOOL now;
+        @synchronized (self) {
+            _task = task;
+            now = background_hold_granted(&_hold, task != UIBackgroundTaskInvalid);
+        }
+        if (now)
+            [UIApplication.sharedApplication endBackgroundTask:task];
+    }
+    return self;
+}
+
+- (void)end {
+    UIBackgroundTaskIdentifier task;
+    BOOL now;
+    @synchronized (self) {
+        now = background_hold_over(&_hold);
+        task = _task;
+    }
+    if (now)
+        [UIApplication.sharedApplication endBackgroundTask:task];
+}
+
+@end
+
+// --- Unfinished imports ---
+//
+// An import is written under a hidden name of its own (guest_partial_name)
+// and gets its real name when it is complete. Each hidden name is recorded in
+// Application Support, where guest programs cannot write, before anything is
+// made, and the record goes when the import ends. What is left of an import
+// that iOS cut short is removed at the next start, by these records alone, as
+// the user it was written as: a file a program gave such a name stays.
+
+static NSString *this_launch(void) {
+    static NSString *launch;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        launch = NSUUID.UUID.UUIDString;
+    });
+    return launch;
+}
+
+static NSURL *partial_records_file(void) {
+    NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
+            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+    return [support URLByAppendingPathComponent:@"Unfinished imports.plist"];
+}
+
+// Reads the records, changes them and writes them back. Any thread.
+static void change_partial_records(void (^change)(NSMutableArray<NSDictionary *> *records)) {
+    @synchronized (TermiosImportTime.class) {
+        NSURL *file = partial_records_file();
+        if (file == nil)
+            return;
+        NSArray *saved = [NSArray arrayWithContentsOfURL:file error:nil];
+        NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+        for (id record in saved) {
+            if ([record isKindOfClass:NSDictionary.class])
+                [records addObject:record];
+        }
+        change(records);
+        if (records.count == 0)
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        else
+            [records writeToURL:file error:nil];
+    }
+}
+
+static void record_partial(NSString *path) {
+    NSDictionary *record = @{@"path": path, @"uid": @(current->euid), @"gid": @(current->egid),
+            @"date": NSDate.date, @"launch": this_launch()};
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        [records addObject:record];
+    });
+}
+
+static void forget_partial(NSString *path) {
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSUInteger i = records.count; i > 0; i--) {
+            if ([records[i - 1][@"path"] isEqual:path])
+                [records removeObjectAtIndex:i - 1];
+        }
+    });
+}
+
+// The copy is made under a hidden name in guest_dir and renamed at the end,
+// to the first of its names that is free then.
 static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name,
         const struct copy_context *context, NSString **error) {
     name = usable_name(name.length > 0 ? name : source.lastPathComponent);
-    for (NSUInteger number = 1; number < INBOUND_NAME_ATTEMPTS; number++) {
-        NSString *guest = join_guest_path(guest_dir, numbered_name(name, number));
-        bool created = false;
-        NSString *failure = nil;
-        int err = copy_tree(source.path, guest, 0, context, &created, &failure);
-        if (err == 0)
-            return guest;
-        if (err != _EEXIST || created) {
-            *error = err == _EINTR ? @"cancelled" : failure ?: guest_errno_text(guest, err);
-            return nil;
-        }
+    NSString *wanted = join_guest_path(guest_dir, name);
+    uint64_t random;
+    arc4random_buf(&random, sizeof(random));
+    char partial_name[GUEST_PARTIAL_NAME_SIZE];
+    guest_partial_name(random, partial_name);
+    NSString *partial = join_guest_path(guest_dir, @(partial_name));
+    record_partial(partial);
+    bool created = false;
+    NSString *failure = nil;
+    int err = copy_tree(source.path, partial, 0, context, &created, &failure);
+    if (err == 0 && !created) {
+        // A socket, pipe or device.
+        forget_partial(partial);
+        *error = [NSString stringWithFormat:@"%@: not a file or folder", name];
+        return nil;
     }
-    *error = [NSString stringWithFormat:@"%@: no free name in %@", name, guest_dir];
+    for (NSUInteger number = 1; err == 0 && number < INBOUND_NAME_ATTEMPTS; number++) {
+        NSString *guest = join_guest_path(guest_dir, numbered_name(name, number));
+        err = guest_partial_publish(partial.UTF8String, guest.UTF8String);
+        if (err == 0) {
+            forget_partial(partial);
+            return guest;
+        }
+        if (err == _EEXIST)
+            err = 0;
+        else
+            failure = guest_errno_text(guest, err);
+    }
+    // What could not be removed keeps its record for the next start.
+    if (!created || guest_remove_tree(partial.UTF8String) == 0)
+        forget_partial(partial);
+    if (err == 0)
+        *error = [NSString stringWithFormat:@"%@: no free name in %@", name, guest_dir];
+    else if (err == _EINTR)
+        *error = @"cancelled";
+    else
+        *error = [failure stringByReplacingOccurrencesOfString:partial withString:wanted] ?:
+                guest_errno_text(wanted, err);
     return nil;
 }
 
-NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
+static NSString *copy_coordinated(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
         bool (^cancelled)(void), NSString **error) {
     struct copy_context context = {.cancelled = cancelled};
     if (!coordinate)
@@ -250,6 +385,14 @@ NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *
         *error = failure ?: [NSString stringWithFormat:@"%@: %@", source.lastPathComponent,
                 coordinationError.localizedDescription ?: @"cannot be read"];
     return result;
+}
+
+NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
+        bool (^cancelled)(void), NSString **error) {
+    TermiosImportTime *time = [TermiosImportTime new];
+    NSString *path = copy_coordinated(source, guest_dir, name, coordinate, cancelled, error);
+    [time end];
+    return path;
 }
 
 // --- Destination: the default user's ~/Inbox ---
@@ -458,14 +601,61 @@ static void import_done(struct task *task, struct task *saved) {
     current = saved;
 }
 
+// Removes what imports of earlier launches left unfinished. On the import
+// queue; does its work once per launch, as soon as Linux runs.
+static void remove_unfinished_imports(void) {
+    static bool done;
+    if (done)
+        return;
+    NSMutableArray<NSDictionary *> *old = [NSMutableArray array];
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSDictionary *record in records) {
+            if (![record[@"launch"] isEqual:this_launch()])
+                [old addObject:record];
+        }
+    });
+    if (old.count == 0) {
+        done = true;
+        return;
+    }
+    struct task *saved = current;
+    struct task *task = become_import_task();
+    if (task == NULL)
+        return;
+    done = true;
+    for (NSDictionary *record in old) {
+        NSString *path = record[@"path"];
+        NSDate *date = record[@"date"];
+        bool kept = false;
+        if ([path isKindOfClass:NSString.class] && [date isKindOfClass:NSDate.class] &&
+                [record[@"uid"] isKindOfClass:NSNumber.class] && [record[@"gid"] isKindOfClass:NSNumber.class] &&
+                guest_partial_name_is(path.lastPathComponent.UTF8String)) {
+            guest_task_act_as(task, [record[@"uid"] intValue], [record[@"gid"] intValue]);
+            int result = guest_remove_tree(path.UTF8String);
+            struct statbuf info;
+            bool folder = generic_statat(AT_PWD, path.stringByDeletingLastPathComponent.UTF8String, &info, true) == 0;
+            kept = guest_partial_record_kept(result, folder, -date.timeIntervalSinceNow);
+        }
+        if (!kept) {
+            change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+                [records removeObject:record];
+            });
+        }
+    }
+    import_done(task, saved);
+}
+
 static void import_items(NSArray<TermiosInboundItem *> *items) {
     if (items.count == 0)
         return;
+    // From here, so that imports waiting behind another one have it too.
+    TermiosImportTime *time = [TermiosImportTime new];
     NSString *user = login_user(linux_setup_launch_command());
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
         NSMutableArray<NSString *> *failures = [NSMutableArray array];
         NSMutableArray<NSString *> *notes = [NSMutableArray array];
+        remove_unfinished_imports();
         struct task *saved = current;
         struct task *importer = become_import_task();
         if (importer == NULL) {
@@ -546,6 +736,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
         dispatch_async(dispatch_get_main_queue(), ^{
             show_notice(landed, failures, notes);
         });
+        [time end];
     });
 }
 
@@ -794,6 +985,8 @@ static void paste_dropped_text(UIView *web_view, NSString *text) {
             [@"termios-drop-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:nil])
         return;
+    // Until the items are staged and the import has its own.
+    TermiosImportTime *time = [TermiosImportTime new];
     dispatch_group_t group = dispatch_group_create();
     NSMutableArray<TermiosInboundItem *> *items = [NSMutableArray array];
     for (UIDragItem *dragItem in session.items) {
@@ -834,6 +1027,7 @@ static void paste_dropped_text(UIView *web_view, NSString *text) {
         // Imports run in order on their queue; the staging copies go after.
         dispatch_async(inbound_queue(), ^{
             [NSFileManager.defaultManager removeItemAtURL:staging error:nil];
+            [time end];
         });
     });
 }
@@ -997,6 +1191,7 @@ void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *co
     dispatch_once(&once, ^{
         dispatch_async(inbound_queue(), ^{
             remove_old_inbox_copies();
+            remove_unfinished_imports();
         });
         drop_target = [TermiosDropTarget new];
         // The terminal's web view exists once the scene is active, and a new
@@ -1004,6 +1199,10 @@ void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *co
         [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil
                 queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
             install_drops_in_scene(notification.object);
+            // Linux may not have been running when the scene connected.
+            dispatch_async(inbound_queue(), ^{
+                remove_unfinished_imports();
+            });
         }];
     });
     inbound_files_open_url_contexts(contexts);
