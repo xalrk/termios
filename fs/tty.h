@@ -193,6 +193,8 @@ struct tty {
     // reference (see tty_borrow_other), and whether the last reference has
     // gone, so that the last of them frees it.
     unsigned borrowers;
+    // The master of this slave is closed, and with it goes its name.
+    bool nameless;
     bool released;
 
     // Of a pty, the master's comes before the slave's. Lock order: pids_lock, then group->lock, then

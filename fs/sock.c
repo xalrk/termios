@@ -2723,7 +2723,9 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         else if (option == SO_TYPE_)
             *value_p = sock->socket.type;
         else if (option == SO_PROTOCOL_)
-            *value_p = sock->socket.protocol;
+            // One made with protocol 0 has the only one of its type.
+            *value_p = sock->socket.protocol != 0 || sock->socket.domain == AF_LOCAL_ ? sock->socket.protocol :
+                sock->socket.type == SOCK_STREAM_ ? IPPROTO_TCP : IPPROTO_UDP;
         else
             *value_p = sock_listening(sock);
         value_len = buffer_len < sizeof(*value_p) ? buffer_len : sizeof(*value_p);

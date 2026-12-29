@@ -46,6 +46,7 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
     tty->literal_next = false;
     tty->column = tty->canon_column = 0;
     tty->borrowers = 0;
+    tty->nameless = false;
     tty->released = false;
 
     lock_init(&tty->lock);

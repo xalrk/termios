@@ -60,6 +60,7 @@ static void pty_master_cleanup(struct tty *tty) {
     struct tty *slave = pty_hangup_other(tty);
     lock(&slave->lock);
     slave->pty.other = NULL;
+    slave->nameless = true;
     unlock(&slave->lock);
     tty_release(slave);
 }
@@ -210,7 +211,13 @@ static bool devpts_pty_exists(int pty_num) {
     if (pty_num < 0 || pty_num >= MAX_PTYS)
         return false;
     lock(&ttys_lock);
-    bool exists = pty_slave.ttys[pty_num] != NULL;
+    struct tty *tty = pty_slave.ttys[pty_num];
+    bool exists = tty != NULL;
+    if (exists) {
+        lock(&tty->lock);
+        exists = !tty->nameless;
+        unlock(&tty->lock);
+    }
     unlock(&ttys_lock);
     return exists;
 }
@@ -256,7 +263,8 @@ static int devpts_getpath(struct fd *fd, char *buf) {
     return 0;
 }
 
-static void devpts_stat_num(int pty_num, struct statbuf *stat) {
+// The terminal may have gone since its name was looked up or its file opened.
+static int devpts_stat_num(int pty_num, struct statbuf *stat) {
     if (pty_num == -1) {
         // root
         stat->mode = S_IFDIR | 0755;
@@ -264,7 +272,10 @@ static void devpts_stat_num(int pty_num, struct statbuf *stat) {
     } else {
         lock(&ttys_lock);
         struct tty *tty = pty_slave.ttys[pty_num];
-        assert(tty != NULL);
+        if (tty == NULL) {
+            unlock(&ttys_lock);
+            return _ENOENT;
+        }
         lock(&tty->lock);
 
         stat->mode = S_IFCHR | tty->pty.perms;
@@ -276,6 +287,7 @@ static void devpts_stat_num(int pty_num, struct statbuf *stat) {
         unlock(&tty->lock);
         unlock(&ttys_lock);
     }
+    return 0;
 }
 
 static int devpts_setattr_num(int pty_num, struct attr attr) {
@@ -286,7 +298,10 @@ static int devpts_setattr_num(int pty_num, struct attr attr) {
 
     lock(&ttys_lock);
     struct tty *tty = pty_slave.ttys[pty_num];
-    assert(tty != NULL);
+    if (tty == NULL) {
+        unlock(&ttys_lock);
+        return _ENOENT;
+    }
     lock(&tty->lock);
 
     switch (attr.type) {
@@ -307,29 +322,25 @@ static int devpts_setattr_num(int pty_num, struct attr attr) {
 }
 
 static int devpts_fstat(struct fd *fd, struct statbuf *stat) {
-    devpts_stat_num(fd->devpts.num, stat);
-    return 0;
+    return devpts_stat_num(fd->devpts.num, stat);
 }
 
 static int devpts_stat(struct mount *UNUSED(mount), const char *path, struct statbuf *stat) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return _ENOENT;
-    devpts_stat_num(pty_num, stat);
-    return 0;
+    return devpts_stat_num(pty_num, stat);
 }
 
 static int devpts_setattr(struct mount *UNUSED(mount), const char *path, struct attr attr) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return _ENOENT;
-    devpts_setattr_num(pty_num, attr);
-    return 0;
+    return devpts_setattr_num(pty_num, attr);
 }
 
 static int devpts_fsetattr(struct fd *fd, struct attr attr) {
-    devpts_setattr_num(fd->devpts.num, attr);
-    return 0;
+    return devpts_setattr_num(fd->devpts.num, attr);
 }
 
 static int devpts_readdir(struct fd *fd, struct dir_entry *entry) {
