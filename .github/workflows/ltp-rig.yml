@@ -50,19 +50,28 @@ jobs:
       - run: |
           uname -r
           sudo apt-get update > /dev/null
-          sudo apt-get install -y --no-install-recommends musl-tools libsqlite3-0 libarchive13t64 > /dev/null
+          sudo apt-get install -y --no-install-recommends musl-tools gdb binutils libsqlite3-0 libarchive13t64 > /dev/null
           chmod +x out/*
           mkdir -p root/tmp root/proc root/dev
           musl-gcc -O1 -static -Wall -pthread rig/call_sequences.c -o root/call_sequences
+          musl-gcc -O1 -static -Wall rig/random_calls.c -o root/random_calls
           tar --owner=0 --group=0 --numeric-owner -C root -cf root.tar .
           for i in 0 1 2 3; do mkdir -p "native$i"; out/fakefsify root.tar "$PWD/fake$i"; done
-      - run: |
+      - if: ${{ !startsWith(matrix.world, 'random') }}
+        run: |
           sudo unshare -p -f --mount-proc --kill-child python3 rig/call_sequences.py \
             --native "unshare -i sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
             --guest "$PWD/out/ish -f $PWD/fake{} /call_sequences" \
             --workers 4 --output cases ${{ matrix.world }} > report.txt 2>&1 || true
           tail -60 report.txt
           mkdir -p logs && mv report.txt logs/ && (sudo mv cases logs/ || true)
+      - if: ${{ startsWith(matrix.world, 'random') }}
+        run: |
+          arguments='${{ matrix.world }}'
+          sudo unshare -p -f --mount-proc --kill-child python3 rig/random_calls.py \
+            --guest "$PWD/out/ish -f $PWD/fake{} /random_calls" --debugger --workers 4 ${arguments#random} > report.txt 2>&1 || true
+          tail -80 report.txt
+          mkdir -p logs && mv report.txt logs/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with: {name: "logs-${{ strategy.job-index }}", path: logs, retention-days: 7}
