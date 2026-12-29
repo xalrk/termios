@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -569,6 +570,95 @@ static void limits(void) {
     CHECK(protect(text, page, RW) == 0, "with leave to");
 }
 
+// The same by many threads at once: each has its own pages, and finds in
+// them what it put there.
+#define ROUNDS 150
+static int crowd_file;
+static void *crowd_drops(void *arg) {
+    char *at = map_at(NULL, 5, RW, MAP_PRIVATE, crowd_file, 0);
+    for (int i = 0; i < ROUNDS; i++) {
+        at[2 * page] = at[3 * page] = 'X';
+        if (at[2 * page] != 'X' || madvise(at + page, 3 * page, MADV_DONTNEED) != 0 ||
+                at[2 * page] != 'c' || at[3 * page] != 'd')
+            return "drop pages of a file";
+    }
+    munmap(at, 5 * page);
+    return arg;
+}
+static void *crowd_moves(void *arg) {
+    for (int i = 0; i < ROUNDS; i++) {
+        char *at = anon(2, RW);
+        at[page] = 'm';
+        at = move(at, 2 * page, 20 * page, MREMAP_MAYMOVE, NULL);
+        if (at == MAP_FAILED || at[page] != 'm' || at[19 * page] != 0)
+            return "grow";
+        at[19 * page] = 'n';
+        char *to = move(at, 20 * page, 20 * page, MREMAP_MAYMOVE | MREMAP_DONTUNMAP, NULL);
+        if (to == MAP_FAILED || to[19 * page] != 'n' || at[19 * page] != 0)
+            return "move and leave";
+        munmap(at, 20 * page), munmap(to, 20 * page);
+    }
+    return arg;
+}
+static void *crowd_shares(void *arg) {
+    for (int i = 0; i < ROUNDS; i++) {
+        char *at = map_at(NULL, 3, RW, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        at[2 * page] = 's';
+        char *to = move(at, 0, 3 * page, MREMAP_MAYMOVE, NULL);
+        munmap(at, 3 * page);
+        if (to == MAP_FAILED || to[2 * page] != 's' || madvise(to, 3 * page, MADV_REMOVE) != 0 || to[2 * page] != 0)
+            return "a second map";
+        munmap(to, 3 * page);
+    }
+    return arg;
+}
+static void *crowd_looks(void *arg) {
+    int fd = open("/proc/self/pagemap", O_RDONLY);
+    uint64_t entry[512];
+    for (int i = 0; i < ROUNDS / 5; i++) {
+        struct region r;
+        if (!region(&fd, &r) || smaps_kb(&fd, "Rss:") <= 0 ||
+                pread(fd, entry, sizeof(entry), (uintptr_t) &fd / page * 8 / 4096 * 4096) != sizeof(entry))
+            return "look at the mappings";
+    }
+    close(fd);
+    return arg;
+}
+static void *crowd_forks(void *arg) {
+    char *at = map_at(NULL, 5, RW, MAP_PRIVATE, crowd_file, 0);
+    at[4 * page] = 'P';
+    for (int i = 0; i < ROUNDS / 5; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            at[4 * page] = 'C';
+            _exit(madvise(at + 4 * page, page, MADV_DONTNEED) != 0 || at[4 * page] != 'e');
+        }
+        int status = -1;
+        waitpid(pid, &status, 0);
+        if (status != 0 || at[4 * page] != 'P')
+            return "a child's pages";
+    }
+    munmap(at, 5 * page);
+    return arg;
+}
+
+static void crowd(void) {
+    void *(*parts[])(void *) = {crowd_drops, crowd_drops, crowd_moves, crowd_moves, crowd_shares, crowd_looks, crowd_forks};
+    pthread_t threads[sizeof(parts) / sizeof(parts[0])];
+    crowd_file = letters(5);
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+        pthread_create(&threads[i], NULL, parts[i], NULL);
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+        void *wrong;
+        pthread_join(threads[i], &wrong);
+        if (wrong != NULL) {
+            printf("FAIL %s, with other threads\n", (char *) wrong);
+            failures++;
+        }
+    }
+    close(crowd_file);
+}
+
 static void stray(void) {
     signal(SIGSEGV, SIG_DFL);
     char *at = room(3);
@@ -590,6 +680,7 @@ int main(void) {
     neighbours();
     in_child(stacks);
     in_child(limits);
+    crowd();
     pid_t pid = fork();
     if (pid == 0) {
         stray();
