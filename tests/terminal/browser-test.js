@@ -790,6 +790,76 @@ async function main() {
             await settle();
         });
 
+        await check('announcements go on with a full scrollback, and skip a full-screen program', async () => {
+            await write(`${ESC}c`);
+            await write(Array.from({length: 10200}, (_, i) => `old ${i}`).join('\r\n') + '\r\n');
+            await waitFor('the scrollback to fill', async () => await devtools.evaluate('exports.pendingOutput()') === 0, 10000);
+            await settle();
+            await devtools.evaluate('exports.setAccessibilityEnabled(true)');
+            await clear();
+            for (const text of ['new one', 'new two']) {
+                await write(`${text}\r\n`);
+                await waitFor(text, async () => (await named('announce')).length > 0, 3000);
+                expectEqual(await named('announce'), [text], 'announcement');
+                await clear();
+            }
+            await write(`${ESC}[?1049h${ESC}[Htop\r\nmiddle\r\n`);
+            await sleep(1200);
+            await write(`${ESC}[?1049l`);
+            await sleep(1200);
+            expectEqual(await named('announce'), [], 'after the full-screen program');
+            await write('back\r\n');
+            await waitFor('back', async () => (await named('announce')).length > 0, 3000);
+            expectEqual(await named('announce'), ['back'], 'announcement');
+            await devtools.evaluate('exports.setAccessibilityEnabled(false)');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('the rows on screen can be read while VoiceOver is on', async () => {
+            const rows = () => devtools.evaluate(`[...document.querySelectorAll('.xterm-accessibility-tree > div')]
+                .map((row) => row.textContent).filter((text) => text.trim())`);
+            await write(`${ESC}c`);
+            await write('first row\r\n\u6f22 row');
+            await settle();
+            expectEqual(await rows(), [], 'off by default');
+            await devtools.evaluate('exports.setAccessibilityEnabled(true)');
+            await write('\r\nthird row\r\n');
+            await sleep(1300);
+            expectEqual((await rows()).filter((text) => /^(first|third) row$/.test(text)), ['first row', 'third row'], 'rows');
+            expectEqual(await devtools.evaluate(`(() => { const live = document.querySelector('.live-region');
+                return [live.getAttribute('aria-live'), live.textContent]; })()`), ['off', ''], 'the live region');
+            await devtools.evaluate('exports.setAccessibilityEnabled(false)');
+            expectEqual(await rows(), [], 'off again');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('a selection takes wide characters whole', async () => {
+            const utf8 = (text) => Buffer.from(text, 'utf8').toString('latin1');
+            await write(`${ESC}c${utf8('ab \u6f22\u5b57 cd \u{1F642} ef')}`);
+            await settle();
+            const at = async (method, col) => {
+                const [x, y] = await cellPoint(col, 0);
+                await devtools.evaluate(`exports.${method}(${x}, ${y})`);
+            };
+            const copied = () => devtools.evaluate('exports.copy()');
+            // Cells: a0 b1 _2 \u6f223-4 \u5b575-6 _7 c8 d9 _10 emoji 11-12 _13 e14 f15.
+            await at('beginSelection', 8);
+            expectEqual(await copied(), 'cd', 'the word');
+            await at('extendSelection', 6);
+            expectEqual(await copied(), '\u5b57 cd', 'back to the second half');
+            await at('extendSelection', 3);
+            expectEqual(await copied(), '\u6f22\u5b57 cd', 'back to the first half');
+            await at('extendSelection', 11);
+            expectEqual(await copied(), 'cd \u{1F642}', 'on to the first half');
+            const [startX, , endX, , w] = (await named('selectionEnds')).pop();
+            expectEqual(Math.round((endX - startX) / w), 5, 'cells highlighted');
+            await devtools.evaluate('exports.clearSelection()');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('the settings preview keeps its selection across style updates', async () => {
             await write(`${ESC}[2J${ESC}[H# cat /proc/ish/colors\r\n`);
             await settle();
