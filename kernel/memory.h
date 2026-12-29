@@ -273,6 +273,11 @@ bool mem_range_has_reservation(struct mem *mem, page_t start, pages_t pages);
 bool mem_range_is_mapped(struct mem *mem, page_t start, pages_t pages);
 // The first page from start on that is neither, or end.
 page_t mem_mapped_end(struct mem *mem, page_t start, page_t end);
+// The most pages one call gives entries of their own (24 bytes each), and
+// whether that is enough for the pages in [start, end) that have none yet, as
+// a flag of single pages needs. Call with mem->lock held for writing.
+pages_t mem_entries_max(void);
+bool mem_can_fill(struct mem *mem, page_t start, page_t end);
 
 // Pages that are alike: consecutive places of one backing with the same
 // flags, or a part of a lazy reservation that has no pages yet (data NULL).

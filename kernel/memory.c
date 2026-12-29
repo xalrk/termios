@@ -30,6 +30,7 @@ _Atomic int max_map_count = 65530; // fs/proc/sys.c
 
 #include "kernel/mm.h"
 #include "kernel/memory_policy.h"
+#include "platform/platform.h"
 #include "emu/tlb.h"
 
 // Fault diagnostics, printed only with ISH_TRACE_FAULTS=1.
@@ -599,9 +600,38 @@ static struct pt_entry *fill_deferred(struct mem *mem, page_t page) {
     return mem_pt_present(mem, page);
 }
 
+// Every page that is not deferred has an entry, so a mapping of a huge file
+// would take all the memory of the device, and more, for these alone: a 32nd
+// of it is the most for one call.
+pages_t mem_entries_max(void) {
+    static _Atomic pages_t most;
+    pages_t pages = atomic_load(&most);
+    if (pages == 0) {
+        struct platform_sysinfo info = platform_get_sysinfo();
+        uint64_t memory = (uint64_t) info.totalram * (info.mem_unit ? info.mem_unit : 1);
+        if (memory == 0)
+            memory = UINT64_C(1) << 32;
+        pages = memory / 32 / sizeof(struct pt_entry);
+        atomic_store(&most, pages);
+    }
+    return pages;
+}
+
+bool mem_can_fill(struct mem *mem, page_t start, page_t end) {
+    uint64_t pages = 0;
+    for (size_t i = deferred_find(mem, start); i < mem->deferred_count && mem->deferred[i].start < end; i++) {
+        page_t from = mem->deferred[i].start > start ? mem->deferred[i].start : start;
+        page_t to = deferred_end(&mem->deferred[i]) < end ? deferred_end(&mem->deferred[i]) : end;
+        pages += to - from;
+    }
+    return pages <= mem_entries_max();
+}
+
 // Makes the entries of all deferred pages in [start, end). False when there
 // is no memory for them.
 static bool fill_deferred_range(struct mem *mem, page_t start, page_t end) {
+    if (!mem_can_fill(mem, start, end))
+        return false;
     for (;;) {
         size_t i = deferred_find(mem, start);
         if (i == mem->deferred_count || mem->deferred[i].start >= end)
@@ -823,6 +853,8 @@ static bool prepare_pages(struct mem *mem, page_t start, pages_t pages, bool *de
     // One run, and two for the ends of runs that it may replace the middle of.
     if (*defer && !deferred_reserve(mem, 3))
         *defer = false;
+    if (!*defer && pages > mem_entries_max())
+        return false;
     return *defer || make_tables(mem, start, start + pages);
 }
 

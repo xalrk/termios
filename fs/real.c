@@ -936,7 +936,10 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
-                return pt_map(mem, start, pages, memory, correction, prot);
+                int err = pt_map(mem, start, pages, memory, correction, prot);
+                if (err < 0)
+                    munmap(memory, map_size);
+                return err;
             }
             // A file opened without write access cannot be mapped shared
             // and writable: EACCES, as on Linux, not a private copy.

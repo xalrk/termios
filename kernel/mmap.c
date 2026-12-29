@@ -430,7 +430,9 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
     uint64_t held_from = prof_now_ns();
 #endif
     bool locked = (flags & MMAP_LOCKED) || current->mm->lock_future;
-    addr_t res = locked && !may_lock(current->mem, 0, 0, PAGE_ROUND_UP(len)) ? (addr_t) _EAGAIN :
+    bool refused = locked && (len > (USER_ADDR_MAX_PAGE << PAGE_BITS) || PAGE_ROUND_UP(len) > mem_entries_max() ||
+        !may_lock(current->mem, 0, 0, PAGE_ROUND_UP(len)));
+    addr_t res = refused ? (addr_t) _EAGAIN :
         do_mmap(addr, len, prot, flags, fd, offset);
     if (locked && PGOFFSET(res) == 0)
         pt_change_flags(current->mem, PAGE(res), PAGE_ROUND_UP(len), P_LOCKED, 0);
@@ -838,6 +840,8 @@ static int madvise_fork(page_t start, pages_t pages, dword_t advice) {
                 err = _EINVAL;
         }
     }
+    if ((advice == MADV_WIPEONFORK_ || advice == MADV_DONTFORK_) && err == 0 && !mem_can_fill(mem, start, start + pages))
+        err = _ENOMEM;
     if (err == 0)
         pt_change_flags(mem, start, pages,
             advice == MADV_WIPEONFORK_ ? P_WIPEONFORK : advice == MADV_DONTFORK_ ? P_DONTFORK : 0,
@@ -994,7 +998,8 @@ static int mlock_range(addr_t addr, addr_t len, unsigned set) {
     if (!user_range_ok(addr, len))
         return _ENOMEM;
     write_wrlock(&current->mem->lock);
-    if (set && !may_lock(current->mem, PAGE(addr), PAGE(addr) + PAGE_ROUND_UP(len), 0)) {
+    if (set && (!may_lock(current->mem, PAGE(addr), PAGE(addr) + PAGE_ROUND_UP(len), 0) ||
+                !mem_can_fill(current->mem, PAGE(addr), PAGE(addr) + PAGE_ROUND_UP(len)))) {
         write_wrunlock(&current->mem->lock);
         return _ENOMEM;
     }
@@ -1049,7 +1054,8 @@ int_t sys_mlockall(dword_t flags) {
         for (page_t page = 0; page < MEM_PAGES && size <= limit; mem_next_page(current->mem, &page))
             if (mem_pt(current->mem, page) != NULL)
                 size += PAGE_SIZE;
-    bool fits = any || size <= limit;
+    bool fits = (any || size <= limit) &&
+        (!(flags & MCL_CURRENT_) || mem_can_fill(current->mem, 0, MEM_PAGES));
     if (fits) {
         __atomic_store_n(&current->mm->lock_future, (flags & MCL_FUTURE_) != 0, __ATOMIC_RELAXED);
         if (flags & MCL_CURRENT_) {
