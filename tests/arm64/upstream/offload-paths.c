@@ -338,6 +338,109 @@ static int dir_types_case(const char *data, const char *folder) {
     return 0;
 }
 
+// The guest's own mounts. The program changes host files, which know nothing of
+// them: an argument or a working directory on a read-only mount refuses the
+// run, the others stay writable while it runs, and a file made under a bind
+// mount gets its name in the root's database, where the guest looks for it.
+
+#define STRINGS 0x100000 // guest memory for the strings of a system call
+
+static int guest_mount(const char *source, const char *point, dword_t flags) {
+    assert(user_write_string(STRINGS, source) == 0 && user_write_string(STRINGS + 0x1000, point) == 0 &&
+            user_write_string(STRINGS + 0x2000, "") == 0);
+    return (int) sys_mount(STRINGS, STRINGS + 0x1000, STRINGS + 0x2000, flags, STRINGS + 0x2000);
+}
+
+static const char *remounted; // made read-only while the program runs
+static int remount_result;
+
+// Makes the file its last argument names.
+static int making_handler(int argc, char **argv, int in, int out, int err) {
+    (void) in; (void) out; (void) err;
+    calls++;
+    snprintf(seen[0], sizeof(seen[0]), "%s", argv[1]);
+    if (remounted != NULL)
+        remount_result = guest_mount("", remounted, MS_REMOUNT_ | MS_BIND_ | MS_READONLY_);
+    int fd = open(argv[argc - 1], O_WRONLY | O_CREAT, 0644);
+    if (fd < 0)
+        return 1;
+    close(fd);
+    return 0;
+}
+
+// Runs the program with one or two arguments in cwd: whether it ran.
+static bool run_in(const char *cwd, const char *first, const char *second) {
+    static char packed[4096], env[2];
+    struct fd *dir = generic_open(cwd, O_RDONLY_ | O_DIRECTORY_, 0);
+    assert(!IS_ERR(dir));
+    fs_chdir(current->fs, dir);
+    memset(packed, 0, sizeof(packed));
+    size_t n = (size_t) snprintf(packed, sizeof(packed), "/bin/probe") + 1;
+    n += (size_t) snprintf(packed + n, sizeof(packed) - n, "%s", first) + 1;
+    if (second != NULL)
+        snprintf(packed + n, sizeof(packed) - n, "%s", second);
+    calls = 0;
+    if (setjmp(exited) == 0)
+        native_offload_exec("[builtin]", "/bin/probe", second != NULL ? 3 : 2, packed, env);
+    return calls == 1;
+}
+
+static bool guest_has(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, true) == 0;
+}
+
+static int mounts_case(const char *data, const char *folder) {
+    char inner[PATH_MAX], host[PATH_MAX];
+    snprintf(inner, sizeof(inner), "%s/sub", folder);
+    assert(native_offload_add_handler("probe", making_handler) == 0);
+    assert(mount_root(&fakefs, data) == 0 && become_first_process() == 0);
+    assert(fakefs_bind_mount("/mnt/f", folder, false) == 0);
+    assert(fakefs_bind_mount("/mnt/r", inner, true) == 0);
+    write_wrlock(&current->mem->lock);
+    assert(pt_map_nothing(current->mem, STRINGS >> PAGE_BITS, 4, P_READ | P_WRITE) == 0);
+    write_wrunlock(&current->mem->lock);
+    assert(generic_mkdirat(AT_PWD, "/b", 0755) == 0 && generic_mkdirat(AT_PWD, "/c", 0755) == 0);
+    assert(guest_mount("/a", "/b", MS_BIND_) == 0 && guest_mount("/a", "/c", MS_BIND_) == 0);
+    int failed = 0;
+#define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL: %s\n", what); failed = 1; } else printf("ok: %s\n", what); } while (0)
+    snprintf(host, sizeof(host), "%s/a/item", data);
+    remounted = "/b";
+    EXPECT("a run through a writable bind mount", run_in("/", "/b/item", "/b/out") && strcmp(seen[0], host) == 0);
+    EXPECT("the mount stays writable during it", remount_result == _EBUSY);
+    remounted = NULL;
+    EXPECT("its output is there under both names", guest_has("/a/out") && guest_has("/b/out"));
+    EXPECT("a run in a bind mount", run_in("/c", "item", "word"));
+    EXPECT("its output is there", guest_has("/a/word") && guest_has("/c/word"));
+    EXPECT("an output with .. in its name", run_in("/mnt", "/a/item", "../c/./dots") && guest_has("/a/dots"));
+    EXPECT("an output in an option", run_in("/", "--out=/c/item", "/h/other") && guest_has("/h/other"));
+    EXPECT("an output in the root directory", run_in("/", "/a/item", "top") && guest_has("/top"));
+    EXPECT("an output in a mounted folder", run_in("/", "/a/item", "/mnt/f/made") && guest_has("/mnt/f/made"));
+    snprintf(host, sizeof(host), "%s/made", folder);
+    unlink(host);
+
+    EXPECT("the mount can be made read-only after it",
+            guest_mount("", "/b", MS_REMOUNT_ | MS_BIND_ | MS_READONLY_) == 0);
+    EXPECT("no run with an argument on it", !run_in("/", "/b/item", "/h/no") && !run_in("/", "/h/item", "/b/no"));
+    EXPECT("nor with a relative one", !run_in("/a", "../b/item", "no"));
+    EXPECT("nor with one in an option or a URL", !run_in("/", "--in=/b/item", "no") && !run_in("/", "file:///b/item", "no"));
+    EXPECT("nor in it", !run_in("/b", "/h/item", "/h/no") && !run_in("/b", "item", NULL));
+    EXPECT("a run beside it", run_in("/", "/a/item", "/a/beside") && guest_has("/b/beside"));
+    // The first argument's mount was held when the second refused the run.
+    EXPECT("a refused run holds nothing", !run_in("/", "/c/item", "/b/no") &&
+            guest_mount("", "/c", MS_REMOUNT_ | MS_BIND_ | MS_READONLY_) == 0);
+    EXPECT("nothing was made", !guest_has("/a/no") && !guest_has("/h/no") && !guest_has("/no"));
+
+    // A folder the app mounted read-only can be read natively.
+    snprintf(host, sizeof(host), "%s/sub/x", folder);
+    EXPECT("a run that reads a read-only folder", run_in("/", "/mnt/r/x", "/h/copy") && strcmp(seen[0], host) == 0);
+#undef EXPECT
+    if (failed)
+        return 1;
+    printf("offload-paths-ok mounts\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 4);
     char data[PATH_MAX], folder[PATH_MAX], start_cwd[PATH_MAX];
@@ -347,6 +450,8 @@ int main(int argc, char **argv) {
     assert(pthread_create(&watch, NULL, watcher, NULL) == 0);
     if (strcmp(argv[1], "dir-types") == 0)
         return dir_types_case(data, folder);
+    if (strcmp(argv[1], "mounts") == 0)
+        return mounts_case(data, folder);
     if (strncmp(argv[1], "lock-", 5) == 0) {
         int status = lock_case(argv[1], folder, start_cwd);
         assert(status != 2);
