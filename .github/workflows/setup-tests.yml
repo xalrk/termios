@@ -51,7 +51,7 @@ jobs:
       - name: Shell syntax
         run: |
           for f in tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
-                   tools/setup/profiles/*.sh tools/setup/ci/checks.sh; do
+                   tools/setup/shell-integration.sh tools/setup/profiles/*.sh tools/setup/ci/checks.sh; do
             sh -n "$f"
             echo "sh -n ok: $f"
           done
@@ -71,6 +71,7 @@ jobs:
           # TS_ variables they use.
           shellcheck -s sh -S warning -e SC2034,SC2088,SC2154,SC3043 \
             tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
+            tools/setup/shell-integration.sh tools/setup/login-as \
             tools/setup/profiles/*.sh tools/setup/ci/checks.sh tools/setup/overlay/termios-setup.sh
           shellcheck -S warning tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh tools/setup/ci/build-emulator.sh
 
@@ -125,7 +126,7 @@ jobs:
             checks: >-
               git-clone git-status git-log git-commit git-status-default git-status-tuned git-gc
               git-clone-https curl-https find-rg stdout-guest-file cli-stdout-file tmux
-              setup-rerun doctor login-hint archive-install ssh-localhost gh-api sqlite-queries
+              setup-rerun doctor login-hint install-cut-off broken-shell archive-install ssh-localhost gh-api sqlite-queries
               glibc-hello glibc-jq agent-doctor
             answers: |
               TERMIOS_SETUP_SHELL=bash

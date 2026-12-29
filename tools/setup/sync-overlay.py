@@ -29,7 +29,8 @@ def wanted():
     """(source path, guest destination, mode or None)"""
     files = [(os.path.join(SETUP, 'termios-setup'), '/usr/local/bin/termios-setup', 0o755),
              (os.path.join(SETUP, 'login-as'), '/usr/local/libexec/termios/login-as', 0o755),
-             (os.path.join(SETUP, 'doctor.sh'), f'{SHARE}/doctor.sh', None)]
+             (os.path.join(SETUP, 'doctor.sh'), f'{SHARE}/doctor.sh', None),
+             (os.path.join(SETUP, 'shell-integration.sh'), f'{SHARE}/shell-integration.sh', None)]
     for name in sorted(os.listdir(os.path.join(SETUP, 'profiles'))):
         if name.endswith('.sh'):
             files.append((os.path.join(SETUP, 'profiles', name), f'{SHARE}/profiles/{name}', None))

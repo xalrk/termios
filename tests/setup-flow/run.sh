@@ -19,3 +19,4 @@ for script in "$HERE"/scripts-*.sh; do
     [ -e "$script" ] || continue
     sh "$script"
 done
+if [[ $(uname) == Linux ]]; then python3 -I "$HERE/install.py"; fi
