@@ -125,7 +125,7 @@ Notes on the tables:
   overhead.
 - `node --jitless` is the guest's JavaScript engine mode without the
   interpreter's cost; the guest rows add the interpreter. The guest runs Node
-  as the runtime launches it: `kernel/exec.c` injects `--jitless --no-lazy
+  as the runtime launched it then: `kernel/exec.c` injected `--jitless --no-lazy
   --max-old-space-size=512` into every Node `execve` (plus `--require`
   polyfills when the root filesystem has them; the plain minirootfs used here
   has none), and the guest's `process.execArgv` showed exactly those flags.

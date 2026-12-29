@@ -155,7 +155,7 @@ JSC_useConcurrentGC=0
 
 The Go settings avoid asynchronous pre-emption paths whose interrupted guest PC cannot always be represented precisely. The JavaScriptCore settings avoid multi-marker suspension and concurrent-GC hangs. All four trade concurrency for reliable execution and are part of the current compatibility contract.
 
-The initial process path in `xX_main_Xx.h` adds `--jitless`, `--no-lazy`, `--no-expose-wasm`, and a 512 MiB old-space limit when it launches Node directly. Later Node `execve` calls add `--jitless`, `--no-lazy`, and the same old-space limit in `kernel/exec.c`; optional rootfs polyfills handle selected WebAssembly-dependent packages.
+The initial process path in `xX_main_Xx.h` adds `--jitless`, `--no-expose-wasm`, and a 512 MiB old-space limit when it launches Node directly. Later Node `execve` calls add `--jitless` and the same old-space limit in `kernel/exec.c`; optional rootfs polyfills handle selected WebAssembly-dependent packages.
 
 ## iOS application boundary
 

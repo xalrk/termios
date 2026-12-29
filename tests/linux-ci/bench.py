@@ -56,7 +56,7 @@ WORKLOADS = [
     ("node CPU, default flags", "cpu", "node cpu.js 3000", 3, 5, 600),
     ("bun CPU, no JIT", "cpu", "BUN_JSC_useJIT=0 JSC_useJIT=0 bun cpu.js 1000", 3, 5, 600),
     ("node CPU, --jitless", "cpu", "node --jitless cpu.js 1000", 3, 5, 600),
-    # The emulator's execve adds --jitless --no-lazy --max-old-space-size=512
+    # The emulator's execve adds --jitless --max-old-space-size=512
     # to node unless ISH_NODE_NO_ARG_INJECTION=1; these rows run V8 as natively.
     ("node CPU, no injected flags", "cpu", "ISH_NODE_NO_ARG_INJECTION=1 node cpu.js 3000", 1, 3, 600),
     ("node import, no injected flags", "modules", "ISH_NODE_NO_ARG_INJECTION=1 node load.mjs /bench/bundle.mjs", 1, 3, 900),

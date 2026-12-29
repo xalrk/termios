@@ -184,8 +184,8 @@ Notes on individual profiles:
   while `gh` shows the one-time code. The guest has no keyring, so `gh`
   stores its token in `~/.config/gh/hosts.yml`, which the profile restricts
   to mode 600.
-- `node`: the runtime starts every program named `node` with `--jitless`,
-  `--no-lazy`, and `--max-old-space-size=512` (`kernel/exec.c`), and loads the
+- `node`: the runtime starts every program named `node` with `--jitless`
+  and `--max-old-space-size=512` (`kernel/exec.c`), and loads the
   app's fetch and WebAssembly polyfills from `/lib` when they exist. As a
   result, V8 (Node's JavaScript engine) runs in its interpreter, `WebAssembly`
   is absent unless a polyfill provides it, and the heap is limited to 512 MiB.

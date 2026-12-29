@@ -7,7 +7,7 @@
 # Questions (environment variable, default):
 #   TERMIOS_SETUP_NODE_EXTRA  package managers to add: pnpm, yarn, both or none   none
 #
-# The runtime starts every program named node with --jitless, --no-lazy and
+# The runtime starts every program named node with --jitless and
 # --max-old-space-size=512 (kernel/exec.c). V8 then runs JavaScript in its
 # interpreter only and has no WebAssembly; set ISH_NODE_NO_ARG_INJECTION=1 in
 # the environment to start node without these flags.
@@ -34,7 +34,7 @@ profile_plan() {
             ts_info "install from Alpine (this nodejs package has no corepack): $TS_NODE_EXTRA"
         fi
     fi
-    ts_info "note: node runs with --jitless --no-lazy --max-old-space-size=512 added by the runtime"
+    ts_info "note: node runs with --jitless --max-old-space-size=512 added by the runtime"
     return 0
 }
 

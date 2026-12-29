@@ -1229,7 +1229,6 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
     // in the environment turns this off. Injected right after argv[0], unless
     // already present:
     // --jitless: no V8 machine-code generation (Ignition interpreter only)
-    // --no-lazy: eager compilation (avoids Zone reuse patterns that corrupt scopes)
     // --max-old-space-size=512: cap the old generation at 512 MiB
     // --require=/lib/wasm-polyfill.js, --require=/lib/fetch-polyfill.js: only
     //   when those files exist in the guest
@@ -1249,7 +1248,6 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
 
             static const char *inject_args_base[] = {
                 "--jitless",
-                "--no-lazy",
                 "--max-old-space-size=512",
             };
             // Conditionally inject --require for polyfill files that exist in guest fs

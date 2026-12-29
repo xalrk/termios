@@ -154,7 +154,6 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
     // Inject V8 flags for node to work around scope corruption in emulation.
     // --jitless: disable JIT (avoids V8 code gen incompatible with our JIT)
     // --predictable: disable concurrent GC/compilation (avoids race conditions)
-    // --no-lazy: eager compilation (avoids Zone reuse patterns that corrupt scopes)
     // --single-generation: skip young gen (reduces GC-triggered Zone resets)
     // This is needed here because the initial do_execve bypasses sys_execve.
     {
@@ -168,7 +167,6 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
             // Inject V8 flags to work around scope corruption
             static const char *v8_flags[] = {
                 "--jitless",
-                "--no-lazy",
                 "--no-expose-wasm",
                 "--max-old-space-size=512",
             };

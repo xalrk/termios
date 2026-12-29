@@ -26,10 +26,10 @@ PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 PRELUDE = f"export PATH={PATH} HOME=/root LANG=C.UTF-8 TERM=dumb NO_COLOR=1; cd /bench || exit 99; "
 # The guest kernel adds these to every node and bun execve (kernel/exec.c);
 # the native runs add them explicitly so both sides run the same engine mode.
-NODE_GUEST_FLAGS = "--jitless --no-lazy --max-old-space-size=512"
+NODE_GUEST_FLAGS = "--jitless --max-old-space-size=512"
 JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 BUN_JSC_useFTLJIT=0 "
                  "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0 JSC_useFTLJIT=0")
-NODE_JIT_FLAGS = "--no-lazy --max-old-space-size=512"
+NODE_JIT_FLAGS = "--max-old-space-size=512"
 # A large, generic, open-source download (Node.js release tarball, 30 MB).
 DOWNLOAD_URL = "https://nodejs.org/dist/v24.14.1/node-v24.14.1-linux-arm64.tar.xz"
 SMALL_DOWNLOAD_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz"
@@ -40,7 +40,7 @@ CRASH = re.compile(r"SAFETY-VALVE|Segmentation fault|Bun has crashed|[Ii]llegal 
 WORKLOADS = [
     ("startup-bun", "startup", "for i in $(seq 10); do bun --version; done", None, 180),
     ("startup-node", "startup", "for i in $(seq 10); do node --version; done", None, 240),
-    # JIT on versus off at start-up. Guest defaults: node gets --jitless --no-lazy
+    # JIT on versus off at start-up. Guest defaults: node gets --jitless
     # --max-old-space-size=512 from kernel/exec.c; the -jit variant disables that
     # injection and passes the same flags except --jitless. Bun's JIT is on by
     # default; BUN_JSC_useJIT=0 turns it off.
