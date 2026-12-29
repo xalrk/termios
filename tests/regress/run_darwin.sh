@@ -18,6 +18,94 @@ mode=${1:-}
 dir=${2:-}
 BUILD_DIR="${BUILD_DIR:-$PROJECT/build-arm64-darwin}"
 
+# The fixtures of tests/arm64 whose own scripts build and check on Linux:
+#   program | arguments (@ is a directory of the test's own) | what it must
+#   print: this at the start of a line, or "same" as on Linux | "guest" when
+#   only the guest can run it
+arm64_tests() {
+    cat <<'EOF'
+fs/chroot-paths|@/chroot-paths.root|chroot-paths-ok|guest
+fs/cow-truncate|@|cow-truncate-ok|
+fs/etxtbsy|@|etxtbsy-ok|
+fs/exec-truncate|@|exec-truncate-ok|
+fs/flock-nb|@/flock-nb.lock|same|
+fs/opath|@|same|
+fs/poll-kinds||same|
+fs/poll-regular||same|
+fs/pty-burst|raw|pty-burst-ok|
+fs/pty-hangup||pty-hangup-ok|
+fs/pty-kill|fg|pty-kill-ok|
+fs/pty-kill|bg|pty-kill-ok|
+fs/pty-kill|master-first|pty-kill-ok|
+fs/pty-kill|concurrent|pty-kill-ok|
+fs/pty-resize-exit|300 60|pty-resize-exit-ok|guest
+fs/rwv2||same|
+fs/short-read||short-read-ok|
+fs/symlink-types|@|same|
+fs/tmpfs-limits|@|tmpfs-limits-ok|guest
+fs/tmpfs-ops|@|tmpfs-ops-done|guest
+fs/umount-tmpfs|@|umount-tmpfs-ok|guest
+memory/fault-resume|@|fault-resume-ok|
+memory/helper-fault|@|helper-fault-ok|
+memory/private-file-charge|accounting @|private-file-accounting ok|guest
+memory/range-cost|check|range-cost-ok|guest
+memory/ro-shared-mprotect|@|ro-shared-mprotect-ok|
+memory/truncate-race|@ 5000|truncate-race-ok|
+net/net-policy||net-policy-ok|guest
+proc/memfd-prctl||memfd-prctl-ok|
+proc/proc-mem-seek||proc-mem-seek-ok|
+proc/proc-status||proc-status-ok|
+proc/proc-zombie||same|
+proc/uname-release|-termios|uname-release-ok|guest
+signals/poke-stress||poke-stress-ok|
+threads/thread-churn||same|
+EOF
+    local c
+    for c in stream dgram seqpacket accepted dgram-named child peek ctrunc sender-closed in-flight-socket self \
+            memfd limit full cycles in-flight-limit close-race; do
+        echo "net/scm-rights|@ $c|scm-rights-ok|"
+    done
+}
+
+# run_arm64 native|guest: each of them, with its programs in $dir/arm64.
+run_arm64() {
+    local lane=$1 test args want only name label log base status failed=0
+    base=/tmp/arm64
+    [ "$lane" = guest ] || base=$(mktemp -d)
+    log=$(mktemp)
+    while IFS='|' read -r test args want only <&3; do
+        name=${test##*/}
+        label="$name${args:+ $args}"
+        if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then continue; fi
+        if [ "$lane" = native ] && [ "$only" = guest ]; then continue; fi
+        local cmd=(setsid -w "$dir/arm64/$name")
+        [ "$lane" = native ] ||
+            cmd=("$ISH_BIN" -f "$ROOTFS" /usr/bin/env SCM_RIGHTS_GUEST=1 "$base/$name")
+        # The arguments are split on purpose.
+        # shellcheck disable=SC2086
+        set -- ${args//@/$base/work}
+        status=0
+        timeout -k 5 300 "${cmd[@]}" "$@" < /dev/null > "$log" 2> "$log.err" || status=$?
+        if [ "$status" = 0 ] && [ "$want" = same ]; then
+            if [ "$lane" = native ]; then cp "$log" "$dir/arm64/$name.out"
+            else diff "$dir/arm64/$name.out" "$log" >> "$log.err" || status=differs; fi
+        elif [ "$status" = 0 ] && ! grep -Eq "^$want( |:|$)" "$log"; then
+            status='0, no result'
+        fi
+        if [ "$status" = 0 ]; then
+            echo "ok   $label ($lane)"
+        else
+            echo "FAIL $label ($lane, exit $status)"
+            tail -n 60 "$log" "$log.err"
+            failed=1
+        fi
+        [ -z "${RESULTS:-}" ] || echo "$label|$lane|$([ "$status" = 0 ] && echo ok || echo FAIL)" >> "$RESULTS"
+    done 3< <(arm64_tests)
+    rm -f "$log" "$log.err"
+    [ "$lane" = guest ] || rm -rf "$base"
+    return "$failed"
+}
+
 case "$mode" in
 prepare)
     test -n "$dir" || { echo 'usage: run_darwin.sh prepare DIR' >&2; exit 2; }
@@ -29,6 +117,15 @@ prepare)
     echo "$(sed -n 's/^ROOTFS_SHA256 = //p' "$conf")  $dir/root.tar.gz" | sha256sum -c -
     PREPARE="$dir/user-boundary" bash "$PROJECT/tests/user-boundary/run.sh"
     PREPARE=1 FIXTURES="$dir" bash "$HERE/run_kernel_fixes.sh"
+    # The C library that the fixture linked to a shared one needs: the guest
+    # is Alpine, and has only its own.
+    mkdir -p "$dir/glibc" "$dir/arm64"
+    cp -L /lib/ld-linux-aarch64.so.1 "$(dirname "$(gcc -print-file-name=libc.so.6)")/libc.so.6" "$dir/glibc/"
+    for test in $(arm64_tests | cut -d'|' -f1 | sort -u); do
+        "${CC:-clang}" -O2 -static -pthread -march=armv8.1-a -Wall -Wextra -Wno-missing-field-initializers -Werror \
+            "$PROJECT/tests/arm64/$test.c" -o "$dir/arm64/${test##*/}" -lutil
+    done
+    run_arm64 native
     exit
     ;;
 build)
@@ -103,7 +200,12 @@ ulimit -n 10240
 
 "$BUILD_DIR/tools/fakefsify" "$dir/root.tar.gz" "$work/disk/root" > /dev/null
 failed=0
-FIXTURES="$dir" ROOTFS="$work/disk/root" bash "$HERE/run_kernel_fixes.sh" || failed=1
+export ROOTFS="$work/disk/root"
+tar -C "$dir" -cf - arm64 | "$ISH_BIN" -f "$ROOTFS" /bin/sh -c 'tar -xf - -C /tmp && mkdir -p /tmp/arm64/work'
+tar -C "$dir/glibc" -cf - ld-linux-aarch64.so.1 libc.so.6 | "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /lib
+FIXTURES="$dir" bash "$HERE/run_kernel_fixes.sh" || failed=1
+echo '--- the fixtures of tests/arm64'
+run_arm64 guest || failed=1
 if [ -z "${ONLY:-}" ] || [[ user-boundary =~ $ONLY ]]; then
     echo '--- the ordinary user as a security boundary'
     FIXTURES="$dir/user-boundary" ROOTFS_ARCHIVE="$dir/root.tar.gz" FAKEFSIFY="$BUILD_DIR/tools/fakefsify" \
