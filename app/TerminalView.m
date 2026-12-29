@@ -475,6 +475,10 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
     [_terminal addObserver:self forKeyPath:@"applicationScroll" options:NSKeyValueObservingOptionInitial context:nil];
     [self installTerminalView];
+    // The page was told it lost the focus when it was left; a page that is
+    // still loading asks once it is ready.
+    if (_terminal.loaded)
+        [self syncTerminalRenderFocus];
 }
 
 - (void)installTerminalView {
