@@ -75,6 +75,7 @@ Some calls that exist answer less than Linux does:
 - `getrusage` and `wait4` report CPU times and peak memory, and no page faults or context switches. The peak is the most memory seen when a process asked or ended: memory it gave back before that is not counted;
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
 - a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
+- a private mapping made past the end of a file shows zeros where the file grows later, on an Apple host. A new mapping shows its contents, and shared mappings follow the file;
 - `EPOLLEXCLUSIVE` may wake more than one waiter;
 - Ctrl-S and Ctrl-Q do not stop and start a terminal's output (`IXON` is kept and read back, no more), and the master of a terminal in packet mode (`TIOCPKT`) is told of no changes, only given the data;
 - hints about how TCP sends and waits, such as `TCP_USER_TIMEOUT`, `TCP_QUICKACK`, `TCP_FASTOPEN`, `TCP_SYNCNT`, and `SO_PRIORITY`, and `IP_MTU_DISCOVER` and `IP_FREEBIND`, are kept and read back but change nothing on the network;

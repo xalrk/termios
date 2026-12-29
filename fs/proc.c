@@ -146,11 +146,13 @@ static int proc_fstat(struct fd *fd, struct statbuf *stat) {
     return proc_entry_stat(&fd->proc.entry, stat);
 }
 
-static int proc_refresh_data(struct fd *fd) {
+static int proc_refresh_data(struct fd *fd, off_t off) {
     mode_t_ mode = proc_entry_mode(&fd->proc.entry);
     if (S_ISDIR(mode))
         return _EISDIR;
     assert(S_ISREG(mode));
+    if (fd->proc.entry.meta->kept && off != 0 && fd->proc.data.data != NULL)
+        return 0;
 
     if (fd->proc.data.data == NULL) {
         fd->proc.data.capacity = 4096;
@@ -175,7 +177,7 @@ static off_t_ proc_seek(struct fd *fd, off_t_ off, int whence) {
         return (off_t_) position;
     }
 
-    int err = proc_refresh_data(fd);
+    int err = proc_refresh_data(fd, fd->offset);
     if (err < 0)
         return err;
 
@@ -192,7 +194,7 @@ static ssize_t proc_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
         return fd->proc.entry.meta->pread(&fd->proc.entry, &data, off);
     }
     
-    int err = proc_refresh_data(fd);
+    int err = proc_refresh_data(fd, off);
     if (err < 0)
         return err;
 

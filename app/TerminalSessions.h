@@ -46,13 +46,15 @@ NS_ASSUME_NONNULL_BEGIN
 // The groups of sessions of all windows, so a window that is reconnected in
 // the same process (iPad) gets its sessions back.
 @interface TerminalSessionRegistry : NSObject
-+ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group;
+// window is the persistent identifier of the window's scene session.
++ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group window:(nullable NSString *)window;
 + (void)unregisterGroup:(NSMutableArray<TerminalSession *> *)group;
 + (nullable NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid;
++ (nullable NSMutableArray<TerminalSession *> *)groupForWindow:(nullable NSString *)window;
 // A window was discarded: hangs up every session of its group (as closing
-// a session does) and forgets the group. Without a group, only the terminal
-// with that UUID.
-+ (void)endWindowWithTerminalUUID:(nullable NSUUID *)uuid;
+// a session does), forgets the group, and deletes its saved screens. Without
+// a group, only the terminal with that UUID.
++ (void)endWindow:(NSString *)window terminalUUID:(nullable NSUUID *)uuid;
 // Every session of every window, in window order.
 + (NSArray<TerminalSession *> *)allSessions;
 @end
