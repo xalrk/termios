@@ -1,3 +1,4 @@
+#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -76,6 +77,31 @@ static bool ends_with_slash(const char *path) {
 }
 
 // how: openat2's limits on the walk, or NULL.
+// The truncation of O_TRUNC, once the open file has passed its checks. A
+// descriptor for reading cannot do it: the file is opened again for writing,
+// and only if its name still leads to the same one.
+static int truncate_opened(struct mount *mount, const char *path, struct fd *fd, const struct statbuf *stat) {
+    if (mount->fs->fsetattr == NULL)
+        return 0;
+    if (fd->flags & (O_WRONLY_ | O_RDWR_))
+        return mount->fs->fsetattr(fd, make_attr(size, 0));
+    struct fd *writer = mount->fs->open(mount, path, O_WRONLY_, 0);
+    if (IS_ERR(writer))
+        return PTR_ERR(writer);
+    mount_retain(mount);
+    writer->mount = mount;
+    struct statbuf found;
+    int err = mount->fs->fstat(writer, &found);
+    if (err >= 0)
+        err = found.inode == stat->inode && S_ISREG(found.mode) ? mount->fs->fsetattr(writer, make_attr(size, 0)) : _ENOENT;
+    fd_close(writer);
+    return err;
+}
+
+// How often an open looks again when a file it found missing is there after
+// all. More than a few times means a file that stat does not see.
+#define CREATE_TRIES 100
+
 static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         const char *path_raw, int flags, int mode, const struct open_walk *how) {
     if (flags & O_RDWR_ && flags & O_WRONLY_)
@@ -130,25 +156,39 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         }
     }
     // A file this open creates is opened with the access asked for, whatever
-    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
-    // O_TRUNC needs write permission whatever the access mode, and it is
-    // checked before the open, which truncates.
+    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds). That
+    // it was missing a moment ago is not enough: another program, root's
+    // too, may make it in between, and its file is not this one's to open
+    // unchecked. So the file system is asked to make a new file or fail.
+    // O_TRUNC needs write permission whatever the access mode, and the file
+    // checked here may be replaced before the open as well: it is truncated
+    // once it is open and checked.
     bool creates = false;
     bool truncates = (flags & O_TRUNC_) && !(flags & O_PATH_);
-    if (((flags & O_CREAT_) || truncates) && !fs_privileged() && mount->fs->stat != NULL) {
+    bool checked = ((flags & O_CREAT_) || truncates) && mount->fs->stat != NULL;
+    int open_flags = checked ? flags & ~O_TRUNC_ : flags;
+    int tries = 0;
+look_again:
+    if (checked) {
         struct statbuf existing;
-        creates = mount->fs->stat(mount, path, &existing) < 0;
-        if (!creates && truncates && S_ISREG(existing.mode) && access_check(&existing, AC_W) < 0) {
+        bool missing = mount->fs->stat(mount, path, &existing) < 0;
+        if (!missing && truncates && S_ISREG(existing.mode) && access_check(&existing, AC_W) < 0) {
             mount_release(mount);
             return ERR_PTR(_EACCES);
         }
+        creates = missing && (flags & O_CREAT_) && tries < CREATE_TRIES;
     }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
         fsnotify_lookup(mount, path, &before);
     unsigned changes = atomic_load(&priv_changes);
-    struct fd *fd = mount->fs->open(mount, path, flags, mode);
+    struct fd *fd = mount->fs->open(mount, path, creates ? open_flags | O_EXCL_ : open_flags, mode);
+    if (IS_ERR(fd) && PTR_ERR(fd) == _EEXIST && creates && !exclusive) {
+        tries++;
+        sched_yield();
+        goto look_again;
+    }
     if (IS_ERR(fd)) {
         // if an error happens after this point, fd_close will release the
         // mount, but right now we need to do it manually
@@ -242,6 +282,11 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
+    if (checked && truncates && !creates && S_ISREG(fd->type)) {
+        err = truncate_opened(mount, path, fd, &stat);
+        if (err < 0)
+            goto error;
+    }
     if (notify && before.mount != NULL) {
         fsnotify_opened(&before, fd); // IN_CREATE for a new file
         if (before.has_ino && flags & O_TRUNC_ && flags & (O_WRONLY_ | O_RDWR_) && S_ISREG(fd->type))

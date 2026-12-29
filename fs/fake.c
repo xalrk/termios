@@ -740,9 +740,19 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
      * a host link in the folder never leads the open out of it. */
     char host_abs[PATH_MAX];
     struct fd *fd;
+    // A new file has its owner and mode from the first moment anyone else can
+    // find it: the host's file and the entry are made as one step, as in
+    // mkdir and mknod. This open never waits, as it opens nothing that is
+    // there already.
+    bool creates = (flags & O_CREAT_) && (flags & O_EXCL_);
+    if (creates)
+        db_begin_write(fs);
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
-        if (host_abs[0] == '\0')
+        if (host_abs[0] == '\0') {
+            if (creates)
+                db_rollback(fs);
             return ERR_PTR(_ENAMETOOLONG);
+        }
         int real_flags = 0;
         if (flags & O_RDONLY_) real_flags |= O_RDONLY;
         if (flags & O_WRONLY_) real_flags |= O_WRONLY;
@@ -761,10 +771,15 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         real_flags |= O_NOFOLLOW;
         // Reserve the descriptor before a create/truncate can have effects.
         fd = fd_create(&realfs_fdops);
-        if (fd == NULL)
+        if (fd == NULL) {
+            if (creates)
+                db_rollback(fs);
             return ERR_PTR(_ENOMEM);
+        }
         int fd_no = realfs_host_openat(mount, path, real_flags, 0666);
         if (fd_no < 0) {
+            if (creates)
+                db_rollback(fs);
             free(fd);
             return ERR_PTR(fd_no);
         }
@@ -774,14 +789,17 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         fd->dir = NULL;
     } else {
         fd = realfs.open(mount, path, flags, 0666);
-        if (IS_ERR(fd))
+        if (IS_ERR(fd)) {
+            if (creates)
+                db_rollback(fs);
             return fd;
+        }
     }
     // Plain opens only read metadata; avoid acquiring SQLite's writer lock.
-    if (flags & O_CREAT_)
-        db_begin_write(fs);
-    else
+    if (!(flags & O_CREAT_))
         db_begin_read(fs);
+    else if (!creates)
+        db_begin_write(fs);
     fd->fake_inode = path_get_inode(fs, path);
     if (flags & O_CREAT_) {
         struct ish_stat ishstat;
