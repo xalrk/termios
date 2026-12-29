@@ -41,6 +41,26 @@ struct cpu_usage get_cpu_usage() {
     };
 }
 
+unsigned get_cpu_usages(struct cpu_usage *usages, unsigned max) {
+    natural_t count = 0;
+    processor_info_array_t info = NULL;
+    mach_msg_type_number_t size = 0;
+    if (host_processor_info(cached_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &info, &size) != KERN_SUCCESS)
+        return 0;
+    const struct processor_cpu_load_info *load = (const struct processor_cpu_load_info *) info;
+    if (count > max)
+        count = max;
+    for (natural_t i = 0; i < count; i++)
+        usages[i] = (struct cpu_usage) {
+            .user_ticks = load[i].cpu_ticks[CPU_STATE_USER],
+            .system_ticks = load[i].cpu_ticks[CPU_STATE_SYSTEM],
+            .idle_ticks = load[i].cpu_ticks[CPU_STATE_IDLE],
+            .nice_ticks = load[i].cpu_ticks[CPU_STATE_NICE],
+        };
+    vm_deallocate(mach_task_self(), (vm_address_t) info, size * sizeof(*info));
+    return count;
+}
+
 struct mem_usage get_mem_usage() {
     static struct mem_usage last_good;
     host_basic_info_data_t basic = {};

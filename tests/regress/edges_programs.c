@@ -1416,7 +1416,7 @@ static void self(void) {
     static const struct { const char *path, *part; } files[] = {
         {"/proc/filesystems", "nodev\tproc\n"}, {"/proc/self/mounts", " /proc proc "}, {"/proc/self/mountinfo", " - proc "},
         {"/proc/mounts", " / "}, {"/proc/meminfo", "SwapFree:"},
-        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "},
+        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "}, {"/proc/stat", "\ncpu0 "}, {"/proc/stat", "\nprocs_running "},
         {"/proc/version", "Linux version "}, {"/proc/uptime", "."}, {"/proc/loadavg", "/"},
         {"/proc/self/limits", "Max open files "}, {"/proc/self/limits", "Max core file size "}, {"/proc/self/cgroup", "::/"},
         {"/proc/net/dev", "    lo:"},
@@ -1438,6 +1438,21 @@ static void self(void) {
     for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
         CHECK(number(numbers[i].path) >= numbers[i].least, numbers[i].path);
     CHECK(sysconf(_SC_NPROCESSORS_ONLN) >= 1, "their number");
+    // The processors' times, which top and htop show: ten numbers in each line,
+    // and those of all together in the first.
+    unsigned long long ticks[2][11] = {{0}};
+    int shown = 0, whole = 1;
+    char *stats = strdup(slurp("/proc/stat")), *rest = NULL;
+    for (char *line = strtok_r(stats, "\n", &rest); line != NULL && strncmp(line, "cpu", 3) == 0; line = strtok_r(NULL, "\n", &rest), shown++) {
+        unsigned long long t[10];
+        whole &= sscanf(line + strcspn(line, " "), "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                t, t + 1, t + 2, t + 3, t + 4, t + 5, t + 6, t + 7, t + 8, t + 9) == 10;
+        for (int i = 0; whole && i < 10; i++)
+            ticks[shown > 0][10] += t[i];
+    }
+    free(stats);
+    CHECK(whole && shown == 1 + sysconf(_SC_NPROCESSORS_CONF) && ticks[0][10] > 0, "a line for each processor");
+    CHECK(ticks[1][10] >= ticks[0][10] * 98 / 100 && ticks[1][10] <= ticks[0][10] * 102 / 100 + 100, "which add up to the first");
     int fd = open("/proc/self/auxv", O_RDONLY);
     unsigned long pair[2], size = 0;
     while (fd >= 0 && read(fd, pair, sizeof(pair)) == sizeof(pair) && pair[0] != 0)

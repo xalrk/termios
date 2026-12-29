@@ -41,6 +41,21 @@ struct cpu_usage get_cpu_usage() {
     return usage;
 }
 
+unsigned get_cpu_usages(struct cpu_usage *usages, unsigned max) {
+    char line[1234];
+    unsigned count = 0;
+    FILE *f = fopen("/proc/stat", "r");
+    while (f != NULL && count < max && fgets(line, sizeof(line), f) != NULL && strncmp(line, "cpu", 3) == 0) {
+        struct cpu_usage *u = &usages[count];
+        if (sscanf(line, "cpu%*u %"SCNu64" %"SCNu64" %"SCNu64" %"SCNu64,
+                    &u->user_ticks, &u->nice_ticks, &u->system_ticks, &u->idle_ticks) == 4)
+            count++;
+    }
+    if (f != NULL)
+        fclose(f);
+    return count;
+}
+
 static uint64_t parse_proc_meminfo_kib(const char *name) {
     char buf[1234];
     uint64_t kib;

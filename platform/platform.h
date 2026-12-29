@@ -14,6 +14,9 @@ struct cpu_usage {
     uint64_t nice_ticks;
 };
 struct cpu_usage get_cpu_usage(void);
+// The same of each processor of the host. Returns how many there were, at most
+// max, or 0 when the host does not tell.
+unsigned get_cpu_usages(struct cpu_usage *usages, unsigned max);
 
 struct mem_usage {
     uint64_t total;
