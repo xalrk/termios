@@ -40,6 +40,9 @@
 
 static void scheduleSigningExpiryNotification(void);
 
+// Where the launch command can be changed, for messages about it.
+#define CHANGE_LAUNCH_COMMAND @"To change it, hold the Settings button for five seconds and edit Launch cmd."
+
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
 @end
@@ -340,7 +343,7 @@ static const NSUInteger kMaximumSessions = 9;
             if (prepare)
                 prepare(started);
             NSString *message = [NSString stringWithFormat:@"[The launch command could not be started (error %d), so this "
-                                 "is a plain shell (/bin/sh).%@ Settings has the launch command.]\r\n", launchError,
+                                 "is a plain shell (/bin/sh).%@ " CHANGE_LAUNCH_COMMAND "]\r\n", launchError,
                                  hadCommand ? @" The command for this session was not run." : @""];
             NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
             [started.terminal sendOutput:utf8.bytes length:(int) utf8.length];
@@ -353,7 +356,7 @@ static const NSUInteger kMaximumSessions = 9;
         if (err == _E2BIG)
             subtitle = @"The launch command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
         else if (self.programNotRun)
-            subtitle = [NSString stringWithFormat:@"The launch command could not be started (error code %d). Change it in Settings.", err];
+            subtitle = [NSString stringWithFormat:@"The launch command could not be started (error code %d). " CHANGE_LAUNCH_COMMAND, err];
         [self showMessage:@"could not start session" subtitle:subtitle];
         return nil;
     }
@@ -1425,7 +1428,7 @@ static BOOL previousRunEndedUncleanly(void) {
     [session.terminal destroy];
     if (failed && session.plainShell)
         [self showMessage:@"The plain shell ended too"
-                 subtitle:[NSString stringWithFormat:@"Exit code %d. Change the launch command in Settings.", session_exit_code(code)]];
+                 subtitle:[NSString stringWithFormat:@"Exit code %d. " CHANGE_LAUNCH_COMMAND, session_exit_code(code)]];
     if (failed)
         [self keepFailedSession:session exitCode:session_exit_code(code)];
     else
