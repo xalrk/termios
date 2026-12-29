@@ -1957,17 +1957,54 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     return 0;
 }
 
+// Sets the times of a file of a mounted folder, by fd or by path. APFS moves
+// the time a file was made back when the time it was changed is set to an
+// earlier one, and by that time its record knows the file: the record is made
+// again in the same section, if the entry was this file's before.
+static int bind_set_times(struct mount *mount, const char *path, struct fd *fd, struct timespec atime,
+        struct timespec mtime) {
+    struct fakefs_db *fs = &mount->fakefs;
+    char host_abs[PATH_MAX] = "";
+    if (fd == NULL)
+        bind_mount_translate_path(path, host_abs, sizeof(host_abs));
+    int host_fd = fd != NULL ? fd->real_fd : -1;
+    struct stat host;
+    struct host_identity id;
+    bool own = false;
+    db_begin_write(fs);
+    inode_t inode = fd != NULL ? fd->fake_inode : path_get_inode(fs, path);
+    if (inode != 0 && (fd != NULL ? fstat(host_fd, &host) : realfs_host_lstat(mount, path, &host)) == 0) {
+        host_identity(&host, host_fd, host_abs, &id);
+        host_identity_add_birth(host_fd, host_abs, &id);
+        own = bind_meta_verdict_locked(fs, inode, &id) <= BIND_META_RECORD;
+    }
+    int err = fd != NULL ? realfs_futime(fd, atime, mtime) : realfs_utime(mount, path, atime, mtime);
+    if (err >= 0 && own && (fd != NULL ? fstat(host_fd, &host) : realfs_host_lstat(mount, path, &host)) == 0 &&
+            (sqlite3_int64) host.st_dev == id.dev && (sqlite3_int64) host.st_ino == id.ino) {
+        host_identity(&host, host_fd, host_abs, &id);
+        host_identity_add_birth(host_fd, host_abs, &id);
+        bind_meta_put_locked(fs, inode, &id);
+    }
+    db_commit(fs);
+    return err;
+}
+
 static int fakefs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
-    char path[MAX_PATH];
-    if (!bind_none() && fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+    char fd_path[MAX_PATH];
+    const char *path = NULL;
+    if (!change_is_bound(fd->mount, &path, fd, fd_path))
+        return realfs_futime(fd, atime, mtime);
+    if (is_under_readonly_bind_mount(path))
         return _EROFS;
-    return realfs_futime(fd, atime, mtime);
+    return bind_set_times(fd->mount, path, fd, atime, mtime);
 }
 
 static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    if (!change_is_bound(mount, &path, NULL, NULL))
+        return realfs_utime(mount, path, atime, mtime);
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
-    return realfs_utime(mount, path, atime, mtime);
+    return bind_set_times(mount, path, NULL, atime, mtime);
 }
 
 // ===== extended attributes =====
