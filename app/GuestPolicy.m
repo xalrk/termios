@@ -1271,8 +1271,10 @@ const char *guest_policy_storage_description(void) {
 void guest_policy_clear_session(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_reset(&session);
     pthread_mutex_unlock(&policy_lock);
+    post_changed();
 }
 
 void guest_policy_end_session_grants(void) {

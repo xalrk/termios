@@ -125,7 +125,7 @@ void guest_policy_used(enum guest_capability capability);
 
 // For a use that was allowed once and goes on for a while, but no longer than
 // "Allow All Programs for Now" would: how often such grants have been ended by
-// leaving the app. at_request is the count when the calling thread's latest
+// leaving the app or forgotten in Settings. at_request is the count when the calling thread's latest
 // request began, before its question; the use ends once the count of now is
 // another. Any thread.
 unsigned long guest_policy_departures(void);
@@ -232,7 +232,8 @@ const char *guest_policy_storage_description(void);
 // missing although saved before (safe mode until then), and applies it,
 // kernel switches included.
 void guest_policy_reload_if_unreadable(void);
-// Forgets session grants, cooldowns and rate-limit state.
+// Forgets session grants, cooldowns and rate-limit state, and posts
+// GuestPolicyChangedNotification; what was allowed once and goes on ends too.
 void guest_policy_clear_session(void);
 // Ends the "Allow for This Session" grants (not those of self-test mode), as
 // when the app goes to the background, and posts

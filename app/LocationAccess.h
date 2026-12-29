@@ -27,7 +27,8 @@ enum location_approval {
 struct location_permission_now {
     bool without_asking;  // a new open would be allowed without a question
     bool off;             // the setting is Off, or safe mode is on
-    unsigned long departures;  // how often Termios has gone to the background
+    unsigned long departures;  // how often Termios has gone to the background,
+                              // or its session permissions were forgotten
 };
 
 // An answer that needed no question holds while that is still so. One open
