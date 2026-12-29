@@ -89,9 +89,9 @@ GADGET_TEXT
     ldr x12, [_tlb, #(-TLB_entries + TLB_dirty_page)]
     cmp x11, x12
     b.eq \miss
-    // x9 = block_cache[((ip ^ (ip >> 12)) >> 2) & (FIBER_CACHE_SIZE - 1)]
+    // x9 = block_cache[(ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1)]
     eor x11, x10, x10, lsr #12
-    ubfx x11, x11, #2, #14
+    and x11, x11, #0xfff
     add x13, _tlb, #((((TLB_block_cache - TLB_entries) >> 12) & 0xfff)), lsl #12
     add x13, x13, #((TLB_block_cache - TLB_entries) & 0xfff)
     ldr x9, [x13, x11, lsl #3]
