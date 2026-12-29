@@ -509,7 +509,6 @@ static NSString *printable(const uint8_t *bytes, size_t len, size_t max) {
 
 #define ROW @GUEST_POLICY_ROW
 
-// The prompt's rows: exactly what an approval allows.
 // The row that says a request was forwarded, or "".
 static NSString *forwarded_row(const struct sign_plan *plan) {
     if (!plan->has_bind || !plan->bind.forwarding)
@@ -527,6 +526,7 @@ static NSString *forwarded_row(const struct sign_plan *plan) {
     return [ROW stringByAppendingString:@(text) ?: @"Forwarded: the request comes from another computer"];
 }
 
+// The prompt's rows: exactly what an approval allows.
 static NSString *describe_plan(const struct sign_plan *plan) {
     NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", plan->key.name,
             plan->key.fingerprint, plan->key.software ? @", simulator software key" : @""];

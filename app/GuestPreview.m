@@ -282,7 +282,7 @@ static NSString *const console_script =
         return YES;
     if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])
         return NO;
-    return [self onApprovedHost:url] || guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String);
+    return [self onApprovedHost:url] || guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String, self.run.persistent);
 }
 
 - (void)updateLabel {
@@ -310,7 +310,7 @@ static NSString *const console_script =
     // preview of it would (preview.local or preview.remote) already given, as
     // termios web requires. Nothing is asked here.
     if (allowed && main_frame && web && ![self onApprovedHost:url] &&
-            !guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String))
+            !guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String, self.run.persistent))
         allowed = false;
     if (!allowed && self.run.blocked.count < 20)
         [self.run.blocked addObject:url.absoluteString.length > 200 ?

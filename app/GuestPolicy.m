@@ -1141,8 +1141,8 @@ bool guest_policy_web_navigation_allowed(const char *text, bool persistent) {
     return navigation_allowed(text, false, persistent);
 }
 
-bool guest_policy_preview_navigation_allowed(const char *text) {
-    return navigation_allowed(text, true, false);
+bool guest_policy_preview_navigation_allowed(const char *text, bool persistent) {
+    return navigation_allowed(text, true, persistent);
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {

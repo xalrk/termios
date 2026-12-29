@@ -92,7 +92,7 @@ int guest_policy_request_web_page(const char *url, bool persistent);
 // session only if its question named the saved sign-ins. Asks nothing.
 bool guest_policy_web_navigation_allowed(const char *url, bool persistent);
 // The same for termios preview, with preview.local and preview.remote.
-bool guest_policy_preview_navigation_allowed(const char *url);
+bool guest_policy_preview_navigation_allowed(const char *url, bool persistent);
 // A page in a content web view asks for the camera, the microphone or motion
 // sensors (WebKit's WKUIDelegate requests): whether every capability that
 // covers what it asks for (camera, record, sensor) is allowed now without a
