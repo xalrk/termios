@@ -58,7 +58,9 @@ static void pty_slave_cleanup(struct tty *tty) {
 
 static void pty_master_cleanup(struct tty *tty) {
     struct tty *slave = pty_hangup_other(tty);
+    lock(&slave->lock);
     slave->pty.other = NULL;
+    unlock(&slave->lock);
     tty_release(slave);
 }
 
@@ -109,7 +111,12 @@ static int pty_master_ioctl(struct tty *tty, int cmd, void *arg) {
 }
 
 static int pty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
-    return tty_input(tty->pty.other, buf, len, blocking);
+    struct tty *other = tty_borrow_other(tty);
+    if (other == NULL)
+        return _EIO;
+    int res = tty_input(other, buf, len, blocking);
+    tty_give_back(other);
+    return res;
 }
 
 static int pty_return_eio(struct tty *UNUSED(tty)) {
@@ -158,6 +165,21 @@ int ptmx_open(struct fd *fd) {
     if (IS_ERR(master))
         return PTR_ERR(master);
     return tty_open(master, fd);
+}
+
+// Opens the slave of a master, which the caller holds. It goes by the name, so
+// that the descriptor has one, and makes sure of what the name led to.
+int pty_open_peer(struct tty *master, int flags) {
+    char name[32];
+    snprintf(name, sizeof(name), "/dev/pts/%d", master->num);
+    struct fd *fd = generic_open(name, flags & ~(O_CREAT_ | O_TRUNC_ | O_EXCL_ | O_CLOEXEC_), 0);
+    if (IS_ERR(fd))
+        return PTR_ERR(fd);
+    if (fd->ops != &tty_dev.fd || fd->tty != master->pty.other) {
+        fd_close(fd);
+        return _EIO;
+    }
+    return f_install(fd, flags & (O_CLOEXEC_ | O_NONBLOCK_));
 }
 
 struct tty *pty_open_fake(struct tty_driver *driver) {
