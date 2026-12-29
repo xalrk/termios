@@ -8,153 +8,37 @@ concurrency:
   group: kernel-comparison-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    env:
-      CC: clang
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, fetch-depth: 0}
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang gcc make meson ninja-build pkg-config file tar xz-utils \
-            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring libcap-dev
-      - name: Runtime
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/src" "$(cat rig/ref)"
-          make -C "$RUNNER_TEMP/src" build-arm64-linux
-          mkdir -p out && cp "$RUNNER_TEMP/src/build-arm64-linux/ish" "$RUNNER_TEMP/src/build-arm64-linux/tools/fakefsify" out/
-          ldd out/ish
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: root
-        with:
-          path: ${{ runner.temp }}/root.tar.zst
-          key: root-20260930-1
-      - name: Test programs
-        if: steps.root.outputs.cache-hit != 'true'
-        run: |
-          set -eu
-          cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/linux-test-project/ltp/releases/download/20260930/ltp-full-20260930.tar.xz
-          echo "b9837481134fa6eabce91c2fba57d96695f81360468f83e11e6982584ad4d29d  ltp-full-20260930.tar.xz" | sha256sum -c
-          tar xf ltp-full-20260930.tar.xz && cd ltp-full-20260930
-          env CC=gcc ./configure --prefix=/opt/ltp > configure.log 2>&1 || { tail -50 configure.log; exit 1; }
-          for d in lib libs testcases/lib testcases/kernel/lib testcases/kernel/syscalls testcases/kernel/pty testcases/kernel/mem testcases/kernel/sched testcases/misc/math; do
-            [ -d "$d" ] || continue
-            echo "== $d"
-            make -k -j4 -C "$d" > build.log 2>&1 || tail -15 build.log
-            make -k -C "$d" install DESTDIR="$RUNNER_TEMP/ltp-inst" SKIP_IDCHECK=1 > install.log 2>&1 || tail -15 install.log
-          done
-          mkdir -p "$RUNNER_TEMP/ltp-inst/opt/ltp/runtest"
-          cp runtest/* "$RUNNER_TEMP/ltp-inst/opt/ltp/runtest/"
-          ls "$RUNNER_TEMP/ltp-inst/opt/ltp/testcases/bin" | wc -l
-      - name: Root file system
-        if: steps.root.outputs.cache-hit != 'true'
-        run: |
-          set -eu
-          work="$RUNNER_TEMP/root"
-          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
-            --include=busybox,libcap2,procps,mount,e2fsprogs,kmod trixie "$work" http://deb.debian.org/debian > debootstrap.log 2>&1 || { tail -30 debootstrap.log; exit 1; }
-          sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*'
-          sudo cp -a "$RUNNER_TEMP/ltp-inst/opt/." "$work/opt/"
-          sudo tar --numeric-owner -C "$work" -cf out/root.tar .
-          sudo chmod a+r out/root.tar
-          zstd -q --rm out/root.tar
-          cp out/root.tar.zst "$RUNNER_TEMP/root.tar.zst"
-      - name: Cached root file system
-        run: '[ -f out/root.tar.zst ] || cp "$RUNNER_TEMP/root.tar.zst" out/'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: build, path: out, retention-days: 2, compression-level: 0}
-  run:
-    needs: build
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
+  hang:
     strategy:
       fail-fast: false
-      matrix: {shard: [0, 1, 2, 3, 4, 5, 6, 7]}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: build, path: out}
-      - name: Unpack
-        run: |
-          set -eu
-          sudo apt-get install -y --no-install-recommends libsqlite3-0 libarchive13t64 > /dev/null
-          chmod +x out/ish out/fakefsify
-          zstd -q -d --rm out/root.tar.zst
-          mkdir "$RUNNER_TEMP/root"
-          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -xf out/root.tar
-          out/fakefsify out/root.tar "$RUNNER_TEMP/fakefs"
-          rm out/root.tar
-          sudo mount --bind /dev "$RUNNER_TEMP/root/dev"
-      - name: Native lane
-        if: ${{ !cancelled() }}
-        run: ROOT_SRC="$RUNNER_TEMP/root" LIMIT=45 bash rig/run.sh native ${{ matrix.shard }} 8 logs/native
-      - name: Guest lane
-        if: ${{ !cancelled() }}
-        run: ROOT_SRC="$RUNNER_TEMP/root" ISH_BIN="$PWD/out/ish" FAKEFS="$RUNNER_TEMP/fakefs" LIMIT=75 bash rig/run.sh guest ${{ matrix.shard }} 8 logs/guest
-      - run: sudo chown -R "$(id -u)" logs
-        if: ${{ !cancelled() }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: {name: "logs-${{ matrix.shard }}", path: logs, retention-days: 7}
-  quick:
+      matrix:
+        ref: [788194c4edcbf9b31ec1ae5f14dc13f67f7482c4, 9f91743d33a14f04f3abac1f87de15ca4c0dd0bd]
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - id: ref
-        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: src}
+        with: {persist-credentials: false, ref: "${{ matrix.ref }}"}
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar dash libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools
-      - working-directory: src
-        run: make build-arm64-linux CC=clang
-      - name: Root file system
-        working-directory: src
-        run: |
-          sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
-          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
-          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
-      - name: Fixes
-        working-directory: src
-        run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
-
-  bench:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - id: ref
-        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: 788194c4edcbf9b31ec1ae5f14dc13f67f7482c4, path: old}
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar curl gdb libsqlite3-dev libarchive-dev musl-tools fuse3
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+          make build-arm64-linux CC=clang
+          bash tests/arm64/fuse/run.sh rootfs
+          mkdir -p t; musl-gcc -O2 -static -pthread -o t/fusetest tests/arm64/fuse/fusetest.c
+          tar -C t -cf - fusetest | build-arm64-linux/ish -f alpine-arm64-fakefs /bin/tar -xf - -C /tmp
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev musl-tools busybox-static
-          for d in old new; do (cd $d && make build-arm64-linux CC=clang > /dev/null); done
-          mkdir -p root/tmp root/proc root/bin
-          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
-          cp /bin/busybox root/bin/busybox
-          cat > root/shell.sh <<'S'
-          t=$(/bin/busybox date +%s%N); i=0
-          while [ $i -lt 300 ]; do echo abc | /bin/busybox tr a b | /bin/busybox cat > /dev/null; i=$((i+1)); done
-          echo "300 pipelines: $(( ($(/bin/busybox date +%s%N) - t) / 1000000 )) ms"
-          S
-          mkdir -p root/dev
-          tar -C root -cf root.tar .
-          for d in old new; do $d/build-arm64-linux/tools/fakefsify root.tar fs-$d; done
-      - run: |
-          echo "== native"; root/pipebench
-          for round in 1 2; do for d in old new; do
-            echo "== $d"; timeout 300 $d/build-arm64-linux/ish -f fs-$d /pipebench || echo "failed $?"
-            timeout 200 $d/build-arm64-linux/ish -f fs-$d /bin/busybox sh /shell.sh || echo "failed $?"
-          done; done
+          hangs=0
+          end=$((SECONDS + 1200)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1))
+            build-arm64-linux/ish -f alpine-arm64-fakefs /tmp/fusetest races /mnt/r1 /mnt/r2 > out.log 2>&1 &
+            pid=$!
+            for i in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+            if kill -0 $pid 2>/dev/null; then
+              hangs=$((hangs + 1)); echo "=== HANG in run $n"; cat out.log
+              [ $hangs -le 2 ] && gdb -p $pid -batch -ex "thread apply all bt 25" 2>/dev/null | grep -E "^Thread|^#" | cut -c1-230
+              kill -9 $pid; wait $pid 2>/dev/null
+            elif ! grep -q "4 passed, 0 failed" out.log; then echo "=== run $n:"; cat out.log; fi
+          done
+          echo "=== $hangs hangs in $n runs"
