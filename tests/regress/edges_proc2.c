@@ -1116,7 +1116,18 @@ static void timers(void) {
             info.si_value.sival_int == 1234, "a timer's signal");
     CHECK(info.si_overrun >= 10 && info.si_overrun <= 40, "si_overrun");
     CHECK(timer_getoverrun(timer) == info.si_overrun, "timer_getoverrun");
+    // One more waits as the timer is deleted, and goes with it (Linux 6.13):
+    // unblocked at the end of this part, it would end the program.
+    pause_ms(50);
+    sigset_t pending;
+    CHECK(sigpending(&pending) == 0 && sigismember(&pending, SIGRTMIN), "the timer's next signal");
+    union sigval own = {.sival_int = 7};
+    CHECK(sigqueue(getpid(), SIGRTMIN, own) == 0, "and one of the program's");
     timer_delete(timer);
+    CHECK(sigtimedwait(&set, &info, &limit) == SIGRTMIN && info.si_code == SI_QUEUE && info.si_value.sival_int == 7,
+            "which is all that is left");
+    struct timespec soon = {0, 50000000};
+    FAILS(sigtimedwait(&set, &info, &soon), EAGAIN, "nothing of a deleted timer");
 
     // A sleep on the process's CPU clock ends as another thread works.
     struct timespec before, after, cpu = {0, 30000000};

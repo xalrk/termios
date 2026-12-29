@@ -1092,6 +1092,9 @@ int_t sys_timer_delete(dword_t timer_id) {
         return _EINVAL;
     }
     posix_timer_free(timer);
+    // It does not expire any more. A signal it left behind goes with it, as on
+    // Linux since 6.13: a program that then unblocks the signal is not hit.
+    signal_timer_discard((int_t) timer_id);
     unlock(&current->group->timers_lock);
     return 0;
 }
