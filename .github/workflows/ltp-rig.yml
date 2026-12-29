@@ -171,39 +171,6 @@ jobs:
             timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench $what > /dev/null 2>&1 || true
             $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -45 || true
           done; done
-  variants:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - id: ref
-        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: 734a410ec24fb646038f0a8ee3e83803c3196686, path: before}
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev musl-tools
-          mkdir -p root/tmp root/proc root/dev
-          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
-          bash rig/variants.sh
-          for d in before new v-*; do (cd $d && make build-arm64-linux CC=clang > build.log 2>&1 || tail -20 build.log); done
-          for round in 1 2 3; do for d in before new v-*; do
-            echo "== $d"
-            for w in 80 80 80 4k "ping 0" "ping 1"; do timeout 60 $d/build-arm64-linux/ish -r root /pipebench $w; done
-          done; done
-      - continue-on-error: true
-        run: |
-          sudo apt-get install -y --no-install-recommends linux-tools-azure > /dev/null || true
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
-          perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2> /dev/null | head -1)
-          for d in before new; do
-            echo "== $d profile"
-            timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench 80 > /dev/null 2>&1 || true
-            $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -50 || true
-          done
   mac-programs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -235,12 +202,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new, fetch-depth: 0}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: f89bf1e0b7aea4aaa4b55ea227ce98c1c59cc5f7, path: before}
+        with: {persist-credentials: false, ref: b07dd42838e42921c5b555603f9004561b6f3444, path: before}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: mac-programs}
       - env: {HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1'}
         run: |
-          git -C new -c user.name=rig -c user.email=rig@localhost merge -q -X ours -m "Both" f89bf1e0b7aea4aaa4b55ea227ce98c1c59cc5f7
           tar -xzf root.tar.gz && mkdir -p root/tmp root/proc root/dev
           sh new/tools/ci/install-meson.sh
           brew install libarchive lld
@@ -262,8 +228,7 @@ jobs:
             fi
             wait $pid || { echo "failed"; [ "$1" = before ] || status=1; }
           }
-          for i in 1 2 3; do try new edges_poll; done
-          for i in 1 2; do try before edges_poll; done
+          for i in 1 2 3 4 5; do try new edges_poll; done
           exit $status
       - name: The speed
         if: ${{ !cancelled() }}

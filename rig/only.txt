@@ -1,1 +1,13 @@
-none
+poll*
+ppoll*
+select*
+pselect*
+epoll*
+*epoll*
+pipe*
+eventfd*
+signalfd*
+timerfd*
+splice*
+tee*
+vmsplice*
