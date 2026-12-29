@@ -103,6 +103,9 @@ struct fd {
             bool connecting, connect_failed;
             // Poll has seen the connection of the last attempt.
             bool connection_seen;
+            // The peer of a Unix stream was closed with bytes unread, which the
+            // next read tells once. Darwin has nothing for it.
+            atomic_bool peer_reset;
             // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
             // is not given the option (fs/sock.c).
             uint8_t corked;

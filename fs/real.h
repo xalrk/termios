@@ -75,6 +75,8 @@ ssize_t realfs_read(struct fd *fd, void *buf, size_t bufsize);
 ssize_t realfs_write(struct fd *fd, const void *buf, size_t bufsize);
 ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off);
 #ifdef __APPLE__
+// Darwin counts links of a folder that has been removed.
+bool realfs_dir_gone(struct fd *fd);
 // Linux's pwrite on a file open for appending writes at its end, whatever the
 // offset, and Darwin's at the offset. realfs_append does what Linux does; the
 // caller holds fd->lock, as the position moves and is put back.
