@@ -867,7 +867,7 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     char path[MAX_PATH];
     if (ends_with_dots(path_raw)) {
         int found = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW);
-        return found < 0 ? found : _EISDIR;
+        return found < 0 ? found : path_exists(path) ? _EISDIR : _ENOENT;
     }
     /* Include N_PARENT_DIR_REMOVE so path_normalize checks write permission
      * on the parent directory. This makes read-only bind mounts (whose
