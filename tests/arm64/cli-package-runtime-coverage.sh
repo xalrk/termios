@@ -188,12 +188,12 @@ EOF
 prepare_node_polyfills() {
     local src="$PROJECT_DIR/app/RootfsPatch.bundle/files/lib"
     local dir="$HOST_TMP/polyfills"
-    if [ ! -f "$src/wasm-polyfill.js" ] || [ ! -f "$src/fetch-polyfill.js" ]; then
-        log "Skipping Node polyfill injection; RootfsPatch bundle files not found"
+    if [ ! -f "$src/wasm-polyfill.js" ]; then
+        log "Skipping Node polyfill injection; RootfsPatch bundle file not found"
         return
     fi
     mkdir -p "$dir"
-    cp "$src/wasm-polyfill.js" "$src/fetch-polyfill.js" "$dir/"
+    cp "$src/wasm-polyfill.js" "$dir/"
     merge_tree "$dir" "/lib"
 }
 

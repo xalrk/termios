@@ -190,12 +190,6 @@
 		</dict>
 		<dict>
 			<key>dst</key>
-			<string>/lib/fetch-polyfill.js</string>
-			<key>src</key>
-			<string>files/lib/fetch-polyfill.js</string>
-		</dict>
-		<dict>
-			<key>dst</key>
 			<string>/etc/motd</string>
 			<key>src</key>
 			<string>files/etc/motd</string>
@@ -334,6 +328,6 @@
 		</dict>
 	</array>
 	<key>version</key>
-	<integer>39</integer>
+	<integer>40</integer>
 </dict>
 </plist>
