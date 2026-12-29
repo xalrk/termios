@@ -1061,6 +1061,10 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
         done += (size_t) r;
         if ((size_t) r < ok || ok < want || !repeats)
             break;
+        // Two gigabytes take a while. As on Linux only a signal that ends
+        // the process cuts a file's short, and any signal the others'.
+        if (S_ISREG(fd->type) ? signal_fatal_pending() : realfs_should_surface_eintr())
+            break;
     } while (done < total);
     free(buf);
     if (done > 0 && positional && fsnotify_active())
