@@ -1190,9 +1190,11 @@ if (typeof module === 'object' && module.exports)
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
     // While VoiceOver runs: new output lines are announced at most once a
-    // second, from the line after the last one announced.
+    // second, from the line after the last one announced. Markers keep that
+    // place, one for each screen: a full scrollback drops its oldest rows, so
+    // a line number would stop moving there.
     let accessibilityOn = false;
-    let announcedLine = 0;
+    const announced = {normal: null, alternate: null};
     let announceTimer = null;
     let shellMarks = [];
     const loadedScripts = new Map();
@@ -1789,8 +1791,13 @@ if (typeof module === 'object' && module.exports)
         setUserGesture() {},
         setAccessibilityEnabled(on) {
             accessibilityOn = !!on;
-            const buffer = term.buffer.active;
-            announcedLine = buffer.baseY + buffer.cursorY;
+            for (const type of Object.keys(announced)) {
+                announced[type]?.dispose();
+                announced[type] = null;
+            }
+            if (accessibilityOn)
+                announced[term.buffer.active.type] = term.registerMarker(0);
+            exposeRows(accessibilityOn);
         },
     };
 
@@ -2217,18 +2224,42 @@ if (typeof module === 'object' && module.exports)
             native.notify([notification.title, notification.body]);
     }
 
+    // The screen is drawn on a canvas, which VoiceOver cannot read: with this
+    // on, xterm.js keeps the rows in view as text elements over it, too. Its
+    // own live region stays silent, because the app announces new output, and
+    // empty, because without key events nothing ever clears it.
+    function exposeRows(on) {
+        term.options.screenReaderMode = on;
+        const manager = term._core?._accessibilityManager?.value;
+        if (on && manager)
+            manager._handleChar = () => {};
+        terminalElement.querySelector('.live-region')?.setAttribute('aria-live', 'off');
+    }
+
     function scheduleAnnouncement() {
         if (!accessibilityOn || announceTimer !== null)
             return;
         announceTimer = setTimeout(() => {
             announceTimer = null;
+            if (!accessibilityOn)
+                return;
             const buffer = term.buffer.active;
             const end = buffer.baseY + buffer.cursorY;
-            const start = Math.max(announcedLine, end - 20);
+            const last = announced[buffer.type];
+            // A full-screen program draws a new screen, which is read by
+            // touch; announcing starts below what it has drawn first.
+            const drawn = last === null && buffer.type === 'alternate';
+            const from = last && !last.isDisposed ? last.line : drawn ? end : 0;
+            const start = Math.max(from, end - 20);
             const lines = [];
             for (let y = start; y < end; y++)
                 lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
-            announcedLine = end;
+            last?.dispose();
+            announced[buffer.type] = term.registerMarker(0);
+            if (buffer.type === 'normal') {
+                announced.alternate?.dispose();
+                announced.alternate = null;
+            }
             const text = TerminalBridgeHelpers.announcement(lines);
             if (text && !replaying)
                 native.announce(text);
