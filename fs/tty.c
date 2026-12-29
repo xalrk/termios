@@ -1329,21 +1329,22 @@ static dword_t tty_speed(dword_t flags, dword_t other) {
 // Puts new settings in place. Input that is waiting changes with them, as on
 // Linux: what was typed ahead of a program in raw mode is a line for the next
 // one that reads lines, and a line that has not ended can be read in raw mode.
-static void tty_set_termios(struct tty *tty, const struct termios_ *termios) {
+// Returns whether readers are to be told of input (tty_ioctl does).
+static bool tty_set_termios(struct tty *tty, const struct termios_ *termios) {
     bool changed = (tty->termios.lflags ^ termios->lflags) & ICANON_;
     tty->termios = *termios;
     dword_t input = (termios->cflags >> IBSHIFT_) & CBAUD_;
     tty->output_speed = tty_speed(termios->cflags, tty->output_speed);
     tty->input_speed = input == 0 ? tty->output_speed : tty_speed(input, tty->input_speed);
     if (!changed)
-        return;
+        return false;
     tty->literal_next = false;
     memset(tty->buf_flag, false, tty->bufsize);
     if (tty->bufsize == 0)
-        return;
+        return false;
     if (termios->lflags & ICANON_)
         tty->buf_flag[tty->bufsize - 1] = true;
-    tty_input_wakeup(tty);
+    return true;
 }
 
 static void tty_flush_input(struct tty *tty) {
@@ -1353,8 +1354,10 @@ static void tty_flush_input(struct tty *tty) {
 
 // These ioctls are separated out because they have to operate on the slave
 // side of a pseudoterminal pair even if the master is specified
-// *winch_group gets the group that TIOCSWINSZ must send SIGWINCH.
-static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_group) {
+// *winch_group gets the group that TIOCSWINSZ must send SIGWINCH, and *readable
+// whether the readers of the slave side must be woken. Neither is done here:
+// in_tty is locked, and waking takes the locks of polls that wait for it.
+static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_group, bool *readable) {
     int err = 0;
     struct tty *tty = in_tty;
     if (in_tty->driver == &pty_master) {
@@ -1372,7 +1375,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
         case TCSETSW_:
             // we have no output buffer currently
         case TCSETS_:
-            tty_set_termios(tty, arg);
+            *readable = tty_set_termios(tty, arg);
             break;
 
         // The same with the speeds as numbers.
@@ -1389,7 +1392,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
             const struct termios2_ *new = arg;
             tty->input_speed = new->input_speed;
             tty->output_speed = new->output_speed;
-            tty_set_termios(tty, &new->termios);
+            *readable = tty_set_termios(tty, &new->termios);
             break;
         }
 
@@ -1417,7 +1420,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
             termios->lflags = (termios->lflags & 0xffff0000) | new->lflags;
             termios->line = new->line;
             memcpy(termios->cc, new->cc, sizeof(new->cc));
-            tty_set_termios(tty, termios);
+            *readable = tty_set_termios(tty, termios);
             break;
         }
 
@@ -1468,7 +1471,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
 
 static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     int err = 0;
-    bool flushed = false;
+    bool flushed = false, readable = false;
     pid_t_ winch_group = 0;
     struct tty *tty = fd->tty;
     // Changes to the terminal from a background group, as Linux checks
@@ -1539,7 +1542,7 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             break;
 
         default:
-            err = tty_mode_ioctl(tty, cmd, arg, &winch_group);
+            err = tty_mode_ioctl(tty, cmd, arg, &winch_group, &readable);
             if (err == _ENOTTY && tty->driver->ops->ioctl)
                 err = tty->driver->ops->ioctl(tty, cmd, arg);
     }
@@ -1550,6 +1553,13 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
         send_group_signal(winch_group, SIGWINCH_, SIGINFO_NIL);
     if (flushed)
         tty_tell_writer(tty);
+    if (readable) {
+        // The master, which the caller has open, keeps the other side.
+        struct tty *terminal = tty_terminal(tty);
+        lock(&terminal->lock);
+        tty_input_wakeup(terminal);
+        unlock(&terminal->lock);
+    }
     return err;
 }
 
