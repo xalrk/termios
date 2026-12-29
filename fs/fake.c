@@ -1687,7 +1687,9 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     }
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, fd->fake_inode, &ishstat);
-    db_commit(fs);
+    int err = db_commit(fs);
+    if (err < 0)
+        return err;
     const char *name = NULL;
     change_time_move(fd->mount, NULL, fd, change_is_bound(fd->mount, &name, fd, path));
     return 0;
@@ -1721,8 +1723,10 @@ static int bind_set_times(struct mount *mount, const char *path, struct fd *fd, 
         host_identity_add_birth(host_fd, host_abs, &id);
         bind_meta_put_locked(fs, inode, &id);
     }
-    db_commit(fs);
-    return err;
+    // The times are set by now. Without the new record the file would lose
+    // its owner and mode, so a full disk is told here too.
+    int saved = db_commit(fs);
+    return err < 0 ? err : saved;
 }
 
 static int fakefs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
