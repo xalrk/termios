@@ -2360,6 +2360,13 @@ have_entry:
             write_wrunlock(&mem->lock);
             read_wrlock(&mem->lock);
             if (failed) return NULL;
+            // Between the two locks a thread that waited for the write lock
+            // may have forked, and the page is shared once more. That is no
+            // fault of this access, which would end a program whose signal
+            // frame it is. Each round follows another fork.
+            entry = mem_pt(mem, page);
+            if (entry != NULL && (pt_entry_flags(entry) & P_COW))
+                goto have_entry;
         }
         // First write to an anonymous page: charge it now. Pages that have
         // never been written are zero and cost nothing against the cap.
