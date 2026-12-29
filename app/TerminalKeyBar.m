@@ -276,6 +276,8 @@ static NSString *const kApprovedKeysKey = @"Key Bar Approved";
     }
     NSDictionary *item = self.switches[(NSUInteger) indexPath.section - 1];
     cell.textLabel.text = item[@"title"];
+    // Whole at the largest text sizes, too.
+    cell.textLabel.numberOfLines = 0;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *toggle = [UISwitch new];
     toggle.on = [self switchValue:item];
@@ -351,6 +353,7 @@ enum { SectionKeys, SectionPresets, SectionCount };
         [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"Key"];
     cell.textLabel.textColor = UIColor.labelColor;
     cell.detailTextLabel.text = nil;
+    cell.accessibilityLabel = nil;
     if (indexPath.section == SectionPresets) {
         cell.textLabel.text = TerminalKeyBar.presetNames[(NSUInteger) indexPath.row];
         cell.accessoryType = UITableViewCellAccessoryNone;
@@ -358,6 +361,9 @@ enum { SectionKeys, SectionPresets, SectionCount };
         NSDictionary *entry = self.keys[(NSUInteger) indexPath.row];
         cell.textLabel.text = entry[@"label"];
         cell.detailTextLabel.text = entry[@"sends"];
+        // Labels are symbols, which VoiceOver reads poorly or not at all.
+        cell.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",
+                [TerminalKeyBar accessibilityLabelForLabel:entry[@"label"] sends:entry[@"sends"]], entry[@"sends"]];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         cell.textLabel.text = @"Add Key";
