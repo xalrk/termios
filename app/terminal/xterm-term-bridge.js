@@ -1844,7 +1844,15 @@ if (typeof module === 'object' && module.exports)
         };
     }
 
+    // A wide character (CJK, most emoji) has two cells: one of them alone
+    // would leave the character out of the text, or half highlighted.
     function selectCells(start, end) {
+        const buffer = term.buffer.active;
+        const width = (index) => buffer.getLine(Math.floor(index / term.cols))?.getCell(index % term.cols)?.getWidth();
+        if (start % term.cols > 0 && width(start) === 0 && width(start - 1) === 2)
+            start--;
+        if (end % term.cols < term.cols - 1 && width(end) === 2)
+            end++;
         term.select(start % term.cols, Math.floor(start / term.cols), end - start + 1);
         selectedText = term.getSelection();
     }
