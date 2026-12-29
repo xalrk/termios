@@ -1108,6 +1108,9 @@ struct anon_backing {
     struct ish_memory_ticket ticket;
 };
 
+// The host address space that a large mapping without access leaves free.
+#define RESERVATION_SPARE ((size_t) 32 << 20)
+
 // Fills in *flags, and gets the memory and its admission.
 static int anon_backing_get(struct anon_backing *back, pages_t pages, unsigned *flags) {
     // Use host PROT_NONE for guest PROT_NONE mappings. Go runtime reserves
@@ -1130,7 +1133,15 @@ static int anon_backing_get(struct anon_backing *back, pages_t pages, unsigned *
     if (!ish_memory_reserve_ticket(charge_now ? (long)pages : 0,
             (*flags & P_RWX) ? back->size : 0, &back->ticket))
         return _ENOMEM;
-    back->memory = mmap(NULL, back->size, host_prot, MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
+    // A large reservation must not take the last of the host's address space,
+    // which the pages in use and the page tables need: refused then, and
+    // mapped lazily instead (kernel/mmap.c).
+    size_t spare = host_prot == PROT_NONE && pages >= DEFER_MIN_PAGES ? RESERVATION_SPARE : 0;
+    size_t host_size = (back->size + real_page_size - 1) & ~(real_page_size - 1);
+    back->memory = mmap(NULL, spare != 0 ? host_size + spare : back->size, host_prot,
+            MAP_PRIVATE | MAP_ANONYMOUS, 0, 0);
+    if (back->memory != MAP_FAILED && spare != 0)
+        munmap((char *) back->memory + host_size, spare);
     if (back->memory == MAP_FAILED) {
         anon_pages_finish_ticket(&back->ticket, false);
         return _ENOMEM;
