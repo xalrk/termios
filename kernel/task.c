@@ -143,7 +143,7 @@ struct task *task_create_(struct task *parent) {
     list_init(&task->siblings);
     if (parent != NULL) {
         task->parent = parent;
-        list_add(&parent->children, &task->siblings);
+        list_add_tail(&parent->children, &task->siblings); // a wait takes the oldest
     }
     unlock(&pids_lock);
 

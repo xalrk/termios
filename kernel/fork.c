@@ -203,7 +203,7 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         if ((flags & CLONE_PARENT_) && parent != NULL) {
             list_remove(&task->siblings);
             task->parent = parent;
-            list_add(&parent->children, &task->siblings);
+            list_add_tail(&parent->children, &task->siblings);
             task->exit_signal = current->group->leader->exit_signal;
             task->parent_exec = current->group->leader->parent_exec;
         }

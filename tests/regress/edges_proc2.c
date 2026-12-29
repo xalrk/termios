@@ -190,6 +190,46 @@ static void reaping(void) {
     close(fds[1]);
 }
 
+// What has ended is still a process until it is waited for.
+static void ended(void) {
+    pid_t first = fork();
+    if (first == 0)
+        _exit(1);
+    pid_t second = fork();
+    if (second == 0) {
+        setpgid(0, 0);
+        _exit(2);
+    }
+    siginfo_t info;
+    waitid(P_PID, (id_t) first, &info, WEXITED | WNOWAIT);
+    waitid(P_PID, (id_t) second, &info, WEXITED | WNOWAIT);
+    CHECK(getpgid(first) == getpgrp() && getpgid(second) == second, "getpgid of an ended process");
+    CHECK(getsid(first) == getsid(0), "getsid of an ended process");
+    CHECK(kill(-second, 0) == 0, "kill of an ended group");
+    FAILS(kill(-first, 0), ESRCH, "kill of a process's id as a group's");
+    int fd = (int) syscall(SYS_pidfd_open, first, 0);
+    struct pollfd poll_fd = {.fd = fd, .events = POLLIN};
+    CHECK(fd >= 0 && poll(&poll_fd, 1, 0) == 1 && poll_fd.revents == POLLIN, "a pidfd of an ended process");
+    CHECK(syscall(SYS_pidfd_send_signal, fd, SIGTERM, NULL, 0) == 0, "and a signal to it");
+    if (geteuid() == 0) {
+        pid_t other = fork();
+        if (other == 0) {
+            if (setuid(12345) < 0)
+                _exit(2);
+            _exit(syscall(SYS_pidfd_send_signal, fd, 0, NULL, 0) == -1 && errno == EPERM ? 0 : 1);
+        }
+        int refused;
+        waitpid(other, &refused, 0);
+        CHECK(refused == 0, "which another user may not send");
+    }
+    int status;
+    CHECK(waitpid(-1, &status, 0) == first, "a wait takes the oldest that ended");
+    CHECK(waitpid(-1, &status, 0) == second, "and then the next");
+    FAILS(getpgid(first), ESRCH, "getpgid after the wait");
+    FAILS(syscall(SYS_pidfd_send_signal, fd, 0, NULL, 0), ESRCH, "a signal after the wait");
+    close(fd);
+}
+
 // --- job control ---
 
 static void job_control(void) {
@@ -940,6 +980,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     waits();
     reaping();
+    ended();
     job_control();
     alternate_stacks();
     sending();

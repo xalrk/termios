@@ -161,7 +161,7 @@ static void reparent_children(struct task *task, struct task *new_parent) {
     list_for_each_entry_safe(&task->children, child, tmp, siblings) {
         child->parent = new_parent;
         list_remove(&child->siblings);
-        list_add(&new_parent->children, &child->siblings);
+        list_add_tail(&new_parent->children, &child->siblings);
         // The signal the child's end was to send was the old process's choice.
         if (new_parent->group != task->group)
             child->exit_signal = SIGCHLD_;
@@ -703,7 +703,7 @@ static void exec_take_leader(void) {
     list_init(&current->siblings);
     current->parent = leader->parent;
     if (leader->parent != NULL)
-        list_add(&leader->parent->children, &current->siblings);
+        list_add_after(&leader->siblings, &current->siblings);
     list_remove(&leader->siblings);
     list_init(&leader->siblings);
     leader->parent = NULL;

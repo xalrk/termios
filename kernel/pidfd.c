@@ -38,12 +38,14 @@ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
     // an exit in between would go unseen, and the descriptor would name
     // whatever process got the number next.
     lock(&pids_lock);
-    struct task *task = pid_get_task(pid);
+    struct task *task = pid_get_task_zombie(pid);
     // Linux restricts pidfd_open to thread-group leaders.
     int err = task == NULL ? _ESRCH :
         task->group == NULL || task->group->leader != task ? _EINVAL : 0;
     if (err == 0) {
         fd->pidfd.serial = pid_get(pid)->serial;
+        // One that has ended and was not waited for is readable at once.
+        atomic_store_explicit(&fd->pidfd.exited, task->zombie, memory_order_relaxed);
         lock(&pidfd_lock);
         list_add(&pidfd_list, &fd->pidfd_links);
         unlock(&pidfd_lock);
@@ -143,11 +145,8 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     struct pid *slot = pid_get(pid);
     if (slot == NULL || slot->serial != (by_proc ? fd->proc.entry.pid_serial : fd->pidfd.serial)) {
         err = _ESRCH;
-    } else if (!by_proc && atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)) {
-        struct task *task = pid_get_task_zombie(pid);
-        err = task != NULL && task->zombie ? 0 : _ESRCH;
     } else {
-        struct task *task = pid_get_task(pid);
+        struct task *task = pid_get_task_zombie(pid);
         if (task == NULL)
             err = _ESRCH;
         else if (info_addr != 0)
