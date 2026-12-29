@@ -175,6 +175,20 @@ static void inode_touch_locked(struct tmp_inode *inode, int which) {
     if (which & TOUCH_C) stat_set_now(&inode->stat.ctime, &inode->stat.ctime_nsec);
 }
 
+// What was read moves the access time as relatime has it: only when that was
+// not after the last change, or a day ago. Caller holds inode->lock.
+static void inode_accessed_locked(struct tmp_inode *inode, struct mount *mount, int flags) {
+    if ((flags & O_NOATIME_) || (mount->flags & MS_NOATIME_) ||
+            ((mount->flags & MS_NODIRATIME_) && S_ISDIR(inode->stat.mode)))
+        return;
+    struct statbuf *stat = &inode->stat;
+    bool after_m = stat->atime != stat->mtime ? stat->atime > stat->mtime : stat->atime_nsec > stat->mtime_nsec;
+    bool after_c = stat->atime != stat->ctime ? stat->atime > stat->ctime : stat->atime_nsec > stat->ctime_nsec;
+    if (after_m && after_c && (dword_t) time(NULL) - stat->atime < 24 * 60 * 60)
+        return;
+    inode_touch_locked(inode, TOUCH_A);
+}
+
 static void inode_touch(struct tmp_inode *inode, int which) {
     lock(&inode->lock);
     inode_touch_locked(inode, which);
@@ -1699,6 +1713,9 @@ static ssize_t tmpfs_readlink(struct mount *mount, const char *path, char *buf, 
             n = bufsize;
         memcpy(buf, inode->target, n);
         res = n;
+        lock(&inode->lock);
+        inode_accessed_locked(inode, mount, 0);
+        unlock(&inode->lock);
     }
     unlock(&fs->lock);
     return res;
@@ -2393,6 +2410,8 @@ static ssize_t tmpfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) 
         return _EINVAL;
     lock(&inode->lock);
     ssize_t res = file_read_locked(inode, buf, bufsize, (uint64_t) off);
+    if (res > 0)
+        inode_accessed_locked(inode, fd_mount(fd), fd->flags);
     unlock(&inode->lock);
     return res;
 }
@@ -2420,8 +2439,10 @@ static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
         return _EISDIR;
     lock(&inode->lock);
     ssize_t res = file_read_locked(inode, buf, bufsize, fd->offset);
-    if (res > 0)
+    if (res > 0) {
         fd->offset += res;
+        inode_accessed_locked(inode, fd_mount(fd), fd->flags);
+    }
     unlock(&inode->lock);
     return res;
 }
@@ -2537,6 +2558,9 @@ static int tmpfs_readdir(struct fd *fd, struct dir_entry *entry) {
         entry->type = DT_DIR;
         strcpy(entry->name, pos == 0 ? "." : "..");
         fd->offset = pos + 1;
+        lock(&dir->lock);
+        inode_accessed_locked(dir, fd_mount(fd), fd->flags);
+        unlock(&dir->lock);
         res = 1;
         goto out;
     }

@@ -54,6 +54,36 @@ found:
 
 extern const struct fd_ops procfs_fdops;
 
+// The tables of mounts are always readable, and poll as changed (POLLPRI and
+// POLLERR), once for each open file, after something was mounted or unmounted.
+// Lock order: mounts_fds_lock before a descriptor's poll_lock.
+static const struct fd_ops proc_mounts_fdops;
+static int proc_close(struct fd *fd);
+static atomic_uint mounts_changes;
+static lock_t mounts_fds_lock = LOCK_INITIALIZER;
+static struct list mounts_fds = LIST_INITIALIZER(mounts_fds);
+
+static int proc_mounts_poll(struct fd *fd) {
+    unsigned now = atomic_load(&mounts_changes);
+    return POLL_READ | (atomic_exchange(&fd->proc.mounts_seen, now) != now ? POLL_ERR | POLL_PRI : 0);
+}
+
+void proc_mounts_changed(void) {
+    atomic_fetch_add(&mounts_changes, 1);
+    lock(&mounts_fds_lock);
+    struct fd *fd;
+    list_for_each_entry(&mounts_fds, fd, proc.mounts_link)
+        poll_wakeup(fd, POLL_ERR | POLL_PRI);
+    unlock(&mounts_fds_lock);
+}
+
+static int proc_mounts_close(struct fd *fd) {
+    lock(&mounts_fds_lock);
+    list_remove(&fd->proc.mounts_link);
+    unlock(&mounts_fds_lock);
+    return proc_close(fd);
+}
+
 static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int flags, int UNUSED(mode)) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);
@@ -67,9 +97,16 @@ static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int f
         proc_entry_cleanup(&entry);
         return ERR_PTR(err);
     }
-    struct fd *fd = fd_create(&procfs_fdops);
+    bool mounts = strcmp(entry.meta->name, "mounts") == 0 || strcmp(entry.meta->name, "mountinfo") == 0;
+    struct fd *fd = fd_create(mounts ? &proc_mounts_fdops : &procfs_fdops);
     fd->proc.entry = entry;
     fd->proc.data.data = NULL;
+    if (mounts) {
+        lock(&mounts_fds_lock);
+        atomic_store(&fd->proc.mounts_seen, atomic_load(&mounts_changes));
+        list_add(&mounts_fds, &fd->proc.mounts_link);
+        unlock(&mounts_fds_lock);
+    }
     return fd;
 }
 
@@ -238,6 +275,14 @@ const struct fd_ops procfs_fdops = {
     .lseek = proc_seek,
     .readdir = proc_readdir,
     .close = proc_close,
+};
+
+static const struct fd_ops proc_mounts_fdops = {
+    .pread = proc_pread,
+    .pwrite = proc_pwrite,
+    .lseek = proc_seek,
+    .poll = proc_mounts_poll,
+    .close = proc_mounts_close,
 };
 
 static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char *buf, size_t bufsize) {

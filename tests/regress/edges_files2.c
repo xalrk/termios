@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -426,6 +427,56 @@ static void times(void) {
     unlink("dir/file"), unlink("dir/link"), rmdir("dir"), unlink("file");
 }
 
+// Reading moves the access time when that is not after the last change.
+static void reading(void) {
+    struct stat st;
+    if (strcmp(place, "tmpfs") != 0)
+        return; // the other may be mounted without
+    make("file", "text");
+    symlink("file", "link");
+    struct timespec set[2] = {{1000000000, 0}, {1100000000, 0}};
+    utimensat(AT_FDCWD, "file", set, 0), utimensat(AT_FDCWD, "link", set, AT_SYMLINK_NOFOLLOW);
+    int fd = open("file", O_RDONLY | O_NOATIME);
+    char c;
+    CHECK(read(fd, &c, 1) == 1 && fstat(fd, &st) == 0 && st.st_atime == 1000000000, "O_NOATIME");
+    close(fd);
+    CHECK(holds("file", "text") && stat("file", &st) == 0 && st.st_atime > 1100000000, "access time after read");
+    CHECK(readlink("link", &c, 1) == 1 && lstat("link", &st) == 0 && st.st_atime > 1100000000, "and after readlink");
+    struct timespec was = st.st_atim;
+    stat("file", &st);
+    was = st.st_atim;
+    tick();
+    CHECK(holds("file", "text") && stat("file", &st) == 0 && !later(st.st_atim, was), "once");
+    unlink("file"), unlink("link");
+}
+
+// statx's mount number, and its mark on what is mounted.
+static int is_mounted(const char *name, uint64_t *id) {
+    _Alignas(8) unsigned char buf[256] = {0};
+    uint32_t mask;
+    uint64_t attributes, known;
+    if (syscall(SYS_statx, AT_FDCWD, name, 0, 0x17ff, buf) != 0)
+        return -1;
+    memcpy(&mask, buf, 4), memcpy(&attributes, buf + 8, 8), memcpy(&known, buf + 56, 8), memcpy(id, buf + 144, 8);
+    return (mask & 0x1000) && (known & 0x2000) ? (attributes & 0x2000) != 0 : -1;
+}
+
+static void mounted(void) {
+    uint64_t proc_id = 0, dir_id = 0, file_id = 0;
+    make("file", "");
+    CHECK(is_mounted("/proc", &proc_id) == 1, "/proc is mounted");
+    CHECK(is_mounted(".", &dir_id) == 0 && is_mounted("file", &file_id) == 0 && dir_id == file_id && dir_id != proc_id,
+            "a folder on a mount is not");
+    char name[64], text[256] = "", *line;
+    int fd = open("file", O_RDONLY);
+    snprintf(name, sizeof(name), "/proc/self/fdinfo/%d", fd);
+    int info = open(name, O_RDONLY);
+    CHECK(read(info, text, sizeof(text) - 1) > 0 && (line = strstr(text, "mnt_id:")) != NULL &&
+            strtoull(line + 7, NULL, 10) == file_id, "the number of its mount");
+    close(info), close(fd);
+    unlink("file");
+}
+
 static void modes(void) {
     struct stat st;
     make("file", "x");
@@ -704,6 +755,10 @@ static void watching(void) {
     mkdir("dir", 0755);
     make("dir/file", "x");
     int fd = open("dir/file", O_WRONLY), watch = inotify_init1(IN_NONBLOCK);
+    if (watch < 0 && errno == EMFILE) { // the user has as many as allowed
+        close(fd), unlink("dir/file"), rmdir("dir");
+        return;
+    }
     int wd = inotify_add_watch(watch, "dir", IN_MODIFY | IN_CLOSE_WRITE);
     unlink("dir/file");
     CHECK(write(fd, "y", 1) == 1 && events(watch, names, sizeof(names)) == 1 && strstr(names, "2:file") != NULL,
@@ -784,7 +839,7 @@ static void run_in(const char *base, const char *what) {
     int tmpfs = strcmp(what, "tmpfs") == 0;
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"opening", opening}, {"appending", appending}, {"renaming", renaming}, {"unlinked", unlinked},
-        {"holes", holes}, {"reading directories", reading_directories}, {"times", times}, {"modes", modes},
+        {"holes", holes}, {"reading directories", reading_directories}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
         {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"handles", handles},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
@@ -805,12 +860,21 @@ int main(void) {
     struct statfs fs;
     if (mkdtemp(point) == NULL)
         return 1;
+    int table = open("/proc/self/mountinfo", O_RDONLY);
+    struct pollfd watch = {.fd = table, .events = POLLPRI};
+    place = "mounts";
+    CHECK(poll(&watch, 1, 0) == 0, "nothing was mounted yet");
     if (geteuid() == 0 && mount("tmpfs", point, "tmpfs", 0, NULL) == 0) {
+        CHECK(poll(&watch, 1, 1000) == 1 && watch.revents == (POLLPRI | POLLERR), "a mount is told of");
+        CHECK(poll(&watch, 1, 0) == 0, "once");
         run_in(point, "tmpfs");
-        umount(point);
+        poll(&watch, 1, 0);
+        place = "mounts";
+        CHECK(umount(point) == 0 && poll(&watch, 1, 1000) == 1, "and so is its end");
     } else if (statfs("/dev/shm", &fs) == 0 && fs.f_type == 0x01021994) {
         run_in("/dev/shm", "tmpfs");
     }
+    close(table);
     rmdir(point);
     if (failures == 0)
         printf("edges_files2: ok\n");

@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include "util/list.h"
 #include "kernel/fs.h"
@@ -80,7 +81,7 @@ void inode_name_gone(struct mount *mount, ino_t ino, ino_t dir, const char *name
     if (gone == NULL)
         return;
     gone->dir = dir;
-    strlcpy(gone->name, name, sizeof(gone->name));
+    snprintf(gone->name, sizeof(gone->name), "%s", name);
     lock(&inodes_lock);
     struct inode_data *inode = inode_get_data(mount, ino);
     if (inode != NULL) {

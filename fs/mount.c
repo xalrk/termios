@@ -710,7 +710,7 @@ static int user_read_mount_string(addr_t addr, char *buf, size_t size) {
     return addr != 0 && user_read_string(addr, buf, size) ? _EFAULT : 0;
 }
 
-dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
+static int mount_for_guest(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
     char type[100], source[MAX_PATH], data[MAX_PATH] = "";
     if (user_read_mount_string(type_addr, type, sizeof(type)) < 0 ||
             user_read_mount_string(source_addr, source, sizeof(source)) < 0)
@@ -815,6 +815,13 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     return err;
 }
 
+dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword_t flags, addr_t data_addr) {
+    int err = mount_for_guest(source_addr, point_addr, type_addr, flags, data_addr);
+    if (err == 0)
+        proc_mounts_changed();
+    return err;
+}
+
 #define UMOUNT_NOFOLLOW_ 8
 
 // do_umount found the mount busy. As on Linux, inotify watches do not keep
@@ -880,6 +887,8 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
         if (missing < 0)
             err = missing;
     }
+    if (err == 0)
+        proc_mounts_changed();
     return err;
 }
 

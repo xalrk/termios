@@ -157,6 +157,9 @@ struct fd {
             struct proc_entry entry;
             unsigned dir_index;
             struct proc_data data;
+            // Of a table of mounts (fs/proc.c): the last change told of.
+            atomic_uint mounts_seen;
+            struct list mounts_link;
         } proc;
         struct {
             int num;
