@@ -456,7 +456,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
             self.extensionBelow = 0;
         // The session left behind loses focus (a focus-out report, an
         // unfocused cursor).
-        if (_terminal != terminal && _terminal.loaded)
+        if (_terminal != terminal && _terminal.loaded && self.terminalInstalled)
             [_terminal.webView evaluateJavaScript:@"exports.setFocused(false); exports.clearSelection?.()" completionHandler:nil];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
@@ -483,9 +483,15 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)installTerminalView {
     UIView *superview = self.terminal.webView.superview;
-    if (superview != nil) {
-        NSAssert(superview == self.scrollbarView, @"installing terminal that is already installed elsewhere");
+    if (superview == self.scrollbarView)
         return;
+    // A page has one place. A console terminal chosen in a second window
+    // moves there; without this both windows would stay blank.
+    for (UIView *view = superview; view != nil; view = view.superview) {
+        if ([view isKindOfClass:TerminalView.class]) {
+            ((TerminalView *) view).terminal = nil;
+            break;
+        }
     }
 
     WKWebView *webView = _terminal.webView;
@@ -517,10 +523,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (void)uninstallTerminalView {
     // remove old terminal
     UIView *superview = _terminal.webView.superview;
-    if (superview != self.scrollbarView) {
-        NSAssert(superview == nil, @"uninstalling terminal that is installed elsewhere");
+    if (superview != self.scrollbarView)
         return;
-    }
 
     [_terminal.webView removeFromSuperview];
     _terminal.onScreen = NO;
