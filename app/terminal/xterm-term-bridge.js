@@ -1436,8 +1436,19 @@ if (typeof module === 'object' && module.exports)
             return true;
         const marker = term.registerMarker(0);
         if (marker) {
-            shellMarks.push({type, marker, column: term.buffer.active.cursorX});
-            shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
+            // One mark of a type for each line, and 2000 in all; xterm.js
+            // keeps the others until they are disposed of.
+            const next = [];
+            for (const mark of shellMarks) {
+                if (mark.type === type && mark.marker.line === marker.line)
+                    mark.marker.dispose();
+                if (!mark.marker.isDisposed)
+                    next.push(mark);
+            }
+            next.push({type, marker, column: term.buffer.active.cursorX});
+            for (const mark of next.splice(0, next.length - 2000))
+                mark.marker.dispose();
+            shellMarks = next;
             syncProp('hasPromptMarks', true);
             // A or B: the shell waits for a command; C: one is running.
             syncProp('shellState', type);
