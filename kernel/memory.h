@@ -34,6 +34,27 @@ struct mem_reservation {
     struct mem_reservation *next;
 };
 
+// A run of taken pages, [start, end): mapped or reserved (struct mem.extents).
+struct mem_extent {
+    page_t start, end;
+};
+
+// Mapped pages whose page-table entries have not been made yet: private
+// anonymous pages of a large mapping that nothing has looked at. The entry of
+// page start + i would have this backing and these flags, and the offset
+// offset + i pages. Each page holds its reference on the backing already.
+// A page is either in one of these or has an entry, never both. mem_pt makes
+// the entries, a table's worth at a time, when a page is looked up, so
+// that a mapping costs what is used of it and not its size (an 8 MiB thread
+// stack, a 64 MiB malloc arena, a table of a gigabyte).
+struct mem_deferred {
+    page_t start;
+    pages_t pages;
+    struct data *data;
+    size_t offset;
+    unsigned flags;
+};
+
 // Sizes of an address space in pages, as /proc reports them.
 struct mem_vm_counts {
     uint64_t size, data, stack;
@@ -47,24 +68,37 @@ struct mem {
 
     struct mmu mmu;
 
-    // Hint for pt_find_hole: start searching just below the last successful
-    // allocation instead of always from MMAP_HOLE_START. Reset on munmap
-    // when freed pages are above the hint. Avoids O(n) rescanning of already-
-    // allocated regions on every mmap(addr=0).
-    page_t mmap_hint;
-
     struct mem_reservation *reservations;
 
+    // Every taken page (mapped, deferred or reserved), as sorted runs that
+    // do not touch each other: what the search for a free place reads. When
+    // no memory can be had to split a run, the pages between stay marked
+    // taken: they are then not given out again, nothing worse.
+    struct mem_extent *extents;
+    size_t extent_count, extent_capacity;
+    struct mem_extent first_extents[4];
+
+    // Sorted by page.
+    struct mem_deferred *deferred;
+    size_t deferred_capacity;
+    _Atomic size_t deferred_count;
+
+    // Held for writing: the thread is alone in the address space. Held for
+    // reading: no mapping goes away or changes protection, but new
+    // entries may appear, for deferred pages (mem_pt) and for a new mapping
+    // in a free place (kernel/mmap.c). Whoever adds them, or reads extents or
+    // deferred, holds map_lock too, unless it holds this for writing.
     wrlock_t lock;
-    lock_t cow_lock;
+    // Innermost: nothing else is taken while it is held.
+    lock_t map_lock;
 
     // The size counts /proc/PID/stat, statm and status last made (fs/proc/
     // pid.c), good while mmu.changes still equals vm_counts_changes - 1
     // (0: none made yet). Every change these counts follow bumps mmu.changes,
     // as the TLBs need it to. Under vm_counts_lock, taken with lock held.
-    // A first write to an anonymous page changes the resident count without
-    // moving mmu.changes: it moves first_writes (atomic), which the counts
-    // also follow.
+    // A first write to an anonymous page changes the resident count, and a
+    // mapping in a free place the sizes, without moving mmu.changes: they
+    // move first_writes (atomic), which the counts also follow.
     lock_t vm_counts_lock;
     uint64_t vm_counts_changes;
     uint64_t vm_counts_first_writes;
@@ -101,11 +135,17 @@ bool mem_host_page_private(struct mem *mem, page_t page);
 // Bump the memory-change generation (for page-backing mutations that bypass
 // pt_map/pt_unmap, e.g. madvise MADV_DONTNEED in-place zeroing).
 void mem_changed_pub(struct mem *mem);
-// Return the pagetable entry for the given page
+// Return the pagetable entry for the given page, making it if it was deferred
 struct pt_entry *mem_pt(struct mem *mem, page_t page);
 // Increment *page, skipping over unallocated page directories. Intended to be
 // used as the incremenent in a for loop to traverse mappings.
 void mem_next_page(struct mem *mem, page_t *page);
+// The same two for a walk that has no use for deferred pages (never looked
+// at, so never written): these see only the entries that exist.
+struct pt_entry *mem_pt_present(struct mem *mem, page_t page);
+void mem_next_present(struct mem *mem, page_t *page);
+// Adds the deferred pages to the size and data counts.
+void mem_count_deferred(struct mem *mem, struct mem_vm_counts *vm);
 
 #define BYTES_ROUND_DOWN(bytes) (PAGE(bytes) << PAGE_BITS)
 #define BYTES_ROUND_UP(bytes) (PAGE_ROUND_UP(bytes) << PAGE_BITS)
@@ -119,7 +159,7 @@ struct data {
     // memory.c temporarily uses the high bit to serialize bounded upgrade claims;
     // a held mapping ref prevents destruction while a claim is in flight.
     _Atomic uint64_t policy_bytes;
-    atomic_uint refcount;
+    _Atomic uint64_t refcount; // one for each page that maps it
 
     // for display in /proc/pid/maps
     struct fd *fd;
@@ -131,6 +171,7 @@ struct data {
     // Some of its pages were moved by mremap: neighbours in it need not be
     // neighbours in the address space.
     bool moved;
+    struct data *next_unused; // see pt_unmap_later
 #if LEAK_DEBUG
     int pid;
     addr_t dest;
@@ -140,7 +181,6 @@ struct pt_entry {
     struct data *data;
     size_t offset;
     unsigned flags;
-    struct list blocks[2];
 };
 // An entry's flags as read under mem->lock held for reading: a thread taking
 // a first write in mem_ptr may set P_CHARGED or P_FILE_TOUCHED meanwhile with
@@ -199,6 +239,10 @@ bool mem_range_has_reservation(struct mem *mem, page_t start, pages_t pages);
 // Whether every page of the range is mapped or inside a lazy reservation.
 bool mem_range_is_mapped(struct mem *mem, page_t start, pages_t pages);
 void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages);
+// Maps private anonymous memory in a free place, at hint if that is free (0:
+// anywhere). Takes mem->lock for reading only, so no other thread is held up.
+// Returns the page, or an error as a negative number.
+int64_t mem_map_anywhere(struct mem *mem, page_t hint, pages_t pages, unsigned flags);
 int mem_set_reservation_flags(struct mem *mem, page_t start, pages_t pages, unsigned flags);
 
 // Map memory + offset into fake memory, unmapping existing mappings. Takes
@@ -211,9 +255,15 @@ int pt_map_nothing(struct mem *mem, page_t page, pages_t pages, unsigned flags);
 int pt_unmap(struct mem *mem, page_t start, pages_t pages);
 // like pt_unmap but doesn't care if part of the range isn't mapped
 int pt_unmap_always(struct mem *mem, page_t start, pages_t pages);
+// The same, but backings that nothing maps any more go on the *unused list
+// instead of back to the host: that takes several times as long as all the
+// rest, and with mem->lock released (mem_free_unused) it holds nobody up.
+void pt_unmap_later(struct mem *mem, page_t start, pages_t pages, struct data **unused);
+void mem_free_unused(struct data *unused);
 // Moves the mapped pages of a range to another, which must be unmapped, with
-// their backing, flags and charges. Call with mem write-locked.
-void pt_move(struct mem *mem, page_t from, page_t to, pages_t pages);
+// their backing, flags and charges. Call with mem write-locked. When it
+// fails for lack of memory, nothing has moved.
+int pt_move(struct mem *mem, page_t from, page_t to, pages_t pages);
 // Sets and clears P_WIPEONFORK, P_DONTFORK and P_LOCKED on the mapped pages of a range.
 void pt_change_flags(struct mem *mem, page_t start, pages_t pages, unsigned set, unsigned clear);
 // Set the flags on memory
