@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE // fallocate
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
