@@ -1,1 +1,9 @@
-mallocstress01
+open*
+creat*
+access*
+inotify*
+truncate*
+ftruncate*
+mknod*
+execve*
+sendfile*
