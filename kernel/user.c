@@ -118,11 +118,13 @@ static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count
     while (done < count) {
         addr_t p = addr + done;
         size_t chunk = user_chunk(p, count - done);
-        bool no_access = page_no_access(mem, p);
-        if (no_access && !force)
-            return 1;
         const char *ptr = mem_ptr(mem, p, MEM_READ);
         if (ptr == NULL)
+            return 1;
+        // After mem_ptr, which may let go of the lock: another thread may
+        // have taken the page's access, and its host page's, meanwhile.
+        bool no_access = page_no_access(mem, p);
+        if (no_access && !force)
             return 1;
         if (no_access ? force_read_no_access(mem, p, &cbuf[done], ptr, chunk) : user_memcpy(mem, p, &cbuf[done], ptr, chunk))
             return 1;
@@ -190,7 +192,7 @@ size_t user_accessible(addr_t addr, size_t count, bool write) {
         if (p < addr || PAGE(p) >= MEM_PAGES)
             break;
         size_t chunk = user_chunk(p, count - ok);
-        if ((!write && page_no_access(mem, p)) || mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
+        if (mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL || (!write && page_no_access(mem, p)))
             break;
         ok += chunk;
     }
