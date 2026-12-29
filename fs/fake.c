@@ -1268,8 +1268,10 @@ static int fakefs_utime(struct mount *mount, const char *path, struct timespec a
 // shown, changed or copied, and other apps never see the guest's.
 
 // Begins a section and finds the file's inode: 0, or an error with the
-// section begun all the same.
-static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, bool write, inode_t *inode) {
+// section begun all the same. name is the attribute the call is about, NULL
+// for all of them.
+static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, const char *name, bool write,
+        inode_t *inode) {
     struct fakefs_db *fs = &mount->fakefs;
     if (write)
         db_begin_write(fs);
@@ -1278,13 +1280,15 @@ static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, boo
     // The caller's stat has made the entry of a file under a bind mount.
     *inode = fd != NULL ? fd->fake_inode : path_get_inode(fs, path);
     struct ish_stat ishstat;
-    return *inode != 0 && inode_read_stat_if_exist(fs, *inode, &ishstat) ? 0 : _ENOENT;
+    if (*inode == 0 || !inode_read_stat_if_exist(fs, *inode, &ishstat))
+        return _ENOENT;
+    return fd != NULL || name == NULL ? 0 : xattr_check(ishstat.mode, ishstat.uid, ishstat.gid, name, write);
 }
 
 static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
         size_t size) {
     inode_t inode;
-    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    ssize_t res = xattr_begin(mount, path, fd, name, false, &inode);
     if (res == 0)
         res = inode_xattr_get(&mount->fakefs, inode, name, value, size);
     return db_finish(&mount->fakefs, res);
@@ -1292,7 +1296,7 @@ static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd 
 
 static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
     inode_t inode;
-    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    ssize_t res = xattr_begin(mount, path, fd, NULL, false, &inode);
     if (res == 0)
         res = inode_xattr_list(&mount->fakefs, inode, list, size, xattr_listed);
     return db_finish(&mount->fakefs, res);
@@ -1326,7 +1330,7 @@ static int xattr_change(struct mount *mount, const char *path, struct fd *fd, co
             return _EROFS;
     }
     inode_t inode;
-    int err = xattr_begin(mount, path, fd, true, &inode);
+    int err = xattr_begin(mount, path, fd, name, true, &inode);
     if (err == 0)
         err = value != NULL ? inode_xattr_set(&mount->fakefs, inode, name, value, size, flags) :
                 inode_xattr_remove(&mount->fakefs, inode, name);
