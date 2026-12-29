@@ -182,9 +182,12 @@ static int realfs_open_dir(int base, char *dir) {
         int fd = openat(base, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
         if (fd >= 0)
             return fd;
-        if (errno != EINVAL)
+        // Darwin takes at most 1024 bytes at once, and the guest's paths may
+        // have 4096: a longer one is walked.
+        if (errno != EINVAL && errno != ENAMETOOLONG)
             return errno_map();
-        atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
+        if (errno == EINVAL)
+            atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
     }
 #endif
     return realfs_open_dir_walk(base, dir);
@@ -476,6 +479,24 @@ ssize_t realfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
         return errno_map();
     return res;
 }
+
+#ifdef __APPLE__
+bool realfs_appends(struct fd *fd) {
+    if (fd->ops->pwrite != realfs_pwrite || !S_ISREG(fd->type))
+        return false;
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    return flags >= 0 && flags & O_APPEND;
+}
+
+ssize_t realfs_append(struct fd *fd, const void *buf, size_t bufsize) {
+    off_t position = lseek(fd->real_fd, 0, SEEK_CUR);
+    if (position < 0)
+        return errno_map();
+    ssize_t res = realfs_write(fd, buf, bufsize);
+    lseek(fd->real_fd, position, SEEK_SET);
+    return res;
+}
+#endif
 
 ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off) {
     ssize_t res;

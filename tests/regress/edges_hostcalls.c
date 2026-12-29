@@ -173,6 +173,7 @@ static void long_path(void) {
             "nor in another one of its name");
     close(fd);
     CHECK(rmdir("gone") == 0, "the other one is empty");
+    CHECK(open(".", O_CREAT | O_RDONLY, 0644) == -1 && errno == EISDIR, "O_CREAT on a folder");
 }
 
 // Linux appends whatever offset pwrite names, and leaves the position.
@@ -697,6 +698,9 @@ static void signal_at_the_door(void) {
 
 int main(void) {
     alarm(120);
+    // Every line at once, also of a run that ends early.
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGPIPE, SIG_IGN);
     char dir[] = "/tmp/edges-hostcalls-XXXXXX";
     if (mkdtemp(dir) == NULL || chdir(dir) < 0) {
         perror("a folder for the test");

@@ -1551,6 +1551,22 @@ static int unix_connect_host(struct fd *sock, struct sockaddr_un *name, socklen_
 
 // The host's connect for a TCP socket, which may wait for long. A signal ends
 // the wait, but the connection goes on being made, so it must have begun.
+#ifdef __APPLE__
+// Darwin answers EISCONN to a connect both on a socket that is connected and on
+// one whose attempt failed, and has no more use for the latter. Returns 0 if
+// there is a connection, or the error that ended the attempt.
+static int sock_connect_failure(struct fd *sock) {
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) == 0)
+        return 0;
+    int failed = 0;
+    len = sizeof(failed);
+    getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len);
+    return failed != 0 ? failed : ECONNABORTED;
+}
+#endif
+
 static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
     int flags = fcntl(sock->real_fd, F_GETFL), err;
     if (flags < 0 || flags & O_NONBLOCK)
@@ -1564,7 +1580,13 @@ static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
         int error = errno;
         fcntl(sock->real_fd, F_SETFL, flags);
         errno = error;
-        if (err == 0 || error == EISCONN)
+#ifdef __APPLE__
+        if (err < 0 && error == EISCONN && (error = sock_connect_failure(sock)) != 0) {
+            errno = error;
+            return -1;
+        }
+#endif
+        if (err == 0 || error == 0 || error == EISCONN)
             return 0;
         if (error != EINPROGRESS && error != EALREADY)
             return err;
@@ -1633,23 +1655,24 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // Darwin has no more use for a TCP socket after a connection that failed.
     // On Linux it is ready for the next attempt, once the program has been
     // told of the failure.
-    if (err < 0 && errno == EINVAL && sock_is_tcp(sock)) {
+    if (err < 0 && (errno == EINVAL || errno == EISCONN) && sock_is_tcp(sock) &&
+            (sock->socket.connecting || sock->socket.connect_failed)) {
+        int refused = errno;
         if (sock->socket.connecting) {
-            int failed = 0;
-            socklen_t len = sizeof(failed);
-            getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len);
-            sock->socket.connecting = false;
-            sock->socket.connect_failed = true;
-            errno = failed != 0 ? failed : ECONNABORTED;
-            return errno_map();
-        }
-        if (sock->socket.connect_failed) {
+            int failed = sock_connect_failure(sock);
+            if (failed != 0) {
+                sock->socket.connecting = false;
+                sock->socket.connect_failed = true;
+                errno = failed;
+                return errno_map();
+            }
+            errno = refused;
+        } else {
             err = sock_renew_host(sock, ((struct sockaddr *) &sockaddr)->sa_family);
             if (err < 0)
                 return err;
-            err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
-        } else {
-            errno = EINVAL;
+            sock->socket.connect_failed = false;
+            err = sock_connect_host(sock, &sockaddr, sockaddr_len);
         }
     }
 #endif
@@ -2357,6 +2380,9 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _EAGAIN;
 #endif
 
+    // The most that Linux gives at once; Darwin refuses to be asked for more.
+    if (len > 0x7ffff000)
+        len = 0x7ffff000;
     char *buffer = malloc(len);
     if (len != 0 && buffer == NULL)
         return _ENOMEM;
