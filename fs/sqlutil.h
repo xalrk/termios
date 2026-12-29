@@ -6,10 +6,8 @@
 
 #define Q(...) #__VA_ARGS__
 
-// What an error does. Here, a jump to the function's sql_error label, which
-// undoes the transaction and returns the error: a full disk must not end the
-// app. A file may define its own.
-#define HANDLE_ERR(db) goto sql_error
+#define HANDLE_ERR(db) \
+    die("sqlite error while rebuilding: %s\n", sqlite3_errmsg(db))
 
 #define CHECK_ERR() \
     if (err != SQLITE_OK && err != SQLITE_ROW && err != SQLITE_DONE) \

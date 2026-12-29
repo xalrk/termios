@@ -32,11 +32,6 @@ struct fuse_node {
     struct fuse_attr attr;
     uint64_t attr_expire;
     bool have_attr;
-    // A write that clears the set-user-ID bits and a chmod under way at the
-    // same moment are two requests of which the daemon may see either first:
-    // whichever ends last puts the chmod's mode right (set_mode, kill_priv).
-    unsigned modes_set, privs_killed;
-    mode_t_ mode_set;
     int flock_state; // >0: shared holders, -1: exclusive
     struct fuse_node *hnext;
 };
@@ -1395,62 +1390,6 @@ static int attr_to_setattr(struct fuse_node *n, struct attr attr, struct fuse_se
     return 0;
 }
 
-static int set_mode(struct fuse_conn *conn, struct fuse_node *n, struct fuse_setattr_in *in, mode_t_ mode) {
-    bool again, counted = false; // once, or this and kill_priv would never end
-    int err;
-    do {
-        lock(&conn->lock);
-        unsigned killed = n->privs_killed;
-        unlock(&conn->lock);
-        err = setattr_request(conn, n, in);
-        lock(&conn->lock);
-        if (err == 0 && !counted) {
-            n->modes_set++;
-            n->mode_set = mode;
-            counted = true;
-        }
-        again = err == 0 && killed != n->privs_killed;
-        unlock(&conn->lock);
-    } while (again);
-    return err;
-}
-
-static int kill_priv(struct fuse_conn *conn, struct fuse_node *n, struct fuse_setattr_in *in) {
-    lock(&conn->lock);
-    unsigned set = n->modes_set;
-    unlock(&conn->lock);
-    struct statbuf stat;
-    int err = getattr_node(conn, n, NULL, &stat, true);
-    if (err < 0 || setattr_chown_mode(stat.mode) == stat.mode)
-        return err;
-    in->valid |= FATTR_MODE;
-    in->mode = setattr_chown_mode(stat.mode);
-    bool again;
-    do {
-        err = setattr_request(conn, n, in);
-        lock(&conn->lock);
-        n->privs_killed++;
-        again = err == 0 && set != n->modes_set;
-        set = n->modes_set;
-        if (again)
-            in->mode = (n->mode_set & 07777) | (stat.mode & S_IFMT);
-        unlock(&conn->lock);
-    } while (again);
-    return err;
-}
-
-// in: what is asked for besides the attribute (the open file).
-static int node_setattr(struct fuse_conn *conn, struct fuse_node *n, struct attr attr, struct fuse_setattr_in *in) {
-    if (attr.type == attr_kill_priv)
-        return kill_priv(conn, n, in);
-    lock(&conn->lock);
-    int err = attr_to_setattr(n, attr, in);
-    unlock(&conn->lock);
-    if (err < 0)
-        return err;
-    return attr.type == attr_mode ? set_mode(conn, n, in, attr.mode) : setattr_request(conn, n, in);
-}
-
 static int fuse_setattr(struct mount *mount, const char *path, struct attr attr) {
     struct fuse_conn *conn = mount_conn(mount);
     int err = check_allow(conn);
@@ -1461,7 +1400,11 @@ static int fuse_setattr(struct mount *mount, const char *path, struct attr attr)
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
-    err = node_setattr(conn, n, attr, &in);
+    lock(&conn->lock);
+    err = attr_to_setattr(n, attr, &in);
+    unlock(&conn->lock);
+    if (err == 0)
+        err = setattr_request(conn, n, &in);
     node_put(conn, n);
     return err;
 }
@@ -1475,28 +1418,16 @@ static int fuse_fsetattr(struct fd *fd, struct attr attr) {
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
+    lock(&conn->lock);
+    err = attr_to_setattr(ff->node, attr, &in);
+    unlock(&conn->lock);
+    if (err < 0)
+        return err;
     if (ff->opened && !ff->is_dir) {
         in.valid |= FATTR_FH;
         in.fh = ff->fh;
     }
-    return node_setattr(conn, ff->node, attr, &in);
-}
-
-static void utime_to_setattr(struct timespec atime, struct timespec mtime, struct fuse_setattr_in *in) {
-    if (atime.tv_nsec == UTIME_NOW_) {
-        in->valid |= FATTR_ATIME | FATTR_ATIME_NOW;
-    } else if (atime.tv_nsec != UTIME_OMIT_) {
-        in->valid |= FATTR_ATIME;
-        in->atime = (uint64_t) atime.tv_sec;
-        in->atimensec = (uint32_t) atime.tv_nsec;
-    }
-    if (mtime.tv_nsec == UTIME_NOW_) {
-        in->valid |= FATTR_MTIME | FATTR_MTIME_NOW;
-    } else if (mtime.tv_nsec != UTIME_OMIT_) {
-        in->valid |= FATTR_MTIME;
-        in->mtime = (uint64_t) mtime.tv_sec;
-        in->mtimensec = (uint32_t) mtime.tv_nsec;
-    }
+    return setattr_request(conn, ff->node, &in);
 }
 
 static int fuse_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
@@ -1505,7 +1436,20 @@ static int fuse_utime(struct mount *mount, const char *path, struct timespec ati
     if (err < 0)
         return err;
     struct fuse_setattr_in in = {};
-    utime_to_setattr(atime, mtime, &in);
+    if (atime.tv_nsec == UTIME_NOW_) {
+        in.valid |= FATTR_ATIME | FATTR_ATIME_NOW;
+    } else if (atime.tv_nsec != UTIME_OMIT_) {
+        in.valid |= FATTR_ATIME;
+        in.atime = (uint64_t) atime.tv_sec;
+        in.atimensec = (uint32_t) atime.tv_nsec;
+    }
+    if (mtime.tv_nsec == UTIME_NOW_) {
+        in.valid |= FATTR_MTIME | FATTR_MTIME_NOW;
+    } else if (mtime.tv_nsec != UTIME_OMIT_) {
+        in.valid |= FATTR_MTIME;
+        in.mtime = (uint64_t) mtime.tv_sec;
+        in.mtimensec = (uint32_t) mtime.tv_nsec;
+    }
     struct fuse_node *n;
     err = resolve(conn, path, &n);
     if (err < 0)
@@ -1514,148 +1458,6 @@ static int fuse_utime(struct mount *mount, const char *path, struct timespec ati
         err = setattr_request(conn, n, &in);
     node_put(conn, n);
     return err;
-}
-
-static int fuse_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
-    struct fuse_file *ff = fd->fs_data;
-    if (ff == NULL)
-        return _EBADF;
-    struct fuse_conn *conn = fd_conn(fd);
-    int err = check_allow(conn);
-    if (err < 0)
-        return err;
-    struct fuse_setattr_in in = {};
-    utime_to_setattr(atime, mtime, &in);
-    return in.valid != 0 ? setattr_request(conn, ff->node, &in) : 0;
-}
-
-// ===== extended attributes =====
-//
-// Passed on to the daemon, whatever the name. As in Linux, one that does not
-// know a request (ENOSYS) is not asked again, and the calls answer ENOTSUP.
-
-// name is the attribute the call is about, NULL for all of them.
-static int xattr_node(struct mount *mount, const char *path, struct fd *fd, const char *name, bool write,
-        struct fuse_node **n) {
-    struct fuse_conn *conn = mount_conn(mount);
-    int err = check_allow(conn);
-    if (err < 0)
-        return err;
-    if (fd == NULL) {
-        err = resolve(conn, path, n);
-        struct statbuf stat;
-        if (err < 0 || name == NULL)
-            return err;
-        err = getattr_node(conn, *n, NULL, &stat, false);
-        if (err == 0)
-            err = xattr_check(stat.mode, stat.uid, stat.gid, name, write);
-        if (err < 0)
-            node_put(conn, *n);
-        return err;
-    }
-    struct fuse_file *ff = fd->fs_data;
-    if (ff == NULL)
-        return _EBADF;
-    lock(&conn->lock);
-    ff->node->refs++;
-    unlock(&conn->lock);
-    *n = ff->node;
-    return 0;
-}
-
-static int xattr_result(struct fuse_conn *conn, int err, bool *missing) {
-    if (err != _ENOSYS)
-        return err;
-    lock(&conn->lock);
-    *missing = true;
-    unlock(&conn->lock);
-    return _ENOTSUP;
-}
-
-static bool xattr_missing(struct fuse_conn *conn, bool *missing) {
-    lock(&conn->lock);
-    bool res = *missing;
-    unlock(&conn->lock);
-    return res;
-}
-
-// GETXATTR, or LISTXATTR without a name. With size 0 the reply is the length
-// alone.
-static ssize_t xattr_read(struct mount *mount, const char *path, struct fd *fd, const char *name, char *buf,
-        size_t size) {
-    struct fuse_conn *conn = mount_conn(mount);
-    bool *missing = name != NULL ? &conn->no_getxattr : &conn->no_listxattr;
-    if (xattr_missing(conn, missing))
-        return _ENOTSUP;
-    struct fuse_node *n;
-    int err = xattr_node(mount, path, fd, name, false, &n);
-    if (err < 0)
-        return err;
-    struct fuse_getxattr_in in = {.size = (uint32_t) size};
-    struct fuse_getxattr_out length = {0};
-    size_t got = 0;
-    err = simple_request(conn, name != NULL ? FUSE_GETXATTR : FUSE_LISTXATTR, n->nodeid, &in, sizeof(in),
-            name, name != NULL ? strlen(name) + 1 : 0, NULL, 0,
-            size == 0 ? (void *) &length : buf, size == 0 ? sizeof(length) : size, size != 0, &got);
-    node_put(conn, n);
-    if (err < 0)
-        return xattr_result(conn, err, missing);
-    if (size == 0)
-        return length.size < XATTR_SIZE_MAX_ ? length.size : XATTR_SIZE_MAX_;
-    return (ssize_t) got;
-}
-
-static ssize_t fuse_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
-        size_t size) {
-    return xattr_read(mount, path, fd, name, value, size);
-}
-
-static ssize_t fuse_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
-    ssize_t res = xattr_read(mount, path, fd, NULL, list, size);
-    // Programs step through the list by its zero bytes: each name has one,
-    // and none is empty.
-    if (res > 0 && size != 0) {
-        for (ssize_t at = 0; at < res;) {
-            size_t length = strnlen(list + at, res - at);
-            if (length == 0 || length == (size_t) (res - at))
-                return _EIO;
-            at += (ssize_t) length + 1;
-        }
-    }
-    return res;
-}
-
-static int fuse_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
-        size_t size, int flags) {
-    struct fuse_conn *conn = mount_conn(mount);
-    if (xattr_missing(conn, &conn->no_setxattr))
-        return _ENOTSUP;
-    struct fuse_node *n;
-    int err = xattr_node(mount, path, fd, name, true, &n);
-    if (err < 0)
-        return err;
-    // The short form: FUSE_SETXATTR_EXT is not offered in INIT.
-    struct fuse_setxattr_in in = {.size = (uint32_t) size, .flags = (uint32_t) flags};
-    err = simple_request(conn, FUSE_SETXATTR, n->nodeid, &in, FUSE_COMPAT_SETXATTR_IN_SIZE,
-            name, strlen(name) + 1, value, size, NULL, 0, false, NULL);
-    inval_attr(conn, n); // the change time
-    node_put(conn, n);
-    return xattr_result(conn, err, &conn->no_setxattr);
-}
-
-static int fuse_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
-    struct fuse_conn *conn = mount_conn(mount);
-    if (xattr_missing(conn, &conn->no_removexattr))
-        return _ENOTSUP;
-    struct fuse_node *n;
-    int err = xattr_node(mount, path, fd, name, true, &n);
-    if (err < 0)
-        return err;
-    err = simple_request(conn, FUSE_REMOVEXATTR, n->nodeid, name, strlen(name) + 1, NULL, 0, NULL, 0,
-            NULL, 0, false, NULL);
-    inval_attr(conn, n);
-    node_put(conn, n);
-    return xattr_result(conn, err, &conn->no_removexattr);
 }
 
 static int fuse_statfs(struct mount *mount, struct statfsbuf *st) {
@@ -1843,10 +1645,6 @@ static int fuse_mount(struct mount *mount) {
     int err = parse_options(conn, mount->info, &fd_no);
     if (err == 0 && !S_ISDIR(conn->rootmode))
         err = _EINVAL;
-    // The daemon says who owns a file and what its mode is. One that is not
-    // root's gives no one ids and no devices, whatever the mount asked for.
-    if (conn->user_id != 0)
-        mount->flags |= MS_NOSUID_ | MS_NODEV_;
     if (err == 0)
         err = bind_device(conn, fd_no);
     if (err < 0) {
@@ -1910,11 +1708,6 @@ const struct fs_ops fusefs = {
     .setattr = fuse_setattr,
     .fsetattr = fuse_fsetattr,
     .utime = fuse_utime,
-    .futime = fuse_futime,
-    .getxattr = fuse_getxattr,
-    .setxattr = fuse_setxattr,
-    .listxattr = fuse_listxattr,
-    .removexattr = fuse_removexattr,
     .getpath = fuse_getpath,
     .flock = fuse_flock,
 };

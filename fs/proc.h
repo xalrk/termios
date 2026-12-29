@@ -32,9 +32,6 @@ struct proc_dir_entry {
 
     // file with custom show data function
     int (*show)(struct proc_entry *entry, struct proc_data *data);
-    // a read that goes on where another ended sees the same data, not the
-    // rest of newer data: a line would be cut by a change in between
-    bool kept;
     
     // file with a custom write function
     int (*update)(struct proc_entry *entry, struct proc_data *data);
@@ -76,16 +73,8 @@ struct proc_children {
 
 extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
-extern const struct fd_ops procfs_fdops;
-struct task;
-bool proc_task_waits(struct task *task);
-extern struct proc_dir_entry proc_pid_fdinfo; // a file of /proc/PID/fdinfo
 extern struct proc_children proc_ish_children;
-extern struct proc_children proc_sys_fs_inotify_children; // kernel/fsnotify.c
-extern struct proc_children proc_sys_children;
-
-// /proc/filesystems, fs/mount.c
-int proc_show_filesystems(struct proc_entry *entry, struct proc_data *buf);
+extern struct proc_children proc_sys_fs_children; // /proc/sys/fs, kernel/fsnotify.c
 
 // /proc/mounts and /proc/PID/mountinfo, also shown under each PID.
 int proc_show_mounts(struct proc_entry *entry, struct proc_data *buf);

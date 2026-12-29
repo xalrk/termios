@@ -57,19 +57,15 @@ uint64_t task_boot_clock_ns(void) {
     return (uint64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-_Atomic int pid_last = 0;
-
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
-    int cur_pid = pid_last;
+    static int cur_pid = 0;
     do {
         cur_pid++;
         if (cur_pid > MAX_PID) cur_pid = 1;
     } while (!pid_empty(&pids[cur_pid]));
-    pid_last = cur_pid;
     struct pid *pid = &pids[cur_pid];
     pid->id = cur_pid;
-    pid->serial++;
     list_init(&pid->session);
     list_init(&pid->pgroup);
 
@@ -124,7 +120,11 @@ struct task *task_create_(struct task *parent) {
     task->blocking = false;
     // A new thread starts in user code, not in its parent's clone().
     task->in_syscall = false;
-    task->in_handler = false;
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        task->last_unblocked_ns = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
+    }
     list_init(&task->children);
     list_init(&task->siblings);
     if (parent != NULL) {
@@ -144,14 +144,6 @@ struct task *task_create_(struct task *parent) {
     task->futex_pipe[0] = -1;
     task->futex_pipe[1] = -1;
     task->did_exec = false;
-    task->default_timer_slack_ns = task->timer_slack_ns;
-    if (task->sched.reset_on_fork) {
-        task->sched.reset_on_fork = false;
-        task->sched.policy = 0;
-        task->sched.priority = 0;
-        if (task->sched.nice < 0)
-            task->sched.nice = 0;
-    }
     lock_init(&task->general_lock);
 
     task->sockrestart = (struct task_sockrestart) {};
@@ -364,7 +356,6 @@ void task_discard_unstarted(struct task *task) {
         sighand_release(sighand);
     }
     if (group_dead) {
-        cpu_timers_free(group);
         task_leave_session(task);
         list_remove(&group->pgroup);
         cond_destroy(&group->child_exit);

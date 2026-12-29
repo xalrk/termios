@@ -215,9 +215,6 @@ void handle_interrupt(int interrupt) {
                         case 64:  // write
                         case 65:  // readv
                         case 66:  // writev
-                        case 75:  // vmsplice
-                        case 76:  // splice
-                        case 77:  // tee
                         case 95:  // waitid
                         case 260: // wait4
                         case 202: // accept
@@ -310,6 +307,21 @@ void handle_interrupt(int interrupt) {
         // group may already be freed.
         if (current->exiting || current->group == NULL) {
             pthread_exit(NULL);
+        }
+        // Update deadlock detection state.
+        atomic_fetch_add(&current->group->syscall_count, 1);
+        // Update last_unblocked_ns for non-blocking syscalls only.
+        // Blocking calls (futex, epoll, ppoll, waitid, nanosleep) that
+        // return and retry should NOT refresh the timestamp, as they
+        // don't represent real forward progress.
+        if (syscall_num != 22 && syscall_num != 73 && syscall_num != 95 &&
+            syscall_num != 98 && syscall_num != 101) {
+            struct timespec _ts;
+            clock_gettime(CLOCK_MONOTONIC, &_ts);
+            uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
+            current->last_unblocked_ns = now;
+            atomic_store_explicit(&current->group->last_progress_ns, now,
+                                  memory_order_relaxed);
         }
         // Check for pending group exit. When do_exit_group sends SIGKILL to
         // all threads, a thread stuck in a retrying syscall (e.g., musl's

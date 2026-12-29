@@ -35,10 +35,6 @@ extern void (*sock_listen_refused_hook)(const char *what);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);
-
-// Whether a TCP socket has an urgent byte that has not been read, on a host
-// whose poll() does not say it (Darwin). False elsewhere.
-bool sock_urgent(struct fd *sock);
 // Releases messages in flight that only sockets in flight could receive
 // (fs/sock.c); fd_close calls it.
 void sock_scm_collect(void);
@@ -232,9 +228,6 @@ static inline int sock_type_to_real(int type, int protocol) {
 #define MSG_EOR_    0x80
 #define MSG_WAITALL_ 0x100
 #define MSG_ERRQUEUE_ 0x2000
-#define MSG_NOSIGNAL_ 0x4000
-#define MSG_MORE_ 0x8000
-#define MSG_WAITFORONE_ 0x10000
 #define MSG_CMSG_CLOEXEC_ 0x40000000
 
 static inline int sock_flags_to_real(int fake) {
@@ -249,10 +242,7 @@ static inline int sock_flags_to_real(int fake) {
 #ifdef MSG_ERRQUEUE
     if (fake & MSG_ERRQUEUE_) real |= MSG_ERRQUEUE;
 #endif
-#ifdef MSG_MORE
-    if (fake & MSG_MORE_) real |= MSG_MORE;
-#endif
-    if (fake & ~(MSG_OOB_|MSG_PEEK_|MSG_CTRUNC_|MSG_TRUNC_|MSG_DONTWAIT_|MSG_EOR_|MSG_WAITALL_|MSG_ERRQUEUE_|MSG_NOSIGNAL_|MSG_MORE_))
+    if (fake & ~(MSG_OOB_|MSG_PEEK_|MSG_CTRUNC_|MSG_TRUNC_|MSG_DONTWAIT_|MSG_EOR_|MSG_WAITALL_|MSG_ERRQUEUE_))
         TRACE("unimplemented socket flags %d\n", fake);
     return real;
 }
@@ -282,22 +272,14 @@ static inline int sock_flags_from_real(int real) {
 #define SO_REUSEADDR_ 2
 #define SO_TYPE_ 3
 #define SO_ERROR_ 4
-#define SO_DONTROUTE_ 5
 #define SO_BROADCAST_ 6
 #define SO_SNDBUF_ 7
 #define SO_RCVBUF_ 8
 #define SO_KEEPALIVE_ 9
-#define SO_OOBINLINE_ 10
-#define SO_PRIORITY_ 12
 #define SO_LINGER_ 13
 #define SO_REUSEPORT_ 15
 #define SO_PEERCRED_ 17
-#define SO_RCVLOWAT_ 18
-#define SO_SNDLOWAT_ 19
 #define SO_TIMESTAMP_ 29
-#define SO_ACCEPTCONN_ 30
-#define SO_SNDBUFFORCE_ 32
-#define SO_RCVBUFFORCE_ 33
 #define SO_PROTOCOL_ 38
 #define SO_DOMAIN_ 39
 // 64-bit guests (musl and glibc on arm64) use 20 and 21, with a 64-bit
@@ -347,11 +329,6 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_SNDTIMEO_OLD_: return SO_SNDTIMEO;
 #endif
             case SO_REUSEPORT_: return SO_REUSEPORT;
-            case SO_DONTROUTE_: return SO_DONTROUTE;
-            case SO_OOBINLINE_: return SO_OOBINLINE;
-            case SO_PRIORITY_: return 0; // no such thing on Darwin
-            case SO_RCVLOWAT_: return SO_RCVLOWAT;
-            case SO_SNDLOWAT_: return SO_SNDLOWAT;
         } break;
         case IPPROTO_TCP: switch (fake) {
             case TCP_NODELAY_: return TCP_NODELAY;

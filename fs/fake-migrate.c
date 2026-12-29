@@ -9,9 +9,7 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 static struct migration {
     const char *sql;
-    // Only adds what the rest works without. When there is no space for it, the
-    // file system is mounted as it is, and the next mount tries again.
-    bool optional;
+    void (*migrate)(struct fakefs_db *fs);
 } migrations[] = {
     // version 1: add another index
     {
@@ -44,54 +42,33 @@ static struct migration {
             "host_ino integer, size integer, mtime_ns integer, birth_ns integer);"
         "create index if not exists bind_meta_host on bind_meta (host_dev, host_ino);"
         "create trigger if not exists bind_meta_cleanup after delete on stats "
-        "begin delete from bind_meta where inode = old.inode; end;",
-        .optional = true,
-    },
-    // version 5: extended attributes, for the same reasons in a table of
-    // their own with a trigger. A build from before this version leaves the
-    // version number and the table alone. Its rebuild gives every file a new
-    // inode number and deletes the old rows, attributes included; they are
-    // lost then, but never found on another file.
-    {
-        FAKEFS_XATTRS_SQL,
-        .optional = true,
+        "begin delete from bind_meta where inode = old.inode; end;"
     },
 };
 
 int fakefs_migrate(struct fakefs_db *fs, int UNUSED(root_fd)) {
     sqlite3 *db = fs->db;
     int err;
-    int version = 0;
-    char *set_version = NULL;
     sqlite3_stmt *user_version = PREPARE("pragma user_version");
     STEP(user_version);
-    version = sqlite3_column_int(user_version, 0);
+    int version = sqlite3_column_int(user_version, 0);
     FINALIZE(user_version);
 
-    // Each version is a transaction of its own: one that does not fit leaves
-    // those before it.
+    EXEC("begin");
     int versions = sizeof(migrations)/sizeof(migrations[0]);
-    for (; version < versions; version++) {
-        // for some reason placeholders aren't allowed in pragmas
-        set_version = sqlite3_mprintf("pragma user_version = %d", version + 1);
-        if (set_version == NULL)
-            return _ENOMEM;
-        EXEC("begin");
-        EXEC(migrations[version].sql);
-        EXEC(set_version);
-        EXEC("commit");
-        sqlite3_free(set_version);
-        set_version = NULL;
+    while (version < versions) {
+        struct migration m = migrations[version];
+        if (m.sql != NULL)
+            EXEC(m.sql);
+        if (m.migrate != NULL)
+            m.migrate(fs);
+        version++;
     }
-    return 0;
+    // for some reason placeholders aren't allowed in pragmas
+    char *pragma_user_version = sqlite3_mprintf("pragma user_version = %d", version);
+    EXEC(pragma_user_version);
+    sqlite3_free(pragma_user_version);
+    EXEC("commit");
 
-sql_error:
-    err = fake_db_error(fs, "upgrade");
-    sqlite3_free(set_version);
-    fake_db_undo(fs);
-    if (err == _ENOSPC && version < versions && migrations[version].optional) {
-        printk("fakefs: no space to upgrade the database from version %d, going on without\n", version);
-        return 0;
-    }
-    return err;
+    return 0;
 }

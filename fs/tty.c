@@ -690,18 +690,14 @@ static ssize_t tty_ioctl_size(int cmd) {
     switch (cmd) {
         case TCGETS_: case TCSETS_: case TCSETSF_: case TCSETSW_:
             return sizeof(struct termios_);
-        case TCGETA_: case TCSETA_: case TCSETAF_: case TCSETAW_:
-            return sizeof(struct termio_);
         case TIOCGWINSZ_: case TIOCSWINSZ_:
             return sizeof(struct winsize_);
         case TIOCGPGRP_: case TIOCSPGRP_:
         case TIOCSPTLCK_: case TIOCGPTN_:
         case TIOCPKT_: case TIOCGPKT_:
-        case FIONREAD_: case TIOCOUTQ_: case TIOCGSID_:
-        case TIOCGETD_: case TIOCSETD_:
+        case FIONREAD_:
             return sizeof(dword_t);
-        case TCFLSH_: case TIOCSCTTY_: case TCSBRK_: case TCSBRKP_: case TCXONC_:
-        case TIOCEXCL_: case TIOCNXCL_:
+        case TCFLSH_: case TIOCSCTTY_:
             return 0;
     }
     return -1;
@@ -796,61 +792,6 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
             tty->termios = *(struct termios_ *) arg;
             break;
 
-        case TCGETA_: {
-            struct termio_ old = {
-                .iflags = tty->termios.iflags, .oflags = tty->termios.oflags,
-                .cflags = tty->termios.cflags, .lflags = tty->termios.lflags,
-                .line = tty->termios.line,
-            };
-            memcpy(old.cc, tty->termios.cc, sizeof(old.cc));
-            *(struct termio_ *) arg = old;
-            break;
-        }
-        case TCSETAF_:
-            tty->bufsize = 0;
-            notify(&tty->consumed);
-            fallthrough;
-        case TCSETAW_:
-        case TCSETA_: {
-            // It has the low half of each word only.
-            const struct termio_ *new = arg;
-            struct termios_ *termios = &tty->termios;
-            termios->iflags = (termios->iflags & 0xffff0000) | new->iflags;
-            termios->oflags = (termios->oflags & 0xffff0000) | new->oflags;
-            termios->cflags = (termios->cflags & 0xffff0000) | new->cflags;
-            termios->lflags = (termios->lflags & 0xffff0000) | new->lflags;
-            termios->line = new->line;
-            memcpy(termios->cc, new->cc, sizeof(new->cc));
-            break;
-        }
-
-        // Nothing waits to be sent, and there is no line to break.
-        case TCSBRK_: case TCSBRKP_:
-        case TIOCEXCL_: case TIOCNXCL_:
-            break;
-        case TCXONC_:
-            if ((uintptr_t) arg > 3)
-                err = _EINVAL;
-            break;
-        case TIOCOUTQ_:
-            *(dword_t *) arg = 0;
-            break;
-        case TIOCGETD_:
-            *(dword_t *) arg = 0; // N_TTY, the only line discipline
-            break;
-        case TIOCSETD_:
-            if (*(dword_t *) arg != 0)
-                err = _EINVAL;
-            break;
-        case TIOCGSID_:
-            if (tty == in_tty && (!tty_is_current(tty) || tty->session == 0))
-                err = _ENOTTY;
-            else if (tty->session == 0)
-                err = _ENOTTY;
-            else
-                *(dword_t *) arg = tty->session;
-            break;
-
         case TIOCGWINSZ_:
             *(struct winsize_ *) arg = tty->winsize;
             break;
@@ -878,7 +819,6 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     // a pty pair, a flush on the side named.
     switch (cmd) {
         case TCSETS_: case TCSETSW_: case TCSETSF_: case TIOCSPGRP_:
-        case TCSETA_: case TCSETAW_: case TCSETAF_:
             err = tty_check_change(tty->driver == &pty_master ? tty->pty.other : tty);
             break;
         case TCFLSH_:
@@ -926,22 +866,13 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             lock(&pids_lock);
             lock(&tty->lock);
             pid_t_ sid = current->group->sid;
-            // The new foreground group has to be one of this session.
-            pid_t_ pgid = *(dword_t *) arg;
-            struct pid *group_pid = pgid > 0 ? pid_get(pgid) : NULL;
-            int group_err = pgid < 0 ? _EINVAL : 0;
-            if (group_err == 0 && (group_pid == NULL || list_empty(&group_pid->pgroup)))
-                group_err = _ESRCH;
-            if (group_err == 0 && list_first_entry(&group_pid->pgroup, struct tgroup, pgroup)->sid != sid)
-                group_err = _EPERM;
             unlock(&pids_lock);
             if (!tty_is_current(tty) || sid != tty->session) {
                 err = _ENOTTY;
                 break;
             }
-            if ((err = group_err) < 0)
-                break;
-            tty->fg_group = pgid;
+            // TODO group must be in the right session
+            tty->fg_group = *(dword_t *) arg;
             STRACE("tty group set to = %d\n", tty->fg_group);
             break;
 

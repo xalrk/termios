@@ -269,9 +269,8 @@ static void udp(void) {
     struct ip_mreq mreq = {0};
     inet_pton(AF_INET, "224.0.0.251", &mreq.imr_multiaddr);
     int err = setsockopt(u, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0 ? errno : 0;
-    // On: the join is not passed to the host, but refused as an option the
-    // runtime does not have.
-    check_errno("  join 224.0.0.251", err, off ? EACCES : ENOPROTOOPT);
+    // On: as before this change, the join is not passed to the host.
+    check_errno("  join 224.0.0.251", err, off ? EACCES : EINVAL);
     close(u);
     // IPv6 dual-stack.
     u = socket(AF_INET6, SOCK_DGRAM, 0);

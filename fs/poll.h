@@ -29,10 +29,6 @@ struct poll {
     struct list pollfd_freelist;
 
     lock_t lock;
-
-    // The epoll descriptor this is the set of, or NULL for a poll or select.
-    // Never retained: closing it takes the set apart first.
-    struct fd *owner;
 };
 
 struct poll_fd {
@@ -89,7 +85,6 @@ struct poll_fd {
 #define POLL_ERR 8
 #define POLL_HUP 16
 #define POLL_NVAL 32
-#define POLL_RDHUP 0x2000 // the peer sends no more
 // epoll's EPOLLEXCLUSIVE: kept on the registration, so that a later
 // EPOLL_CTL_MOD fails as on Linux, and never given to the host. Every waiter
 // is woken; Linux promises one or more.
@@ -113,11 +108,6 @@ int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
 int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info, int flags);
 int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
 int poll_del_fd(struct poll *poll, struct fd *fd, int fd_no);
-// The poll operation of an epoll descriptor: readable when a member is ready.
-int poll_nested_poll(struct fd *fd);
-// poll_add_fd of one epoll descriptor to another's set: ELOOP when that would
-// close a circle or make a chain of more than five.
-int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
 // Indicates that the specified events have been triggered. Each call will
 // generate a new edge-triggered notification.
 // please do not call this while holding any locks you would acquire in your poll operation
@@ -132,27 +122,6 @@ void poll_destroy(struct poll *poll);
 
 // for fd_close
 void poll_cleanup_fd(struct fd *fd);
-
-// --- Signals about descriptors (O_ASYNC, F_NOTIFY, urgent data) ---
-// Whether O_ASYNC can be turned on for fd (kernel/fs.c).
-bool fd_takes_async(struct fd *fd);
-// Turns O_ASYNC on, with f as the number its signals give, or off.
-int fd_async_set(struct fd *fd, fd_t f, bool on);
-// The same for the signals of F_NOTIFY.
-int fd_async_set_directory(struct fd *fd, fd_t f, bool on);
-// The owner of fd, for F_SETOWN and its kin: who is a process ID, or minus a
-// process group ID, or 0. Without force an owner already there stays.
-int fd_owner_set(struct fd *fd, int who, bool is_thread, bool force);
-struct fd_owner fd_owner_get(struct fd *fd);
-void fd_owner_set_signal(struct fd *fd, int sig);
-// Something happened to fd: POLL_* bits, or ASYNC_DIRECTORY. May be called
-// with any lock held; the signal is sent later, without.
-#define ASYNC_DIRECTORY (1 << 20)
-void fd_async_note(struct fd *fd, int events);
-// Sends the signals that are due. No locks held.
-void fd_async_deliver(void);
-// for fd_close
-void fd_async_forget(struct fd *fd);
 // The host descriptor behind fd was replaced by dup2 onto the same number:
 // the host dropped the registrations of the old open file, so make them again
 // on the new one, in every poll that holds fd.

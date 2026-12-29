@@ -200,16 +200,6 @@ create, which then appears in the working directory. Such a name is refused
 when it is a host link in the working directory. Other URLs are passed as they
 are.
 
-The mounts that the arguments and the working directory are on must be
-writable, because the program changes host files, which know nothing of the
-guest's mounts. When root made one of them read-only in the guest
-(`mount -o remount,ro` or `remount,bind,ro`), the run is refused, also when the
-program would only read there, and the guest's own program of the same name runs
-instead. While a native program runs, these mounts cannot be made read-only or
-unmounted (`EBUSY`). A folder that the app mounted read-only is different: the
-program reads it, and what would change it fails (see
-[Files outside the guest](#files-outside-the-guest)).
-
 Without `LKNativePathArguments`, any other argument with a `/` in it refuses
 the run, so values such as `-r 30000/1001` or `-vf scale=iw/2:ih/2` cannot be
 given. With the key, only the declared arguments are paths and the others are
@@ -291,14 +281,6 @@ directory, and a last component that is a host link is reported as missing.
 Writes are opened in the checked directory without following a final link.
 `access` and `faccessat` answer only for names the program could `stat`.
 
-In a folder mounted read-only (`termios files --ro`), opening for writing,
-creating, truncating, and removing fail with `EROFS`, and so does `access` with
-`W_OK`. The same is true of the calls that change a file through a descriptor
-(`fchmod`, `fchown`, `fchflags`, `futimes`, `futimens`, `fsetattrlist`,
-`fsetxattr`, `fremovexattr`, and `fcopyfile` to it). A folder that is mounted
-twice, or that lies in another mounted folder, is read-only for a native program
-as soon as one of the mounts is.
-
 Errors that say nothing about where a name leads (`EMFILE`, `ENFILE`,
 `ENOMEM`, `EAGAIN`, `EINTR`, `ENOBUFS`, and `EIO` from the file or its
 directory) are reported as themselves, so a program short of descriptors
@@ -307,8 +289,8 @@ open-file soft limit to 10240 (Darwin's `OPEN_MAX`) at launch.
 
 Other functions that take a path, or that walk or open paths inside the
 system library where the rebinding does not reach (`fopen`, `scandir`,
-`glob`, `fts_open`, `creat`, `remove`, `mkdir`, `rename`, `symlink`, `chmod`,
-`statfs`, `getattrlist`, `bind` of a Unix socket, the `exec` family, `posix_spawn`, and others), fail with
+`glob`, `fts_open`, `mkdir`, `rename`, `symlink`, `chmod`, `statfs`,
+`getattrlist`, the `exec` family, `posix_spawn`, and others), fail with
 `EACCES` (`posix_spawn` and `posix_spawnp` return `EPERM`). `dlsym` returns
 these replacements for their names. A program image that imports one of
 these functions without the loader reaching all its pointer slots does not
@@ -364,7 +346,7 @@ libraries the program loads, keep their bindings.
 | `getenv` | Answers from the program's environment, which holds the guest's values of `LKNativeGuestEnvironment`. |
 | `read` | Notes when the program waits for its standard input (see [One at a time](#one-at-a-time)). |
 | `opendir`, `fdopendir`, `readdir`, `closedir` | Entries and their types as the guest sees them (see [Directory walks](#directory-walks)). |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `realpath`, `readlink`, `readlinkat`, `access`, `faccessat`, `unlink`, `unlinkat`, `dlsym`, `fchmod`, and other functions that take a path or change a file | Only the guest's files (see [Files outside the guest](#files-outside-the-guest)). Also rebound in the framework's dependent dylibs. |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `realpath`, `readlink`, `readlinkat`, `access`, `faccessat`, `unlink`, `unlinkat`, `dlsym`, and other path functions | Only the guest's files (see [Files outside the guest](#files-outside-the-guest)). Also rebound in the framework's dependent dylibs. |
 | `exit`, `_exit`, `_Exit` in dependent dylibs | End the run, as in the program's own image. |
 
 The app logs the number of pointer slots matched for each symbol, and prints
@@ -379,10 +361,9 @@ a function pointer stored in initialised data, is not rewritten.
 - The program runs in the app's process with the app's privileges, address
   space, heap, signal handlers, and sandbox. A crash or `abort()` ends the app.
 - Files the program creates exist on the host, but the guest sees only those
-  recorded in the fakefs database. Under a bind mount that root made in the
-  guest, a file is recorded where the mount's source has it. After a run, the app records new regular
+  recorded in the fakefs database. After a run, the app records new regular
   files directly in the guest working directory and in the directories of
-  arguments with a `/` in them, also after `--name=` or `-o`. New subdirectories, the files in them, and
+  absolute (or `./`) path arguments. New subdirectories, the files in them, and
   files at other paths stay invisible to the guest, which reports them as
   missing; an example is a program that creates `build/x.o` or `out/` in an empty
   tree. Write output to the working directory or name it by an absolute path

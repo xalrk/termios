@@ -7,14 +7,13 @@
 # rollbacks, threads) is host_fakefs_cache.c.
 #
 #   ISH_BIN=... ROOTFS=<fakefs> [GUEST_CC=musl-gcc] [SEEDS="1 2 3"] [STEPS=2000]
-#   [RACE_ROUNDS=20000] [FIXTURE=<the program, built already>] run_fakefs_meta.sh
+#   [RACE_ROUNDS=20000] run_fakefs_meta.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ISH_BIN="${ISH_BIN:?set ISH_BIN}"
 ROOTFS="${ROOTFS:?set ROOTFS to a fakefs}"
-FIXTURE="${FIXTURE:-}"
 GUEST_CC="${GUEST_CC:-$(command -v musl-gcc || true)}"
-test -n "$FIXTURE" || test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC)' >&2; exit 1; }
+test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC)' >&2; exit 1; }
 SEEDS="${SEEDS:-1 2 3}"
 STEPS="${STEPS:-2000}"
 RACE_ROUNDS="${RACE_ROUNDS:-20000}"
@@ -28,11 +27,7 @@ W="/tmp/fakefs-meta-$$-$RANDOM"
 guest() { timeout -k 10 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$@" < /dev/null; }
 
 mkdir -p "$TMP/bin"
-if [ -n "$FIXTURE" ]; then
-    cp "$FIXTURE" "$TMP/bin/regress_fakefs_meta" || exit 1
-else
-    "$GUEST_CC" -O1 -static -pthread -Wall "$HERE/regress_fakefs_meta.c" -o "$TMP/bin/regress_fakefs_meta" || exit 1
-fi
+"$GUEST_CC" -O1 -static -pthread -Wall "$HERE/regress_fakefs_meta.c" -o "$TMP/bin/regress_fakefs_meta" || exit 1
 tar -C "$TMP/bin" -cf - . | timeout -k 10 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
     /bin/sh -c "mkdir -p $W/bin && tar -xf - -C $W/bin"
 
