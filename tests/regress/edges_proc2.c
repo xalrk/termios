@@ -1,0 +1,610 @@
+// Processes, signals and locks at the edges, second part: endings,
+// job control, alternate stacks, and what /proc says of a process.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+// The guest's C library comes without the kernel's headers.
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+#define FUTEX_LOCK_PI 6
+#define FUTEX_UNLOCK_PI 7
+#define FUTEX_TRYLOCK_PI 8
+#define FUTEX_WAITERS 0x80000000u
+#define FUTEX_OWNER_DIED 0x40000000u
+#define AUTODISARM (1u << 31)
+#ifndef __WALL
+#define __WALL 0x40000000
+#endif
+#ifndef __WCLONE
+#define __WCLONE 0x80000000
+#endif
+#ifndef __WNOTHREAD
+#define __WNOTHREAD 0x20000000
+#endif
+
+static int failures;
+#define CHECK(ok, what) do { if (!(ok)) { printf("FAIL %s (errno %d)\n", what, errno); failures++; } } while (0)
+#define FAILS(call, code, what) do { errno = 0; long r_ = (long) (call); \
+    CHECK(r_ == -1 && errno == (code), what); } while (0)
+
+static void pause_ms(int ms) {
+    struct timespec ts = {ms / 1000, ms % 1000 * 1000000L};
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR)
+        continue;
+}
+
+static long futex(unsigned *word, int op, unsigned value, const struct timespec *timeout) {
+    return syscall(SYS_futex, word, op, value, timeout, NULL, 0);
+}
+
+static unsigned *shared_words(void) {
+    void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        exit(1);
+    return p;
+}
+
+static bool wait_for_word(volatile unsigned *word, unsigned value) {
+    for (int i = 0; i < 500; i++) {
+        if (__atomic_load_n(word, __ATOMIC_SEQ_CST) == value)
+            return true;
+        pause_ms(10);
+    }
+    return false;
+}
+
+static volatile sig_atomic_t caught;
+static void count(int sig) { (void) sig; caught++; }
+
+static void handle(int sig, void (*handler)(int), int flags) {
+    struct sigaction sa = {.sa_handler = handler, .sa_flags = flags};
+    sigaction(sig, &sa, NULL);
+}
+
+// --- waits ---
+
+static int exit_three(void *arg) { (void) arg; _exit(3); }
+
+static void *wait_other_thread(void *arg) {
+    int status;
+    pid_t child = *(pid_t *) arg;
+    FAILS(waitpid(child, &status, __WNOTHREAD), ECHILD, "__WNOTHREAD leaves out another thread's child");
+    CHECK(waitpid(child, &status, 0) == child, "a thread waits for another thread's child");
+    return NULL;
+}
+
+static void *idle(void *arg) {
+    *(volatile pid_t *) arg = (pid_t) syscall(SYS_gettid);
+    pause_ms(200);
+    return NULL;
+}
+
+static void waits(void) {
+    static char stack[65536] __attribute__((aligned(16)));
+    int status;
+    pid_t pid = clone(exit_three, stack + sizeof(stack), 0, NULL);
+    FAILS(waitpid(pid, &status, 0), ECHILD, "a child without SIGCHLD is not waited for plainly");
+    CHECK(waitpid(pid, &status, __WCLONE) == pid && WEXITSTATUS(status) == 3, "__WCLONE waits for it");
+    pid = clone(exit_three, stack + sizeof(stack), 0, NULL);
+    CHECK(waitpid(pid, &status, __WALL) == pid, "__WALL waits for it");
+    pid = fork();
+    if (pid == 0)
+        _exit(0);
+    FAILS(waitpid(pid, &status, __WCLONE), ECHILD, "__WCLONE leaves out an ordinary child");
+    pthread_t thread;
+    pthread_create(&thread, NULL, wait_other_thread, &pid);
+    pthread_join(thread, NULL);
+
+    volatile pid_t tid = 0;
+    pthread_create(&thread, NULL, idle, (void *) &tid);
+    while (tid == 0)
+        pause_ms(1);
+    FAILS(waitpid(tid, &status, 0), ECHILD, "a thread is not waited for");
+    pthread_join(thread, NULL);
+
+    handle(SIGCHLD, count, SA_NOCLDWAIT);
+    caught = 0;
+    pid = fork();
+    if (pid == 0)
+        _exit(0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        continue;
+    CHECK(errno == ECHILD, "SA_NOCLDWAIT leaves nothing to wait for");
+    CHECK(caught == 1, "SA_NOCLDWAIT still sends SIGCHLD");
+    signal(SIGCHLD, SIG_DFL);
+}
+
+// --- subreaper and the parent's death ---
+
+static void reaping(void) {
+    int fds[2];
+    if (pipe(fds) < 0)
+        exit(1);
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+    pid_t child = fork();
+    if (child == 0) {
+        pid_t me = getpid();
+        if (fork() == 0) {
+            while (getppid() == me)
+                pause_ms(5);
+            pid_t parent = getppid();
+            _exit(write(fds[1], &parent, sizeof(parent)) == sizeof(parent) ? 9 : 1);
+        }
+        _exit(0);
+    }
+    int status;
+    pid_t parent = 0;
+    waitpid(child, &status, 0);
+    CHECK(read(fds[0], &parent, sizeof(parent)) == sizeof(parent) && parent == getpid(), "a subreaper adopts");
+    CHECK(waitpid(-1, &status, 0) > 0 && WEXITSTATUS(status) == 9, "and waits for the adopted");
+    prctl(PR_SET_CHILD_SUBREAPER, 0);
+
+    // The end of a parent with PR_SET_PDEATHSIG set in the child.
+    child = fork();
+    if (child == 0) {
+        int ready[2];
+        if (pipe(ready) < 0)
+            _exit(1);
+        if (fork() == 0) {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR2);
+            sigprocmask(SIG_BLOCK, &set, NULL);
+            prctl(PR_SET_PDEATHSIG, SIGUSR2);
+            if (write(ready[1], "", 1) != 1)
+                _exit(1);
+            struct timespec limit = {5, 0};
+            int sig = sigtimedwait(&set, NULL, &limit);
+            _exit(write(fds[1], &sig, sizeof(sig)) != sizeof(sig));
+        }
+        char c;
+        _exit(read(ready[0], &c, 1) != 1);
+    }
+    waitpid(child, &status, 0);
+    int sig = 0;
+    CHECK(read(fds[0], &sig, sizeof(sig)) == sizeof(sig) && sig == SIGUSR2, "PR_SET_PDEATHSIG");
+    close(fds[0]);
+    close(fds[1]);
+}
+
+// --- job control ---
+
+static void job_control(void) {
+    unsigned *words = shared_words();
+    // A stopped job whose shell ends is hung up and continued.
+    pid_t shell = fork();
+    if (shell == 0) {
+        setsid();
+        pid_t job = fork();
+        if (job == 0) {
+            setpgid(0, 0);
+            alarm(20);
+            handle(SIGHUP, SIG_DFL, 0);
+            __atomic_store_n(&words[0], (unsigned) getpid(), __ATOMIC_SEQ_CST);
+            raise(SIGSTOP);
+            _exit(0);
+        }
+        int status;
+        waitpid(job, &status, WUNTRACED);
+        words[1] = WIFSTOPPED(status);
+        _exit(0);
+    }
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+    int status;
+    pid_t job;
+    waitpid(shell, &status, 0);
+    CHECK(words[1] == 1, "the job stopped");
+    // It was adopted by init or by this process, depending on when.
+    bool gone = false;
+    for (int i = 0; i < 300 && !gone; i++) {
+        waitpid(-1, &status, WNOHANG);
+        gone = kill((pid_t) words[0], 0) < 0;
+        pause_ms(10);
+    }
+    CHECK(gone, "a stopped job that lost its shell is hung up");
+    if (!gone)
+        kill((pid_t) words[0], SIGKILL);
+    prctl(PR_SET_CHILD_SUBREAPER, 0);
+
+    // SIGTSTP does not stop a process of an orphaned group, SIGSTOP does.
+    pid_t leader = fork();
+    if (leader == 0) {
+        setsid();
+        handle(SIGTSTP, SIG_DFL, 0);
+        raise(SIGTSTP);
+        words[2] = 1;
+        _exit(0);
+    }
+    CHECK(waitpid(leader, &status, WUNTRACED) == leader && WIFEXITED(status) && words[2] == 1,
+            "SIGTSTP is nothing to an orphaned group");
+    if (WIFSTOPPED(status)) {
+        kill(leader, SIGKILL);
+        waitpid(leader, &status, 0);
+    }
+
+    // A continue takes a pending stop back, and a stop a pending continue.
+    sigset_t set, pending;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTSTP);
+    sigaddset(&set, SIGCONT);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    kill(getpid(), SIGTSTP);
+    kill(getpid(), SIGCONT);
+    sigpending(&pending);
+    CHECK(!sigismember(&pending, SIGTSTP) && sigismember(&pending, SIGCONT), "SIGCONT takes SIGTSTP back");
+    kill(getpid(), SIGTSTP);
+    sigpending(&pending);
+    CHECK(sigismember(&pending, SIGTSTP) && !sigismember(&pending, SIGCONT), "SIGTSTP takes SIGCONT back");
+    kill(getpid(), SIGCONT);
+    struct timespec none = {0, 0};
+    sigtimedwait(&set, NULL, &none);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+
+    // A signal sent while a process is stopped is taken when it goes on,
+    // before it runs any further.
+    job = fork();
+    if (job == 0) {
+        handle(SIGUSR1, count, 0);
+        caught = 0;
+        kill(getpid(), SIGSTOP);
+        _exit(caught == 1 ? 0 : 1);
+    }
+    waitpid(job, &status, WUNTRACED);
+    kill(job, SIGUSR1);
+    kill(job, SIGCONT);
+    CHECK(waitpid(job, &status, 0) == job && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "a signal sent to a stopped process comes first");
+    munmap(words, 4096);
+}
+
+// --- alternate stacks ---
+
+static volatile unsigned stack_flags;
+static volatile int stack_set;
+static char alternate[65536], another[65536];
+
+static void on_alternate(int sig) {
+    (void) sig;
+    stack_t old, new = {.ss_sp = another, .ss_size = sizeof(another)};
+    sigaltstack(NULL, &old);
+    stack_flags = (unsigned) old.ss_flags;
+    stack_set = sigaltstack(&new, NULL) == 0 ? 0 : errno;
+    caught++;
+}
+
+static void on_overflow(int sig) {
+    char here;
+    _exit(sig == SIGSEGV && &here >= alternate && &here < alternate + sizeof(alternate) ? 42 : 1);
+}
+
+static void alternate_stacks(void) {
+    stack_t ss = {.ss_sp = alternate, .ss_size = sizeof(alternate)}, old;
+    CHECK(sigaltstack(&ss, NULL) == 0, "sigaltstack");
+    handle(SIGUSR1, on_alternate, SA_ONSTACK);
+    raise(SIGUSR1);
+    CHECK(stack_flags == SS_ONSTACK, "SS_ONSTACK in a handler on the alternate stack");
+    CHECK(stack_set == EPERM, "the stack in use cannot be changed");
+
+    ss.ss_flags = (int) AUTODISARM;
+    CHECK(sigaltstack(&ss, NULL) == 0, "sigaltstack with SS_AUTODISARM");
+    sigaltstack(NULL, &old);
+    CHECK((unsigned) old.ss_flags == AUTODISARM, "SS_AUTODISARM is told");
+    raise(SIGUSR1);
+    CHECK(stack_flags == SS_DISABLE, "SS_AUTODISARM takes the stack away in the handler");
+    CHECK(stack_set == 0, "so that it can be changed there");
+    sigaltstack(NULL, &old);
+    CHECK((unsigned) old.ss_flags == AUTODISARM && old.ss_sp == alternate, "and the return puts it back");
+
+    ss.ss_flags = 64;
+    FAILS(sigaltstack(&ss, NULL), EINVAL, "sigaltstack with an unknown flag");
+    ss.ss_flags = 0;
+    ss.ss_size = 1024;
+    FAILS(sigaltstack(&ss, NULL), ENOMEM, "sigaltstack too small");
+
+    // A handler without room for its frame: SIGSEGV instead, on the stack
+    // that its own handler has.
+    pid_t pid = fork();
+    if (pid == 0) {
+        ss.ss_size = sizeof(alternate);
+        sigaltstack(&ss, NULL);
+        handle(SIGSEGV, on_overflow, SA_ONSTACK);
+        handle(SIGUSR1, count, 0);
+        char *small = mmap(NULL, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        kill(getpid(), 0);
+#if defined(__aarch64__)
+        register long x0 __asm__("x0") = getpid();
+        register long x1 __asm__("x1") = SIGUSR1;
+        register long x8 __asm__("x8") = SYS_kill;
+        __asm__ volatile("mov sp, %3\n svc #0\n" : "+r"(x0) : "r"(x1), "r"(x8), "r"(small + 4096) : "memory");
+#elif defined(__x86_64__)
+        long ret;
+        __asm__ volatile("mov %4, %%rsp\n syscall\n" : "=a"(ret)
+                : "a"((long) SYS_kill), "D"((long) getpid()), "S"((long) SIGUSR1), "r"(small + 4096)
+                : "rcx", "r11", "memory");
+#endif
+        _exit(2);
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 42,
+            "no room for a frame gives SIGSEGV on the alternate stack");
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+}
+
+// --- signal numbers and groups that are not there ---
+
+static void sending(void) {
+    FAILS(kill(-0x7ffffff0, 0), ESRCH, "kill of a group that is not there");
+    // Neither signal can be kept in a handler's mask.
+    struct sigaction sa = {.sa_handler = count}, old;
+    sigfillset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+    sigaction(SIGUSR1, NULL, &old);
+    CHECK(!sigismember(&old.sa_mask, SIGKILL) && !sigismember(&old.sa_mask, SIGSTOP),
+            "SIGKILL and SIGSTOP leave a handler's mask");
+    handle(SIGUSR1, count, SA_RESETHAND);
+    raise(SIGUSR1);
+    sigaction(SIGUSR1, NULL, &old);
+    CHECK(old.sa_handler == SIG_DFL, "SA_RESETHAND");
+}
+
+// --- priority-inheritance locks ---
+
+static unsigned *lock_word;
+static volatile long lock_result;
+static volatile int holder_tid;
+
+static void *take_and_give(void *arg) {
+    (void) arg;
+    lock_result = futex(lock_word, FUTEX_LOCK_PI, 0, NULL) == 0 ? 0 : errno;
+    holder_tid = (int) syscall(SYS_gettid);
+    if (lock_result == 0 && (*lock_word & 0x3fffffff) != (unsigned) holder_tid)
+        lock_result = -1;
+    if (lock_result == 0 && futex(lock_word, FUTEX_UNLOCK_PI, 0, NULL) < 0)
+        lock_result = -2;
+    return NULL;
+}
+
+static void inheritance_locks(void) {
+    unsigned self = (unsigned) syscall(SYS_gettid);
+    lock_word = shared_words();
+    errno = 0;
+    CHECK(futex(lock_word, FUTEX_LOCK_PI, 0, NULL) == 0 && *lock_word == self, "FUTEX_LOCK_PI of a free lock");
+    FAILS(futex(lock_word, FUTEX_LOCK_PI, 0, NULL), EDEADLK, "FUTEX_LOCK_PI of one's own lock");
+    pthread_t thread;
+    lock_result = 99;
+    handle(SIGUSR1, count, 0);
+    pthread_create(&thread, NULL, take_and_give, NULL);
+    CHECK(wait_for_word(lock_word, self | FUTEX_WAITERS), "a waiter marks the lock");
+    // No handler ends the wait, with SA_RESTART or not.
+    caught = 0;
+    pause_ms(50);
+    pthread_kill(thread, SIGUSR1);
+    pause_ms(150);
+    CHECK(lock_result == 99 && caught == 1, "a handler does not end a lock's wait");
+    CHECK(futex(lock_word, FUTEX_UNLOCK_PI, 0, NULL) == 0, "FUTEX_UNLOCK_PI");
+    pthread_join(thread, NULL);
+    CHECK(lock_result == 0, "the lock is handed to its waiter");
+    CHECK((*lock_word & ~FUTEX_WAITERS) == 0, "and is free in the end");
+    *lock_word = 0;
+    FAILS(futex(lock_word, FUTEX_UNLOCK_PI, 0, NULL), EPERM, "FUTEX_UNLOCK_PI of a lock not held");
+    CHECK(futex(lock_word, FUTEX_TRYLOCK_PI, 0, NULL) == 0 && *lock_word == self, "FUTEX_TRYLOCK_PI");
+
+    // Held by another process, with a deadline.
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct timespec at;
+        clock_gettime(CLOCK_REALTIME, &at);
+        if (futex(lock_word, FUTEX_TRYLOCK_PI, 0, NULL) == 0 || errno != EAGAIN)
+            _exit(1);
+        if (futex(lock_word, FUTEX_LOCK_PI, 0, &at) == 0 || errno != ETIMEDOUT)
+            _exit(2);
+        _exit(0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "a lock another process holds");
+    if (status != 0)
+        printf("  status %#x\n", status);
+    *lock_word = 0;
+
+    // The C library's own: with an owner that ends holding it.
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    CHECK(pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == 0, "PTHREAD_PRIO_INHERIT");
+    pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
+    pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
+    pthread_mutex_t *mutex = (pthread_mutex_t *) shared_words();
+    pthread_mutex_init(mutex, &attr);
+    unsigned *held = shared_words();
+    pid = fork();
+    if (pid == 0) {
+        pthread_mutex_lock(mutex);
+        __atomic_store_n(held, 1, __ATOMIC_SEQ_CST);
+        pause_ms(200);
+        _exit(0);
+    }
+    wait_for_word(held, 1);
+    CHECK(pthread_mutex_lock(mutex) == EOWNERDEAD, "a robust lock whose owner ended");
+    CHECK(pthread_mutex_consistent(mutex) == 0 && pthread_mutex_unlock(mutex) == 0, "made consistent");
+    CHECK(pthread_mutex_lock(mutex) == 0 && pthread_mutex_unlock(mutex) == 0, "and used again");
+    waitpid(pid, &status, 0);
+}
+
+// --- exec from a thread, and what stays ---
+
+static void *run_program(void *arg) {
+    char *argv[] = {arg, "after-exec", NULL};
+    execv("/proc/self/exe", argv);
+    return NULL;
+}
+
+static int after_exec(void) {
+    sigset_t mask, pending;
+    sigprocmask(SIG_BLOCK, NULL, &mask);
+    sigpending(&pending);
+    struct sigaction usr1, usr2;
+    sigaction(SIGUSR1, NULL, &usr1);
+    sigaction(SIGUSR2, NULL, &usr2);
+    stack_t ss;
+    sigaltstack(NULL, &ss);
+    if (getpid() != syscall(SYS_gettid))
+        return 10;
+    if (!sigismember(&mask, SIGTERM) || !sigismember(&pending, SIGTERM))
+        return 11;
+    if (usr1.sa_handler != SIG_DFL || usr2.sa_handler != SIG_IGN)
+        return 12;
+    if (ss.ss_flags != SS_DISABLE)
+        return 13;
+    timer_t none = 0;
+    struct itimerspec left;
+    if (syscall(SYS_timer_gettime, none, &left) == 0)
+        return 14;
+    return alarm(0) > 0 ? 0 : 15;
+}
+
+static void across_exec(char *self) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGTERM);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        kill(getpid(), SIGTERM);
+        handle(SIGUSR1, count, 0);
+        signal(SIGUSR2, SIG_IGN);
+        stack_t ss = {.ss_sp = alternate, .ss_size = sizeof(alternate)};
+        sigaltstack(&ss, NULL);
+        struct sigevent event = {.sigev_notify = SIGEV_NONE};
+        timer_t timer;
+        timer_create(CLOCK_MONOTONIC, &event, &timer);
+        alarm(30);
+        pthread_t thread;
+        pthread_create(&thread, NULL, run_program, self);
+        pause_ms(10000);
+        _exit(1);
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && status == 0, "an execve from a second thread");
+    if (status != 0)
+        printf("  status %#x\n", status);
+}
+
+// --- vfork ---
+
+static void vfork_and_signals(void) {
+    caught = 0;
+    handle(SIGUSR1, count, 0);
+    volatile unsigned *word = shared_words();
+    pid_t parent = getpid();
+    pid_t pid = vfork();
+    if (pid == 0) {
+        kill(parent, SIGUSR1);
+        struct timespec ts = {0, 100000000};
+        nanosleep(&ts, NULL);
+        word[0] = 1;
+        _exit(0);
+    }
+    CHECK(word[0] == 1, "a signal does not end vfork's wait");
+    CHECK(caught == 1, "and is taken after it");
+    int status;
+    waitpid(pid, &status, 0);
+}
+
+// --- exit codes when several threads end the process ---
+
+static void *exits(void *arg) { _exit((int) (long) arg); }
+
+static void exit_races(void) {
+    bool good = true;
+    for (int i = 0; i < 20; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            pthread_t threads[4];
+            for (long t = 0; t < 4; t++)
+                pthread_create(&threads[t], NULL, exits, (void *) (t + 20));
+            pause_ms(5000);
+            _exit(1);
+        }
+        int status;
+        waitpid(pid, &status, 0);
+        good &= WIFEXITED(status) && WEXITSTATUS(status) >= 20 && WEXITSTATUS(status) < 24;
+    }
+    CHECK(good, "an exit code of one of the threads");
+}
+
+// --- /proc ---
+
+static void proc_files(void) {
+    signal(SIGUSR1, SIG_IGN);
+    handle(SIGUSR2, count, 0);
+    char text[2048] = "";
+    int fd = open("/proc/self/stat", O_RDONLY);
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    CHECK(n > 0, "/proc/self/stat");
+    char *p = strrchr(text, ')');
+    int fields = 2;
+    unsigned long long value[64] = {0};
+    for (p = p ? strtok(p + 1, " \n") : NULL; p != NULL && fields < 63; p = strtok(NULL, " \n"))
+        value[++fields] = strtoull(p, NULL, 10);
+    CHECK(fields == 52, "/proc/self/stat has 52 fields");
+    CHECK(value[18] == 20 && value[19] == 0, "priority and nice in stat");
+    CHECK(value[33] & 1ull << (SIGUSR1 - 1), "an ignored signal in stat");
+    CHECK(value[34] & 1ull << (SIGUSR2 - 1), "a caught signal in stat");
+    CHECK(value[48] != 0 && value[49] > value[48], "the arguments' addresses in stat");
+    signal(SIGUSR1, SIG_DFL);
+
+    // A directory of a process that is gone names no other.
+    pid_t pid = fork();
+    if (pid == 0) {
+        pause();
+        _exit(0);
+    }
+    char path[32];
+    snprintf(path, sizeof(path), "/proc/%d", pid);
+    int dir = open(path, O_DIRECTORY);
+    CHECK(syscall(SYS_pidfd_send_signal, dir, 0, NULL, 0) == 0, "a signal through /proc/PID");
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    FAILS(syscall(SYS_pidfd_send_signal, dir, 0, NULL, 0), ESRCH, "and to a process that is gone");
+    close(dir);
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "after-exec") == 0)
+        return after_exec();
+    alarm(100);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    waits();
+    reaping();
+    job_control();
+    alternate_stacks();
+    sending();
+    inheritance_locks();
+    across_exec(argv[0]);
+    vfork_and_signals();
+    exit_races();
+    proc_files();
+    if (failures)
+        return 1;
+    puts("edges_proc2: ok");
+    return 0;
+}
