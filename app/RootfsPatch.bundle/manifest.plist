@@ -28,6 +28,12 @@
 		</dict>
 		<dict>
 			<key>dst</key>
+			<string>/usr/local/share/termios/setup/shell-integration.sh</string>
+			<key>src</key>
+			<string>files/usr/local/share/termios/setup/shell-integration.sh</string>
+		</dict>
+		<dict>
+			<key>dst</key>
 			<string>/usr/local/share/termios/setup/profiles/agent-cli.sh</string>
 			<key>src</key>
 			<string>files/usr/local/share/termios/setup/profiles/agent-cli.sh</string>
@@ -184,12 +190,6 @@
 		</dict>
 		<dict>
 			<key>dst</key>
-			<string>/lib/fetch-polyfill.js</string>
-			<key>src</key>
-			<string>files/lib/fetch-polyfill.js</string>
-		</dict>
-		<dict>
-			<key>dst</key>
 			<string>/etc/motd</string>
 			<key>src</key>
 			<string>files/etc/motd</string>
@@ -328,6 +328,6 @@
 		</dict>
 	</array>
 	<key>version</key>
-	<integer>36</integer>
+	<integer>40</integer>
 </dict>
 </plist>

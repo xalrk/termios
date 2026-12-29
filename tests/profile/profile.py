@@ -467,7 +467,7 @@ def classify_instructions(gadget_objs):
                 elif text.startswith("br\tx8") or re.match(r"ldr\tx8, \[x28(, #\d+)?\](, #8|!)", text) or \
                         text.startswith("add\tx28, x28, #0x8"):
                     c = "dispatch"
-                elif re.search(r"\[x1(, #|\])", text) or re.search(r"\[x(9|11|13), x\d+, lsl #3\]", text):
+                elif re.search(r"\[x1(, #|, x\d+, lsl #3\]|\])", text) or re.search(r"\[x(9|11|13), x\d+, lsl #3\]", text):
                     c = "regfile"
                 if c == "other" and i > 0 and insns[i - 1][1].startswith("mrs\tx17, nzcv"):
                     c = "flags"

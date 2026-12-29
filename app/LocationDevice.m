@@ -14,6 +14,7 @@
 #include "util/sync.h"
 #include "kernel/errno.h"
 #include <stdatomic.h>
+#import "LocationAccess.h"
 #import "LocationKeepAlive.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestPolicy.h"
@@ -32,9 +33,147 @@ static BOOL reduced_accuracy = YES;
 // The keep-alive may have to start location updates while Termios is in the
 // background (location_keepalive_set_background_start). Main thread only.
 static BOOL background_start = NO;
-// Bumped when location data is withdrawn: files opened before then fail with
-// EIO and no longer count as readers.
-static atomic_uint data_generation;
+
+// --- Readers ---
+
+// One open /dev/location, or one running termios location. Once ended its
+// reads fail with EIO and it no longer counts as a reader; it never starts
+// again.
+@interface LocationReader : NSObject {
+    @public atomic_bool ended;
+}
+@property (readonly) enum location_approval approval;
+// How often Termios had gone to the background before the question.
+@property (readonly) unsigned long departures;
+// The open file, for programs waiting in poll; NULL for the command. Under
+// readers_lock, which closing the file takes before the file goes away.
+@property struct fd *fd;
+@end
+
+@implementation LocationReader
+
+- (instancetype)initWithApproval:(enum location_approval)approval departures:(unsigned long)departures fd:(struct fd *)fd {
+    if (self = [super init]) {
+        atomic_init(&ended, false);
+        _approval = approval;
+        _departures = departures;
+        _fd = fd;
+    }
+    return self;
+}
+
+@end
+
+// Guards open_readers. Held for no policy question and never together with a
+// tracker's lock; waking a poll takes the file's poll lock inside it.
+static lock_t readers_lock = LOCK_INITIALIZER;
+static NSMutableArray<LocationReader *> *open_readers;
+
+static void readers_add(LocationReader *reader) {
+    lock(&readers_lock);
+    if (open_readers == nil)
+        open_readers = [NSMutableArray array];
+    [open_readers addObject:reader];
+    unlock(&readers_lock);
+}
+
+static void readers_remove(LocationReader *reader) {
+    lock(&readers_lock);
+    reader.fd = NULL;
+    [open_readers removeObjectIdenticalTo:reader];
+    unlock(&readers_lock);
+}
+
+static NSArray<LocationReader *> *readers_now(void) {
+    lock(&readers_lock);
+    NSArray *readers = [open_readers copy];
+    unlock(&readers_lock);
+    return readers;
+}
+
+// The readers that may still get a position.
+static unsigned readers_count(void) {
+    unsigned count = 0;
+    for (LocationReader *reader in readers_now())
+        count += !atomic_load(&reader->ended);
+    return count;
+}
+
+static void readers_end(NSArray<LocationReader *> *readers);
+
+// The permission as it is now. Takes the policy's lock and may read the
+// Keychain, so never on the main thread.
+static struct location_permission_now permission_now(void) {
+    struct location_permission_now now = {0};
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    now.departures = guest_policy_departures();
+    now.off = guest_policy_level_now(GUEST_CAP_LOCATION) == GUEST_LEVEL_OFF;
+    now.without_asking = guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+#else
+    now.without_asking = location_data_allowed();
+    now.off = !now.without_asking;
+#endif
+    return now;
+}
+
+// Ends the readers whose permission has ended. The list is taken before the
+// permission is looked at, so a reader allowed in between is never ended by
+// an older state.
+static void readers_check(NSArray<LocationReader *> *readers) {
+    if (readers.count == 0)
+        return;
+    struct location_permission_now now = permission_now();
+    NSMutableArray *over = [NSMutableArray array];
+    for (LocationReader *reader in readers) {
+        if (!atomic_load(&reader->ended) && !location_access_continues(reader.approval, reader.departures, &now))
+            [over addObject:reader];
+    }
+    if (over.count > 0)
+        readers_end(over);
+}
+
+static dispatch_queue_t check_queue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("location permission", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+// "Allow All Programs for Now" also ends after a while without use, which
+// nothing announces. A file nobody reads is looked at this often, so that
+// location updates do not go on for it. Looking is no use.
+#define READERS_CHECK_SECONDS 20
+
+// On the check queue, while files are open.
+static void readers_check_regularly(void) {
+    static bool scheduled;
+    if (scheduled || readers_count() == 0)
+        return;
+    scheduled = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) READERS_CHECK_SECONDS * NSEC_PER_SEC), check_queue(), ^{
+        scheduled = false;
+        readers_check(readers_now());
+        readers_check_regularly();
+    });
+}
+
+// Leaving Termios and a changed setting both end grants, which is announced on
+// the main thread; that only passes it on.
+static void watch_permission(void) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil
+                                                         queue:nil usingBlock:^(NSNotification *note) {
+            dispatch_async(check_queue(), ^{
+                readers_check(readers_now());
+            });
+        }];
+    });
+#endif
+}
 
 @interface LocationTracker : NSObject <CLLocationManagerDelegate>
 
@@ -49,7 +188,6 @@ static atomic_uint data_generation;
 @property (nonatomic) CLLocation *latest;
 @property lock_t lock;
 @property cond_t updateCond;
-@property int readers;
 // The keep-alive holds this tracker: only then may updates continue in the
 // background. A guest reader alone gets updates while the app is on screen
 // or kept alive for another reason, and never keeps the app running itself.
@@ -63,7 +201,7 @@ static atomic_uint data_generation;
 @property BOOL paused;
 @property int lastError;
 
-- (int)waitForUpdate:(unsigned)generation;
+- (int)waitForUpdate:(LocationReader *)reader;
 - (CLLocation *)latestLocation;
 - (void)refresh;
 
@@ -140,12 +278,28 @@ static __weak LocationTracker *shared_tracker;
 
 // Main thread. Starts updates once permitted, sets the accuracy for the
 // current readers, and creates the background session when it can work.
+// Stops updates when no program may read any more and the keep-alive does not
+// need them.
 - (void)refresh {
+    unsigned readers = readers_count();
+    if (!location_updates_wanted(readers, self.heldByKeepalive)) {
+        if (self.updating)
+            [self.locationManager stopUpdatingLocation];
+        self.updating = NO;
+        self.locationManager.allowsBackgroundLocationUpdates = NO;
+        if (@available(iOS 17.0, *)) {
+            [(CLBackgroundActivitySession *) self.backgroundSession invalidate];
+            self.backgroundSession = nil;
+        }
+        return;
+    }
     CLAuthorizationStatus status = self.authorization;
     ask_permission(self.locationManager, self.heldByKeepalive);
+    if (status == kCLAuthorizationStatusDenied || status == kCLAuthorizationStatusRestricted)
+        [self endOpenFiles];
     if (!CLIsAuthorized(status))
         return;
-    CLLocationAccuracy accuracy = self.readers > 0 ? kCLLocationAccuracyBest :
+    CLLocationAccuracy accuracy = readers > 0 ? kCLLocationAccuracyBest :
             reduced_accuracy ? kCLLocationAccuracyThreeKilometers : kCLLocationAccuracyHundredMeters;
     if (self.locationManager.desiredAccuracy != accuracy)
         self.locationManager.desiredAccuracy = accuracy;
@@ -170,26 +324,27 @@ static __weak LocationTracker *shared_tracker;
     }
 }
 
-// Main thread. Wakes readers waiting for an update so they see the
-// withdrawal, and stops counting them.
-- (void)revokeReaders {
+// Main thread. Wakes readers waiting for an update, so that those that ended
+// see it.
+- (void)readersEnded {
     lock(&_lock);
     notify(&_updateCond);
     unlock(&_lock);
-    self.readers = 0;
     [self refresh];
 }
 
-- (void)readerOpened {
-    self.readers++;
-    [self refresh];
-}
-
-- (void)readerClosed:(unsigned)generation {
-    // A reader from before a withdrawal was already uncounted.
-    if (generation == atomic_load(&data_generation) && self.readers > 0)
-        self.readers--;
-    [self refresh];
+// iOS gives no location any more, or never did: a read would wait without an
+// end. termios location says so itself.
+- (void)endOpenFiles {
+    dispatch_async(check_queue(), ^{
+        NSMutableArray *files = [NSMutableArray array];
+        for (LocationReader *reader in readers_now()) {
+            if (reader.approval != LOCATION_APPROVAL_COMMAND && !atomic_load(&reader->ended))
+                [files addObject:reader];
+        }
+        if (files.count > 0)
+            readers_end(files);
+    });
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
@@ -238,12 +393,12 @@ static __weak LocationTracker *shared_tracker;
     return location;
 }
 
-- (int)waitForUpdate:(unsigned)generation {
+- (int)waitForUpdate:(LocationReader *)reader {
     lock(&_lock);
     CLLocation *oldLatest = self.latest;
     int err = 0;
     while (self.latest == oldLatest) {
-        if (atomic_load(&data_generation) != generation) {
+        if (atomic_load(&reader->ended)) {
             err = _EIO;
             break;
         }
@@ -257,30 +412,48 @@ static __weak LocationTracker *shared_tracker;
 
 @end
 
+static void readers_end(NSArray<LocationReader *> *readers) {
+    lock(&readers_lock);
+    for (LocationReader *reader in readers) {
+        if (!atomic_exchange(&reader->ended, true) && reader.fd != NULL)
+            poll_wakeup(reader.fd, POLL_READ);
+    }
+    unlock(&readers_lock);
+    // Not waited for: the caller may hold what the main thread waits for.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [shared_tracker readersEnded];
+    });
+}
+
 @interface LocationFile : NSObject {
     NSData *buffer;
     size_t bufferOffset;
 }
 
 @property LocationTracker *tracker;
-@property unsigned generation;
+@property LocationReader *reader;
 // Set while part of a line is left from an earlier read. Read by poll
 // without taking the file's lock, which a blocked read holds.
 @property (atomic) BOOL pending;
 
+- (instancetype)initWithReader:(LocationReader *)reader;
 - (ssize_t)readIntoBuffer:(void *)buf size:(size_t)size;
 
 @end
 
 @implementation LocationFile
 
-- (instancetype)init {
+- (instancetype)initWithReader:(LocationReader *)reader {
     if (self = [super init]) {
         __block LocationTracker *tracker;
-        self.generation = atomic_load(&data_generation);
+        self.reader = reader;
+        readers_add(reader);
         run_on_main(^{
             tracker = [LocationTracker instance];
-            [tracker readerOpened];
+            [tracker refresh];
+        });
+        dispatch_async(check_queue(), ^{
+            readers_check_regularly();
         });
         self.tracker = tracker;
     }
@@ -294,23 +467,30 @@ static __weak LocationTracker *shared_tracker;
     _tracker = nil;
     if (tracker != nil) {
         void *owned = (__bridge_retained void *) tracker;
-        unsigned generation = _generation;
         tracker = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [(__bridge LocationTracker *) owned readerClosed:generation];
+            [(__bridge LocationTracker *) owned refresh];
             CFRelease(owned);
         });
     }
 }
 
+- (BOOL)mayRead {
+    readers_check(@[self.reader]);
+    return !atomic_load(&self.reader->ended);
+}
+
 - (int)waitForUpdate {
-    if (atomic_load(&data_generation) != self.generation)
+    if (![self mayRead])
         return _EIO;
     if (buffer != nil)
         return 0;
-    int err = [self.tracker waitForUpdate:self.generation];
+    int err = [self.tracker waitForUpdate:self.reader];
     if (err < 0)
         return err;
+    // The permission may have ended during the wait.
+    if (![self mayRead])
+        return _EIO;
     CLLocation *location = [self.tracker latestLocation];
     NSString *output = [NSString stringWithFormat:@"%+f,%+f\n", location.coordinate.latitude, location.coordinate.longitude];
     buffer = [output dataUsingEncoding:NSUTF8StringEncoding];
@@ -331,6 +511,12 @@ static __weak LocationTracker *shared_tracker;
         if (bufferOffset == buffer.length)
             buffer = nil;
         self.pending = buffer != nil;
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+        // Reading counts as use, so a program that reads on keeps the grant
+        // it was let in with. Allow Once has none to keep.
+        if (size > 0 && self.reader.approval == LOCATION_APPROVAL_STANDING)
+            guest_policy_used(GUEST_CAP_LOCATION);
+#endif
         return size;
     }
 }
@@ -341,10 +527,7 @@ static atomic_bool data_allowed;
 bool (*location_data_permission)(void);
 
 void location_data_revoke(void) {
-    atomic_fetch_add(&data_generation, 1);
-    run_on_main(^{
-        [shared_tracker revokeReaders];
-    });
+    readers_end(readers_now() ?: @[]);
 }
 
 void location_data_allow(bool allowed) {
@@ -357,17 +540,28 @@ bool location_data_allowed(void) {
 }
 
 static int location_open(int major, int minor, struct fd *fd) {
+    watch_permission();
+    unsigned long departures = 0;
+    enum location_approval approval = LOCATION_APPROVAL_STANDING;
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
     if (guest_policy_device_open(GUEST_CAP_LOCATION) != 0)
         return _EACCES;
-#endif
+    departures = guest_policy_departures_at_request();
+    // Allowed, but a new request would ask: this one was allowed once.
+    if (!guest_policy_allowed_now(GUEST_CAP_LOCATION, ""))
+        approval = LOCATION_APPROVAL_ONCE;
+#else
     if (!location_data_allowed())
         return _EACCES;
-    fd->data = (void *) CFBridgingRetain([LocationFile new]);
+#endif
+    LocationReader *reader = [[LocationReader alloc] initWithApproval:approval departures:departures fd:fd];
+    fd->data = (void *) CFBridgingRetain([[LocationFile alloc] initWithReader:reader]);
     return 0;
 }
 
 static int location_close(struct fd *fd) {
+    // fd is freed after this, also while something still holds the file.
+    readers_remove(((__bridge LocationFile *) fd->data).reader);
     CFBridgingRelease(fd->data);
     return 0;
 }
@@ -379,12 +573,12 @@ static ssize_t location_read(struct fd *fd, void *buf, size_t size) {
 
 // A read waits for a location reported after it starts, so a new update
 // does not make the file readable by itself. It is ready while part of a line
-// is left from an earlier read, or once access was withdrawn (read fails at
-// once). Otherwise never ready: without a poll operation, fs/poll.c would
+// is left from an earlier read, or once access has ended (read fails at once;
+// readers_end wakes those that wait). Otherwise never ready: without a poll operation, fs/poll.c would
 // report the file always ready and a program waiting in poll() would spin.
 static int location_poll(struct fd *fd) {
     LocationFile *file = (__bridge LocationFile *) fd->data;
-    if (file.pending || atomic_load(&data_generation) != file.generation)
+    if (file.pending || atomic_load(&file.reader->ended))
         return POLL_READ;
     return 0;
 }
@@ -460,7 +654,7 @@ void location_keepalive_get(struct location_keepalive_state *state) {
         result.session = tracker.backgroundSession != nil;
         result.updating = tracker.updating;
         result.paused = tracker.paused;
-        result.readers = tracker.readers;
+        result.readers = (int) readers_count();
         result.accuracy = tracker.locationManager.desiredAccuracy;
         result.last_error = tracker.lastError;
         if (@available(iOS 17.0, *))
@@ -473,6 +667,7 @@ void location_keepalive_get(struct location_keepalive_state *state) {
 }
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#include <poll.h>
 #include <signal.h>
 #import "GuestCommandsSupport.h"
 
@@ -572,17 +767,25 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     }
 
     // A reader of the shared tracker, as an open /dev/location is.
-    unsigned generation = atomic_load(&data_generation);
+    // A watch approved once ends as such an open file does. The question came
+    // before this function (guest_policy_command_gate), on this thread.
+    bool without_asking = watch && guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    bool once = watch && !without_asking;
+    watch_permission();
+    LocationReader *reader = [[LocationReader alloc]
+            initWithApproval:once ? LOCATION_APPROVAL_ONCE : LOCATION_APPROVAL_COMMAND
+                  departures:guest_policy_departures_at_request() fd:NULL];
+    readers_add(reader);
     __block LocationTracker *tracker = nil;
     run_on_main(^{
         tracker = [LocationTracker instance];
-        [tracker readerOpened];
+        [tracker refresh];
     });
     // --watch ends as soon as the permission no longer allows it, however
     // it was granted: allowed without asking (always, or for the session)
     // while that lasts, as termios midi monitor does; approved once, until
-    // the permission is switched off.
-    bool without_asking = watch && guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    // Termios goes to the background or the permission is switched off,
+    // which also ends the wait for one position.
     CLLocation *printed = last ? nil : [tracker latestLocation];
     double start = NSDate.date.timeIntervalSince1970;
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
@@ -609,9 +812,9 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             status = 1;
             break;
         }
-        bool withdrawn = watch && (without_asking ? !guest_policy_allowed_now(GUEST_CAP_LOCATION, "")
-                                                  : guest_policy_level_now(GUEST_CAP_LOCATION) == GUEST_LEVEL_OFF);
-        if (atomic_load(&data_generation) != generation || withdrawn) {
+        if (once)
+            readers_check(@[reader]);
+        if (atomic_load(&reader->ended) || !guest_policy_still_allowed(GUEST_CAP_LOCATION, without_asking)) {
             guest_printf(stderr_fd, "%s: the permission to read the location has ended\n", name);
             status = GUEST_EXIT_DENIED;
             break;
@@ -633,7 +836,13 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 break;
         }
         if (watch) {
+            // A line counts as use of the grant only when the reader has room
+            // for it: one that no longer reads keeps nothing alive.
+            struct pollfd room = {.fd = stdout_fd, .events = POLLOUT};
+            bool taken = report && poll(&room, 1, 0) == 1 && (room.revents & POLLOUT) != 0;
             bool flushed = [output flushNow:stdout_fd];
+            if (taken && flushed && without_asking)
+                guest_policy_used(GUEST_CAP_LOCATION);
             unsigned long lost = output.dropped;
             if (lost > reported) {
                 [notices add:[[NSString stringWithFormat:@"%s: %lu positions dropped: the output is read too slowly\n",
@@ -661,12 +870,13 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             break;
         }
     }
+    readers_remove(reader);
     // The tracker's last reference may be this one: release it on the main
     // thread, as LocationFile does.
     void *owned = (__bridge_retained void *) tracker;
     tracker = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [(__bridge LocationTracker *) owned readerClosed:generation];
+        [(__bridge LocationTracker *) owned refresh];
         CFRelease(owned);
     });
     // The one position, or what --watch still holds when it ends, once the

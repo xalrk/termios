@@ -79,6 +79,20 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low 
     NAME(gadget_\()\name) :
 .endm
 
+// A gadget that starts a memory access, with a second entry (gadget_NAME_pc,
+// GADGET_PC_ENTRY bytes before gadget_NAME: gen_mem in gen.c) that first takes
+// the guest PC of the instruction from the code stream and records it as the PC
+// to retry, like gadget_set_jit_saved_pc but without a dispatch of its own.
+.macro .mem_gadget name
+    .global NAME(gadget_\name\()_pc)
+    .global NAME(gadget_\name)
+    .align 4
+    NAME(gadget_\name\()_pc) :
+    ldr x8, [_pc], #8
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
+    NAME(gadget_\name) :
+.endm
+
 .macro gret pop=0
 .if \pop == 0
     ldr x8, [_pc], #8
@@ -130,12 +144,11 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low 
     ldr x10, [_tlb, #(-TLB_entries+TLB_stale)]
     orr x8, x8, x10
 
-    // TLB index calculation: (addr >> 12) ^ (addr >> 26) masked to TLB_SIZE-1
-    ubfx x9, x7, #12, #13       // (addr >> 12) & 0x1fff (TLB_BITS=13)
-    eor x9, x9, x7, lsr #25    // XOR with (addr >> 25) = (addr >> (12+13))
-    and w9, w9, #0x1fff          // mask to TLB_SIZE-1
-    lsl x9, x9, #5
-    add x9, x9, _tlb
+    // TLB index: (addr >> 12) ^ (addr >> 25), of which TLB_BITS (13) count,
+    // times the size of an entry (32)
+    eor x9, x7, x7, lsr #13
+    ubfx x9, x9, #12, #13
+    add x9, _tlb, x9, lsl #5
 
     .ifc \type,read
         ldr x10, [x9, #TLB_ENTRY_page]

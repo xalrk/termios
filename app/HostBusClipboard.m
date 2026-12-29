@@ -27,6 +27,7 @@ static NSLock *lock;
 static NSMutableDictionary<NSValue *, NSNumber *> *subscribers;
 static NSInteger last_change = -1;
 static bool watching;
+static NSTimer *poll_timer; // while there are subscribers; main thread
 
 static bool still_allowed(void) {
     return guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, "");
@@ -75,10 +76,18 @@ static void check_change(void) {
 
 // Main thread.
 static void start_watching(void) {
+    // The subscriber can have left again by now.
+    if (poll_timer == nil && subscribed().count > 0) {
+        last_change = UIPasteboard.generalPasteboard.changeCount;
+        // Changes made by other apps arrive without a notification.
+        poll_timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+                check_change();
+        }];
+    }
     if (watching)
         return;
     watching = true;
-    last_change = UIPasteboard.generalPasteboard.changeCount;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:UIPasteboardChangedNotification object:nil queue:NSOperationQueue.mainQueue
             usingBlock:^(NSNotification *note) {
@@ -96,11 +105,6 @@ static void start_watching(void) {
             return;
         for (NSValue *chan in subscribed())
             end_subscription(chan.pointerValue);
-    }];
-    // Changes made by other apps arrive without a notification.
-    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
-            check_change();
     }];
 }
 
@@ -149,13 +153,17 @@ static void clipboard_close(void *ctx, struct hostbus_chan *chan, int reason) {
     (void) reason;
     NSValue *key = [NSValue valueWithPointer:chan];
     [lock lock];
-    bool subscribed = subscribers[key] != nil;
+    bool was_subscribed = subscribers[key] != nil;
     [subscribers removeObjectForKey:key];
     [lock unlock];
-    if (subscribed) {
+    if (was_subscribed) {
         // Main-thread emitters may still hold the pointer; release after them.
         dispatch_async(dispatch_get_main_queue(), ^{
             hostbus_chan_release(chan);
+            if (subscribed().count == 0) {
+                [poll_timer invalidate];
+                poll_timer = nil;
+            }
         });
     }
 }

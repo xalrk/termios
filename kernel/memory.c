@@ -1566,7 +1566,11 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         // and TLB enforce guest protection. Anonymous backing therefore
         // becomes read-write whenever access is added, so that making one
         // guest page readable never takes write access from a neighbour.
-        if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS)) prot |= PROT_WRITE;
+        // The same for a shared file that may be written: other processes and
+        // other guest pages use this host page too.
+        if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS) ||
+                ((old_flags & P_SHARED) && backing->fd != NULL && (backing->fd->flags & O_ACCMODE_) != O_RDONLY_))
+            prot |= PROT_WRITE;
 
         // Deferred pages change all at once.
         pages_t step = deferred != NULL ? run_end - page : 1;
@@ -2360,6 +2364,13 @@ have_entry:
             write_wrunlock(&mem->lock);
             read_wrlock(&mem->lock);
             if (failed) return NULL;
+            // Between the two locks a thread that waited for the write lock
+            // may have forked, and the page is shared once more. That is no
+            // fault of this access, which would end a program whose signal
+            // frame it is. Each round follows another fork.
+            entry = mem_pt(mem, page);
+            if (entry != NULL && (pt_entry_flags(entry) & P_COW))
+                goto have_entry;
         }
         // First write to an anonymous page: charge it now. Pages that have
         // never been written are zero and cost nothing against the cap.

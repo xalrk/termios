@@ -16,26 +16,26 @@
 
 #if !ISH_LINUX
 #include "GuestRegularFile.h"
+#include "GuestFileReplace.h"
 
 // The overlay runs on the main thread at launch, so a FIFO, a link or a
 // device that a guest program put at one of its paths must neither stop the
 // launch nor redirect a write (GuestRegularFile.h). Its own records are made
 // new when something else is in their place; a destination that is not a
-// regular file is refused and counts as failed.
+// regular file is refused and counts as failed. Each file is written beside
+// its place and renamed when it is complete (GuestFileReplace.h): with full
+// storage the old one stays, and login-as still opens sessions.
 static ssize_t read_file(const char *path, char *buf, size_t size) {
     return guest_regular_read(path, buf, size);
 }
 
-static ssize_t write_file(const char *path, const char *buf, size_t size) {
-    return guest_regular_write(path, buf, size, 0644, GUEST_FILE_NO_LINK);
-}
-
-static ssize_t write_record(const char *path, const char *buf, size_t size) {
-    return guest_regular_write(path, buf, size, 0644, GUEST_FILE_REPLACE);
+static ssize_t write_file(const char *path, const char *buf, size_t size, unsigned mode) {
+    return guest_update_file_whole(path, buf, size, mode);
 }
 #else
 #define read_file linux_read_file
-#define write_file linux_write_file
+// The mode of a file is not set there.
+#define write_file(path, buf, size, mode) linux_write_file(path, buf, size)
 #define write_record linux_write_record
 #define create_directory(path, mode) linux_create_directory(path, mode)
 #endif
@@ -63,9 +63,11 @@ void FsInitialize(void) {
 // Linux build has no unlink.
 #define OVERLAY_PENDING "/ish/overlay-pending"
 
+#if ISH_LINUX
 static void write_guest_text(const char *path, NSString *text) {
     write_record(path, text.UTF8String, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 }
+#endif
 
 // The files OVERLAY_PENDING lists for version, or nil when it lists none for
 // that version (an older version's list is replaced by a full application).
@@ -120,7 +122,7 @@ void FsApplyOverlay(void) {
     // Check installed overlay version in guest fs
     char buf[100];
     int installedVersion = 0;
-    ssize_t n = read_file("/ish/overlay-version", buf, sizeof(buf));
+    ssize_t n = read_file("/ish/overlay-version", buf, sizeof(buf) - 1);
     if (n > 0) {
         buf[n] = '\0';
         installedVersion = atoi(buf);
@@ -178,7 +180,9 @@ void FsApplyOverlay(void) {
             continue;
         }
 
-        ssize_t written = write_file(dst.UTF8String, data.bytes, data.length);
+        // Optional permissions, e.g. 493 (0755) for scripts.
+        unsigned mode = [entry[@"mode"] isKindOfClass:NSNumber.class] ? [entry[@"mode"] unsignedIntValue] & 07777 : 0644;
+        ssize_t written = write_file(dst.UTF8String, data.bytes, data.length, mode);
         if (written < 0) {
             NSLog(@"[RootfsPatch] FAIL %@ -> %@ (error %zd)", src, dst, written);
             failed++;
@@ -186,11 +190,6 @@ void FsApplyOverlay(void) {
         } else {
             NSLog(@"[RootfsPatch] OK %@ -> %@ (%lu bytes)", src, dst, (unsigned long)data.length);
             applied++;
-#if !ISH_LINUX
-            // Optional permissions, e.g. 493 (0755) for scripts.
-            if ([entry[@"mode"] isKindOfClass:NSNumber.class])
-                generic_setattrat(AT_PWD, dst.UTF8String, make_attr(mode, (mode_t_) ([entry[@"mode"] unsignedIntValue] & 07777)), false);
-#endif
         }
     }
 
@@ -204,10 +203,18 @@ void FsApplyOverlay(void) {
 
 void FsRecordOverlayResult(int version, NSArray<NSString *> *failedFiles) {
     create_directory("/ish", 0755);
+    NSMutableString *pending = nil;
     if (failedFiles.count > 0) {
-        NSMutableString *pending = [NSMutableString stringWithFormat:@"version %d\n", version];
+        pending = [NSMutableString stringWithFormat:@"version %d\n", version];
         for (NSString *dst in failedFiles)
             [pending appendFormat:@"%@\n", dst];
+    }
+#if !ISH_LINUX
+    int err = guest_overlay_record(version, pending.UTF8String);
+    if (err < 0)
+        NSLog(@"[RootfsPatch] the result for v%d could not be recorded (error %d)", version, err);
+#else
+    if (pending != nil) {
         write_guest_text(OVERLAY_PENDING, pending);
         return;
     }
@@ -215,8 +222,9 @@ void FsRecordOverlayResult(int version, NSArray<NSString *> *failedFiles) {
     // Empty the list, also one left by an earlier version, and put a file
     // in place of anything else found there.
     char probe[2];
-    ssize_t pending = read_file(OVERLAY_PENDING, probe, sizeof(probe));
-    if (pending != 0 && pending != _ENOENT)
+    ssize_t left = read_file(OVERLAY_PENDING, probe, sizeof(probe));
+    if (left != 0 && left != _ENOENT)
         write_guest_text(OVERLAY_PENDING, @"");
+#endif
 }
 

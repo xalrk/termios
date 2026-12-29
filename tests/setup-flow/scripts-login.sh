@@ -62,7 +62,7 @@ grep -q 'login \[-f\] \[mobile\]' "$LOG" || fail "login as mobile"
 [ ! -e "$T/run/request" ] || fail "request kept"
 grep -qx 'base agent-cli node' "$T/state/pending-profiles" || fail "pending profiles"
 [ ! -e "$T/doas.d/termios.conf" ] || fail "login-as wrote a doas rule: the app owns it"
-grep -q 'no network' "$T/out" || fail "offline message"
+grep -q 'the package server cannot be reached' "$T/out" || fail "offline message"
 # The marker the app reads: the user exists, no failure.
 grep -qx 'mobile' "$T/state/user" || fail "user marker"
 [ ! -e "$T/state/failed" ] || fail "failure marker after success"
@@ -108,5 +108,121 @@ printf 'user=dev\nhash=%s\nprofiles=base;reboot $(x)\n' "$HASH" > "$T/run/reques
 : > "$LOG"
 ONLINE=0 run dev
 grep -qx 'base' "$T/state/pending-profiles" || fail "profile names not checked"
+
+# 6. A login shell that cannot be run: the user gets ash (sh where there is
+# none), as themselves. The stand-in su runs the check and records the rest.
+cat > "$T/bin/su" <<STUB
+#!/bin/sh
+printf 'su' >> "$LOG"
+for a in "\$@"; do printf ' [%s]' "\$a" >> "$LOG"; done
+printf '\n' >> "$LOG"
+[ ! -e "$T/no-su" ] || exit 127
+[ "\$3" != -c ] || exec "\$2" -c "\$4" "\$6"
+STUB
+chmod +x "$T/bin/su"
+printf '#!/bin/sh\necho "$*" > "%s/ran"\nexit 1\n' "$T" > "$T/shell-ok"
+printf '#!/bin/sh\nexec sleep 30\n' > "$T/shell-waits"
+printf '#!/nowhere/loader\n' > "$T/shell-no-loader"
+printf '#!/bin/sh\n' > "$T/shell-not-executable"
+printf '#!/bin/sh\nexit 127\n' > "$T/shell-no-library"
+chmod +x "$T/shell-ok" "$T/shell-waits" "$T/shell-no-loader" "$T/shell-no-library"
+mkdir "$T/shell-folder"
+ash=/bin/ash
+[ -x "$ash" ] || ash=/bin/sh
+with_shell() {
+    echo "dev2:x:1001:1001::/home/dev2:$1" > "$T/etc/passwd"
+    : > "$LOG"
+    run dev2
+    [ "$(cat "$T/etc/passwd")" = "dev2:x:1001:1001::/home/dev2:$1" ] || fail "$1: passwd changed"
+    ! grep -q '\[root\]' "$LOG" || fail "$1: something for root"
+}
+rm -f "$T/state/pending-profiles"
+for shell in shell-gone shell-no-loader shell-not-executable shell-no-library shell-folder; do
+    with_shell "$T/$shell"
+    [ "$(tail -n 1 "$LOG")" = "su [-l] [-s] [$ash] [dev2]" ] || fail "$shell: not ash as the user"
+    ! grep -q '^login' "$LOG" || fail "$shell: login too"
+    grep -qxF "termios: the login shell $T/$shell cannot be run; this session starts $ash instead" "$T/out" ||
+        fail "$shell: message"
+done
+for shell in shell-ok shell-waits; do
+    with_shell "$T/$shell"
+    [ "$(tail -n 1 "$LOG")" = "login [-f] [dev2]" ] || fail "$shell: not the user's shell"
+    [ ! -s "$T/out" ] || fail "$shell: says something"
+done
+grep -qx -- '--version' "$T/ran" || fail "the shell was not tried with --version"
+for shell in /bin/ash /bin/sh ''; do
+    with_shell "$shell"
+    [ "$(cat "$LOG")" = "login [-f] [dev2]" ] || fail "'$shell': more than a login"
+done
+# su itself failing says nothing about the shell.
+: > "$T/no-su"
+with_shell "$T/shell-gone"
+[ "$(tail -n 1 "$LOG")" = "login [-f] [dev2]" ] || fail "a broken su counts as a broken shell"
+
+# 7. ~/Termios, once for each user and never in the place of something, and
+# one line, once, when files in the shared folder are root's.
+rm -f "$T/no-su" "$T/state/shared-link" "$T/state/shared-files"
+mkdir -p "$T/homes/dev2" "$T/shared" "$T/elsewhere"
+export TERMIOS_LOGIN_HOMES="$T/homes" TERMIOS_LOGIN_SHARED="$T/shared"
+link=$T/homes/dev2/Termios
+rm -rf "$T/shared"
+with_shell /bin/ash
+[ ! -L "$link" ] || fail "a link to no folder"
+mkdir "$T/shared"
+with_shell /bin/ash
+[ "$(readlink "$link")" = "$T/shared" ] || fail "no ~/Termios"
+rm "$link"
+with_shell /bin/ash
+[ ! -L "$link" ] || fail "a removed link came back"
+for there in file folder link dangling; do
+    rm -rf "$link" "$T/state/shared-link"
+    case $there in
+        file) echo mine > "$link" ;;
+        folder) mkdir "$link" ;;
+        link) ln -s "$T/elsewhere" "$link" ;;
+        dangling) ln -s "$T/nowhere" "$link" ;;
+    esac
+    before=$(ls -ld "$link")
+    with_shell /bin/ash
+    [ "$(ls -ld "$link")" = "$before" ] || fail "~/Termios: $there replaced"
+    [ -z "$(ls -A "$T/elsewhere")" ] && [ ! -e "$T/nowhere" ] || fail "~/Termios: $there followed"
+    [ "$there" != folder ] || [ -z "$(ls -A "$link")" ] || fail "~/Termios: went into the folder"
+    [ ! -s "$T/out" ] || fail "~/Termios: $there: says something"
+done
+rm -rf "$T/homes/dev2" "$T/state/shared-link"
+ln -s "$T/elsewhere" "$T/homes/dev2"
+with_shell /bin/ash
+[ -z "$(ls -A "$T/elsewhere")" ] || fail "a home that is a link was followed"
+# No test runs as root: find names root's files as the stand-in says.
+cat > "$T/bin/find" <<STUB
+#!/bin/sh
+echo "\$*" >> "$T/finds"
+[ ! -e "$T/find-waits" ] || exec sleep 30
+cat "$T/roots" 2>/dev/null
+STUB
+chmod +x "$T/bin/find"
+[ ! -e "$T/state/shared-files" ] || fail "an empty folder counts as looked at"
+echo x > "$T/shared/old.txt"
+echo "$T/shared/old.txt" > "$T/roots"
+with_shell /bin/ash
+grep -qxF "termios: older files in $T/shared still belong to root; this gives them to you: sudo chown -hR dev2: $T/shared" "$T/out" ||
+    fail "root's files: no line"
+[ "$(cat "$T/finds")" = "$T/shared -mindepth 1 -maxdepth 1 -user 0 -print -quit" ] || fail "root's files: looks at more"
+with_shell /bin/ash
+[ ! -s "$T/out" ] || fail "root's files: said twice"
+rm "$T/state/shared-files"
+: > "$T/find-waits"
+with_shell /bin/ash
+[ "$(cat "$LOG")" = "login [-f] [dev2]" ] && [ ! -s "$T/out" ] || fail "root's files: a slow folder"
+rm "$T/find-waits" "$T/state/shared-files" "$T/finds"
+# The session that makes the user leaves the files alone.
+printf 'user=dev3\nhash=%s\nprofiles=base\n' "$HASH" > "$T/run/request"
+mkdir "$T/homes/dev3"
+run dev3
+[ ! -e "$T/finds" ] || fail "root's files: looked at too early"
+[ -L "$T/homes/dev3/Termios" ] || fail "no ~/Termios for the new user"
+# Nothing of this for root.
+run nobodyhere
+[ ! -e "$T/finds" ] && [ ! -e "$T/homes/root" ] || fail "root gets a user's share"
 
 echo "setup-flow-login-ok"

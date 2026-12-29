@@ -205,12 +205,12 @@ ts_need_root() {
     [ "$TS_DRY" = 1 ] && return 0
     [ "$(id -u)" = 0 ] && return 0
     if ts_have sudo; then
-        ts_die "this step installs packages; run it as root: sudo termios setup $TS_ARGS"
+        ts_die "installing packages needs root: sudo termios setup $TS_ARGS"
     fi
     if ts_have doas; then
-        ts_die "this step installs packages; run it as root: doas termios setup $TS_ARGS"
+        ts_die "installing packages needs root: doas termios setup $TS_ARGS"
     fi
-    ts_die "this step installs packages; run it as root"
+    ts_die "installing packages needs root"
 }
 
 # ---------------------------------------------------------------- files
@@ -536,6 +536,9 @@ cmd_apply() {
     [ "$#" -gt 0 ] || ts_die "name at least one profile (see: termios setup list)"
     ts_resolve "$@"
     _order=$TS_ORDER
+    # Before the plans, which ask the questions: answers given to a run that
+    # may not install anything would be lost.
+    ts_need_root
     if [ "$TS_DRY" = 1 ]; then
         ts_say "Dry run: nothing is changed."
     fi
@@ -546,7 +549,6 @@ cmd_apply() {
     done
     printf '\n'
     if [ "$TS_DRY" = 0 ]; then
-        ts_need_root
         ts_confirm "Apply the plan above?" || ts_die "cancelled; nothing was changed"
         ts_keepalive_start
     fi
@@ -682,6 +684,7 @@ cmd_run_file() {
     ts_say "----------------------------------------------------------------"
     cat -n "$_tmpdir/profile.sh"
     ts_say "----------------------------------------------------------------"
+    ts_need_root
     if [ -n "$TS_SHA256" ]; then
         [ "$TS_SHA256" = "$_sum" ] || ts_die "SHA-256 does not match --sha256; nothing was run"
         ts_say "SHA-256 matches --sha256."

@@ -42,7 +42,8 @@ bool location_data_allowed(void);
 // the setting above.
 extern bool (*location_data_permission)(void);
 // Withdraws location data from programs that already have /dev/location open:
-// their reads fail with EIO and they stop counting as readers. Any thread.
+// their reads fail with EIO and they stop counting as readers. The same
+// happens by itself when the permission ends (LocationAccess.h). Any thread.
 void location_data_revoke(void);
 
 struct location_keepalive_state {

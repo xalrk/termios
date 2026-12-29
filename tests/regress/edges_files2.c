@@ -1200,9 +1200,14 @@ int main(void) {
     struct pollfd watch = {.fd = table, .events = POLLPRI};
     place = "mounts";
     CHECK(poll(&watch, 1, 0) == 0, "nothing was mounted yet");
+    int waits = epoll_create1(0), other = open("/proc/mounts", O_RDONLY);
+    struct epoll_event event = {.events = EPOLLPRI};
+    CHECK(epoll_ctl(waits, EPOLL_CTL_ADD, other, &event) == 0 && epoll_wait(waits, &event, 1, 0) == 0,
+            "epoll takes the table");
     if (geteuid() == 0 && mount("tmpfs", point, "tmpfs", 0, NULL) == 0) {
         CHECK(poll(&watch, 1, 1000) == 1 && watch.revents == (POLLPRI | POLLERR), "a mount is told of");
         CHECK(poll(&watch, 1, 0) == 0, "once");
+        CHECK(epoll_wait(waits, &event, 1, 1000) == 1 && event.events & EPOLLPRI, "epoll tells of it too");
         run_in(point, "tmpfs");
         poll(&watch, 1, 0);
         place = "mounts";
@@ -1211,6 +1216,8 @@ int main(void) {
         run_in("/dev/shm", "tmpfs");
     }
     close(table);
+    close(other);
+    close(waits);
     rmdir(point);
     if (failures == 0)
         printf("edges_files2: ok\n");

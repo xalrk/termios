@@ -3,6 +3,10 @@
 
 #include "misc.h"
 
+// Whether the calling thread's stat is to find out when the file was made. That
+// can take the host another system call, and only statx tells it.
+extern __thread bool stat_wants_btime;
+
 struct statbuf {
     qword_t dev;
     qword_t inode;
@@ -20,6 +24,10 @@ struct statbuf {
     dword_t mtime_nsec;
     dword_t ctime;
     dword_t ctime_nsec;
+    // When the file was made, where the file system knows (statx).
+    bool has_btime;
+    sqword_t btime;
+    dword_t btime_nsec;
 };
 
 // ARM64 stat struct (128 bytes)
@@ -146,6 +154,7 @@ struct statx_ {
 } __attribute__((packed));
 
 #define STATX_BASIC_STATS_ 0x7ff
+#define STATX_BTIME_ 0x800
 #define STATX_MNT_ID_ 0x1000
 #define STATX_ATTR_MOUNT_ROOT_ 0x2000
 

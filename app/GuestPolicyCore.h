@@ -262,6 +262,7 @@ struct guest_session_grant {
     bool lasting;
     bool hold;        // "Deny for now" rather than a grant
     bool hold_logged; // a refusal under this hold is already in the activity log
+    bool saved_signins; // its question said that the page has the saved sign-ins
     char key[GUEST_POLICY_KEY_MAX];
     char scope[GUEST_SCOPE_MAX]; // "" for a hold and for unscoped capabilities
     double last_used;
@@ -324,6 +325,18 @@ void guest_session_add_grant(struct guest_session *session, enum guest_capabilit
 // Ends every grant and hold except lasting grants: the app went to the
 // background.
 void guest_session_end_grants(struct guest_session *session);
+// Something was delivered under the grant for capability and key without a new
+// request, as a position to a program that reads on: its idle period starts
+// again. A grant that has ended stays ended, and a hold is not touched.
+void guest_session_grant_used(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now);
+// The policy changed: ends the grants and holds of each capability whose level
+// changed, and of each target whose allow-list entry was added, removed, or
+// changed; the others stay, and lasting grants do. A changed switch for the
+// saved sign-ins takes them out of every grant. True when anything about
+// levels or entries is different, also when no grant was in force.
+bool guest_session_policy_changed(struct guest_session *session, const struct guest_policy *from,
+        const struct guest_policy *to);
 // Whether a "Deny for now" hold for capability and key is in force at now.
 bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now);
@@ -390,8 +403,9 @@ struct guest_decision guest_policy_decide_scoped(const struct guest_policy *poli
         const char *scope, double now);
 // The same for a page that uses the saved sign-ins (termios web open
 // --persistent, termios preview -p): an ALWAYS allow-list entry counts as
-// ASK, so such a request asks, and Always Allow is not offered. An entry made
-// for a page without sign-ins never covers one with them.
+// ASK, so such a request asks, and Always Allow is not offered. An entry or a
+// session grant made for a page without sign-ins never covers one with them; a
+// session grant made for one with them covers both.
 struct guest_decision guest_policy_decide_signed_in(const struct guest_policy *policy,
         const struct guest_session *session, enum guest_capability capability, const char *key, const char *requester,
         const char *scope, bool saved_signins, double now);
@@ -426,6 +440,11 @@ void guest_session_record_for(struct guest_session *session, enum guest_capabili
 // scope only, and for a session_scoped capability not at all without one.
 void guest_session_record_scoped(struct guest_session *session, enum guest_capability capability, const char *key,
         const char *requester, const char *scope, bool allowed, bool prompted, enum guest_answer answer, double now);
+// The same for a page that uses the saved sign-ins, as
+// guest_policy_decide_signed_in.
+void guest_session_record_signed_in(struct guest_session *session, enum guest_capability capability, const char *key,
+        const char *requester, const char *scope, bool saved_signins, bool allowed, bool prompted,
+        enum guest_answer answer, double now);
 
 // Dialogs: one at a time, and a pause after repeated cancels.
 void guest_session_dialog_begin(struct guest_session *session);

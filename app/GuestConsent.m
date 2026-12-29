@@ -319,15 +319,18 @@ static NSString *target_kind(enum guest_capability capability) {
         [notes addObject:_request.confirmOnly ? @"Confirm runs this one command as root after Face ID, Touch ID or "
                 "the device passcode. Deny refuses it; the next sudo asks again." :
                 @"Allowing asks for Face ID, Touch ID or the device passcode."];
+    // The question is about one device, these two answers are not.
+    NSString *covers = _request.capability == GUEST_CAP_BLUETOOTH ? @"every Linux program and every Bluetooth device" :
+            @"every Linux program";
     if (_request.offerAlways)
-        [notes addObject:[NSString stringWithFormat:@"\u201CAlways Allow\u201D: every Linux program, %@from now on%@. "
-                "Undo it in Settings > Permissions.",
+        [notes addObject:[NSString stringWithFormat:@"\u201CAlways Allow\u201D: %@, %@from now on%@. "
+                "Undo it in Settings > Permissions.", covers,
                 _request.target.length > 0 ? [NSString stringWithFormat:@"for this %@, ",
                         target_kind(_request.capability).lowercaseString] : @"",
                 _request.alwaysNeedsAuth ? @", after Face ID, Touch ID or the passcode" : @""]];
     if (_request.offerSession)
-        [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D: every Linux program, until "
-                "Termios goes to the background or %d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
+        [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D: %@, until "
+                "Termios goes to the background or %d minutes pass without it being used.", covers, (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
     for (NSString *warning in warnings)
         [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:warning],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];

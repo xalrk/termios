@@ -11,6 +11,7 @@
 //   mounts-probe link SRC DST            link(2), with no lookup of SRC before it
 //   mounts-probe access FILE             access(X_OK) and faccessat(X_OK, AT_EACCESS)
 //   mounts-probe stat-loop DIR PASSES    lstat every entry of DIR PASSES times, print the time
+//   mounts-probe swap-race DIR SECONDS   use names in DIR while another process swaps them
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -21,6 +22,8 @@
 #include <sys/mman.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -35,6 +38,52 @@ static struct flock write_lock(short type) {
     lock.l_type = type;
     lock.l_whence = SEEK_SET;
     return lock;
+}
+
+// Swaps DIR/mine with DIR/secret and DIR/dir with DIR/theirs in one process
+// while others open, stat, and create through the first name of each pair.
+// Fails when a read shows the content of the secret file.
+static int swap_race(const char *dir, int seconds) {
+    if (chdir(dir) < 0)
+        return perror("chdir"), 1;
+    time_t end = time(NULL) + seconds;
+    pid_t swapper = fork();
+    if (swapper < 0)
+        return perror("fork"), 1;
+    if (swapper == 0) {
+        alarm((unsigned) seconds + 5);
+        while (time(NULL) < end) {
+            if (syscall(SYS_renameat2, AT_FDCWD, "mine", AT_FDCWD, "secret", 2 /* RENAME_EXCHANGE */) < 0 ||
+                    syscall(SYS_renameat2, AT_FDCWD, "dir", AT_FDCWD, "theirs", 2) < 0)
+                _exit(1);
+        }
+        _exit(0);
+    }
+    int leaked = 0;
+    long rounds = 0;
+    while (time(NULL) < end && !leaked) {
+        struct stat st;
+        char text[16] = "", name[64];
+        lstat("mine", &st);
+        lstat("secret", &st);
+        int fd = open("mine", O_RDONLY);
+        if (fd >= 0) {
+            if (read(fd, text, sizeof(text) - 1) > 0 && strncmp(text, "secret", 6) == 0)
+                leaked = 1;
+            close(fd);
+        }
+        snprintf(name, sizeof(name), "dir/file%ld", rounds++ % 8);
+        fd = open(name, O_WRONLY | O_CREAT, 0644);
+        if (fd >= 0)
+            close(fd);
+        unlink(name);
+    }
+    int status;
+    waitpid(swapper, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return printf("the swapping stopped\n"), 1;
+    printf("%ld rounds%s\n", rounds, leaked ? ", read the secret" : "");
+    return leaked;
 }
 
 int main(int argc, char **argv) {
@@ -117,6 +166,8 @@ int main(int argc, char **argv) {
         printf("link ok\n");
         return 0;
     }
+    if (argc == 4 && strcmp(argv[1], "swap-race") == 0)
+        return swap_race(argv[2], atoi(argv[3]));
     if (argc == 3 && strcmp(argv[1], "access") == 0) {
         int plain = access(argv[2], X_OK) == 0 ? 0 : errno;
         int effective = faccessat(AT_FDCWD, argv[2], X_OK, AT_EACCESS) == 0 ? 0 : errno;

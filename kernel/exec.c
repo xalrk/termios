@@ -1231,8 +1231,7 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
     // --jitless: no V8 machine-code generation (Ignition interpreter only)
     // --no-lazy: eager compilation (avoids Zone reuse patterns that corrupt scopes)
     // --max-old-space-size=512: cap the old generation at 512 MiB
-    // --require=/lib/wasm-polyfill.js, --require=/lib/fetch-polyfill.js: only
-    //   when those files exist in the guest
+    // --require=/lib/wasm-polyfill.js: only when that file exists in the guest
     {
         const char *base = strrchr(filename, '/');
         base = base ? base + 1 : filename;
@@ -1252,23 +1251,18 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
                 "--no-lazy",
                 "--max-old-space-size=512",
             };
-            // Conditionally inject --require for polyfill files that exist in guest fs
-            static const char *optional_requires[] = {
-                "--require=/lib/wasm-polyfill.js",    // WebAssembly shim (must load first)
-                "--require=/lib/fetch-polyfill.js",   // fetch() via native http/https
-            };
-            const char *inject_args[8]; // base args + optional requires
+            // The parser of HTTP answers that fetch() needs, which node has only
+            // as WebAssembly. /lib/fetch-polyfill.js, a small fetch() that older
+            // versions installed as well, is left alone: loaded, it would
+            // replace node's own.
+            const char *inject_args[4];
             size_t inject_count = 0;
             for (size_t i = 0; i < sizeof(inject_args_base)/sizeof(inject_args_base[0]); i++)
                 inject_args[inject_count++] = inject_args_base[i];
-            for (size_t i = 0; i < sizeof(optional_requires)/sizeof(optional_requires[0]); i++) {
-                // Extract path after "--require="
-                const char *path = optional_requires[i] + 10; // strlen("--require=")
-                struct fd *fd = generic_open(path, O_RDONLY_, 0);
-                if (!IS_ERR(fd)) {
-                    fd_close(fd);
-                    inject_args[inject_count++] = optional_requires[i];
-                }
+            struct fd *polyfill_fd = generic_open("/lib/wasm-polyfill.js", O_RDONLY_, 0);
+            if (!IS_ERR(polyfill_fd)) {
+                fd_close(polyfill_fd);
+                inject_args[inject_count++] = "--require=/lib/wasm-polyfill.js";
             }
             for (size_t ai = 0; ai < inject_count; ai++) {
                 const char *arg = inject_args[ai];

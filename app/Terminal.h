@@ -61,6 +61,12 @@ BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail);
 // and runs nothing, when it needs more than maxSize bytes.
 + (BOOL)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;
 
+// Whether the user typed or pasted anything here. The page's own answers to a
+// program do not count.
+@property BOOL userTyped;
+// Takes what the user types in place of the terminal, once its program is
+// gone and only the screen is left.
+@property (copy) void (^endedInput)(NSData *input);
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
 // Gives the guest a window size before the web view can report one, so the

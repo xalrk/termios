@@ -53,7 +53,7 @@ static bool gated, add_gate, copyout_fault, ctl_gate, ctl_fault, destroy_pause, 
 static int backend_calls, watched_host = -1, host_closes;
 static struct poll_fd *stale;
 static struct poll *contended;
-static struct fd *contended_fd, *retain_probe;
+static struct fd *contended_fd, *retain_probe, *ctl_member;
 static bool check_retain, fail_alloc;
 static _Atomic bool destroy_blocked;
 struct multi_slot { pthread_barrier_t entered, resume; unsigned calls; };
@@ -146,6 +146,10 @@ int __wrap_pthread_mutex_lock(pthread_mutex_t *m) {
         else assert(pthread_mutex_trylock(&pids_lock.m) == EBUSY); // sighand pinned
     }
     if (adding && add_gate && m == &contended_fd->poll_lock.m) barrier(&add_start);
+    if (waiting && ctl_member != NULL && m == &ctl_member->poll_lock.m) {
+        ctl_member = NULL; // once: the last fd_close takes it again
+        barrier(&entered); barrier(&resume);
+    }
     return __real_pthread_mutex_lock(m);
 }
 int __real_pthread_mutex_unlock(pthread_mutex_t *);
@@ -223,7 +227,30 @@ static void epoll_reuse(bool fault) {
     watched_host = -1; assert(list_empty(&member->poll_fds));
     assert(!f_close(n) && !f_close(ep));
 }
-static void ctl_reuse(bool fault) {
+// epoll_ctl holds both descriptions from its lookups to its end: paused where
+// it is about to add the member, it loses both numbers to others.
+static void ctl_reuse(void) {
+    fd_t ep = sys_epoll_create(0); assert(ep >= 0);
+    struct fd *old = f_get(ep), *member = new_fd(); fd_t n = f_install(member, 0); assert(n >= 0);
+    struct guest_event ev = {.events = POLL_READ, .data = 42}; assert(!user_put(input, ev));
+    watched_host = old->epollfd.poll->real.fd; host_closes = 0;
+    start_gate(); ctl_member = member;
+    struct job j = {.kind = 4, .number = ep, .target = n}; pthread_t t;
+    assert(!pthread_create(&t, NULL, waiter, &j)); barrier(&entered);
+    assert(ctl_member == NULL && atomic_load(&old->refcount) == 2 && atomic_load(&member->refcount) == 2);
+    int before = deaths; assert(!f_close(ep) && !f_close(n) && deaths == before && !host_closes);
+    struct fd *replacement_ep = new_fd(), *replacement_fd = new_fd();
+    assert(f_install(replacement_ep, 0) == ep && f_install(replacement_fd, 0) == n);
+    end_gate(t);
+    assert(j.result == 0 && host_closes == 1 && deaths == before + 1);
+    assert(f_get(ep) == replacement_ep && f_get(n) == replacement_fd);
+    assert(atomic_load(&replacement_ep->refcount) == 1 && atomic_load(&replacement_fd->refcount) == 1);
+    assert(list_empty(&replacement_ep->poll_fds) && list_empty(&replacement_fd->poll_fds));
+    watched_host = -1; assert(!f_close(ep) && !f_close(n));
+}
+// The event is read before the lookups, as on Linux: descriptors replaced
+// meanwhile are the ones used, and a fault leaves them alone.
+static void ctl_replaced(bool fault) {
     fd_t ep = sys_epoll_create(0); assert(ep >= 0);
     struct fd *old = f_get(ep), *member = new_fd(); fd_t n = f_install(member, 0); assert(n >= 0);
     struct guest_event ev = {.events = POLL_READ, .data = 42}; assert(!user_put(input, ev));
@@ -231,16 +258,20 @@ static void ctl_reuse(bool fault) {
     start_gate(); ctl_gate = true; ctl_fault = fault;
     struct job j = {.kind = 4, .number = ep, .target = n}; pthread_t t;
     assert(!pthread_create(&t, NULL, waiter, &j)); barrier(&entered);
-    assert(atomic_load(&old->refcount) == 2 && atomic_load(&member->refcount) == 2);
-    int before = deaths; assert(!f_close(ep) && !f_close(n) && deaths == before && !host_closes);
-    struct fd *replacement_ep = new_fd(), *replacement_fd = new_fd();
-    assert(f_install(replacement_ep, 0) == ep && f_install(replacement_fd, 0) == n);
-    end_gate(t); ctl_gate = false;
-    assert(j.result == (fault ? _EFAULT : 0) && host_closes == 1 && deaths == before + 1);
+    assert(atomic_load(&old->refcount) == 1 && atomic_load(&member->refcount) == 1);
+    int before = deaths; assert(!f_close(ep) && !f_close(n) && deaths == before + 1 && host_closes == 1);
+    watched_host = -1;
+    assert(sys_epoll_create(0) == ep);
+    struct fd *replacement_ep = f_get(ep), *replacement_fd = new_fd();
+    assert(f_install(replacement_fd, 0) == n);
+    end_gate(t); ctl_gate = ctl_fault = false;
+    assert(j.result == (fault ? _EFAULT : 0) && deaths == before + 1);
     assert(f_get(ep) == replacement_ep && f_get(n) == replacement_fd);
     assert(atomic_load(&replacement_ep->refcount) == 1 && atomic_load(&replacement_fd->refcount) == 1);
-    assert(list_empty(&replacement_ep->poll_fds) && list_empty(&replacement_fd->poll_fds));
-    watched_host = -1; assert(!f_close(ep) && !f_close(n));
+    struct list *members = &replacement_ep->epollfd.poll->poll_fds;
+    if (fault) assert(list_empty(members) && list_empty(&replacement_fd->poll_fds));
+    else assert(list_first_entry(members, struct poll_fd, fds)->fd == replacement_fd && members->next->next == members);
+    assert(!f_close(n) && list_empty(members) && !f_close(ep));
 }
 static void ctl_unwind(void) {
     fd_t ep = sys_epoll_create(0); struct fd *p = f_get(ep), *fd = new_fd();
@@ -468,10 +499,10 @@ int main(void) {
     task->group->limits[RLIMIT_NOFILE_].cur = 256;
     write_wrlock(&task->mem->lock); assert(!pt_map_nothing(task->mem, input >> PAGE_BITS, 1, P_READ | P_WRITE)); write_wrunlock(&task->mem->lock);
     assert(!sys_socketpair(AF_LOCAL_, SOCK_STREAM_, 0, input) && !user_get(input, idle));
-    retained_lookup(); epoll_reuse(false); epoll_reuse(true); ctl_unwind(); ctl_reuse(false); ctl_reuse(true);
+    retained_lookup(); epoll_reuse(false); epoll_reuse(true); ctl_unwind(); ctl_reuse(); ctl_replaced(false); ctl_replaced(true);
     for (int kind = 1; kind <= 2; kind++) { select_poll_reuse(kind, false); select_poll_reuse(kind, true); }
     atomic_add(); cleanup_destroy(); retired_nonreuse(); simultaneous_retired(); failure_cleanup(); no_host_descriptors(); guest_poll_entries(); readiness_orphan();
     assert(!f_close(idle[0]) && !f_close(idle[1]));
     for (unsigned i = 0; i < task->files->size; i++) assert(!f_get(i));
-    puts("poll-lifetime-ok: retained lookup/epfd reuse/EFAULT/ctl/select/poll/atomic ADD/destroy/retired ABA/multiple waiters/shared notify/failure cleanup/no host descriptors/guest entries/pinned status with poll lock dropped/readiness orphan PROT_NONE unwind");
+    puts("poll-lifetime-ok: retained lookup/epfd reuse/EFAULT/ctl/ctl replaced/select/poll/atomic ADD/destroy/retired ABA/multiple waiters/shared notify/failure cleanup/no host descriptors/guest entries/pinned status with poll lock dropped/readiness orphan PROT_NONE unwind");
 }

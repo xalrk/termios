@@ -15,6 +15,8 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/keyspec_
 "$out"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/paste_test.c
 "$out"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/session_start_test.c
+"$out"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/output_test.c
 "$out"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/layout_test.c -lm
@@ -24,6 +26,8 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/arrow_pa
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/colors_test.c -lm
 "$out"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/args_test.c
+"$out"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/web_access_test.c
 "$out"
 
 node tools/xterm-classic/build.js --check

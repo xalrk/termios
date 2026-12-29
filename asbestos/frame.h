@@ -16,6 +16,8 @@ struct fiber_frame {
     struct fiber_block *last_block;
     uint64_t jit_exit_sp; // host sp value that fiber_exit expects (set by fiber_enter)
     addr_t jit_saved_pc; // precise guest PC to retry after an async JIT host fault
+    uint64_t zero; // read as register 31 by the operand slots (SLOT_ZERO in gen.c), never written
+    uint64_t discard; // written for register 31
     long ret_cache[FIBER_RETURN_CACHE_SIZE]; // a map of ip to pointer-to-call-gadget-arguments
 #ifdef ISH_JIT
     uintptr_t native_fault_host_pc;

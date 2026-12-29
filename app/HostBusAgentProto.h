@@ -213,6 +213,11 @@ enum agent_sign_check agent_sessions_check(struct agent_sessions *s, uint64_t to
 // Whether an approved, signed login may pin the bind's claimed name to its
 // host key: only when its prompt showed the key as not approved before.
 bool agent_pin_allowed(const struct agent_shown *shown, const struct agent_bind *bind);
+// The prompt's row for a request that came over a forwarded agent connection,
+// the same for logins and documents; "" for one that did not. known is the
+// name the bind's host key is known by, or NULL. A name that the program only
+// claims is never given here.
+void agent_forwarded_text(const struct agent_bind *bind, const char *known, char *out, size_t cap);
 
 // Params of a "session-bind" bus call from termios-ssh-agent: u32 length and
 // a host name hint (from the guest's known_hosts; a guest claim, never

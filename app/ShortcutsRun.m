@@ -193,11 +193,11 @@ static int input_descriptor(NSData *data) {
 }
 
 // Starts argv (argv[0] an absolute guest path, run directly) on the main
-// thread, as terminal sessions are started, as the login user, in directory
-// (nil: the home directory) with the environment the block gives for the
-// user's home and name. Takes ownership of the three host descriptors.
+// thread, as terminal sessions are started, as the login user, in the home
+// directory with the environment the block gives for the user's home and
+// name. Takes ownership of the three host descriptors.
 // Returns the pid, or 0 and sets *failure.
-static int spawn_command(NSArray<NSString *> *argv, NSString *working_directory,
+static int spawn_command(NSArray<NSString *> *argv,
         NSArray<NSString *> *(^environment_for)(NSString *home, NSString *user), int host_fds[3],
         TermiosRunExit *ended, NSString **failure) {
     __block int pid = 0;
@@ -234,29 +234,17 @@ static int spawn_command(NSArray<NSString *> *argv, NSString *working_directory,
                 ok = false; // f_install closed it
             }
         }
-        NSString *directory = working_directory.length > 0 ? working_directory : home;
         struct statbuf info;
-        if (ok && generic_statat(AT_PWD, guest_path(directory), &info, true) == 0 &&
+        if (ok && generic_statat(AT_PWD, guest_path(home), &info, true) == 0 &&
                 (info.mode & S_IFMT) == S_IFDIR) {
-            // A directory that cannot be entered is an error, never a
-            // silent change to /, where the command would act on the wrong
-            // files.
             // O_DIRECTORY_: should a FIFO take the folder's place since the
             // check, the open fails instead of waiting for a writer.
-            struct fd *dir = generic_open(guest_path(directory), O_RDONLY_ | O_DIRECTORY_, 0);
-            if (!IS_ERR(dir)) {
+            struct fd *dir = generic_open(guest_path(home), O_RDONLY_ | O_DIRECTORY_, 0);
+            if (!IS_ERR(dir))
                 fs_chdir(task->fs, dir);
-            } else if (working_directory.length > 0) {
-                message = [NSString stringWithFormat:@"The working directory %@ cannot be opened in Linux (error %ld).",
-                        directory, (long) PTR_ERR(dir)];
-                ok = false;
-            }
-        } else if (ok && working_directory.length > 0) {
-            message = [NSString stringWithFormat:@"The working directory %@ does not exist in Linux.", directory];
-            ok = false;
         }
         if (!ok) {
-            message = message ?: @"The standard streams could not be set up.";
+            message = @"The standard streams could not be set up.";
             task_discard_unstarted(task);
             current = saved;
             return;
@@ -382,7 +370,7 @@ static TermiosRunResult *run(TermiosRunRequest *request, bool for_app, NSError *
             close(host_fds[i]);
         failure = @"Termios could not start the command within the time iOS gives an action. Run the shortcut again.";
     } else {
-        pid = spawn_command(termios_run_argv(request), request.workingDirectory,
+        pid = spawn_command(termios_run_argv(request),
                 ^NSArray<NSString *> *(NSString *home, NSString *user) {
             return termios_run_environment(request, home, user, NSTimeZone.localTimeZone.name);
         }, host_fds, ended, &failure);
@@ -832,7 +820,7 @@ TermiosRunResult *termios_run_program(NSArray<NSString *> *argv,
     ended.done = dispatch_semaphore_create(0);
     NSString *failure = nil;
     int host_fds[3] = {input, out[1], err_fd};
-    int pid = spawn_command(argv, nil, environment_for, host_fds, ended, &failure);
+    int pid = spawn_command(argv, environment_for, host_fds, ended, &failure);
     TermiosRunResult *result = nil;
     if (pid == 0) {
         [reader stop];

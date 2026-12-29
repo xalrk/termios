@@ -23,13 +23,23 @@ base_release() {
     esac
 }
 
+# The shell offered: root's present one, since root's is always changed. Enter
+# then leaves it as it is.
+base_current_shell() {
+    case $(ts_passwd_field root 7) in
+        */bash) echo bash ;;
+        */zsh) echo zsh ;;
+        *) echo ash ;;
+    esac
+}
+
 base_questions() {
     [ -n "${TS_BASE_ASKED-}" ] && return 0
     TS_BASE_ASKED=1
     ts_ask MIRROR "Package mirror" "https://dl-cdn.alpinelinux.org/alpine"
     TS_MIRROR=${TS_MIRROR%/}
     case $TS_MIRROR in https://*) ;; *) ts_die "the mirror must be an https:// URL" ;; esac
-    ts_ask SHELL "Login shell: ash, bash or zsh" "ash"
+    ts_ask SHELL "Login shell: ash, bash or zsh" "$(base_current_shell)"
     case $TS_SHELL in ash|bash|zsh) ;; *) ts_die "unknown shell: $TS_SHELL" ;; esac
     ts_ask EDITOR "Editor: nano, vim or both" "nano"
     case $TS_EDITOR in nano|vim|both) ;; *) ts_die "unknown editor: $TS_EDITOR" ;; esac
@@ -101,7 +111,7 @@ base_repositories() {
         return 0
     fi
     [ -f /etc/apk/repositories ] && cp /etc/apk/repositories /etc/apk/repositories.termios-setup.bak
-    printf '%s\n' "$_new" > /etc/apk/repositories
+    printf '%s\n' "$_new" > /etc/apk/repositories.new && mv -f /etc/apk/repositories.new /etc/apk/repositories || return 1
     ts_info "wrote /etc/apk/repositories (previous list saved as repositories.termios-setup.bak)"
     rm -f /var/cache/apk/APKINDEX.*.tar.gz 2>/dev/null
     TS_UPDATED=0
@@ -140,8 +150,10 @@ base_set_shell() {
         return 0
     fi
     grep -qx "$_path" /etc/shells 2>/dev/null || printf '%s\n' "$_path" >> /etc/shells
+    # Renamed into place: writing into /etc/passwd itself would leave it empty
+    # when the app is ended at that instant.
     awk -F: -v OFS=: -v u="$_user" -v s="$_path" '$1 == u { $7 = s } { print }' /etc/passwd > /etc/passwd.termios-setup &&
-        cat /etc/passwd.termios-setup > /etc/passwd && rm -f /etc/passwd.termios-setup
+        chmod 644 /etc/passwd.termios-setup && mv -f /etc/passwd.termios-setup /etc/passwd || return 1
     ts_info "login shell of $_user: $_path"
 }
 
@@ -199,6 +211,11 @@ if [ -n "$ZSH_VERSION" ]; then
 else
     PS1='\$ '
 fi
+# Tells the Termios terminal the folder, and where prompts and output start.
+# After the prompt above; a prompt set further down is left as it is.
+if [ -r /usr/local/share/termios/setup/shell-integration.sh ]; then
+    . /usr/local/share/termios/setup/shell-integration.sh
+fi
 EOF
     if [ "$TS_SHELL" = bash ]; then
         ts_block "$_home/.bashrc" interactive <<'EOF'
@@ -247,6 +264,12 @@ base_git() {
     if [ -L "$_cfg" ]; then
         ts_warn "$_cfg is a link; git settings not written"
         return 0
+    fi
+    # A run that was cut off can leave git's lock on the file, and every
+    # later setting would fail. git holds it for an instant only.
+    if [ "$TS_DRY" = 0 ] && [ -e "$_cfg.lock" ]; then
+        sleep 2
+        ts_as_owner "$_cfg" rm -f "$_cfg.lock"
     fi
     [ -n "$TS_GIT_NAME" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.name "$TS_GIT_NAME"
     [ -n "$TS_GIT_EMAIL" ] && ts_user_do "$_cfg" git config --file "$_cfg" user.email "$TS_GIT_EMAIL"

@@ -20,6 +20,7 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "SessionStart.h"
 #import "SessionsDashboard.h"
 #import "KeptWidgets.h"
 #import "TerminalBarLayout.h"
@@ -38,6 +39,9 @@
 #include "fs/path.h"
 
 static void scheduleSigningExpiryNotification(void);
+
+// Where the launch command can be changed, for messages about it.
+#define CHANGE_LAUNCH_COMMAND @"To change it, hold the Settings button for five seconds and edit Launch cmd."
 
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
@@ -63,6 +67,9 @@ static void scheduleSigningExpiryNotification(void);
 // Keyboard repairs (see repairKeyboardIfNeeded), for the rate limit.
 @property NSMutableArray<NSDate *> *keyboardRepairs;
 @property TerminalComposeView *composeView;
+// The session the compose box was opened for ended, and another one took its
+// place without the user choosing it.
+@property BOOL composeSessionEnded;
 
 @property UITapGestureRecognizer *tapRecognizer;
 @property (weak, nonatomic) IBOutlet TerminalView *termView;
@@ -93,6 +100,12 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
+// Sessions in a row that ended by themselves (SessionStart.h), and
+// whether the next one runs plainShellCommand instead of the launch command.
+@property unsigned endsInRow;
+@property BOOL startsPlainShell;
+// The last start failed because its program could not be run.
+@property BOOL programNotRun;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -321,11 +334,29 @@ static const NSUInteger kMaximumSessions = 9;
 - (TerminalSession *)openSessionPreparing:(void (^)(TerminalSession *session))prepare {
     TerminalSession *session = nil;
     int err = [self startSession:&session preparing:prepare];
+    if (err < 0 && self.programNotRun && !self.startsPlainShell && [self plainShellCommand] != nil) {
+        // Once, so that there is a way to repair it. The same user's shell.
+        int launchError = err;
+        BOOL hadCommand = self.pendingStartCommand != nil;
+        self.startsPlainShell = YES;
+        err = [self startSession:&session preparing:^(TerminalSession *started) {
+            if (prepare)
+                prepare(started);
+            NSString *message = [NSString stringWithFormat:@"[The launch command could not be started (error %d), so this "
+                                 "is a plain shell (/bin/sh).%@ " CHANGE_LAUNCH_COMMAND "]\r\n", launchError,
+                                 hadCommand ? @" The command for this session was not run." : @""];
+            NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
+            [started.terminal sendOutput:utf8.bytes length:(int) utf8.length];
+        }];
+        self.startsPlainShell = NO;
+    }
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", err];
         if (err == _E2BIG)
             subtitle = @"The launch command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
+        else if (self.programNotRun)
+            subtitle = [NSString stringWithFormat:@"The launch command could not be started (error code %d). " CHANGE_LAUNCH_COMMAND, err];
         [self showMessage:@"could not start session" subtitle:subtitle];
         return nil;
     }
@@ -382,7 +413,7 @@ static const NSUInteger kMaximumSessions = 9;
 
 - (TerminalSession *)sessionWithPid:(int)pid {
     for (TerminalSession *session in self.sessions) {
-        if (session.pid == pid)
+        if (session.pid == pid && !session.startFailed)
             return session;
     }
     return nil;
@@ -397,11 +428,14 @@ static const NSUInteger kMaximumSessions = 9;
     [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
     if (self.sessions.count == 0) {
         _activeSession = nil;
+        self.composeSessionEnded = self.composeView.superview != nil;
         [self openSessionPreparing:nil];
         return;
     }
-    if (session == self.activeSession)
+    if (session == self.activeSession) {
+        self.composeSessionEnded = self.composeView.superview != nil;
         [self activateSession:self.sessions[index > 0 ? index - 1 : 0]];
+    }
     else
         [self reloadSessionStrip];
 }
@@ -504,6 +538,12 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 // it. Main thread only.
 static int lastStartedPid;
 
+// For a session that could not be started.
+static void discard_current_task(void) {
+    task_discard_unstarted(current);
+    current = NULL;
+}
+
 static void remember_started_pid(int pid) {
     lastStartedPid = pid;
     static dispatch_once_t once;
@@ -520,7 +560,9 @@ static void remember_started_pid(int pid) {
 #endif
 
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
-    NSArray<NSString *> *command = linux_setup_launch_command();
+    self.programNotRun = NO;
+    BOOL plain = self.startsPlainShell && [self plainShellCommand] != nil;
+    NSArray<NSString *> *command = plain ? [self plainShellCommand] : linux_setup_launch_command();
     if (command.count == 0) {
         NSLog(@"terminal session launch command is empty");
         return _EINVAL;
@@ -542,6 +584,7 @@ static void remember_started_pid(int pid) {
     Terminal *terminal = [Terminal createPseudoTerminal:&tty];
     if (terminal == nil) {
         NSAssert(IS_ERR(tty), @"tty should be error");
+        discard_current_task();
         return (int) PTR_ERR(tty);
     }
     [self setInitialWindowSizeForTerminal:terminal];
@@ -551,10 +594,13 @@ static void remember_started_pid(int pid) {
     lock(&ttys_lock);
     tty_release(tty);
     unlock(&ttys_lock);
-    if (err < 0)
+    if (err < 0) {
+        discard_current_task();
         return err;
+    }
     // The user Set Up asked for, for login-as to create.
-    linux_setup_write_request();
+    if (!plain)
+        linux_setup_write_request();
 
     // NUL-separated, ending with an empty string.
     NSMutableData *envp = [NSMutableData new];
@@ -564,11 +610,17 @@ static void remember_started_pid(int pid) {
     }
     [envp appendBytes:"" length:1];
     err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
-    if (err < 0)
+    if (err < 0) {
+        self.programNotRun = YES;
+        discard_current_task();
         return err;
+    }
     int pid = current->pid;
-    [self writeSessionStartFileForPid:pid];
+    // Only a login shell reads and removes that file.
+    if (!plain)
+        [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
+    session.plainShell = plain;
     if (prepare)
         prepare(session);
     [self.sessions addObject:session];
@@ -576,8 +628,7 @@ static void remember_started_pid(int pid) {
     NSLog(@"started terminal session pid %d on %@", pid, stdioFile);
     err = task_start(current);
     if (err < 0) {
-        task_discard_unstarted(current);
-        current = NULL;
+        discard_current_task();
         [self.sessions removeObjectIdenticalTo:session];
         if (self.activeSession == session)
             _activeSession = self.sessions.lastObject;
@@ -669,6 +720,7 @@ static void remember_started_pid(int pid) {
 - (void)showSession:(TerminalSession *)session {
     if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
         return;
+    self.composeSessionEnded = NO;
     _activeSession = nil; // show it even if a console terminal was on screen
     session.attentionReason = nil;
     self.terminal = session.terminal;
@@ -1217,12 +1269,13 @@ static BOOL previousRunEndedUncleanly(void) {
         NSURL *url = [self snapshotURLForSession:session];
         NSUInteger outputCount = session.terminal.outputCount;
         [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
-            // No screen from a page that is still loading: try again next time.
-            if (snapshot != nil)
-                session.savedOutputCount = outputCount;
+            // Saved only once it is written: a page that is still loading has
+            // no screen, and one over the limit or a failed write leaves an
+            // older screen in the file. Next time tries again.
             NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
-            if (data.length > 0 && data.length <= kSnapshotLimit)
-                [data writeToURL:url options:options error:nil];
+            if ((snapshot != nil && data.length == 0) || (data.length > 0 && data.length <= kSnapshotLimit &&
+                    [data writeToURL:url options:options error:nil]))
+                session.savedOutputCount = outputCount;
             if (--remaining == 0 && task != UIBackgroundTaskInvalid) {
                 [application endBackgroundTask:task];
                 task = UIBackgroundTaskInvalid;
@@ -1368,8 +1421,74 @@ static BOOL previousRunEndedUncleanly(void) {
 
     int code = [notif.userInfo[@"code"] intValue];
     NSLog(@"terminal session pid %d exited with code %d", pid, code);
+    BOOL typed = session.terminal.userTyped;
+    NSTimeInterval seconds = NSProcessInfo.processInfo.systemUptime - session.startUptime;
+    BOOL failed = session_start_failed(seconds, code, typed, self.endsInRow);
+    self.endsInRow = session_ended_by_itself(seconds, code, typed) ? self.endsInRow + 1 : 0;
     [session.terminal destroy];
-    [self removeSession:session];
+    if (failed && session.plainShell)
+        [self showMessage:@"The plain shell ended too"
+                 subtitle:[NSString stringWithFormat:@"Exit code %d. " CHANGE_LAUNCH_COMMAND, session_exit_code(code)]];
+    if (failed)
+        [self keepFailedSession:session exitCode:session_exit_code(code)];
+    else
+        [self removeSession:session];
+}
+
+// Leaves the screen of a session that ended by itself, with what it said, and
+// starts the next one only when the user asks: another would end the same way.
+- (void)keepFailedSession:(TerminalSession *)session exitCode:(int)code {
+    session.startFailed = YES;
+    BOOL offersPlain = self.endsInRow > 1 && [self plainShellCommand] != nil;
+    // On the normal screen, with the normal keyboard.
+    NSString *message = [NSString stringWithFormat:@"\x1b[?1049l\x1b[<99u\x1b[>4;0m\x1b[?25h\x1b[0m\r\n"
+                         "[The session ended (exit code %d). Press Enter to start it again%@.]\r\n",
+                         code, offersPlain ? @", or S for a plain shell (/bin/sh)" : @""];
+    NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
+    [session.terminal sendOutput:utf8.bytes length:(int) utf8.length];
+    __weak TerminalViewController *weakSelf = self;
+    __weak TerminalSession *weakSession = session;
+    session.terminal.endedInput = ^(NSData *input) {
+        NSString *typed = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
+        if ([typed isEqualToString:@"\r"] || [typed isEqualToString:@"\n"])
+            [weakSelf restartSession:weakSession plain:NO];
+        else if (offersPlain && [typed.lowercaseString isEqualToString:@"s"])
+            [weakSelf restartSession:weakSession plain:YES];
+    };
+}
+
+// A new session in the place of one that ended.
+- (void)restartSession:(TerminalSession *)ended plain:(BOOL)plain {
+    if (ended == nil || [self.sessions indexOfObjectIdenticalTo:ended] == NSNotFound)
+        return;
+    self.startsPlainShell = plain;
+    TerminalSession *session = [self openSessionPreparing:^(TerminalSession *started) {
+        started.customTitle = ended.customTitle;
+    }];
+    self.startsPlainShell = NO;
+    if (session == nil)
+        return; // said so; the ended one still waits
+    NSUInteger index = [self.sessions indexOfObjectIdenticalTo:ended];
+    [self.sessions removeObjectIdenticalTo:session];
+    self.sessions[index] = session;
+    [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:ended] error:nil];
+    [self reloadSessionStrip];
+}
+
+// /bin/sh without a login shell's start files, in the home folder of the user
+// the launch command logs in as and as that user; nil when that user cannot
+// be told. su fails, and does not stay root, if there is no such user.
+- (NSArray<NSString *> *)plainShellCommand {
+    NSArray<NSString *> *command = linux_setup_launch_command();
+    if (command.count == 0 || command.count > 3)
+        return nil;
+    const char *arguments[3];
+    for (NSUInteger i = 0; i < command.count; i++)
+        arguments[i] = command[i].UTF8String;
+    const char *user = session_login_user(command.count, arguments);
+    if (user == NULL)
+        return nil;
+    return @[@"/bin/sh", @"-c", @"eval \"cd ~$1\" 2>/dev/null; exec su -s /bin/sh \"$1\"", @"sh", @(user)];
 }
 #endif
 
@@ -2184,7 +2303,7 @@ static void scheduleSigningExpiryNotification(void) {
         case TerminalKeySpecText: {
             NSString *text = [[NSString alloc] initWithBytes:spec.text length:spec.textLength encoding:NSUTF8StringEncoding];
             if (text != nil)
-                [self.termView insertText:text];
+                [self.termView insertConfirmedText:text];
             break;
         }
         case TerminalKeySpecKey:
@@ -2264,6 +2383,7 @@ static void scheduleSigningExpiryNotification(void) {
                                                                          constant:-self.keyBarOverlap],
         [self.termView.bottomAnchor constraintEqualToAnchor:compose.topAnchor],
     ]];
+    self.composeSessionEnded = NO;
     [compose beginEditing];
 }
 
@@ -2280,6 +2400,20 @@ static void scheduleSigningExpiryNotification(void) {
 // Sent as one paste, bracketed when the program asked for it, with Enter
 // after it in the same write so the two cannot arrive out of order.
 - (void)compose:(TerminalComposeView *)compose sendText:(NSString *)text pressEnter:(BOOL)pressEnter {
+    if (self.composeSessionEnded) {
+        // Not into a session the user may not have noticed; the text stays.
+        self.composeSessionEnded = NO;
+        compose.textView.text = text;
+        [self showMessage:@"The session has ended"
+                 subtitle:@"The text was not sent. Tap Send again to send it to the session now on screen."];
+        return;
+    }
+    if (self.terminal.endedInput != nil) {
+        compose.textView.text = text;
+        [self showMessage:@"The session has ended" subtitle:@"The text was not sent."];
+        return;
+    }
+    self.terminal.userTyped = YES;
     NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
     NSMutableData *data = [NSMutableData dataWithLength:utf8.length + 2 * TERMINAL_PASTE_MARKER_LENGTH + 1];
     size_t length = terminal_prepare_paste(utf8.bytes, utf8.length, self.terminal.bracketedPaste, data.mutableBytes);

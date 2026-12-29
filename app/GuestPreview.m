@@ -21,8 +21,10 @@
 #include <unistd.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #import "GuestPolicy.h"
 #import "GuestWebNavigation.h"
+#include "PageLimits.h"
 #import "TerminalColors.h"
 #import "Theme.h"
 #import "UserPreferences.h"
@@ -103,13 +105,31 @@ static NSString *const console_script =
 @property (weak) TermiosPreviewRun *run;
 @end
 
-@implementation TermiosConsoleHandler
+// A page that posts more than PageLimits.h allows loses its logging for the
+// rest of the run, so it cannot keep the main thread busy.
+@implementation TermiosConsoleHandler {
+    struct page_messages _messages;
+}
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     TermiosPreviewRun *run = self.run;
-    if (run == nil || ![message.body isKindOfClass:NSDictionary.class])
+    if (run == nil || _messages.stopped)
         return;
-    NSDictionary *body = message.body;
+    NSDictionary *body = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
+    size_t posted = 0;
+    for (id value in body.allValues)
+        posted += [value isKindOfClass:NSString.class] ? [value length] : 16;
+    if (!page_message_allowed(&_messages, CACurrentMediaTime(), posted)) {
+        [controller removeScriptMessageHandlerForName:console_handler_name];
+        // Past the queue's limit too: one line, once.
+        @synchronized (run) {
+            [run.lines addObject:@{@"console": @"termios", @"message": @"console logging stopped: the page sent too "
+                    "many messages", @"origin": @"termios", @"frame": @"main"}];
+        }
+        return;
+    }
+    if (body == nil)
+        return;
     NSString *text = [body[@"message"] isKindOfClass:NSString.class] ? body[@"message"] : @"";
     if (text.length > PREVIEW_LINE_LIMIT)
         text = [[text substringToIndex:PREVIEW_LINE_LIMIT] stringByAppendingString:@"..."];
@@ -136,6 +156,42 @@ static NSString *const console_script =
 
 @end
 
+// --- Questions of the page ---
+
+// The answer to one confirm(). WebKit needs its handler called exactly once:
+// by a button, when the sheet closes, or, when the alert went away in any
+// other manner, as this object goes with it.
+@interface TermiosPageAnswer : NSObject
+- (instancetype)initWithHandler:(void (^)(BOOL))handler;
+- (void)answer:(BOOL)yes;
+@end
+
+@implementation TermiosPageAnswer {
+    void (^_handler)(BOOL);
+}
+
+- (instancetype)initWithHandler:(void (^)(BOOL))handler {
+    if (self = [super init])
+        _handler = [handler copy];
+    return self;
+}
+
+- (void)answer:(BOOL)yes {
+    void (^handler)(BOOL) = _handler;
+    _handler = nil;
+    if (handler != nil)
+        handler(yes);
+}
+
+- (void)dealloc {
+    [self answer:NO];
+}
+
+@end
+
+#define PREVIEW_QUESTION_LIMIT 1000
+#define PREVIEW_QUESTION_HOST_LIMIT 80
+
 // --- Sheet ---
 
 @interface TermiosPreviewController : UIViewController <WKNavigationDelegate, WKUIDelegate>
@@ -149,10 +205,13 @@ static NSString *const console_script =
 @property NSString *titleFallback;
 @property BOOL closing;
 @property (copy) void (^finish)(int);
+@property (weak) TermiosPageAnswer *answer; // of the question on screen; its alert holds it
 - (void)close;
 @end
 
-@implementation TermiosPreviewController
+@implementation TermiosPreviewController {
+    struct page_questions _questions;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -223,7 +282,7 @@ static NSString *const console_script =
         return YES;
     if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])
         return NO;
-    return [self onApprovedHost:url] || guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String);
+    return [self onApprovedHost:url] || guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String, self.run.persistent);
 }
 
 - (void)updateLabel {
@@ -251,7 +310,7 @@ static NSString *const console_script =
     // preview of it would (preview.local or preview.remote) already given, as
     // termios web requires. Nothing is asked here.
     if (allowed && main_frame && web && ![self onApprovedHost:url] &&
-            !guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String))
+            !guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String, self.run.persistent))
         allowed = false;
     if (!allowed && self.run.blocked.count < 20)
         [self.run.blocked addObject:url.absoluteString.length > 200 ?
@@ -279,6 +338,62 @@ static NSString *const console_script =
 - (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
     decisionHandler(guest_web_device_decision(YES, false, false, true, origin));
+}
+
+// confirm(): asked in an alert with the host of the page or frame that asks
+// as its title, one at a time (PageLimits.h). A run that closes the sheet by
+// itself is not kept waiting: the answer is no there, and wherever the sheet
+// is not in front.
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
+        initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
+    bool can_show = !self.closing && !self.run.closeWhenDone && self.view.window != nil &&
+            !guest_consent_showing() && self.presentedViewController == nil &&
+            self.navigationController.presentedViewController == nil &&
+            !self.navigationController.isBeingPresented && !self.navigationController.isBeingDismissed;
+    // An alert that went away without a button has answered no already.
+    if (_questions.showing && self.answer == nil)
+        [self questionAnswered:false];
+    enum page_question question = page_question_next(&_questions, CACurrentMediaTime(), can_show);
+    if (question == PAGE_QUESTION_NO) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (PAGE_QUESTION_UNSEEN_DELAY * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            completionHandler(NO);
+        });
+        return;
+    }
+    NSString *host = frame.securityOrigin.host.length > 0 ? frame.securityOrigin.host : webView.URL.host;
+    // The end of a host decides whose it is.
+    if (host.length > PREVIEW_QUESTION_HOST_LIMIT)
+        host = [@"…" stringByAppendingString:[host substringFromIndex:host.length - PREVIEW_QUESTION_HOST_LIMIT]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:host.length > 0 ? host : @"Web preview"
+            message:guest_clean_text(message ?: @"", true, PREVIEW_QUESTION_LIMIT)
+            preferredStyle:UIAlertControllerStyleAlert];
+    TermiosPageAnswer *answer = [[TermiosPageAnswer alloc] initWithHandler:completionHandler];
+    self.answer = answer;
+    __weak TermiosPreviewController *weakSelf = self;
+    void (^add)(NSString *, UIAlertActionStyle, BOOL, bool) = ^(NSString *title, UIAlertActionStyle style, BOOL yes,
+            bool stop) {
+        [alert addAction:[UIAlertAction actionWithTitle:title style:style handler:^(UIAlertAction *action) {
+            [weakSelf questionAnswered:stop];
+            [answer answer:yes];
+        }]];
+    };
+    add(@"Cancel", UIAlertActionStyleCancel, NO, false);
+    add(@"OK", UIAlertActionStyleDefault, YES, false);
+    if (question == PAGE_QUESTION_ASK_OR_STOP)
+        add(@"Stop Questions from This Page", UIAlertActionStyleDestructive, NO, true);
+    UIAlertAction *ok = alert.actions[1];
+    ok.enabled = NO;
+    [self presentViewController:alert animated:YES completion:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (PAGE_QUESTION_OK_DELAY * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            ok.enabled = YES;
+        });
+    }];
+}
+
+- (void)questionAnswered:(bool)stop {
+    page_question_answered(&_questions, CACurrentMediaTime(), stop);
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response
@@ -418,6 +533,8 @@ static NSString *const console_script =
     if (self.closing)
         return;
     self.closing = YES;
+    [self questionAnswered:true];
+    [self.answer answer:NO];
     if (!self.readySignalled) {
         self.run.closedEarly = YES;
         [self.webView stopLoading];

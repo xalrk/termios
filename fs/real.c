@@ -283,14 +283,40 @@ static int realfs_open_direct(struct mount *mount, const char *path, int real_fl
 #endif
 }
 
+// Of the file realfs_lstat found last in this thread, where it was wanted.
+static __thread struct {
+    ino_t inode;
+    struct timespec time;
+} last_birth;
+
+static void note_birth(const struct stat *st, int dir, const char *name) {
+    last_birth.inode = 0;
+    if (stat_wants_btime && platform_birth_time(st, dir, name, &last_birth.time))
+        last_birth.inode = st->st_ino;
+}
+
+void realfs_birth_time(struct statbuf *to, const struct stat *host, int fd) {
+    if (!stat_wants_btime)
+        return;
+    if (fd >= 0)
+        note_birth(host, fd, NULL);
+    if (last_birth.inode == 0 || last_birth.inode != host->st_ino)
+        return;
+    to->has_btime = true;
+    to->btime = last_birth.time.tv_sec;
+    to->btime_nsec = (dword_t) last_birth.time.tv_nsec;
+}
+
 // fstatat of a path below the mount's root, without following a link: in one
 // host call where the host can refuse the links on the way (Darwin).
 static int realfs_lstat(struct mount *mount, const char *path, struct stat *st) {
 #if defined(__APPLE__) && defined(AT_SYMLINK_NOFOLLOW_ANY)
     static atomic_bool no_nofollow_any;
     if (!atomic_load_explicit(&no_nofollow_any, memory_order_relaxed) && realfs_direct(mount, path)) {
-        if (fstatat(mount->root_fd, fix_path(path), st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0)
+        if (fstatat(mount->root_fd, fix_path(path), st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0) {
+            note_birth(st, -1, NULL);
             return 0;
+        }
         if (errno == EINVAL)
             atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
         // A link at the end is what is asked about: the walk tells.
@@ -304,6 +330,8 @@ static int realfs_lstat(struct mount *mount, const char *path, struct stat *st) 
         return err;
     if (fstatat(at.dirfd, at.leaf, st, AT_SYMLINK_NOFOLLOW) < 0)
         err = errno_map();
+    else
+        note_birth(st, at.dirfd, at.leaf);
     realfs_at_done(&at);
     return err;
 }
@@ -443,7 +471,7 @@ int realfs_close(struct fd *fd) {
     return 0;
 }
 
-static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat) {
+static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat, int fd) {
     fake_stat->dev = dev_fake_from_real(real_stat->st_dev);
     fake_stat->inode = real_stat->st_ino;
     fake_stat->mode = real_stat->st_mode;
@@ -466,6 +494,7 @@ static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat) {
     fake_stat->atime_nsec = platform_stat_atime_nsec(real_stat);
     fake_stat->mtime_nsec = platform_stat_mtime_nsec(real_stat);
     fake_stat->ctime_nsec = platform_stat_ctime_nsec(real_stat);
+    realfs_birth_time(fake_stat, real_stat, fd);
 }
 
 int realfs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
@@ -473,7 +502,7 @@ int realfs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat
     int err = realfs_lstat(mount, path, &real_stat);
     if (err < 0)
         return err;
-    copy_stat(fake_stat, &real_stat);
+    copy_stat(fake_stat, &real_stat, -1);
     // Override mode/rdev for well-known device paths backed by placeholder files
     dev_t_ devnum = realfs_devnum_for_path(path);
     if (devnum != 0) {
@@ -487,7 +516,7 @@ int realfs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     struct stat real_stat;
     if (fstat(fd->real_fd, &real_stat) < 0)
         return errno_map();
-    copy_stat(fake_stat, &real_stat);
+    copy_stat(fake_stat, &real_stat, fd->real_fd);
 #ifdef __APPLE__
     if (S_ISDIR(real_stat.st_mode) && realfs_dir_gone(fd))
         fake_stat->nlink = 0;

@@ -45,6 +45,7 @@ gh-api|github-cli|300|60|gh api (authenticated HTTPS request from a Go program)
 sqlite-queries|sqlite|600|60|sqlite3: 200k-row insert, index, group-by and join
 glibc-hello|glibc-compat|120|10|run a small C program built against glibc
 glibc-jq|glibc-compat|120|10|run Ubuntu's jq (glibc build with its libraries)
+node-fetch|node|600|120|node: fetch() from servers on 127.0.0.1, with answers it must take and answers it must refuse
 npm-ci-default|node|1800|300|tuning: npm ci of the project with npm's default settings (cold cache)
 npm-ci-tuned|node|1800|300|tuning: npm ci of the project with the profile's ~/.npmrc (cold cache)
 npm-ci-test|node|1800|300|npm ci of a small pure-JavaScript project with the profile's ~/.npmrc (cold cache), then npm test
@@ -69,6 +70,8 @@ go-build|go|3600|900|go build of a tiny module with an empty build cache, then r
 zig-build|zig|3600|900|zig build-exe of hello world with an empty cache, then run it
 java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
+install-cut-off|base|900|300|a first installation of tools ended in the middle five times, then finished by the next session
+broken-shell|base|300|60|login-as for a user whose login shell is gone, empty, or without its loader starts ash as that user
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1 with the password, refused without it, stop
@@ -233,6 +236,7 @@ prepare() {
 
 run() {
     case $1 in
+        node-fetch) node "$ASSETS/fixtures/fetch.mjs" ;;
         git-clone)
             git clone -q "file://$ASSETS/repo.git" "$W/repo" &&
                 echo "commits: $(git -C "$W/repo" rev-list --count HEAD), files: $(git -C "$W/repo" ls-files | wc -l)" ;;
@@ -372,6 +376,66 @@ PY
             printf 'before: %s\nafter: %s\n' "$_before" "$_after"
             case $_before in *"termios setup base"*) ;; *) return 1 ;; esac
             case $_after in *"termios setup base"*) return 1 ;; esac ;;
+        install-cut-off)
+            # login-as as the app starts it, with the real apk. SIGKILL for
+            # all of the session's programs is what they get when iOS ends
+            # the app.
+            _s=/tmp/install-cut-off
+            _p=/etc/termios-setup/profiles
+            rm -rf "$_s"
+            mkdir -p "$_s" "$_p"
+            printf '# termios setup profile\n# name: cut-off\n# packages: gnupg gawk\n' > "$_p/cut-off.sh"
+            echo cut-off > "$_s/pending-profiles"
+            _u=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1; exit }' /etc/passwd)
+            for _d in 1 2 3 5 8; do
+                TERMIOS_LOGIN_STATE=$_s TERMIOS_LOGIN_PROGRAM=/bin/true setsid \
+                    sh /usr/local/libexec/termios/login-as "$_u" > "$_s/out" 2>&1 < /dev/null &
+                _pid=$!
+                sleep "$_d"
+                kill -9 "-$_pid" 2>/dev/null || break # finished before that
+                wait "$_pid" 2>/dev/null
+                echo "ended after $_d s, at: $(tail -n 1 "$_s/out")"
+            done
+            TERMIOS_LOGIN_STATE=$_s TERMIOS_LOGIN_PROGRAM=/bin/true \
+                sh /usr/local/libexec/termios/login-as "$_u" > "$_s/out" 2>&1 < /dev/null
+            tail -n 3 "$_s/out"
+            _rc=0
+            [ ! -e "$_s/pending-profiles" ] && gpg --version | head -n 1 && gawk 'BEGIN { print "gawk ok" }' &&
+                apk info -e gnupg gawk || _rc=1
+            apk del --quiet gnupg gawk
+            rm -rf "$_s" "$_p/cut-off.sh"
+            return $_rc ;;
+        broken-shell)
+            # With the real su, env, and loader. The session's commands come
+            # on standard input; /bin/true stands for login.
+            _s=/tmp/broken-shell
+            rm -rf "$_s"
+            mkdir -p "$_s/state" && chmod 755 "$_s"
+            adduser -D -s "$_s/shell" shelltest || return 1
+            _rc=0
+            for _case in gone empty not-executable no-loader fine; do
+                rm -f "$_s/shell"
+                case $_case in
+                    empty) : > "$_s/shell" ;;
+                    no-loader) sed 's/ld-musl-/ld-gone-/' /bin/busybox > "$_s/shell" ;;
+                    not-executable|fine) printf '#!/bin/sh\n' > "$_s/shell" ;;
+                esac
+                case $_case in gone|not-executable) ;; *) chmod 755 "$_s/shell" ;; esac
+                echo 'echo "$(id -un) $0 $SHELL $HOME $(pwd)"' |
+                    TERMIOS_LOGIN_STATE=$_s/state TERMIOS_LOGIN_PROGRAM=/bin/true \
+                        sh /usr/local/libexec/termios/login-as shelltest > "$_s/out" 2>&1
+                echo "$_case:"
+                cat "$_s/out"
+                if [ "$_case" = fine ]; then
+                    [ ! -s "$_s/out" ] || _rc=1
+                else
+                    grep -qxF "termios: the login shell $_s/shell cannot be run; this session starts /bin/ash instead" "$_s/out" &&
+                        grep -qxF -e 'shelltest -ash /bin/ash /home/shelltest /home/shelltest' "$_s/out" || _rc=1
+                fi
+            done
+            deluser --remove-home shelltest
+            rm -rf "$_s"
+            return $_rc ;;
         archive-install)
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;

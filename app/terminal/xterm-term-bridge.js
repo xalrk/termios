@@ -177,6 +177,52 @@ const TerminalBridgeHelpers = (() => {
         return '';
     }
 
+    // Which process group set each part of the keyboard protocols, beside the
+    // state itself: owners.normal and owners.alternate match its stacks.
+    function createKeyboardOwners() {
+        return {normal: [0], alternate: [0], modifyOtherKeys: 0};
+    }
+
+    // After kittyKeyboardCsi handled CSI prefix ... u sent by group.
+    function noteKittyOwner(state, owners, prefix, screen, group) {
+        const name = screen === 'alternate' ? 'alternate' : 'normal';
+        const stack = state.kitty[name], own = owners[name];
+        if (prefix === '>') {
+            own.push(group);
+            while (own.length > stack.length)
+                own.shift();
+        } else if (prefix === '<') {
+            own.length = stack.length;
+            if (stack.length === 1 && stack[0] === 0)
+                own[0] = group;
+        } else if (prefix === '=') {
+            own[stack.length - 1] = group;
+        }
+    }
+
+    // Undoes what groups other than those in keep set.
+    function dropForeignKeyboardState(state, owners, keep) {
+        for (const name of ['normal', 'alternate']) {
+            const stack = state.kitty[name], own = owners[name];
+            const kept = stack.map((_, i) => i).filter((i) => i === 0 || keep.includes(own[i]));
+            state.kitty[name] = kept.map((i) => keep.includes(own[i]) ? stack[i] : 0);
+            owners[name] = kept.map((i) => own[i]);
+        }
+        if (!keep.includes(owners.modifyOtherKeys))
+            state.modifyOtherKeys = 0;
+    }
+
+    // The process groups that run in the foreground, each started from the
+    // one before it, when group writes next. returned: it was there before,
+    // or is the session's own shell, so the groups after it are gone (or
+    // stopped). A new one runs on top of the others.
+    function writerGroups(groups, group, session) {
+        const at = group === session ? 0 : groups.indexOf(group);
+        if (at < 0)
+            return {groups: [...groups, group].slice(-64), returned: false};
+        return {groups: [...groups.slice(0, at), group], returned: true};
+    }
+
     // Whether a touch from start to end is a tap: one finger, short, still.
     function isTap(start, end, maxMove = 10, maxDuration = 500) {
         if (!start || !end)
@@ -935,7 +981,12 @@ const TerminalBridgeHelpers = (() => {
         // ── Resizing ─────────────────────────────────────────────────────────────
         // xterm.js reflows by characters (pads included); lines printed as
         // plain output are laid out by words again.
+        let columns = term.cols;
         term.onResize(() => {
+            // Another height, as when the keyboard opens, moves no words.
+            if (term.cols === columns)
+                return;
+            columns = term.cols;
             if (state.enabled)
                 relayoutAll(true);
         });
@@ -1040,6 +1091,7 @@ const TerminalBridgeHelpers = (() => {
         announcement, modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint, wordAround,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
+        createKeyboardOwners, noteKittyOwner, dropForeignKeyboardState, writerGroups,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
         installWordWrap,
     };
@@ -1189,6 +1241,20 @@ if (typeof module === 'object' && module.exports)
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    // Modes that change what is sent for a paste, a tap, or a key belong to
+    // the program that set them. The app says in the output (OSC 6975, with a
+    // token no program knows) when another process group in the foreground
+    // starts to write. Once one writes again that ran before, what the groups
+    // started since then set is off, so a program that ended without tidying
+    // up leaves nothing behind for the shell. In the output's own order, so that a shell which sets a mode at
+    // its prompt keeps it.
+    const OWNED_MODES = [9, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 2004];
+    let writerToken = null;
+    let writerGroup = 0;
+    let writerSession = 0;
+    let foregroundGroups = [];
+    let keyboardOwners = TerminalBridgeHelpers.createKeyboardOwners();
+    const modeOwners = new Map();
     // While VoiceOver runs: new output lines are announced at most once a
     // second, from the line after the last one announced. Markers keep that
     // place, one for each screen: a full scrollback drops its oldest rows, so
@@ -1250,6 +1316,43 @@ if (typeof module === 'object' && module.exports)
         return true;
     });
 
+    term.parser.registerOscHandler(6975, (data) => {
+        const [token, group, session] = String(data).split(';');
+        if (writerToken !== null && token === writerToken && /^\d{1,10}$/.test(group || ''))
+            writerChanged(Number(group), Number(session));
+        return true;
+    });
+    term.parser.registerCsiHandler({prefix: '?', final: 'h'}, (params) => {
+        for (const mode of params.flat()) {
+            if (OWNED_MODES.includes(mode))
+                modeOwners.set(mode, writerGroup);
+        }
+        return false;
+    });
+
+    function writerChanged(group, session) {
+        const next = TerminalBridgeHelpers.writerGroups(foregroundGroups, group, session);
+        writerGroup = group;
+        writerSession = session;
+        foregroundGroups = next.groups;
+        if (!next.returned)
+            return;
+        const foreign = (...modes) => !modes.some((mode) => foregroundGroups.includes(modeOwners.get(mode)));
+        const core = term._core;
+        const modes = core?.coreService?.decPrivateModes;
+        if (modes?.bracketedPasteMode && foreign(2004))
+            modes.bracketedPasteMode = false;
+        if (modes?.sendFocus && foreign(1004))
+            modes.sendFocus = false;
+        const mouse = core?.coreMouseService;
+        if (mouse && mouse.activeProtocol !== 'NONE' && foreign(9, 1000, 1002, 1003))
+            mouse.activeProtocol = 'NONE';
+        if (mouse && mouse.activeEncoding !== 'DEFAULT' && foreign(1005, 1006, 1015, 1016))
+            mouse.activeEncoding = 'DEFAULT';
+        TerminalBridgeHelpers.dropForeignKeyboardState(keyboardProtocol, keyboardOwners, foregroundGroups);
+        syncModes();
+    }
+
     term.onData((data) => {
         // Replayed output was answered once already; do not answer its
         // queries again.
@@ -1285,6 +1388,7 @@ if (typeof module === 'object' && module.exports)
     for (const prefix of ['>', '<', '=', '?']) {
         term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
             const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
+            TerminalBridgeHelpers.noteKittyOwner(keyboardProtocol, keyboardOwners, prefix, term.buffer.active.type, writerGroup);
             if (reply && !replaying)
                 native.sendInput(reply);
             syncModes();
@@ -1296,6 +1400,8 @@ if (typeof module === 'object' && module.exports)
             const reply = TerminalBridgeHelpers.modifyOtherKeysCsi(keyboardProtocol, prefix, final, params);
             if (reply === null)
                 return false;
+            if (prefix === '>')
+                keyboardOwners.modifyOtherKeys = writerGroup;
             if (reply && !replaying)
                 native.sendInput(reply);
             syncModes();
@@ -1306,11 +1412,16 @@ if (typeof module === 'object' && module.exports)
     // a program that crashed with the protocol on cannot leave keys garbled.
     term.parser.registerEscHandler({final: 'c'}, () => {
         keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+        keyboardOwners = TerminalBridgeHelpers.createKeyboardOwners();
+        // The lines are gone; xterm.js does not say so to their markers.
+        for (const mark of shellMarks)
+            mark.marker.dispose();
+        shellMarks = [];
         syncModes();
         return false;
     });
     // Window title (OSC 0 and 2), for the session's tab.
-    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    term.onTitleChange((title) => syncPropLater('title', TerminalBridgeHelpers.cleanText(title, 100)));
     // The bell, for the session overview and an optional notification.
     // At most one bell message per 250 ms, so a flood of BEL bytes cannot
     // swamp the app.
@@ -1326,7 +1437,7 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(7, (data) => {
         const path = TerminalBridgeHelpers.parseOsc7(data);
         if (path !== null)
-            syncProp('workingDirectory', path);
+            syncPropLater('workingDirectory', path);
         return true;
     });
     // Shell integration marks (OSC 133): prompts and command output.
@@ -1336,11 +1447,23 @@ if (typeof module === 'object' && module.exports)
             return true;
         const marker = term.registerMarker(0);
         if (marker) {
-            shellMarks.push({type, marker, column: term.buffer.active.cursorX});
-            shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
+            // One mark of a type for each line, and 2000 in all; xterm.js
+            // keeps the others until they are disposed of.
+            const screen = term.buffer.active.type;
+            const next = [];
+            for (const mark of shellMarks) {
+                if (mark.type === type && mark.screen === screen && mark.marker.line === marker.line)
+                    mark.marker.dispose();
+                if (!mark.marker.isDisposed)
+                    next.push(mark);
+            }
+            next.push({type, screen, marker, column: term.buffer.active.cursorX});
+            for (const mark of next.splice(0, next.length - 2000))
+                mark.marker.dispose();
+            shellMarks = next;
             syncProp('hasPromptMarks', true);
             // A or B: the shell waits for a command; C: one is running.
-            syncProp('shellState', type);
+            syncPropLater('shellState', type);
         }
         return true;
     });
@@ -1349,8 +1472,8 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(9, (data) => {
         const progress = TerminalBridgeHelpers.parseProgress(data);
         if (progress) {
-            syncProp('progressState', progress.state);
-            syncProp('progressValue', progress.value);
+            syncPropLater('progressState', progress.state);
+            syncPropLater('progressValue', progress.value);
             return true;
         }
         postNotification(TerminalBridgeHelpers.parseNotification(9, data));
@@ -1773,6 +1896,13 @@ if (typeof module === 'object' && module.exports)
             term.selectLines(range.start, range.end);
             return linesText(range.start, range.end);
         },
+        setWriterToken(token) {
+            writerToken = String(token);
+        },
+        // For tests: the prompt marks kept, and all markers in xterm.js.
+        markCounts() {
+            return [shellMarks.length, term.markers.length];
+        },
         // Output shown before the web content process was restarted.
         // Recent output, then the modes the program had set (modePrefix),
         // after the web content process was restarted.
@@ -1783,8 +1913,13 @@ if (typeof module === 'object' && module.exports)
                 afterWrite();
             });
         },
-        paste(text) {
-            const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
+        // expected: the bracketed paste mode the app asked its question by.
+        // Pastes nothing and returns 'mode' when the program changed it since.
+        paste(text, expected) {
+            const bracketed = !!term.modes.bracketedPasteMode;
+            if (expected !== undefined && !!expected !== bracketed)
+                return 'mode';
+            const data = TerminalBridgeHelpers.preparePaste(text, bracketed);
             if (data.length > 0)
                 native.sendInput(data);
             term.scrollToBottom();
@@ -2273,6 +2408,7 @@ if (typeof module === 'object' && module.exports)
         scheduleAnnouncement();
         scheduleScrollSync();
         syncModes();
+        flushLaterProps(); // the timer of a hidden page can be very late
     }
 
     function syncModes() {
@@ -2283,7 +2419,7 @@ if (typeof module === 'object' && module.exports)
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
         syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
         syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
-        syncProp('modePrefix', TerminalBridgeHelpers.modePrefix({
+        const prefix = TerminalBridgeHelpers.modePrefix({
             alternate: term.buffer.active.type === 'alternate',
             applicationCursor: modes?.applicationCursorKeysMode,
             applicationKeypad: modes?.applicationKeypadMode,
@@ -2295,7 +2431,39 @@ if (typeof module === 'object' && module.exports)
             kittyAlternate: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'alternate'),
             modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
             cursorHidden: term._core?.coreService?.isCursorHidden,
-        }));
+        });
+        // With who wrote last: after a reload the modes are that program's,
+        // also when it is the session's first process, and end with it.
+        syncProp('modePrefix', prefix && writerToken !== null && writerGroup ?
+            `\x1b]6975;${writerToken};${writerGroup};${writerSession}\x07${prefix}` : prefix);
+    }
+
+    // For what output can change thousands of times a second and the app only
+    // shows: at once, then at most ten times a second, always the last value.
+    const laterProps = new Map();
+    let laterPropsTimer = null;
+    let laterPropsSent = -Infinity;
+
+    function syncPropLater(name, value) {
+        laterProps.set(name, value);
+        flushLaterProps();
+    }
+
+    function flushLaterProps() {
+        if (laterProps.size === 0)
+            return;
+        const wait = laterPropsSent + 100 - performance.now();
+        if (wait > 0) {
+            laterPropsTimer ??= setTimeout(() => {
+                laterPropsTimer = null;
+                flushLaterProps();
+            }, wait);
+            return;
+        }
+        laterPropsSent = performance.now();
+        for (const [name, value] of laterProps)
+            syncProp(name, value);
+        laterProps.clear();
     }
 
     function syncProp(name, value) {

@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1423,7 +1424,7 @@ static void self(void) {
     static const struct { const char *path, *part; } files[] = {
         {"/proc/filesystems", "nodev\tproc\n"}, {"/proc/self/mounts", " /proc proc "}, {"/proc/self/mountinfo", " - proc "},
         {"/proc/mounts", " / "}, {"/proc/meminfo", "SwapFree:"},
-        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "},
+        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "}, {"/proc/stat", "\ncpu0 "}, {"/proc/stat", "\nprocs_running "},
         {"/proc/version", "Linux version "}, {"/proc/uptime", "."}, {"/proc/loadavg", "/"},
         {"/proc/self/limits", "Max open files "}, {"/proc/self/limits", "Max core file size "}, {"/proc/self/cgroup", "::/"},
         {"/proc/net/dev", "    lo:"},
@@ -1445,6 +1446,21 @@ static void self(void) {
     for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
         CHECK(number(numbers[i].path) >= numbers[i].least, numbers[i].path);
     CHECK(sysconf(_SC_NPROCESSORS_ONLN) >= 1, "their number");
+    // The processors' times, which top and htop show: ten numbers in each line,
+    // and those of all together in the first.
+    unsigned long long ticks[2][11] = {{0}};
+    int shown = 0, whole = 1;
+    char *stats = strdup(slurp("/proc/stat")), *rest = NULL;
+    for (char *line = strtok_r(stats, "\n", &rest); line != NULL && strncmp(line, "cpu", 3) == 0; line = strtok_r(NULL, "\n", &rest), shown++) {
+        unsigned long long t[10];
+        whole &= sscanf(line + strcspn(line, " "), "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                t, t + 1, t + 2, t + 3, t + 4, t + 5, t + 6, t + 7, t + 8, t + 9) == 10;
+        for (int i = 0; whole && i < 10; i++)
+            ticks[shown > 0][10] += t[i];
+    }
+    free(stats);
+    CHECK(whole && shown == 1 + sysconf(_SC_NPROCESSORS_CONF) && ticks[0][10] > 0, "a line for each processor");
+    CHECK(ticks[1][10] >= ticks[0][10] * 98 / 100 && ticks[1][10] <= ticks[0][10] * 102 / 100 + 100, "which add up to the first");
     int fd = open("/proc/self/auxv", O_RDONLY);
     unsigned long pair[2], size = 0;
     while (fd >= 0 && read(fd, pair, sizeof(pair)) == sizeof(pair) && pair[0] != 0)
@@ -1462,12 +1478,25 @@ static void self(void) {
     stat("born", &a);
     CHECK(st.stx_ino == a.st_ino && st.stx_mtime.tv_sec == a.st_mtim.tv_sec && st.stx_mtime.tv_nsec == a.st_mtim.tv_nsec &&
             st.stx_ctime.tv_sec == a.st_ctim.tv_sec && st.stx_ctime.tv_nsec == a.st_ctim.tv_nsec, "as stat has it");
-    CHECK(!(st.stx_mask & 0x800) || st.stx_btime.tv_sec >= a.st_mtim.tv_sec - 2, "when it was made");
+    CHECK((st.stx_mask & 0x800) && st.stx_btime.tv_sec <= a.st_ctim.tv_sec && st.stx_btime.tv_sec >= a.st_ctim.tv_sec - 5, "when it was made");
+    struct timespec past[2] = {{.tv_sec = 1000000000}, {.tv_sec = 1000000000}};
+    WORKS(utimensat(AT_FDCWD, "born", past, 0), "an older time");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0xfff, &link) == 0 && link.stx_mtime.tv_sec == 1000000000 && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_sec == st.stx_btime.tv_sec && link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "does not change that");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0x7ff, &link) == 0 && !(link.stx_mask & 0x800), "which was not asked for");
+    CHECK(file_status(AT_FDCWD, "/proc/self/status", 0, 0xfff, &link) == 0 && !(link.stx_mask & 0x800) && link.stx_btime.tv_sec == 0,
+            "a file that was never made");
+    fd = open("/dev/shm", O_TMPFILE | O_RDWR, 0600);
+    if (fd >= 0)
+        CHECK(file_status(fd, "", AT_EMPTY_PATH, 0xfff, &link) == 0 && (link.stx_mask & 0x800) &&
+                link.stx_btime.tv_sec >= st.stx_btime.tv_sec - 1, "when one in memory was made");
+    close(fd);
     WORKS(symlink("born", "alias"), "a link");
     CHECK(file_status(AT_FDCWD, "alias", AT_SYMLINK_NOFOLLOW, 0xfff, &link) == 0 && S_ISLNK(link.stx_mode) && link.stx_size == 4,
             "statx of a link");
     fd = open("born", O_RDONLY);
-    CHECK(file_status(fd, "", AT_EMPTY_PATH, 1, &link) == 0 && link.stx_ino == st.stx_ino, "statx by descriptor");
+    CHECK(file_status(fd, "", AT_EMPTY_PATH, 0x801, &link) == 0 && link.stx_ino == st.stx_ino && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "statx by descriptor");
     FAILS(file_status(fd, "", 0, 1, &link), ENOENT, "without the flag");
     FAILS(file_status(AT_FDCWD, "born", 0x100000, 1, &link), EINVAL, "an unknown flag");
     FAILS(file_status(AT_FDCWD, "born", 0, 0x80000000U, &link), EINVAL, "an unknown field");
@@ -1665,10 +1694,18 @@ static void typing(int master, int slave) {
         much[i] = i % 71 == 70 ? '\n' : 'a' + i % 26;
     ssize_t taken = write(again, much, sizeof(much));
     CHECK(taken > 0 && taken < (ssize_t) sizeof(much), "a part of much");
+    // Linux moves what was written to the master in the background, which can
+    // make room again between the write and the poll: then once more.
     ssize_t more;
-    while ((more = write(again, much + taken, sizeof(much) - taken)) > 0)
-        taken += more;
-    CHECK(more == -1 && errno == EAGAIN && ready(again, POLLOUT, 0) == 0, "until it is full");
+    int room = 0;
+    for (int i = 0; i < 20; i++) {
+        while ((more = write(again, much + taken, sizeof(much) - taken)) > 0)
+            taken += more;
+        if (more != -1 || errno != EAGAIN || (room = ready(again, POLLOUT, 0)) == 0)
+            break;
+        nap(10);
+    }
+    CHECK(more == -1 && errno == EAGAIN && room == 0, "until it is full");
     fcntl(master, F_SETFL, O_NONBLOCK);
     size_t arrived = 0;
     int full = 0;
@@ -1713,7 +1750,210 @@ static int open_pty(char *name, size_t size) {
 }
 
 // tmux, sshd, and script: a session on a terminal of its own.
+struct reads {
+    int fd;
+    size_t size;
+    ssize_t got;
+    int error;
+    char text[64];
+};
+
+static void *read_once(void *arg) {
+    struct reads *r = arg;
+    r->got = read(r->fd, r->text, r->size);
+    r->error = errno;
+    return NULL;
+}
+
+// What the settings and the end of a terminal mean for a reader that sleeps.
+static void sleeping_readers(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name)), slave = open(name, O_RDWR | O_NOCTTY);
+    struct termios lines, keys;
+    tcgetattr(slave, &lines);
+    lines.c_lflag &= ~ECHO;
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "no echo");
+    keys = lines;
+    keys.c_lflag &= ~ICANON;
+    keys.c_cc[VMIN] = 1, keys.c_cc[VTIME] = 0;
+
+    // One that waits for a line gets what was typed once keys are read.
+    pthread_t thread;
+    struct reads r = {.fd = slave, .size = 10};
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    type(master, "ab");
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &keys), "read keys");
+    pthread_join(thread, NULL);
+    CHECK(r.got == 2 && memcmp(r.text, "ab", 2) == 0, "a reader that slept as ICANON went off");
+
+    // One that slept before anything was typed goes on in the new way.
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "read lines");
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &keys), "read keys");
+    nap(50);
+    type(master, "c");
+    pthread_join(thread, NULL);
+    CHECK(r.got == 1 && r.text[0] == 'c', "a reader that slept before a key was typed");
+
+    // And back: what waits is a line then.
+    type(master, "de");
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "read lines");
+    CHECK(ready(slave, POLLIN, 1000) & POLLIN && read(slave, r.text, 10) == 2 && memcmp(r.text, "de", 2) == 0,
+            "keys that waited as ICANON came on");
+
+    // A line that is too long keeps its end.
+    static char much[6000], back[6000];
+    memset(much, 'a', sizeof(much));
+    CHECK(write(master, much, sizeof(much)) == sizeof(much) && write(master, "\n", 1) == 1, "a long line");
+    CHECK(read(slave, back, sizeof(back)) == 4096 && back[4094] == 'a' && back[4095] == '\n', "as much as fits");
+
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    close(master);
+    pthread_join(thread, NULL);
+    CHECK(r.got == -1 && r.error == EIO, "a reader that slept as the master was closed");
+    CHECK(read(slave, back, 1) == 0 && read(slave, back, 0) == 0, "one after it");
+    FAILS(write(slave, "", 0), EIO, "a write of nothing");
+    FAILS(tcflow(slave, TCOON), EIO, "tcflow");
+    FAILS(ioctl(slave, 0x12345, 0), EIO, "an ioctl that is none");
+    FAILS(tcsetpgrp(slave, getpgrp()), ENOTTY, "tcsetpgrp");
+    close(slave);
+}
+
+// A program may hold both ends, and write before it reads.
+static void both_ends(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name)), slave = open(name, O_RDWR | O_NOCTTY);
+    static char out[10000], in[20000];
+    for (int round = 0; round < 3; round++) {
+        for (size_t i = 0; i < sizeof(out); i++)
+            out[i] = 'a' + (i + round) % 26;
+        CHECK(write(slave, out, 5000) == 5000, "a write of 5000 bytes that nobody reads yet");
+        CHECK(write(slave, out + 5000, 1000) == 1000, "and more");
+        size_t got = 0;
+        // In uneven pieces, with more written meanwhile.
+        for (size_t size = 1; got < 7000; size = size * 3 % 1021 + 1) {
+            if (got == 0 && size == 1)
+                CHECK(write(slave, out + 6000, 1000) == 1000, "more again");
+            ssize_t n = read(master, in + got, size);
+            if (n <= 0)
+                break;
+            got += (size_t) n;
+        }
+        CHECK(got == 7000 && memcmp(in, out, got) == 0, "all of it arrives");
+    }
+    // It ends somewhere, and there is room again after a read.
+    fcntl(slave, F_SETFL, O_NONBLOCK);
+    size_t written = 0;
+    ssize_t n;
+    while ((n = write(slave, out, sizeof(out))) > 0 && written < 1 << 20)
+        written += (size_t) n;
+    CHECK(n == -1 && errno == EAGAIN && written >= 5000 && written <= 1 << 17, "a full terminal");
+    CHECK(!(ready(slave, POLLOUT, 0) & POLLOUT), "poll of a full terminal");
+    size_t back = 0;
+    while (back < written && (n = read(master, in, sizeof(in))) > 0)
+        back += (size_t) n;
+    CHECK(back == written, "what was written");
+    CHECK(ready(slave, POLLOUT, 1000) == POLLOUT, "room again");
+    close(slave), close(master);
+}
+
+// Job control asked for at the master is about the terminal.
+static void from_the_master(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name));
+    int on = 1, off = 0, locked = -1;
+    CHECK(ioctl(master, 0x40045431, &on) == 0 && ioctl(master, 0x80045439, &locked) == 0 && locked == 1, "TIOCGPTLCK");
+    CHECK(ioctl(master, 0x40045431, &off) == 0 && ioctl(master, 0x80045439, &locked) == 0 && locked == 0, "unlocked");
+    pid_t pid = fork();
+    if (pid == 0) {
+        int before = failures;
+        char c;
+        setsid();
+        FAILS(tcsetpgrp(master, getpid()), ENOTTY, "tcsetpgrp of no terminal of this session");
+        int only = open(name, O_WRONLY | O_NOCTTY), slave = open(name, O_RDWR | O_NOCTTY);
+        if (geteuid() != 0)
+            FAILS(ioctl(only, TIOCSCTTY, 0), EPERM, "take one that cannot be read");
+        WORKS(ioctl(master, TIOCSCTTY, 0), "take the terminal by its master");
+        CHECK(tcgetsid(slave) == getpid() && foreground(slave) == getpid() && foreground(master) == getpid(), "it is this session's");
+        CHECK(open("/dev/tty", O_RDWR) >= 0, "/dev/tty");
+        // Another session cannot take it, by either end.
+        pid_t other = fork();
+        if (other == 0) {
+            setsid();
+            int bad = ioctl(master, TIOCSCTTY, 0) != -1 || ioctl(slave, TIOCSCTTY, 0) != -1;
+            bad |= tcsetpgrp(master, getpid()) != -1 || errno != ENOTTY;
+            _exit(bad);
+        }
+        CHECK(status_of(other) == 0, "another session");
+        FAILS(tcsetpgrp(master, 999999), ESRCH, "a group that is not there");
+        FAILS(tcsetpgrp(master, getppid()), EPERM, "one of another session");
+        FAILS(ioctl(master, TIOCNOTTY), ENOTTY, "TIOCNOTTY of the master");
+
+        // A process that leads no group will do.
+        pid_t child = fork();
+        if (child == 0) {
+            pause();
+            _exit(0);
+        }
+        CHECK(tcsetpgrp(slave, child) == 0 && foreground(slave) == child, "a process that leads no group");
+        signal(SIGTTOU, SIG_IGN);
+        CHECK(tcsetpgrp(master, getpid()) == 0 && foreground(slave) == getpid(), "tcsetpgrp by the master");
+        signal(SIGTTOU, SIG_DFL);
+        kill(child, SIGKILL);
+        status_of(child);
+
+        FAILS(ioctl(master, 0x40045436, SIGHUP), EINVAL, "TIOCSIG with another signal");
+        catch(SIGINT, SA_RESTART);
+        seen[SIGINT] = 0;
+        WORKS(ioctl(master, 0x40045436, SIGINT), "TIOCSIG");
+        for (int i = 0; i < 100 && seen[SIGINT] == 0; i++)
+            nap(10);
+        CHECK(seen[SIGINT] == 1, "its signal");
+
+        // A background job: what stops it and what does not.
+        for (int i = 0; i < 4; i++) {
+            child = fork();
+            if (child == 0) {
+                setpgid(0, 0);
+                signal(SIGTTOU, SIG_DFL);
+                _exit(i == 0 ? tcdrain(master) != 0 : i == 1 ? tcflow(master, TCOON) != 0 :
+                        i == 2 ? read(slave, &c, 0) != 0 : tcdrain(slave) != 0);
+            }
+            setpgid(child, child);
+            int status;
+            waitpid(child, &status, WUNTRACED);
+            CHECK(i < 2 ? status == 0 : WIFSTOPPED(status) && WSTOPSIG(status) == (i == 2 ? SIGTTIN : SIGTTOU),
+                    "a call of a background job");
+            if (WIFSTOPPED(status)) {
+                kill(child, SIGKILL);
+                status_of(child);
+            }
+        }
+
+        // The signal of a terminal that is given up comes from who gives it.
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGHUP);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        siginfo_t info;
+        struct timespec limit = {5, 0};
+        WORKS(ioctl(slave, TIOCNOTTY), "TIOCNOTTY");
+        CHECK(sigtimedwait(&set, &info, &limit) == SIGHUP && info.si_code == SI_USER && info.si_pid == getpid(), "its SIGHUP");
+        _exit(failures != before);
+    }
+    CHECK(status_of(pid) == 0, "job control from the master");
+    close(master);
+}
+
 static void terminals(void) {
+    sleeping_readers();
+    both_ends();
+    from_the_master();
     char name[64], text[256];
     int master = open_pty(name, sizeof(name));
     int slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC), file = open("plain", O_RDWR | O_CREAT, 0600);
@@ -1808,11 +2048,16 @@ static void terminals(void) {
         // The terminal goes away.
         catch(SIGHUP, SA_RESTART);
         ssize_t n;
-        CHECK(write(up[1], "h", 1) == 1 && ((n = read(tty, &c, 1)) == 0 || errno == EIO) && n <= 0 && read(tty, &c, 1) == 0,
-                "the end of the terminal");
+        CHECK(write(up[1], "h", 1) == 1 && ((n = read(tty, &c, 1)) == 0 || errno == EIO) && n <= 0, "the end of the terminal");
+        // Linux wakes the reader first, with EIO, and hangs up after that:
+        // from the signal on, a read gives the end of the file.
+        for (int i = 0; i < 500 && seen[SIGHUP] == 0; i++)
+            nap(10);
         CHECK(seen[SIGHUP] == 1, "SIGHUP");
+        CHECK(read(tty, &c, 1) == 0, "the end of the file after it");
         FAILS(write(tty, "x", 1), EIO, "write to it");
         CHECK(ready(slave, POLLIN, 0) & POLLHUP, "poll it");
+        CHECK(seen[SIGHUP] == 1, "no second SIGHUP");
         _exit(failures != before);
     }
     close(slave), close(up[1]), close(down[0]);
@@ -1843,8 +2088,14 @@ static void terminals(void) {
         _exit(foreground(slave) != getpid() || write(slave, "bye\n", 4) != 4);
     }
     CHECK(status_of(pid) == 0, "opened without O_NOCTTY");
-    CHECK(ready(master, POLLIN, 1000) == (POLLIN | POLLHUP) && read(master, text, 64) == 5 && memcmp(text, "bye\r\n", 5) == 0, "its last words");
-    FAILS(read(master, text, 64), EIO, "then nobody is there");
+    CHECK(ready(master, POLLIN, 1000) == (POLLIN | POLLHUP), "its last words are there");
+    // Linux can hand them over in two pieces.
+    size_t words = 0;
+    ssize_t piece;
+    while ((piece = read(master, text + words, 64)) > 0 && words < 64)
+        words += piece;
+    CHECK(piece == -1 && errno == EIO, "then nobody is there");
+    CHECK(words == 5 && memcmp(text, "bye\r\n", 5) == 0, "its last words");
     CHECK(ready(master, POLLIN, 0) == POLLHUP, "poll tells it too");
     // It works again when another program opens it.
     slave = open(name, O_RDWR | O_NOCTTY);
@@ -1882,6 +2133,76 @@ static void terminals(void) {
     }
     CHECK(status_of(pid) == 0, "the daemon's own checks");
     close(master);
+}
+
+// A new file in a folder that gives it a group its maker is not in.
+struct wanted { uint64_t flags, mode, resolve; };
+static void made(const char *dir, int way, mode_t mode, mode_t kept, const char *what) {
+    static const char *ways[] = {"creat", "openat2", "O_TMPFILE", "mknod", "mkfifo"};
+    char path[256], text[128];
+    snprintf(path, sizeof(path), "%s/new", dir);
+    int fd = -1, res = 0;
+    if (way == 0) {
+        fd = res = creat(path, mode);
+    } else if (way == 1) {
+        struct wanted how = {.flags = O_WRONLY | O_CREAT | O_EXCL, .mode = mode};
+        fd = res = syscall(437, AT_FDCWD, path, &how, sizeof(how));
+    } else if (way == 2) {
+        fd = res = open(dir, O_TMPFILE | O_RDWR, mode);
+        if (fd < 0 && errno == EOPNOTSUPP)
+            return;
+    } else {
+        res = mknod(path, (way == 3 ? S_IFREG : S_IFIFO) | mode, 0);
+    }
+    struct stat st = {0};
+    snprintf(text, sizeof(text), "%s of a file with %04o, %s", ways[way], (unsigned) mode, what);
+    CHECK(res >= 0 && (fd >= 0 ? fstat(fd, &st) : lstat(path, &st)) == 0 && (st.st_mode & 07777) == kept, text);
+    if (res >= 0 && (st.st_mode & 07777) != kept)
+        printf("  got %04o in %s\n", (unsigned) st.st_mode & 07777, dir);
+    if (fd >= 0)
+        close(fd);
+    unlink(path);
+}
+static void groups(void) {
+    if (geteuid() != 0)
+        return; // Only root can give a folder to another group.
+    static const char *places[] = {".", "/dev/shm", "/tmp"};
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        char dir[128], plain[128];
+        snprintf(dir, sizeof(dir), "%s/setgid.%d", places[i], getpid());
+        snprintf(plain, sizeof(plain), "%s/plain.%d", places[i], getpid());
+        if (mkdir(dir, 0777) != 0 || mkdir(plain, 0777) != 0)
+            continue;
+        WORKS(chown(dir, 0, 7) | chmod(dir, 02777) | chmod(plain, 0777), "a folder of another group");
+        pid_t pid = fork();
+        if (pid == 0) {
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(0, NULL) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "an ordinary user");
+            for (int way = 0; way < 5; way++) {
+                umask(0);
+                made(strrchr(dir, '/') + 1, way, 02777, 0777, "whose group is another");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which the group cannot run");
+                made(strrchr(plain, '/') + 1, way, 02777, 02777, "in the maker's own group");
+                umask(010);
+                made(strrchr(dir, '/') + 1, way, 02777, 0767, "whose umask takes the group's execution");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which had none, with that umask");
+            }
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files in a setgid folder");
+        pid = fork();
+        if (pid == 0) {
+            gid_t seven = 7;
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(1, &seven) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "a member");
+            umask(010);
+            for (int way = 0; way < 5; way++)
+                made(strrchr(dir, '/') + 1, way, 02777, 02767, "made by a member of the group");
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files of a member");
+        rmdir(dir), rmdir(plain);
+    }
 }
 
 static struct sockaddr_un unix_name(const char *path) {
@@ -2147,7 +2468,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"git", git}, {"sqlite", sqlite}, {"packages", packages}, {"processes", processes}, {"jobserver", jobserver},
         {"loops", loops}, {"watches", watches}, {"agents", agents}, {"network", network}, {"memory", memory}, {"self", self},
-        {"terminals", terminals}, {"records", records},
+        {"terminals", terminals}, {"records", records}, {"groups", groups},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (argc < 2 || strcmp(argv[1], parts[i].name) == 0)

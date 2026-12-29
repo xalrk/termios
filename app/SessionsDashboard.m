@@ -140,6 +140,28 @@ static BOOL program_running_now(TerminalSession *session) {
     return group > 0 && group != session.pid;
 }
 
+// Whether the session has a process besides its shell, such as a job in the
+// background. login may run the shell as a child instead of becoming it.
+static BOOL has_other_processes(TerminalSession *session) {
+    BOOL found = NO;
+#if SESSIONS_GUEST
+    if (session.startFailed)
+        return NO; // gone, and another process can have its number
+    lock(&pids_lock);
+    for (int id = 1; id <= MAX_PID && !found; id++) {
+        struct task *task = id != session.pid ? pid_get_task((dword_t) id) : NULL;
+        if (task == NULL || task->exiting || task->group == NULL || task->group->leader != task ||
+                task->group->sid != session.pid)
+            continue;
+        struct task *parent = task->parent;
+        found = parent == NULL || parent->pid != session.pid ||
+                strncmp(parent->comm, "login", sizeof(parent->comm)) != 0;
+    }
+    unlock(&pids_lock);
+#endif
+    return found;
+}
+
 #if SESSIONS_GUEST
 
 // --- termios-sessions ---
@@ -264,6 +286,8 @@ typedef NS_ENUM(NSInteger, SessionsSection) {
 // A row is swiped open or its menu is shown: reloading would close it.
 @property BOOL interacting;
 @property BOOL reloadPending;
+// The sections and rows on screen (see shape).
+@property NSArray *shownShape;
 @end
 
 @implementation SessionsDashboardViewController
@@ -438,8 +462,52 @@ typedef NS_ENUM(NSInteger, SessionsSection) {
     }
     self.reloadPending = NO;
     [self updateSections];
-    [self.tableView reloadData];
+    // The same rows only get their new texts: a reload every two seconds
+    // would take VoiceOver's place in the list and the position of a touch.
+    NSArray *shape = [self shape];
+    if ([shape isEqualToArray:self.shownShape]) {
+        [self updateShownRows];
+    } else {
+        self.shownShape = shape;
+        [self.tableView reloadData];
+    }
     [self scrollToHighlightedKept];
+}
+
+// Which rows there are, in order, without what they say.
+- (NSArray *)shape {
+    NSMutableArray *shape = [NSMutableArray array];
+    for (NSNumber *section in self.sections) {
+        NSMutableArray *names = [NSMutableArray arrayWithObject:section];
+        for (NSDictionary *row in [self rowsOf:(SessionsSection) section.integerValue])
+            [names addObject:row[@"id"] ?: row[@"name"] ?: row[@"title"] ?: @""];
+        [shape addObject:names];
+    }
+    [shape addObject:@(self.footer.length > 0)];
+    return shape;
+}
+
+- (void)updateShownRows {
+    BOOL changed = NO;
+    for (NSIndexPath *path in self.tableView.indexPathsForVisibleRows) {
+        UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:path];
+        if (cell == nil)
+            continue;
+        NSString *text = cell.textLabel.text, *detail = cell.detailTextLabel.text;
+        [self fillCell:cell atIndexPath:path];
+        changed = changed || ![text ?: @"" isEqualToString:cell.textLabel.text ?: @""] ||
+                ![detail ?: @"" isEqualToString:cell.detailTextLabel.text ?: @""];
+        if (changed)
+            [cell setNeedsLayout];
+    }
+    UITableViewHeaderFooterView *footer = [self.tableView footerViewForSection:(NSInteger) self.sections.count - 1];
+    if (footer != nil && self.footer.length > 0 && ![footer.textLabel.text isEqualToString:self.footer]) {
+        footer.textLabel.text = self.footer;
+        [footer setNeedsLayout];
+        changed = YES;
+    }
+    if (changed)
+        [self.tableView performBatchUpdates:nil completion:nil]; // the heights
 }
 
 // Once: the kept program a widget's link named, when the list has it.
@@ -546,6 +614,11 @@ static NSString *join(NSArray<NSString *> *parts) {
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Row"] ?:
             [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"Row"];
+    [self fillCell:cell atIndexPath:indexPath];
+    return cell;
+}
+
+- (void)fillCell:(UITableViewCell *)cell atIndexPath:(NSIndexPath *)indexPath {
     cell.textLabel.attributedText = nil;
     cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     cell.textLabel.textColor = UIColor.labelColor;
@@ -565,7 +638,7 @@ static NSString *join(NSArray<NSString *> *parts) {
         cell.textLabel.numberOfLines = 0;
         cell.detailTextLabel.text = nil;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
+        return;
     }
     switch (kind) {
         case SessionsSectionQuestions: {
@@ -640,7 +713,6 @@ static NSString *join(NSArray<NSString *> *parts) {
             break;
         }
     }
-    return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -851,11 +923,12 @@ static NSString *join(NSArray<NSString *> *parts) {
             [delegate closeSessionWithoutAsking:session];
         [weakSelf refreshApp];
     };
-    if (!program_running(row) && !program_running_now(session)) {
+    if (!program_running(row) && !program_running_now(session) && !has_other_processes(session)) {
         close();
         return;
     }
-    NSString *program = sessions_clean_text(row[@"program"], 32);
+    // At the prompt the name is the shell's, not that of what still runs.
+    NSString *program = program_running(row) ? sessions_clean_text(row[@"program"], 32) : @"";
     [self confirm:[NSString stringWithFormat:@"Close Session %@?", row[@"id"]]
             message:[NSString stringWithFormat:@"%@ is running in it and will be stopped.",
                     program.length > 0 ? sessions_isolate(program) : @"A program"]

@@ -70,8 +70,12 @@ NSNotificationName const GuestPolicyChangedNotification = @"GuestPolicyChangedNo
 static pthread_mutex_t policy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guest_policy policy;
 static struct guest_session session;
-// Counts the times session grants and holds were ended; under policy_lock.
+// Counts the times session grants and holds were ended, by leaving the app or by
+// a changed setting; under policy_lock.
 static unsigned long grant_epoch;
+// See guest_policy_departures in the header; written under policy_lock.
+static _Atomic unsigned long departures;
+static __thread unsigned long request_departures;
 static bool loaded;
 static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
 static OSStatus storage_status;
@@ -592,6 +596,7 @@ static int request(enum guest_capability capability, const char *target, const c
     if (prompted != NULL)
         *prompted = false;
     thread_requests++;
+    request_departures = departures;
     last_status_text[0] = '\0';
     if (info == NULL) {
         snprintf(last_denial, sizeof(last_denial), "unknown capability");
@@ -620,14 +625,16 @@ static int request(enum guest_capability capability, const char *target, const c
             decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(), request_scope,
                     url_context.saved_signins, now());
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
-                        GUEST_ANSWER_ONCE, now());
+                guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                        url_context.saved_signins, true, false, GUEST_ANSWER_ONCE, now());
             if (decision.reason == GUEST_REASON_HELD)
                 hold_logged = !guest_session_hold_refused(&session, capability, key, now());
             pthread_mutex_unlock(&policy_lock);
-            // Short rate-limit waits are waited out rather than refused.
+            // Short rate-limit waits are waited out rather than refused, except
+            // on the main thread, which must never sleep: refused there.
             bool limited = decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT;
-            if (decision.verdict != GUEST_VERDICT_DENY || !limited || decision.retry_after > RATE_WAIT_LIMIT)
+            if (decision.verdict != GUEST_VERDICT_DENY || !limited || decision.retry_after > RATE_WAIT_LIMIT ||
+                    [NSThread isMainThread])
                 break;
             if (!wait_cancellable(decision.retry_after + 0.05)) {
                 answer = GUEST_ANSWER_CANCELLED;
@@ -649,8 +656,8 @@ static int request(enum guest_capability capability, const char *target, const c
                 decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(),
                         request_scope, url_context.saved_signins, now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                    guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
-                        GUEST_ANSWER_ONCE, now());
+                    guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                            url_context.saved_signins, true, false, GUEST_ANSWER_ONCE, now());
                 if (decision.reason == GUEST_REASON_HELD)
                     hold_logged = !guest_session_hold_refused(&session, capability, key, now());
                 pthread_mutex_unlock(&policy_lock);
@@ -714,7 +721,7 @@ static int request(enum guest_capability capability, const char *target, const c
                     // request, but is never granted anything.
                     pthread_mutex_lock(&policy_lock);
                     // Grants and holds ended while the prompt was up (the
-                    // app went to the background): the answer counts for
+                    // app went to the background, a setting changed): the answer counts for
                     // this request only.
                     enum guest_answer kept = answer;
                     if (grant_epoch != epoch && answer == GUEST_ANSWER_SESSION)
@@ -722,11 +729,11 @@ static int request(enum guest_capability capability, const char *target, const c
                     else if (grant_epoch != epoch && answer == GUEST_ANSWER_HOLD)
                         kept = GUEST_ANSWER_DENY;
                     if (!test)
-                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, allowed,
-                                shown, kept, now());
+                        guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                                url_context.saved_signins, allowed, shown, kept, now());
                     else
-                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, false,
-                                shown, allowed ? GUEST_ANSWER_CANCELLED : answer, now());
+                        guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                                url_context.saved_signins, false, shown, allowed ? GUEST_ANSWER_CANCELLED : answer, now());
                     pthread_mutex_unlock(&policy_lock);
                 } else {
                     asked = false;
@@ -820,16 +827,21 @@ const char *guest_policy_last_denial(void) {
     return last_denial;
 }
 
-bool guest_policy_allowed_now(enum guest_capability capability, const char *target) {
+// saved_signins: for a page that uses them (guest_policy_decide_signed_in).
+static bool allowed_now(enum guest_capability capability, const char *target, bool saved_signins) {
     char key[GUEST_POLICY_KEY_MAX];
     if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    bool allowed = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(), request_scope,
-            now()).verdict == GUEST_VERDICT_ALLOW;
+    bool allowed = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(), request_scope,
+            saved_signins, now()).verdict == GUEST_VERDICT_ALLOW;
     pthread_mutex_unlock(&policy_lock);
     return allowed;
+}
+
+bool guest_policy_allowed_now(enum guest_capability capability, const char *target) {
+    return allowed_now(capability, target, false);
 }
 
 bool guest_policy_allowed_always(enum guest_capability capability, const char *target) {
@@ -947,8 +959,25 @@ int guest_policy_command_done(const char *command, int status) {
     return status;
 }
 
+void guest_policy_used(enum guest_capability capability) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_grant_used(&session, capability, "", now());
+    pthread_mutex_unlock(&policy_lock);
+}
+
+unsigned long guest_policy_departures(void) {
+    return departures;
+}
+
+unsigned long guest_policy_departures_at_request(void) {
+    return request_departures;
+}
+
 int guest_policy_device_open(enum guest_capability capability) {
-    return guest_policy_request(capability, "", NULL) == 0 ? 0 : _EACCES;
+    // An open file goes on being read, which the question's buttons do not say.
+    const char *detail = capability == GUEST_CAP_LOCATION ?
+            "Opens /dev/location. Allow Once lasts until the program closes it or you leave Termios." : NULL;
+    return guest_policy_request(capability, "", detail) == 0 ? 0 : _EACCES;
 }
 
 int guest_policy_dialog_begin(int fd, const char *name) {
@@ -1092,26 +1121,28 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
     return allowed;
 }
 
-static bool navigation_allowed(const char *text, bool preview) {
+static bool navigation_allowed(const char *text, bool preview, bool saved_signins) {
     enum guest_capability capability = GUEST_CAP_COUNT;
     char key[GUEST_POLICY_KEY_MAX];
     switch (guest_navigation_needs(text, preview, &capability, key, sizeof(key))) {
         case GUEST_NAVIGATION_FREE:
             return true;
         case GUEST_NAVIGATION_CHECK:
-            return guest_policy_allowed_now(capability, key);
+            // A host that is always allowed can be navigated to with the
+            // saved sign-ins as well; acting on it then asks.
+            return allowed_now(capability, key, saved_signins) || guest_policy_allowed_always(capability, key);
         case GUEST_NAVIGATION_REFUSE:
             break;
     }
     return false; // only http, https and about: in the main frame
 }
 
-bool guest_policy_web_navigation_allowed(const char *text) {
-    return navigation_allowed(text, false);
+bool guest_policy_web_navigation_allowed(const char *text, bool persistent) {
+    return navigation_allowed(text, false, persistent);
 }
 
-bool guest_policy_preview_navigation_allowed(const char *text) {
-    return navigation_allowed(text, true);
+bool guest_policy_preview_navigation_allowed(const char *text, bool persistent) {
+    return navigation_allowed(text, true, persistent);
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {
@@ -1181,6 +1212,10 @@ bool guest_policy_password_route_now(void) {
 // Under policy_lock.
 static bool apply_locked(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
+    // An answer given under the old setting ends with it, also one to a
+    // question that is still open.
+    if (guest_session_policy_changed(&session, &policy, value))
+        grant_epoch++;
     policy = *value;
     loaded = true;
     apply_switches_locked();
@@ -1239,13 +1274,16 @@ const char *guest_policy_storage_description(void) {
 void guest_policy_clear_session(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_reset(&session);
     pthread_mutex_unlock(&policy_lock);
+    post_changed();
 }
 
 void guest_policy_end_session_grants(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_end_grants(&session);
     pthread_mutex_unlock(&policy_lock);
     dispatch_async(dispatch_get_main_queue(), ^{

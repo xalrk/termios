@@ -77,6 +77,23 @@ int main(void) {
         failures++;
     }
 
+    // Which insertions of a keyboard are pastes.
+    static const struct { const char *text; bool paste; } insertions[] = {
+        {"", false}, {"a", false}, {"\n", false}, {"\r", false}, {"\r\n", false}, {"\t", false}, {"\x7f", false},
+        {"\x1b", false}, {"\xc2\x9b", false}, {"hello there", false}, {"a\tb", false}, {"\xe6\xbc\xa2\xe5\xad\x97", false},
+        {"\xc3\xa9", false}, {"ls\n", true}, {"a\nb", true}, {"\n\n", true}, {"a\xc2\x9b", true},
+        // The sequence of one key is a key; two of them, or text with one, is not.
+        {"\x1b[A", false}, {"\x1bOP", false}, {"\x1b[15~", false}, {"\x1b[1;5C", false}, {"\x1b[[A", false}, {"\x1b" "b", false},
+        {"\x1b[A\x1b[A", true}, {"\x1b[Als", true}, {"ls\x1b[A", true}, {"\x1b\r", true}, {"\x1b\n", true},
+        {"\x1b[A\n", true}, {"\x1b[\nA", true}, {"\x1bOP\r", true}, {"\x1b]0;x\x07", true}, {"\x1b\x1b", true},
+    };
+    for (size_t i = 0; i < sizeof(insertions) / sizeof(insertions[0]); i++) {
+        if (terminal_insertion_is_paste(insertions[i].text, strlen(insertions[i].text)) != insertions[i].paste) {
+            printf("FAIL insertion %zu\n", i);
+            failures++;
+        }
+    }
+
     // Lines, for the question before a paste.
     static const struct { const char *text; size_t lines; } counts[] = {
         {"", 0}, {"ls", 0}, {"\x1b[A", 0}, {"ls\n", 1}, {"ls\r\n", 1}, {"ls\r", 1},

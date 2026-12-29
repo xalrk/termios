@@ -35,6 +35,9 @@ struct task {
     // File system ids: set to euid and egid whenever those change, and by
     // setfsuid and setfsgid: whose files these are and who opens them.
     uid_t_ fsuid, fsgid;
+    // The mode of the file being made had setgid and execution by the group
+    // before the umask was applied (new_file_gid).
+    bool makes_setgid_program;
 #define MAX_GROUPS 32
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];

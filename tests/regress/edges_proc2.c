@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/msg.h>
 #include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/sem.h>
 #include <sys/stat.h>
@@ -137,6 +138,53 @@ static void waits(void) {
     signal(SIGCHLD, SIG_DFL);
 }
 
+// A child that has ended does not stop or go on any more: a wait for that
+// alone finds none, also one that slept as the child ended.
+static void waits_without_exits(void) {
+    siginfo_t info;
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(5);
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0, "a child has ended");
+    FAILS(waitid(P_ALL, 0, &info, WSTOPPED), ECHILD, "WSTOPPED of ended children");
+    FAILS(waitid(P_ALL, 0, &info, WNOHANG | WCONTINUED), ECHILD, "WCONTINUED of ended children");
+    FAILS(waitid(P_PID, pid, &info, WSTOPPED | WCONTINUED), ECHILD, "WSTOPPED of one that ended");
+    FAILS(waitid(P_PGID, getpgrp(), &info, WSTOPPED), ECHILD, "WSTOPPED of a group that ended");
+    int fd = syscall(SYS_pidfd_open, pid, 0);
+    FAILS(waitid((idtype_t) 3, fd, &info, WSTOPPED), ECHILD, "WSTOPPED through a pidfd");
+    close(fd);
+    // Beside one that runs, the wait is for that one.
+    pid_t other = fork();
+    if (other == 0) {
+        pause();
+        _exit(0);
+    }
+    info.si_pid = 1;
+    CHECK(waitid(P_ALL, 0, &info, WSTOPPED | WNOHANG) == 0 && info.si_pid == 0, "WSTOPPED with another that runs");
+    kill(other, SIGSTOP);
+    CHECK(waitid(P_ALL, 0, &info, WSTOPPED) == 0 && info.si_pid == other && info.si_status == SIGSTOP,
+            "which then stops");
+    kill(other, SIGKILL);
+    int status;
+    CHECK(waitpid(other, &status, 0) == other && WTERMSIG(status) == SIGKILL, "and is killed");
+    CHECK(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 5, "the ended one is still there");
+
+    for (int i = 0; i < 3; i++) {
+        pid = fork();
+        if (pid == 0) {
+            if (i == 2)
+                ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+            pause_ms(100);
+            _exit(0);
+        }
+        fd = syscall(SYS_pidfd_open, pid, 0);
+        FAILS(i == 0 ? waitid(P_ALL, 0, &info, WSTOPPED) : i == 1 ? waitid((idtype_t) 3, fd, &info, WCONTINUED) :
+                waitid(P_PID, pid, &info, WSTOPPED), ECHILD, "a wait that slept as the child ended");
+        close(fd);
+        CHECK(waitpid(pid, &status, 0) == pid && status == 0, "its end is there to wait for");
+    }
+}
+
 // --- subreaper and the parent's death ---
 
 static void reaping(void) {
@@ -186,6 +234,40 @@ static void reaping(void) {
     waitpid(child, &status, 0);
     int sig = 0;
     CHECK(read(fds[0], &sig, sizeof(sig)) == sizeof(sig) && sig == SIGUSR2, "PR_SET_PDEATHSIG");
+
+    // It comes from the parent, and only to a child the parent may signal.
+    for (int other_user = 0; other_user < (geteuid() == 0 ? 2 : 1); other_user++) {
+        child = fork();
+        if (child == 0) {
+            int ready[2];
+            if (pipe(ready) < 0)
+                _exit(1);
+            pid_t me = getpid();
+            if (fork() == 0) {
+                sigset_t set;
+                sigemptyset(&set);
+                sigaddset(&set, SIGUSR2);
+                sigprocmask(SIG_BLOCK, &set, NULL);
+                prctl(PR_SET_PDEATHSIG, SIGUSR2);
+                if (write(ready[1], "", 1) != 1)
+                    _exit(1);
+                struct timespec limit = {other_user ? 1 : 5, 0};
+                siginfo_t info = {0};
+                int got = sigtimedwait(&set, &info, &limit);
+                int fine = other_user ? got == -1 :
+                    got == SIGUSR2 && info.si_code == SI_USER && info.si_pid == me && info.si_uid == getuid();
+                _exit(write(fds[1], &fine, sizeof(fine)) != sizeof(fine));
+            }
+            char c;
+            if (read(ready[0], &c, 1) != 1 || (other_user && setresuid(1001, 1001, 1001) != 0))
+                _exit(1);
+            _exit(0);
+        }
+        waitpid(child, &status, 0);
+        int fine = 0;
+        CHECK(read(fds[0], &fine, sizeof(fine)) == sizeof(fine) && fine,
+                other_user ? "no signal from a parent that may not send it" : "the parent sends PR_SET_PDEATHSIG's");
+    }
     close(fds[0]);
     close(fds[1]);
 }
@@ -444,6 +526,92 @@ static void sending(void) {
     raise(SIGUSR1);
     sigaction(SIGUSR1, NULL, &old);
     CHECK(old.sa_handler == SIG_DFL, "SA_RESETHAND");
+}
+
+// A signal number that is none is looked at after the process it is for, and
+// SIGKILL goes before what a stopped process has waiting.
+static void odd_signals(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        pause();
+        _exit(0);
+    }
+    int fd = (int) syscall(SYS_pidfd_open, pid, 0), status;
+    siginfo_t info = {.si_code = SI_QUEUE};
+    FAILS(kill(pid, 65), EINVAL, "kill with signal 65");
+    FAILS(kill(pid, -1), EINVAL, "kill with signal -1");
+    FAILS(syscall(SYS_tgkill, pid, pid, 65), EINVAL, "tgkill with signal 65");
+    FAILS(syscall(SYS_rt_sigqueueinfo, pid, 65, &info), EINVAL, "rt_sigqueueinfo with signal 65");
+    FAILS(syscall(SYS_pidfd_send_signal, fd, 65, NULL, 0), EINVAL, "pidfd_send_signal with signal 65");
+    FAILS(kill(-getpgrp(), 65), EINVAL, "kill of a group with signal 65");
+
+    kill(pid, SIGSTOP);
+    CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status), "the process stops");
+    kill(pid, SIGTERM);
+    syscall(SYS_tgkill, pid, pid, SIGQUIT);
+    kill(pid, SIGKILL);
+    struct pollfd poll_fd = {.fd = fd};
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_status == SIGKILL,
+            "SIGKILL goes before SIGQUIT");
+    CHECK(poll(&poll_fd, 1, 0) == 0, "a pidfd before the wait");
+    waitpid(pid, &status, 0);
+    // POLLHUP came with Linux 6.9.
+    poll_fd.events = POLLIN;
+    CHECK(poll(&poll_fd, 1, 1000) == 1 && (poll_fd.revents & ~POLLHUP) == POLLIN, "a pidfd after the wait");
+#ifdef __aarch64__
+    CHECK(poll_fd.revents & POLLHUP, "which is hung up");
+#endif
+    info = (siginfo_t) {.si_code = SI_QUEUE};
+    FAILS(kill(pid, 65), ESRCH, "kill of no process with signal 65");
+    FAILS(kill(-pid, 65), ESRCH, "kill of no group with signal 65");
+    FAILS(syscall(SYS_tgkill, pid, pid, 65), ESRCH, "tgkill of no thread with signal 65");
+    FAILS(syscall(SYS_rt_sigqueueinfo, pid, 65, &info), ESRCH, "rt_sigqueueinfo of no process with signal 65");
+    FAILS(syscall(SYS_pidfd_send_signal, fd, 65, NULL, 0), ESRCH, "pidfd_send_signal of no process with signal 65");
+    close(fd);
+}
+
+// A signal that ends the process does so also while it waits for that signal,
+// unless it is blocked, or would leave a core.
+static void waiting_for_the_end(void) {
+    const struct { int sig; bool block, handled, taken; } cases[] = {
+        {SIGALRM, false, false, false}, {SIGRTMIN + 1, false, false, false},
+        {SIGALRM, true, false, true}, {SIGALRM, false, true, true},
+        {SIGQUIT, false, false, true}, {SIGCHLD, true, false, true},
+    };
+    struct rlimit none = {0, 0};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int ready[2];
+        if (pipe(ready) < 0)
+            exit(1);
+        pid_t pid = fork();
+        if (pid == 0) {
+            setrlimit(RLIMIT_CORE, &none);
+            caught = 0;
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, cases[i].sig);
+            if (cases[i].block)
+                sigprocmask(SIG_BLOCK, &set, NULL);
+            if (cases[i].handled)
+                handle(cases[i].sig, count, 0);
+            struct timespec limit = {5, 0};
+            if (write(ready[1], "", 1) != 1)
+                _exit(1);
+            _exit(sigtimedwait(&set, NULL, &limit) == cases[i].sig && caught == 0 ? 42 : 1);
+        }
+        char c;
+        int status;
+        CHECK(read(ready[0], &c, 1) == 1, "the waiting process");
+        pause_ms(100);
+        kill(pid, cases[i].sig);
+        waitpid(pid, &status, 0);
+        CHECK(cases[i].taken ? WIFEXITED(status) && WEXITSTATUS(status) == 42 :
+                WIFSIGNALED(status) && WTERMSIG(status) == cases[i].sig, "sigtimedwait and a signal's action");
+        if (failures)
+            printf("  case %u, status %#x\n", i, status);
+        close(ready[0]);
+        close(ready[1]);
+    }
 }
 
 // --- priority-inheritance locks ---
@@ -948,7 +1116,18 @@ static void timers(void) {
             info.si_value.sival_int == 1234, "a timer's signal");
     CHECK(info.si_overrun >= 10 && info.si_overrun <= 40, "si_overrun");
     CHECK(timer_getoverrun(timer) == info.si_overrun, "timer_getoverrun");
+    // One more waits as the timer is deleted, and goes with it (Linux 6.13):
+    // unblocked at the end of this part, it would end the program.
+    pause_ms(50);
+    sigset_t pending;
+    CHECK(sigpending(&pending) == 0 && sigismember(&pending, SIGRTMIN), "the timer's next signal");
+    union sigval own = {.sival_int = 7};
+    CHECK(sigqueue(getpid(), SIGRTMIN, own) == 0, "and one of the program's");
     timer_delete(timer);
+    CHECK(sigtimedwait(&set, &info, &limit) == SIGRTMIN && info.si_code == SI_QUEUE && info.si_value.sival_int == 7,
+            "which is all that is left");
+    struct timespec soon = {0, 50000000};
+    FAILS(sigtimedwait(&set, &info, &soon), EAGAIN, "nothing of a deleted timer");
 
     // A sleep on the process's CPU clock ends as another thread works.
     struct timespec before, after, cpu = {0, 30000000};
@@ -1014,11 +1193,14 @@ int main(int argc, char **argv) {
     alarm(100);
     setvbuf(stdout, NULL, _IONBF, 0);
     waits();
+    waits_without_exits();
     reaping();
     ended();
     job_control();
     alternate_stacks();
     sending();
+    odd_signals();
+    waiting_for_the_end();
     inheritance_locks();
     across_exec(argv[0]);
     vfork_and_signals();

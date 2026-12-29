@@ -35,6 +35,7 @@ static struct fd *at_fd(fd_t f, const char *path) {
 
 static void apply_umask(mode_t_ *mode) {
     struct fs_info *fs = current->fs;
+    current->makes_setgid_program = (*mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP);
     lock(&fs->lock);
     *mode &= ~fs->umask;
     unlock(&fs->lock);
@@ -74,9 +75,12 @@ uid_t_ new_file_gid(mode_t_ dir_mode, uid_t_ dir_gid, mode_t_ *mode) {
         return current != NULL ? current->fsgid : 0;
     if (S_ISDIR(*mode))
         *mode |= S_ISGID;
-    else if ((*mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) && current != NULL && !fs_superuser() &&
-            !current_in_group(dir_gid))
-        *mode &= ~S_ISGID; // or anyone could make a program that runs as the group
+    else if ((*mode & S_ISGID) && current != NULL && (current->makes_setgid_program || (*mode & S_IXGRP)) &&
+            !fs_superuser() && !current_in_group(dir_gid))
+        // Or anyone could make a program that runs as the group. As on Linux,
+        // the mode asked for counts: a umask that takes the group's execution
+        // away does not keep the bit.
+        *mode &= ~S_ISGID;
     return dir_gid;
 }
 
