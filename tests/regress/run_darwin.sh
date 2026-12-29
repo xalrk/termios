@@ -52,7 +52,7 @@ memory/range-cost|check|range-cost-ok|guest
 memory/ro-shared-mprotect|@|ro-shared-mprotect-ok|
 memory/truncate-race|@ 5000|truncate-race-ok|
 net/net-policy||net-policy-ok|guest
-proc/memfd-prctl||memfd-prctl-ok|
+proc/memfd-prctl||memfd-prctl-ok|guest
 proc/proc-mem-seek||proc-mem-seek-ok|
 proc/proc-status||proc-status-ok|
 proc/proc-zombie||same|
@@ -71,7 +71,10 @@ EOF
 run_arm64() {
     local lane=$1 test args want only name label log base status failed=0
     base=/tmp/arm64
-    [ "$lane" = guest ] || base=$(mktemp -d)
+    if [ "$lane" = native ]; then
+        base=$(mktemp -d)
+        mkdir "$base/work"
+    fi
     log=$(mktemp)
     while IFS='|' read -r test args want only <&3; do
         name=${test##*/}
