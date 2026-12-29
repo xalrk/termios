@@ -9,15 +9,8 @@ native() { sudo timeout -k 5 300 chroot "$RUNNER_TEMP/root" "$@" < /dev/null; }
 cat > variants.txt <<'V'
 node_plain N node -e 0
 node_version N node --version
-node_jitless N node --jitless -e 0
-node_nolazy N node --no-lazy -e 0
-node_jitless_nolazy N node --jitless --no-lazy -e 0
-node_heap N node --max-old-space-size=512 -e 0
 node_jitless_heap N node --jitless --max-old-space-size=512 -e 0
-node_as_today N node --jitless --no-lazy --max-old-space-size=512 -e 0
 node_injected - node -e 0
-node_jitless_single N node --jitless --single-threaded -e 0
-node_nosnapshot N node --no-node-snapshot -e 0
 python_pass - python3 -c pass
 python_isolated - python3 -I -S -c pass
 python_E_s - python3 -E -s -c pass
@@ -45,6 +38,19 @@ for ((r = 1; r <= rounds; r++)); do
   done < variants.txt
 done
 python3 rig/speed/times.py "$out" | tee "$out/times.md"
+# Late compilation, nested scopes and memory used again: the same answer each time?
+sudo cp rig/speed/soak.js "$RUNNER_TEMP/root/speed/"
+use new; timeout 60 $ish -f "$fs" /bin/sh -c 'cat > /speed/soak.js' < rig/speed/soak.js
+want=$(native node /speed/soak.js 2> /dev/null)
+soak() { # N FLAGS...
+  local n=$1 good=0 i t0=$(date +%s%N); shift
+  for ((i = 0; i < n; i++)); do
+    got=$(guest /usr/bin/env ISH_NODE_NO_ARG_INJECTION=1 node "$@" /speed/soak.js 2> soak.err)
+    [ -n "$got" ] && [ "$got" = "$want" ] && good=$((good + 1)) || { echo "got $got, want $want"; tail -5 soak.err; }
+  done
+  echo "soak $*: $good of $n right, $((($(date +%s%N) - t0) / n / 1000000)) ms each"
+}
+{ soak 8 --jitless --max-old-space-size=512; soak 3 --jitless --no-lazy --max-old-space-size=512; soak 3 --jitless --max-old-space-size=512 --stress-lazy-source-positions --gc-interval=2000; } | tee "$out/soak.md"
 sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
 echo "== instructions of the program itself, natively" | tee "$out/native.md"
 while read -r name mode cmd; do
@@ -95,7 +101,7 @@ prof() { # NAME env... cmd
     echo "-- by thread"; perf report -i perf.data --no-children -g none --sort comm,tid --stdio 2>/dev/null | grep -v '^#' | grep . | head -12; } >> "$out/perf.txt"
 }
 rep() { echo "i=0; while [ \$i -lt $1 ]; do $2; i=\$((i+1)); done"; }
-for l in old new; do use $l
+for l in new; do use $l
 prof "node as today, 4 starts" /bin/sh -c "$(rep 4 'node -e 0')"
 prof "node --jitless, 5 starts" /usr/bin/env ISH_NODE_NO_ARG_INJECTION=1 /bin/sh -c "$(rep 5 'node --jitless --max-old-space-size=512 -e 0')"
 prof "python3, 20 starts" /bin/sh -c "$(rep 20 'python3 -c pass')"
@@ -107,6 +113,6 @@ count() { local name=$1; shift; echo "== $name"; rm -f c.out*; ISH_PROFILE_COUNT
 { count "nothing" /bin/true; count "node as today" /usr/bin/node -e 0; count "node --jitless" /usr/bin/env ISH_NODE_NO_ARG_INJECTION=1 node --jitless --max-old-space-size=512 -e 0; count "python3" /usr/bin/python3 -c pass; } > "$out/counters.txt" 2>&1
 for v in "node_today /usr/bin/node -e 0" "node_jitless /usr/bin/env ISH_NODE_NO_ARG_INJECTION=1 node --jitless --max-old-space-size=512 -e 0" "python /usr/bin/python3 -c pass" "true /bin/true"; do
   set -- $v; name=$1; shift
-  strace -f -c -o c.txt $ish -f "$fs" "$@" < /dev/null > /dev/null 2>&1; echo "== host calls, $name"; head -25 c.txt
+  sudo rm -f c.txt; strace -f -c -o c.txt $ish -f "$fs" "$@" < /dev/null > /dev/null 2>&1; echo "== host calls, $name"; head -25 c.txt
 done > "$out/host-calls.txt"
 exit 0
