@@ -129,6 +129,8 @@ Darwin forgets a TCP urgent byte that is the next byte to be read when more data
 
 A connection to a Unix socket whose queue of waiting clients is full is refused by Darwin, where Linux waits for room. The runtime makes the program wait as on Linux and tries again after 1 to 16 milliseconds, so clients are not always served in the order in which they came.
 
+A `recvmsg` that takes passed descriptors from a Unix stream can also return plain bytes that were sent after them, up to the size of the buffer. Linux ends such a read with the last byte of the message that carried the descriptors. The descriptors and the order of the bytes are the same.
+
 File names are kept by Darwin's file system. It takes only valid UTF-8, so making a file whose name has other bytes, such as a name in Latin-1 from an old archive, fails with `EILSEQ`. Two names that differ only in how an accented letter is written (one character, or a letter followed by its accent) are the same file, where Linux has two. Both hold for the root file system and mounted folders, not for `tmpfs`.
 
 A test passing on the Linux host does not establish iOS behaviour for:
