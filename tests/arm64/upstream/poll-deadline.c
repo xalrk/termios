@@ -42,7 +42,7 @@ void __wrap_send_signal(struct task *target, int sig, struct siginfo_ info) {
     assert(!current->blocking && !current->sockrestart.count && list_empty(&current->sockrestart.listen));
     assert(poller->waiters == 1 && poller->notify_pipe[0] >= 0 && poller->notify_pipe[1] >= 0);
     // Capture the deferred guest kill request without delivering it to this
-    // host-linked fixture. poll_wait must return and release the pipe first.
+    // host-linked fixture. poll_wait must return first.
 }
 int __real_pthread_mutex_lock(pthread_mutex_t *);
 int __wrap_pthread_mutex_lock(pthread_mutex_t *m) {
@@ -145,8 +145,12 @@ static void clean(void) {
     current->group = saved_group; current->exiting = false; current->pending = 0; current->sockrestart.punt = false;
     assert(!current->blocking && poller->waiters == 0 && begins == ends && callbacks == 0);
     assert(current->sockrestart.count == 0 && list_empty(&current->sockrestart.listen));
-    assert(poller->notify_pipe[0] == -1 && poller->notify_pipe[1] == -1);
-    for (int i = 0; i < 2; i++) if (pipe_fds[i] >= 0) assert(fcntl(pipe_fds[i], F_GETFD) == -1 && errno == EBADF);
+    // The pipe of the first sleep stays for the later ones, and empty.
+    assert(!poller->host_waiters && !poller->notified);
+    for (int i = 0; i < 2; i++) {
+        assert(poller->notify_pipe[i] == pipe_fds[i]);
+        if (pipe_fds[i] >= 0) assert(fcntl(pipe_fds[i], F_GETFD) >= 0);
+    }
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
 }
 static void deadline(uint64_t ns, uint64_t step) {
@@ -216,8 +220,7 @@ static void simultaneous_deadlines(void) {
     barrier(&slots[1].resume); assert(!pthread_join(threads[1], NULL));
     assert(slots[1].calls == 25 && poller->waiters == 0 && !callbacks);
     for (int i = 0; i < 2; i++) {
-        assert(poller->notify_pipe[i] == -1);
-        assert(fcntl(slots[1].pipe[i], F_GETFD) == -1 && errno == EBADF);
+        assert(poller->notify_pipe[i] == slots[1].pipe[i] && fcntl(slots[1].pipe[i], F_GETFD) >= 0);
         assert(!pthread_barrier_destroy(&slots[i].entered) && !pthread_barrier_destroy(&slots[i].resume));
     }
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
@@ -259,12 +262,10 @@ static void socket_member_cleanup(bool final_close) {
     barrier(&s.resume); assert(!pthread_join(t, NULL));
     assert(!s.task.sockrestart.count && list_empty(&s.task.sockrestart.listen));
     assert(!poller->waiters && !callbacks);
-    for (int i = 0; i < 2; i++) {
-        assert(poller->notify_pipe[i] == -1);
-        assert(fcntl(s.pipe[i], F_GETFD) == -1 && errno == EBADF);
-    }
+    assert(!poller->host_waiters && !poller->notified);
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
     poll_destroy(poller);
+    for (int i = 0; i < 2; i++) assert(fcntl(s.pipe[i], F_GETFD) == -1 && errno == EBADF);
     if (!final_close) assert(!f_close(pair[0]));
     assert(!f_close(pair[1]));
     assert(!pthread_barrier_destroy(&s.entered) && !pthread_barrier_destroy(&s.resume));
