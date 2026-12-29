@@ -750,10 +750,9 @@ static bool pty_is_half_closed_master(struct tty *tty) {
 }
 
 static bool tty_is_current(struct tty *tty) {
-    lock(&current->group->lock);
-    bool is_current = current->group->tty == tty;
-    unlock(&current->group->lock);
-    return is_current;
+    // Without the group's lock: a fork holds that one when it takes tty->lock,
+    // which the caller has.
+    return __atomic_load_n(&current->group->tty, __ATOMIC_ACQUIRE) == tty;
 }
 
 // Linux's tty_check_change, with tty->lock held: a process of a background

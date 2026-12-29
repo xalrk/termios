@@ -1359,10 +1359,12 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     unlock(&pids_lock);
 
     lock(&current->ptrace.lock);
-    while (current->ptrace.stopped) {
-        wait_for_ignore_signals(&current->ptrace.cond, &current->ptrace.lock, NULL);
+    // A SIGKILL may have come before the stop.
+    for (bool waited = false; current->ptrace.stopped; waited = true) {
+        if (waited)
+            wait_for_ignore_signals(&current->ptrace.cond, &current->ptrace.lock, NULL);
         // Its process may be gone: the host thread ends, holding nothing.
-        if (signal_wait_detached()) {
+        if (waited && signal_wait_detached()) {
             unlock(&current->ptrace.lock);
             pthread_exit(NULL);
         }
