@@ -1,5 +1,5 @@
-REPS=2
-NATIVE=
-MODES="mmap64k:1 mmap64k:4 mmap64k:60 mmap1m:60 touchone:4 touchone:60 touch256k:4 touch256k:60 touch16m:60 protect:60 dontneed:60 malloc:60 mutex:60 computemmap:4 thread:32 yield:60"
-PROF="mallocstress mmap64k:60 touch256k:60"
+REPS=3
+PROF=
 PROF_BUILD=new
+HANG_PROG=edges_process
+HANG_RUNS=100
