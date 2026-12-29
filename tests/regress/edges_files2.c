@@ -596,6 +596,7 @@ static void reading(void) {
     symlink("file", "link");
     struct timespec set[2] = {{1000000000, 0}, {1100000000, 0}};
     utimensat(AT_FDCWD, "file", set, 0), utimensat(AT_FDCWD, "link", set, AT_SYMLINK_NOFOLLOW);
+    tick(); // a read in the tick of the change would not be the last to count
     int fd = open("file", O_RDONLY | O_NOATIME);
     char c;
     CHECK(read(fd, &c, 1) == 1 && fstat(fd, &st) == 0 && st.st_atime == 1000000000, "O_NOATIME");
