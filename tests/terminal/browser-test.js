@@ -860,6 +860,22 @@ async function main() {
             await settle();
         });
 
+        await check('a paste goes only into the mode it was asked for', async () => {
+            const paste = async (expected) => {
+                await clear();
+                const result = await devtools.evaluate(`exports.paste('a\\nb', ${expected})`);
+                await sleep(100);
+                return JSON.stringify([result, await named('sendInput')]);
+            };
+            await write(`${ESC}[?2004l`);
+            expectEqual(await paste(false), JSON.stringify([true, ['a\rb']]), 'plain as expected');
+            expectEqual(await paste(true), JSON.stringify(['mode', []]), 'plain, not as expected');
+            await write(`${ESC}[?2004h`);
+            expectEqual(await paste(true), JSON.stringify([true, [`${ESC}[200~a\rb${ESC}[201~`]]), 'bracketed as expected');
+            expectEqual(await paste(false), JSON.stringify(['mode', []]), 'bracketed, not as expected');
+            await write(`${ESC}[?2004l`);
+        });
+
         await check('a layout query is answered while the program still waits', async () => {
             const seconds = () => Math.floor(Date.now() / 1000);
             const ask = async (query) => {

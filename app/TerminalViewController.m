@@ -63,6 +63,9 @@ static void scheduleSigningExpiryNotification(void);
 // Keyboard repairs (see repairKeyboardIfNeeded), for the rate limit.
 @property NSMutableArray<NSDate *> *keyboardRepairs;
 @property TerminalComposeView *composeView;
+// The session the compose box was opened for ended, and another one took its
+// place without the user choosing it.
+@property BOOL composeSessionEnded;
 
 @property UITapGestureRecognizer *tapRecognizer;
 @property (weak, nonatomic) IBOutlet TerminalView *termView;
@@ -397,11 +400,14 @@ static const NSUInteger kMaximumSessions = 9;
     [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
     if (self.sessions.count == 0) {
         _activeSession = nil;
+        self.composeSessionEnded = self.composeView.superview != nil;
         [self openSessionPreparing:nil];
         return;
     }
-    if (session == self.activeSession)
+    if (session == self.activeSession) {
+        self.composeSessionEnded = self.composeView.superview != nil;
         [self activateSession:self.sessions[index > 0 ? index - 1 : 0]];
+    }
     else
         [self reloadSessionStrip];
 }
@@ -669,6 +675,7 @@ static void remember_started_pid(int pid) {
 - (void)showSession:(TerminalSession *)session {
     if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
         return;
+    self.composeSessionEnded = NO;
     _activeSession = nil; // show it even if a console terminal was on screen
     session.attentionReason = nil;
     self.terminal = session.terminal;
@@ -2264,6 +2271,7 @@ static void scheduleSigningExpiryNotification(void) {
                                                                          constant:-self.keyBarOverlap],
         [self.termView.bottomAnchor constraintEqualToAnchor:compose.topAnchor],
     ]];
+    self.composeSessionEnded = NO;
     [compose beginEditing];
 }
 
@@ -2280,6 +2288,14 @@ static void scheduleSigningExpiryNotification(void) {
 // Sent as one paste, bracketed when the program asked for it, with Enter
 // after it in the same write so the two cannot arrive out of order.
 - (void)compose:(TerminalComposeView *)compose sendText:(NSString *)text pressEnter:(BOOL)pressEnter {
+    if (self.composeSessionEnded) {
+        // Not into a session the user may not have noticed; the text stays.
+        self.composeSessionEnded = NO;
+        compose.textView.text = text;
+        [self showMessage:@"The session has ended"
+                 subtitle:@"The text was not sent. Tap Send again to send it to the session now on screen."];
+        return;
+    }
     NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
     NSMutableData *data = [NSMutableData dataWithLength:utf8.length + 2 * TERMINAL_PASTE_MARKER_LENGTH + 1];
     size_t length = terminal_prepare_paste(utf8.bytes, utf8.length, self.terminal.bracketedPaste, data.mutableBytes);

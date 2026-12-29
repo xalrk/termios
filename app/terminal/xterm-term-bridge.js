@@ -1783,8 +1783,13 @@ if (typeof module === 'object' && module.exports)
                 afterWrite();
             });
         },
-        paste(text) {
-            const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
+        // expected: the bracketed paste mode the app asked its question by.
+        // Pastes nothing and returns 'mode' when the program changed it since.
+        paste(text, expected) {
+            const bracketed = !!term.modes.bracketedPasteMode;
+            if (expected !== undefined && !!expected !== bracketed)
+                return 'mode';
+            const data = TerminalBridgeHelpers.preparePaste(text, bracketed);
             if (data.length > 0)
                 native.sendInput(data);
             term.scrollToBottom();
