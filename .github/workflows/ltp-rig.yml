@@ -8,37 +8,23 @@ concurrency:
   group: kernel-comparison-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  hang:
+  code:
     strategy:
       fail-fast: false
       matrix:
-        ref: [788194c4edcbf9b31ec1ae5f14dc13f67f7482c4, 9f91743d33a14f04f3abac1f87de15ca4c0dd0bd]
-        part: [1, 2, 3]
+        ref: [4f350ee9415831175497b0d99ca46ae54e927e95, 44a11f48af61845ddd4a3a16de854230b176f723]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ matrix.ref }}"}
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar curl gdb libsqlite3-dev libarchive-dev musl-tools fuse3
-          sudo sysctl -w kernel.yama.ptrace_scope=0
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar curl libsqlite3-dev libarchive-dev musl-tools
           make build-arm64-linux CC=clang
           bash tests/arm64/fuse/run.sh rootfs
-          mkdir -p t; musl-gcc -O2 -static -pthread -o t/fusetest tests/arm64/fuse/fusetest.c
-          tar -C t -cf - fusetest | build-arm64-linux/ish -f alpine-arm64-fakefs /bin/tar -xf - -C /tmp
+          mkdir -p t; for e in speed pipes memory process; do musl-gcc -O2 -static -pthread -o t/edges_$e tests/regress/edges_$e.c || true; done
+          tar -C t -cf - . | build-arm64-linux/ish -f alpine-arm64-fakefs /bin/tar -xf - -C /tmp
       - run: |
-          hangs=0
-          end=$((SECONDS + 1200)); n=0
-          while [ $SECONDS -lt $end ]; do
-            n=$((n + 1))
-            build-arm64-linux/ish -f alpine-arm64-fakefs /tmp/fusetest races /mnt/r1 /mnt/r2 > out.log 2>&1 &
-            pid=$!
-            for i in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-            if kill -0 $pid 2>/dev/null; then
-              hangs=$((hangs + 1)); echo "=== HANG in run $n"; cat out.log
-              [ $hangs -le 2 ] && gdb -p $pid -batch -ex "thread apply all bt 25" 2>/dev/null | grep -E "^Thread|^#" | cut -c1-230
-              kill -9 $pid; wait $pid 2>/dev/null
-            elif ! grep -q "4 passed, 0 failed" out.log; then echo "=== run $n:"; cat out.log; fi
-          done
-          echo "=== $hangs hangs in $n runs"
+          echo "native:"; timeout 120 t/edges_speed; echo "exit $?"
+          for i in 1 2 3; do for e in speed pipes memory process; do timeout -k 5 150 build-arm64-linux/ish -f alpine-arm64-fakefs /tmp/edges_$e; echo "$e exit $?"; done; done
