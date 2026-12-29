@@ -840,6 +840,9 @@ static bool name_read_stat(struct fakefs_db *fs, const char *path, struct ish_st
 // that file may be root's. Leaves a name that is there already, or not there
 // to remove, to the call itself, which has its own error for it.
 static int name_change_check(struct fakefs_db *fs, const char *path, bool makes, bool removes) {
+    // Before the host's file is made, and not for a rename, which needs little.
+    if (makes && !removes && !fake_db_has_room(fs) && path_get_inode(fs, path) == 0)
+        return _ENOSPC;
     if (current == NULL || fs_superuser())
         return 0;
     struct ish_stat entry, dir;
@@ -1082,7 +1085,13 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
             fd->fake_inode = path_create(fs, path, &ishstat);
         }
     }
-    db_commit(fs);
+    int err = db_commit(fs);
+    if (err < 0) {
+        if (creates)
+            realfs.unlink(mount, path);
+        fd_close(fd);
+        return ERR_PTR(err);
+    }
     if (fd->fake_inode == 0) {
         /* Auto-create for bind-mounted paths */
         if (is_under_bind_mount(path)) {
@@ -1174,8 +1183,10 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
         return err;
     }
     path_link(fs, src, dst);
-    db_commit(fs);
-    return 0;
+    err = db_commit(fs);
+    if (err < 0)
+        realfs.unlink(mount, dst);
+    return err;
 }
 
 // The file whose name is about to go. When no one has it open, its entry goes
@@ -1331,7 +1342,15 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         return err;
     }
     bool finished = removal_finish(fs, &removal, replaced);
-    db_commit(fs);
+    err = db_commit(fs);
+    if (err < 0) {
+        // Back to the names the entries have. A file that was replaced is gone.
+        if (flags & RENAME_EXCHANGE_)
+            realfs_exchange(mount, src, dst);
+        else
+            realfs.rename(mount, dst, src);
+        return err;
+    }
     if (!finished)
         inode_check_orphaned(mount, replaced);
     return 0;
@@ -1369,8 +1388,10 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     ishstat.rdev = 0;
     new_owner(fs, link, &ishstat);
     path_create(fs, link, &ishstat);
-    db_commit(fs);
-    return 0;
+    int err = db_commit(fs);
+    if (err < 0)
+        realfs.unlink(mount, link);
+    return err;
 }
 
 static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ dev) {
@@ -1402,8 +1423,10 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
     path_create(fs, path, &stat);
-    db_commit(fs);
-    return 0;
+    err = db_commit(fs);
+    if (err < 0)
+        realfs.unlink(mount, path);
+    return err;
 }
 
 // What a file's stat takes from the host. The rest is in its entry.
@@ -1806,8 +1829,10 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     ishstat.rdev = 0;
     new_owner(fs, path, &ishstat);
     path_create(fs, path, &ishstat);
-    db_commit(fs);
-    return 0;
+    err = db_commit(fs);
+    if (err < 0)
+        realfs.rmdir(mount, path);
+    return err;
 }
 
 static ssize_t file_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
