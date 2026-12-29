@@ -72,6 +72,7 @@ struct task {
     // sharing this through sighand corrupts signal delivery between threads.
     addr_t altstack;
     dword_t altstack_size;
+    dword_t altstack_flags; // SS_AUTODISARM, while there is one
     sigset_t_ blocked;
     sigset_t_ pending;
     sigset_t_ waiting; // if nonzero, an ongoing call to sigtimedwait is waiting on these
@@ -150,7 +151,10 @@ struct task {
     // epoll wait woken for a signal another thread took).
     bool syscall_restart_nohand;
     bool syscall_restart_block;
+    // syscall_restart_always: after any handler too (ERESTARTNOINTR: a
+    // priority-inheritance lock).
     bool syscall_restart_untaken;
+    bool syscall_restart_always;
     // What restart_syscall goes on with: an interrupted relative sleep's
     // deadline on the monotonic clock, and where its remainder goes.
     bool restart_sleep;
@@ -337,7 +341,7 @@ struct tgroup {
     // > the SIGNAL_GROUP_EXIT flag will be set and wait will return the status passed to exit_group
     //
     // TODO locking
-    bool doing_group_exit;
+    _Atomic bool doing_group_exit; // set with pids_lock and lock held
     // prctl(PR_SET_DUMPABLE): kept across fork, reset by exec
     bool not_dumpable;
     // prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are given to this

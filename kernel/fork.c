@@ -48,6 +48,8 @@
 
 static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     struct tgroup *group = malloc(sizeof(struct tgroup));
+    if (group == NULL)
+        return NULL;
     *group = *old_group;
     list_init(&group->threads);
     list_add(&old_group->pgroup, &group->pgroup);
@@ -182,7 +184,14 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
         goto fail_free_sighand;
     }
     if (!(flags & CLONE_THREAD_)) {
-        task->group = tgroup_copy(old_group);
+        struct tgroup *group = tgroup_copy(old_group);
+        if (group == NULL) {
+            unlock(&old_group->lock);
+            unlock(&pids_lock);
+            err = _ENOMEM;
+            goto fail_free_sighand;
+        }
+        task->group = group;
         task->group->leader = task;
         task->tgid = task->pid;
         task->parent_exec = old_group->exec_count;

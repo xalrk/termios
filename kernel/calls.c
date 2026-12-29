@@ -102,6 +102,7 @@ void handle_interrupt(int interrupt) {
         current->syscall_restart_nohand = false;
         current->syscall_restart_block = false;
         current->syscall_restart_untaken = false;
+        current->syscall_restart_always = false;
         current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
@@ -179,8 +180,8 @@ void handle_interrupt(int interrupt) {
                 // restart their full timeout: a `timeout N` sleep never ends.)
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     switch (syscall_num) {
-                        case 98:  // futex: only an untimed wait
-                            current->syscall_restartable = cpu->regs[3] == 0;
+                        case 98:  // futex: only an untimed wait, or a lock's
+                            current->syscall_restartable = cpu->regs[3] == 0 || current->syscall_restart_always;
                             break;
                         case 25:  // fcntl: only a waiting lock (F_SETLKW, F_SETLKW64, F_OFD_SETLKW)
                             current->syscall_restartable = cpu->regs[1] == 7 ||

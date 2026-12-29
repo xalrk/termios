@@ -134,6 +134,26 @@ static struct task *find_new_parent(struct task *task) {
     return pid_get_task(1);
 }
 
+// Caller holds pids_lock. A process group left with no parent that could
+// continue it, with a stopped process in it: as POSIX has it, it is hung up
+// and continued, or it would stay stopped for ever.
+static void hang_up_orphaned_locked(pid_t_ pgid) {
+    struct pid *pid = pid_get(pgid);
+    if (pid == NULL || !pgrp_orphaned_locked(pgid))
+        return;
+    struct tgroup *tgroup;
+    bool stopped = false;
+    list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
+        lock(&tgroup->lock);
+        stopped |= tgroup->stopped;
+        unlock(&tgroup->lock);
+    }
+    if (!stopped)
+        return;
+    send_group_signal_locked(pgid, SIGHUP_, SIGINFO_NIL);
+    send_group_signal_locked(pgid, SIGCONT_, SIGINFO_NIL);
+}
+
 // Caller holds pids_lock: the children of task, a thread that has ended or
 // is taken out of its process, go to new_parent.
 static void reparent_children(struct task *task, struct task *new_parent) {
@@ -164,6 +184,10 @@ static void reparent_children(struct task *task, struct task *new_parent) {
             notify(&child->ptrace.cond);
             unlock(&child->ptrace.lock);
         }
+        // The ended process may have been the shell of the child's group.
+        if (new_parent->group != task->group && task_is_leader(child) &&
+                child->group->pgid != task->group->pgid && child->group->sid == task->group->sid)
+            hang_up_orphaned_locked(child->group->pgid);
     }
 }
 
@@ -230,7 +254,7 @@ static void detach_stuck_thread(struct task *task) {
 // it; then detaches those still there (detach_stuck_thread). Returns how
 // many were detached. Called and returns with pids_lock held; drops it
 // while it waits. Stops early, detaching nothing, when stop is set.
-static int end_stuck_threads(struct tgroup *group, bool *stop) {
+static int end_stuck_threads(struct tgroup *group, _Atomic bool *stop) {
     struct task *task, *task_tmp;
     // Don't use pthread_cancel: it can corrupt malloc state if the thread
     // is cancelled inside malloc/free.
@@ -316,12 +340,6 @@ noreturn void do_exit(int status) {
 
     // has to happen before mm_release
     futex_exit_robust_list();
-    addr_t clear_tid = current->clear_tid;
-    if (clear_tid) {
-        pid_t_ zero = 0;
-        if (user_put(clear_tid, zero) == 0)
-            futex_wake(clear_tid, 1);
-    }
 
     // Unpublish under the same lock used by procfs before destroying mm
     // (OpenMinis 80e444f1). Keep release outside general_lock: memory teardown
@@ -355,11 +373,10 @@ noreturn void do_exit(int status) {
     // sighand must be released below so it can be protected by pids_lock
     // since it can be accessed by other threads
 
-    // save things that our parent might be interested in
-    current->exit_code = status; // FIXME locking
-
     // the actual freeing needs pids_lock
     lock(&pids_lock);
+    // save things that our parent might be interested in
+    current->exit_code = status;
     // The thread's CPU time goes to the process's count of ended threads in
     // the same hold of pids_lock as it leaves the list of threads
     // (exit_tgroup, below), so that a process's time counts it once.
@@ -369,14 +386,11 @@ noreturn void do_exit(int status) {
     // A sender without pids_lock (a timer thread) may be adding to the queue
     // under the sighand's lock right now: empty the slot first, so a later
     // sender sees it gone, then empty the queue under that lock.
-    // pids_lock -> sighand->lock is the order kill and /proc already use. An
-    // exit that starts while this very thread holds the lock (the owner field
-    // is only ever set to the locking thread) does not wait for itself.
+    // pids_lock -> sighand->lock is the order kill and /proc already use. No
+    // exit starts with this lock held (receive_signal).
     itimer_hand_on(current);
     struct sighand *exit_sighand = task_sighand_detach(current);
-    bool exit_sighand_locked = exit_sighand != NULL &&
-        !pthread_equal(exit_sighand->lock.owner, pthread_self());
-    if (exit_sighand_locked)
+    if (exit_sighand != NULL)
         lock(&exit_sighand->lock);
     struct sigqueue *sigqueue, *sigqueue_tmp;
     list_for_each_entry_safe(&current->queue, sigqueue, sigqueue_tmp, queue) {
@@ -387,7 +401,7 @@ noreturn void do_exit(int status) {
     // have taken go to a thread that can, as Linux's exit_signals does.
     if (exit_sighand != NULL && !current->group->doing_group_exit)
         signal_retarget_exiting(current, exit_sighand);
-    if (exit_sighand_locked)
+    if (exit_sighand != NULL)
         unlock(&exit_sighand->lock);
     struct task *leader = current->group->leader;
 
@@ -447,6 +461,9 @@ noreturn void do_exit(int status) {
             halt_system();
         } else {
             leader->zombie = true;
+            // Its end may leave its process group without a shell.
+            if (parent->group->pgid != leader->group->pgid && parent->group->sid == leader->group->sid)
+                hang_up_orphaned_locked(leader->group->pgid);
             notify(&parent->group->child_exit);
             // Wake any pidfd poller waiting on this pid.
             pidfd_notify_exit(leader->pid);
@@ -892,13 +909,12 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
 
 static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out, int options) {
     lock(&task->group->lock);
-    bool stopped = task->group->stopped;
-    unlock(&task->group->lock);
-    if (!stopped || task->group->group_exit_code == 0)
-        return false;
-    dword_t exit_code = task->group->group_exit_code;
-    if (!(options & WNOWAIT_))
+    dword_t exit_code = task->group->stopped ? task->group->group_exit_code : 0;
+    if (exit_code != 0 && !(options & WNOWAIT_))
         task->group->group_exit_code = 0;
+    unlock(&task->group->lock);
+    if (exit_code == 0)
+        return false;
     info_out->child.status = exit_code;
     return true;
 }
@@ -949,6 +965,20 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
     return false;
 }
 
+// Whether a wait with these options is for the child (pids_lock held). As on
+// Linux, one whose end is not told with SIGCHLD is waited for with __WCLONE
+// or __WALL only, and __WNOTHREAD leaves out the other threads' children.
+static bool wait_is_for(struct task *task, int options) {
+    // init waits for whatever it is left with, also what the app started.
+    if (current->tgid == 1)
+        return true;
+    if ((options & __WNOTHREAD_) && task->parent != current)
+        return false;
+    if ((options & __WALL_) || task->ptrace.traced)
+        return true;
+    return (task->exit_signal != SIGCHLD_) == !!(options & __WCLONE_);
+}
+
 int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options) {
     if (idtype != P_ALL_ && idtype != P_PID_ && idtype != P_PGID_)
         return _EINVAL;
@@ -973,6 +1003,8 @@ retry:
                     continue;
                 if (idtype == P_PGID_ && task->group->pgid != id)
                     continue;
+                if (!wait_is_for(task, options))
+                    continue;
                 no_children = false;
                 info->child.pid = task->pid;
                 // Must be read before reap_if_needed: reaping runs
@@ -992,7 +1024,9 @@ retry:
         err = _ECHILD;
         if (task == NULL || task->parent == NULL || task->parent->group != current->group)
             goto error;
-        task = task->group->leader;
+        // A thread's id is no child's.
+        if (!task_is_leader(task) || !wait_is_for(task, options))
+            goto error;
         info->child.pid = id;
         info->child.uid = task->uid;
         if (reap_if_needed(task, info, rusage, options))
@@ -1091,7 +1125,7 @@ dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, add
         bool nonblock;
         id = pidfd_get_pid(id, &nonblock);
         if (id < 0)
-            return id;
+            return id == _ESRCH ? _ECHILD : id;
         idtype = P_PID_;
         if (nonblock && !(options & WNOHANG_)) {
             // Asked not to wait through the descriptor: EAGAIN, not 0.

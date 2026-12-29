@@ -231,7 +231,7 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
 // that has exited. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
 // Whether a signal of the POSIX timer is still queued, for the thread or its
-// process.
+// process. pids_lock held.
 bool signal_timer_queued(struct task *task, int_t timer_id);
 // kill() of the process task belongs to with a caller-made siginfo
 // (pidfd_send_signal), permission checked, with pids_lock held. Returns
@@ -252,7 +252,8 @@ void send_urgent_signal(const struct fd_owner *owner);
 // kill() of the process task belongs to (permission checked), with pids_lock
 // held.
 int kill_process_locked(struct task *task, int sig);
-// check for and deliver pending signals on current
+// check for and deliver pending signals on current, and wait while its
+// process is stopped
 // must be called without pids_lock, current->group->lock, or current->sighand->lock
 void receive_signals(void);
 // set the signal mask, restore it to what it was before on the next receive_signals call
@@ -318,7 +319,7 @@ struct stack_t_ {
     uint32_t _pad;     // padding for alignment
     uint64_t size;     // ss_size: 8 bytes on ARM64
 };
-#define MINSIGSTKSZ_ 6144
+#define MINSIGSTKSZ_ 5120
 #else
 struct stack_t_ {
     addr_t stack;
