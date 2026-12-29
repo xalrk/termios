@@ -1333,8 +1333,24 @@ static BOOL previousRunEndedUncleanly(void) {
         [alert addAction:[UIAlertAction actionWithTitle:@"k"
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        [self presentMessage:alert tries:20];
     });
+}
+
+// Over whatever screen is open, since a controller presents only one; and
+// after one that is just opening or closing, which would swallow the alert.
+- (void)presentMessage:(UIAlertController *)alert tries:(int)tries {
+    UIViewController *top = self;
+    while (top.presentedViewController != nil && !top.isBeingPresented && !top.presentedViewController.isBeingDismissed)
+        top = top.presentedViewController;
+    if ((top.isBeingPresented || top.presentedViewController != nil) && tries > 0) {
+        __weak TerminalViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (NSEC_PER_SEC / 10)), dispatch_get_main_queue(), ^{
+            [weakSelf presentMessage:alert tries:tries - 1];
+        });
+        return;
+    }
+    [top presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
