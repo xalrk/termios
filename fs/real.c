@@ -863,6 +863,40 @@ int realfs_symlink(struct mount *mount, const char *target, const char *link) {
     return err;
 }
 
+#if defined(__APPLE__)
+// A socket node made by bind(). Darwin's bind follows a symbolic link at the
+// name, also one that points out of the root or the mounted folder, so it is
+// given a name nobody knows, and the node is renamed to its own.
+static int realfs_bind_node(int dirfd, const char *leaf, mode_t mode) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path, sizeof(addr.sun_path), ".termios-%08x%08x", arc4random(), arc4random());
+    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sock < 0)
+        return -1;
+    int err = lock_fchdir(dirfd);
+    if (err == 0) {
+        err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+        int saved = errno;
+        unlock_fchdir();
+        errno = saved;
+    }
+    if (err == 0) {
+        err = fchmodat(dirfd, addr.sun_path, mode, AT_SYMLINK_NOFOLLOW);
+        if (err == 0)
+            err = renameatx_np(dirfd, addr.sun_path, dirfd, leaf, RENAME_EXCL);
+        if (err < 0) {
+            int saved = errno;
+            unlinkat(dirfd, addr.sun_path, 0);
+            errno = saved;
+        }
+    }
+    int saved = errno;
+    close(sock);
+    errno = saved;
+    return err;
+}
+#endif
+
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
@@ -896,11 +930,9 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
 #if defined(__APPLE__)
         // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
         // refuses socket nodes to non-root anyway: always bind.
-        err = -1;
-        errno = EPERM;
+        err = realfs_bind_node(at.dirfd, at.leaf, mode & 0777);
 #else
         err = mknodat(at.dirfd, at.leaf, S_IFSOCK | (mode & 0777), 0);
-#endif
         if (err < 0 && errno == EPERM) {
             struct sockaddr_un addr = {.sun_family = AF_UNIX};
             const char *name = at.leaf;
@@ -933,6 +965,7 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
             // bind() names an existing name EADDRINUSE; mknod says EEXIST.
             errno = saved == EADDRINUSE ? EEXIST : saved;
         }
+#endif
     }
     if (err < 0)
         err = errno_map();
