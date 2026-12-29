@@ -15,7 +15,7 @@ $cc -std=gnu11 -O1 -Wall -Wno-unused-function -DGUEST_ARM64=1 -DENGINE_ASBESTOS=
     tests/imports/file_replace_test.c -o "$out/file-replace"
 "$out/file-replace"
 
-for name in background_hold notice_hold; do
+for name in background_hold notice_hold ble_question; do
     $cc -std=c11 -Wall -Wextra -Werror -Iapp "tests/imports/${name}_test.c" -o "$out/$name"
     "$out/$name"
 done
