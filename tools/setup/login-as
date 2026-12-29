@@ -249,12 +249,16 @@ tl_shell_runs() {
     esac
     _limit=
     ! command -v timeout >/dev/null 2>&1 || _limit='timeout -s KILL 5'
-    # "started" comes from su's side: without it, su is what failed.
+    # "started" comes from su's side: without it, su is what failed. The
+    # shell's own word about a killed program goes nowhere either.
     # shellcheck disable=SC2016,SC2086 # for the inner sh; words of a command
-    _said=$($_limit su -s /bin/sh -c 'echo started; exec env "$0" --version >/dev/null' "$1" "$2" \
-        </dev/null 2>/dev/null)
-    case $?:$_said in
-        126:started|127:started) return 1 ;;
+    _said=$(
+        exec </dev/null 2>/dev/null
+        $_limit su -s /bin/sh -c 'echo started; exec env "$0" --version >/dev/null' "$1" "$2"
+        echo "ended $?"
+    )
+    case $_said in
+        started*'ended 126'|started*'ended 127') return 1 ;;
     esac
     return 0
 }
