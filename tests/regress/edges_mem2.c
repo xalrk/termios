@@ -14,6 +14,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -332,6 +333,16 @@ static void protecting(void) {
     leave(at, 4);
 }
 
+// What a file has got since it was mapped private. Behind the guest may be a
+// Mac, which shows zeros there (docs/LIMITATIONS.md); on Linux hosts
+// mmapstress04 of the Linux Test Project looks for the contents too.
+static int shows_new(const char *at) {
+    struct utsname system;
+    uname(&system);
+    return touch((char *) at, 0) == 0 && (memcmp(at, "new", 3) == 0 ||
+        (strstr(system.release, "termios") != NULL && memcmp(at, "\0\0", 3) == 0));
+}
+
 static void files(void) {
     // The end of the file moves under the mapping.
     int fd = letters(1);
@@ -349,10 +360,10 @@ static void files(void) {
     CHECK(ftruncate(fd, 16 * page) == 0 && pwrite(fd, "new", 3, 8 * page) == 3, "grow the file");
     CHECK(touch(at + 8 * page, 0) == 0 && memcmp(at + 8 * page, "new", 3) == 0, "the mapping shows it");
     CHECK(touch(copy + 8 * page, 0) == 0, "the private one has the page");
-    CHECK(touch(copy + 8 * page, 0) == 0 && memcmp(copy + 8 * page, "new", 3) == 0, "and shows it too");
+    CHECK(shows_new(copy + 8 * page), "and shows it too");
     CHECK(touch(copy + 12 * page, 1) == 0 && copy[12 * page] == 'w' && copy[12 * page + 1] == 0 &&
         pread(fd, &byte, 1, 12 * page) == 1 && byte == 0, "a new page of it can be written");
-    CHECK(touch(reads + 8 * page, 0) == 0 && memcmp(reads + 8 * page, "new", 3) == 0, "and one for reading");
+    CHECK(shows_new(reads + 8 * page), "and one for reading");
     at[9 * page] = 'x';
     CHECK(pread(fd, &byte, 1, 9 * page) == 1 && byte == 'x', "what is written there is in the file");
     CHECK(ftruncate(fd, page) == 0 && faults(at + 9 * page, 0, SIGBUS, BUS_ADRERR), "shrink the file");

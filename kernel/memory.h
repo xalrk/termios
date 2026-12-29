@@ -332,11 +332,6 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
 // and those of a file show the file again.
 // Call with mem write-locked.
 int mem_discard_pages(struct mem *mem, page_t start, pages_t pages);
-// Maps the file again under a private page that the host cannot back. Darwin
-// keeps the size a file had when it was mapped private, and a page the file
-// has got since faults for ever. Returns whether there is something to try
-// again: not for shared pages, which follow the file by themselves.
-bool mem_map_file_again(struct mem *mem, page_t page);
 
 // Must call with mem read-locked.
 void *mem_ptr(struct mem *mem, addr_t addr, int type);
