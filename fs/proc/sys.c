@@ -116,7 +116,7 @@ static struct proc_children proc_sys_kernel_random_children = PROC_CHILDREN({
 });
 
 // Kept and shown, and nothing more: memory is never promised beyond what the
-// app may use, and the number of mappings has no limit of its own.
+// app may use.
 static _Atomic int overcommit_memory = 0;
 static _Atomic int overcommit_ratio = 50;
 
