@@ -141,8 +141,9 @@ static dispatch_queue_t check_queue(void) {
     return queue;
 }
 
-// "Allow All Programs for Now" also ends after a while without use, which nothing announces. A file nobody reads is looked at this often, so
-// that location updates do not go on for it. Looking is no use.
+// "Allow All Programs for Now" also ends after a while without use, which
+// nothing announces. A file nobody reads is looked at this often, so that
+// location updates do not go on for it. Looking is no use.
 #define READERS_CHECK_SECONDS 20
 
 // On the check queue, while files are open.
