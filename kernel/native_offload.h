@@ -256,16 +256,6 @@ const char *native_offload_lookup(const char *guest_path);
 // how arguments use it).
 int native_offload_host_path(const char *guest_path, char *out, size_t out_size);
 
-// The same for a path the running handler hands to its program besides the
-// arguments, on the handler's thread. As for an argument, the mount it is on
-// must be writable (EROFS) and stays so until the handler has returned.
-int native_offload_handler_path(const char *guest_path, char *out, size_t out_size);
-
-// Whether a resolved host path may be changed: not in a folder the app
-// mounted read-only. The guest's own read-only mounts are not seen in a host
-// path; a program whose arguments lead through one does not run natively.
-bool native_offload_host_writable(const char *host_path);
-
 // Exec-aware lookup: restrict ffmpeg/ffprobe to exact system bin paths and
 // honour packed-env opt-outs. Exec separately rejects generic shebang scripts.
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp,

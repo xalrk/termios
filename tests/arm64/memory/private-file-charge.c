@@ -1,7 +1,8 @@
 // Pages of private file mappings cost host memory once written (the host
-// copies them). They are charged against the anonymous page cap on their
-// first write, like private anonymous pages, and given back when unmapped.
-// Each case reads the counter back from /proc/meminfo (MemTotal - MemFree is the cap minus the
+// copies them), as does the anonymous backing past the end of a file. They
+// are charged against the anonymous page cap on their first write, like
+// private anonymous pages, and given back when unmapped. Each case reads the
+// counter back from /proc/meminfo (MemTotal - MemFree is the cap minus the
 // counter) and checks the exact change.
 //
 // Usage: private-file-charge accounting DIR   per-case counter checks
@@ -140,25 +141,8 @@ static void case_protect(const char *dir) {
     unlink(name);
 }
 
-static sigjmp_buf bus_env;
-static volatile int bus_code;
-static void *volatile bus_addr;
-static volatile size_t touched;
-static void on_bus(int sig, siginfo_t *info, void *uc) {
-    (void) sig; (void) uc;
-    bus_addr = info->si_addr;
-    bus_code = info->si_code;
-    siglongjmp(bus_env, 1);
-}
-static void catch_bus(void) {
-    struct sigaction sa = {0};
-    sa.sa_sigaction = on_bus;
-    sa.sa_flags = SA_SIGINFO;
-    CHECK(sigaction(SIGBUS, &sa, NULL) == 0);
-}
-
-// A 1-byte file mapped 64 pages long: the pages past its end cannot be
-// written (those behind the file's last host page, of up to 16 KB).
+// A 1-byte file mapped 64 pages long: the pages past its end are anonymous
+// backing, charged when written.
 static void case_past_end(const char *dir) {
     char name[4096];
     snprintf(name, sizeof(name), "%s/short", dir);
@@ -170,15 +154,8 @@ static void case_past_end(const char *dir) {
     expect(b, 0, "mapping past the end of a 1-byte file");
     CHECK(p[0] == 0x5a && p[1] == 0);
     p[0] = 1;
-    expect(b, 1, "a write inside");
-    catch_bus();
-    for (volatile int i = 10; i < 20; i++) {
-        bus_code = 0;
-        if (sigsetjmp(bus_env, 1) == 0)
-            p[i * PG] = 1;
-        CHECK(bus_code == BUS_ADRERR && bus_addr == p + i * PG);
-    }
-    signal(SIGBUS, SIG_DFL);
+    for (int i = 10; i < 20; i++) p[i * PG] = 1;
+    expect(b, 11, "writes inside and past the end");
     CHECK(munmap(p, 64 * PG) == 0);
     expect(b, 0, "munmap");
     close(fd);
@@ -263,7 +240,8 @@ static int accounting(const char *dir) {
     long start = anon();
     case_private(dir);
     case_protect(dir);
-    case_past_end(dir);
+    if (!native) // Linux sends SIGBUS for pages wholly past the end
+        case_past_end(dir);
     case_shared(dir);
     case_fork(dir);
     case_mremap(dir);
@@ -276,6 +254,17 @@ static int accounting(const char *dir) {
     return 0;
 }
 
+static sigjmp_buf bus_env;
+static volatile int bus_code;
+static void *volatile bus_addr;
+static volatile size_t touched;
+static void on_bus(int sig, siginfo_t *info, void *uc) {
+    (void) sig; (void) uc;
+    bus_addr = info->si_addr;
+    bus_code = info->si_code;
+    siglongjmp(bus_env, 1);
+}
+
 // A sparse file larger than the cap, mapped private and written page by
 // page: the writes past the cap fault with SIGBUS instead of filling host
 // memory.
@@ -286,7 +275,10 @@ static int beyond_cap(const char *dir) {
     snprintf(name, sizeof(name), "%s/big", dir);
     int fd = make_file(name, (off_t) len);
     if (fd < 0) return 1;
-    catch_bus();
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_bus;
+    sa.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(SIGBUS, &sa, NULL) == 0);
     long b = anon();
     // More than the low mapping window holds: placed high by a hint.
     char *p = mmap((void *) (1UL << 40), len, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);

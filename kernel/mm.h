@@ -68,8 +68,6 @@ struct mm {
     addr_t auxv_end;
     addr_t stack_start;
     struct fd *exefile;
-    bool lock_future; // mlockall(MCL_FUTURE), protected by mem.lock
-    _Atomic int membarriers; // the MEMBARRIER_CMD_REGISTER_* made
 };
 
 // Create a new address space

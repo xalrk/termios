@@ -116,7 +116,6 @@ struct fuse_conn {
     uint32_t time_gran;
     bool no_interrupt, no_flush, no_fsync, no_fsyncdir, no_create;
     bool no_open, no_opendir;
-    bool no_getxattr, no_setxattr, no_listxattr, no_removexattr;
 
     // mount options
     uint32_t user_id, group_id;

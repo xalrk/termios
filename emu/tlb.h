@@ -10,22 +10,21 @@ struct tlb_entry {
     page_t page_if_writable;
     uintptr_t data_minus_addr;
 #ifdef GUEST_ARM64
-    // mmu->changes when this entry was made, for debugging: what decides
-    // whether entries may be used is tlb->mem_changes.
+    // Coherence generation: snapshot of mmu->changes when this entry was
+    // populated. Used to detect a stale entry whose page was remapped
+    // (CoW/mmap/munmap) by another thread while this thread was mid-block.
     // Occupies the former 32-byte padding slot (JIT indexes entries by lsl #5).
     uintptr_t gen;
 #endif
 };
 #define TLB_BITS 13  // 8192 entries
 #define TLB_SIZE (1 << TLB_BITS)
-#define TLB_GROUP 16 // entries that tlb_flush wipes together
 struct fiber_block;
 struct fiber_frame;
 
 struct tlb {
     struct mmu *mmu;
     page_t dirty_page;
-    // Every entry is right as of this value of mmu->changes.
     uint64_t mem_changes;
 #ifdef GUEST_ARM64
     // ORed into inline lookup pages: bit 48 cannot match a guest page.
@@ -48,11 +47,6 @@ struct tlb {
     struct mmu *attached;
     struct list tlbs_link;
 #endif
-    uint64_t mmu_serial; // mmu->serial
-    // A bit for each group of entries that has had one since it was last
-    // wiped. A thread that has touched little then loses little time to a
-    // flush, which happens again and again in a program with many threads.
-    uint64_t used[TLB_SIZE / TLB_GROUP / 64];
 };
 
 #define TLB_INDEX(addr) ((((addr >> PAGE_BITS) ^ (addr >> (PAGE_BITS + TLB_BITS))) & (TLB_SIZE - 1)))
@@ -72,19 +66,16 @@ void mmu_tlbs_stale(struct mmu *mmu);
 #endif
 void tlb_free(struct tlb *tlb);
 void tlb_flush(struct tlb *tlb);
-// Drops the entries of the pages whose mappings have changed since
-// tlb->mem_changes. Call with the address space locked for reading.
-void tlb_catch_up(struct tlb *tlb);
 void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type);
 
 forceinline __no_instrument void *__tlb_read_ptr(struct tlb *tlb, addr_t addr) {
     struct tlb_entry entry = tlb->entries[TLB_INDEX(addr)];
     if (entry.page == TLB_PAGE(addr)
 #ifdef GUEST_ARM64
-        // Coherence: reject a hit when another thread changed a mapping
-        // since the entries were known to be right (CoW/munmap advanced
-        // mmu->changes). tlb_handle_miss drops those that are not.
-        && tlb->mem_changes == __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)
+        // Coherence: reject a hit whose page was remapped by another thread
+        // since this entry was cached (CoW/mmap advanced mmu->changes). Falling
+        // through to tlb_handle_miss re-translates to the current backing.
+        && entry.gen == (uintptr_t) __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)
 #endif
     ) {
         void *address = (void *) (entry.data_minus_addr + addr);
@@ -141,7 +132,7 @@ forceinline __no_instrument void *__tlb_write_ptr(struct tlb *tlb, addr_t addr) 
     struct tlb_entry entry = tlb->entries[TLB_INDEX(addr)];
     if (entry.page_if_writable == TLB_PAGE(addr)
 #ifdef GUEST_ARM64
-        && tlb->mem_changes == __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)
+        && entry.gen == (uintptr_t) __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)
 #endif
     ) {
         tlb->dirty_page = TLB_PAGE(addr);

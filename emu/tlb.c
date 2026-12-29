@@ -92,27 +92,35 @@ size_t ish_access_fixup_count(void) {
 #endif
 
 void tlb_refresh(struct tlb *tlb, struct mmu *mmu) {
-    if (tlb->mmu == mmu && tlb->mmu_serial == mmu->serial) {
-        // The block cache and the return cache stay when mappings change:
-        // unmapping a page retires its blocks, and a retired block is never
-        // entered from a cache (rules 1 to 5 in asbestos.h).
-        if (tlb->mem_changes != __atomic_load_n(&mmu->changes, __ATOMIC_SEQ_CST)) {
-            tlb->dirty_page = TLB_PAGE_EMPTY;
-            tlb_catch_up(tlb);
-        }
+    uint64_t gen = __atomic_load_n(&mmu->changes, __ATOMIC_SEQ_CST);
+    if (tlb->mmu == mmu && tlb->mem_changes == gen)
         return;
+
+    bool mmu_changed = (tlb->mmu != mmu);
+    bool mappings_changed = (tlb->mmu == mmu && tlb->mem_changes != gen);
+
+    if (mmu_changed || mappings_changed) {
+        // The persistent threaded-code caches contain host pointers into guest-code
+        // fiber blocks. They must be dropped whenever mappings change, not just
+        // when the mmu pointer itself changes, because execve/remap paths can keep
+        // the same mmu object while replacing the underlying mappings.
+        memset(tlb->block_cache, 0, sizeof(tlb->block_cache));
+        tlb->block_cache_gen = 0;
+
+        if (tlb->frame != NULL) {
+            if (mmu_changed) {
+                free(tlb->frame);
+                tlb->frame = NULL;
+            } else {
+                memset(tlb->frame->ret_cache, 0, sizeof(tlb->frame->ret_cache));
+                tlb->frame->last_block = NULL;
+            }
+        }
     }
 
-    // Another address space: its blocks are not ours.
-    memset(tlb->block_cache, 0, sizeof(tlb->block_cache));
-    tlb->block_cache_gen = 0;
-    free(tlb->frame);
-    tlb->frame = NULL;
-
     tlb->mmu = mmu;
-    tlb->mmu_serial = mmu->serial;
     tlb->dirty_page = TLB_PAGE_EMPTY;
-    memset(tlb->used, 0xff, sizeof(tlb->used)); // also for a new TLB, all zeros
+    tlb->mem_changes = gen;
     tlb_flush(tlb);
 }
 
@@ -151,38 +159,8 @@ void mmu_tlbs_stale(struct mmu *mmu) {
 void tlb_flush(struct tlb *tlb) {
     PROF_ADD(PROF_TLB_FLUSH, 1);
     tlb->mem_changes = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_SEQ_CST);
-    for (unsigned i = 0; i < sizeof(tlb->used) / sizeof(tlb->used[0]); i++) {
-        for (uint64_t groups = tlb->used[i]; groups != 0; groups &= groups - 1) {
-            struct tlb_entry *entry = &tlb->entries[(i * 64 + __builtin_ctzll(groups)) * TLB_GROUP];
-            for (unsigned n = 0; n < TLB_GROUP; n++)
-                entry[n] = (struct tlb_entry) {.page = TLB_PAGE_EMPTY, .page_if_writable = TLB_PAGE_EMPTY};
-        }
-        tlb->used[i] = 0;
-    }
-}
-
-void tlb_catch_up(struct tlb *tlb) {
-    struct mmu *mmu = tlb->mmu;
-    uint64_t from = tlb->mem_changes, to = __atomic_load_n(&mmu->changes, __ATOMIC_SEQ_CST);
-    if (from == to)
-        return;
-    // Past this many pages, dropping everything costs less.
-    pages_t room = TLB_SIZE / 8;
-    for (uint64_t change = from + 1; change != to + 1; change++) {
-        const struct mmu_change *c = &mmu->changed[change % MMU_CHANGES_KEPT];
-        if (c->change != change || c->pages > room) {
-            tlb_flush(tlb);
-            return;
-        }
-        room -= c->pages;
-        // Whatever the entry of the slot is for: at worst another page is
-        // looked up again.
-        for (page_t page = c->start; page < c->start + c->pages; page++) {
-            addr_t addr = page << PAGE_BITS;
-            tlb->entries[TLB_INDEX(addr)] = (struct tlb_entry) {.page = TLB_PAGE_EMPTY, .page_if_writable = TLB_PAGE_EMPTY};
-        }
-    }
-    tlb->mem_changes = to;
+    for (unsigned i = 0; i < TLB_SIZE; i++)
+        tlb->entries[i] = (struct tlb_entry) {.page = 1, .page_if_writable = 1};
 }
 
 void tlb_free(struct tlb *tlb) {
@@ -360,14 +338,8 @@ static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr
             return false;
         uint64_t changes = tlb->mem_changes;
         *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-        if (*ptr2 == NULL) {
-            // A first page past the end of its file is translated, and
-            // faults on the host: then it is the one to report.
-            uint32_t probe;
-            if (!ish_fetch_u32((const void *) ((uintptr_t) *ptr1 & ~(uintptr_t) 3), &probe))
-                return fault_at(tlb, addr);
+        if (*ptr2 == NULL)
             return false;
-        }
         if (tlb->mem_changes == changes || attempt >= 8)
             return true;
     }
@@ -459,8 +431,10 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
         // A change missed by the following generation read must mark us again.
         __atomic_store_n(&tlb->stale, 0, __ATOMIC_SEQ_CST);
 #endif
-        tlb_catch_up(tlb);
-        gen = tlb->mem_changes;
+        gen = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_SEQ_CST);
+        if (gen != tlb->mem_changes)
+            tlb_flush(tlb);
+        tlb->mem_changes = gen;
         ptr = mmu_translate(tlb->mmu, TLB_PAGE(addr), type);
         // Re-read after translate; if unchanged, ptr is consistent with `gen`.
         if (__atomic_load_n(&tlb->mmu->changes, __ATOMIC_SEQ_CST) == gen)
@@ -492,12 +466,14 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
     if (!cacheable)
         return ptr + PGOFFSET(addr);
 
-    unsigned group = TLB_INDEX(addr) / TLB_GROUP;
-    tlb->used[group / 64] |= (uint64_t) 1 << (group % 64);
     struct tlb_entry *tlb_ent = &tlb->entries[TLB_INDEX(addr)];
     tlb_ent->page = TLB_PAGE(addr);
     tlb_ent->data_minus_addr = (uintptr_t) ptr - TLB_PAGE(addr);
 #ifdef GUEST_ARM64
+    // Record the coherence generation this host pointer is valid for. A hit on
+    // this entry is only trustworthy while mmu->changes still equals this; if
+    // another thread remapped the page (CoW/mmap/munmap) mmu->changes advances
+    // and the cached data_minus_addr points at the stale host backing.
     tlb_ent->gen = (uintptr_t) gen;
 #endif
 
