@@ -45,6 +45,11 @@ int path_normalize_in_fs(struct fs_info *fs, struct fd *at,
 int path_normalize_how(struct fd *at, const char *path, char *out, int flags, bool in_root);
 bool path_is_normalized(const char *path);
 
+// Set when the last walk of this thread ended, with ENOENT, at a /proc/PID/fd/N
+// whose file has no path (a pipe, a memory file): the process and the
+// descriptor. The process is 0 after any other walk.
+extern __thread int path_link_pid, path_link_fd;
+
 // Helper function for iterating through a normalized path.
 //
 // The *path pointer is advanced to point to the next /, and the next path

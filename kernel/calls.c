@@ -215,6 +215,9 @@ void handle_interrupt(int interrupt) {
                         case 64:  // write
                         case 65:  // readv
                         case 66:  // writev
+                        case 75:  // vmsplice
+                        case 76:  // splice
+                        case 77:  // tee
                         case 95:  // waitid
                         case 260: // wait4
                         case 202: // accept

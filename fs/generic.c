@@ -1,3 +1,4 @@
+#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -149,6 +150,41 @@ static bool ends_with_slash(const char *path) {
 }
 
 // how: openat2's limits on the walk, or NULL.
+// The truncation of O_TRUNC, once the open file has passed its checks. A
+// descriptor for reading cannot do it: the file is opened again for writing,
+// and only if its name still leads to the same one.
+static int truncate_opened(struct mount *mount, const char *path, struct fd *fd, const struct statbuf *stat) {
+    if (mount->fs->fsetattr == NULL)
+        return 0;
+    if (fd->flags & (O_WRONLY_ | O_RDWR_))
+        return mount->fs->fsetattr(fd, make_attr(size, 0));
+    // Counted as being written meanwhile, so that no program starts from it.
+    bool counts = counts_writers(mount);
+    int err = counts ? inode_write_begin(fd->inode) : inode_is_executing(mount, stat->inode) ? _ETXTBSY : 0;
+    if (err < 0)
+        return err;
+    struct fd *writer = mount->fs->open(mount, path, O_WRONLY_, 0);
+    if (IS_ERR(writer)) {
+        if (counts)
+            inode_write_end(fd->inode);
+        return PTR_ERR(writer);
+    }
+    mount_retain(mount);
+    writer->mount = mount;
+    struct statbuf found;
+    err = mount->fs->fstat(writer, &found);
+    if (err >= 0)
+        err = found.inode == stat->inode && S_ISREG(found.mode) ? mount->fs->fsetattr(writer, make_attr(size, 0)) : _ENOENT;
+    fd_close(writer);
+    if (counts)
+        inode_write_end(fd->inode);
+    return err;
+}
+
+// How often an open looks again when a file it found missing is there after
+// all. More than a few times means a file that stat does not see.
+#define CREATE_TRIES 100
+
 static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         const char *path_raw, int flags, int mode, const struct open_walk *how) {
     if (flags & O_RDWR_ && flags & O_WRONLY_)
@@ -187,20 +223,30 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     bool truncates = (flags & O_TRUNC_) && !path_only;
     struct mount *at_mount, *mount = mount_lookup(path, &at_mount);
     // What opening may change is checked before the open that changes it.
-    struct statbuf existing;
+    //
+    // A file this open creates is opened with the access asked for, whatever
+    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds). That
+    // it was missing a moment ago is not enough: another program, root's
+    // too, may make it in between, and its file is not this one's to open
+    // unchecked. So the file system is asked to make a new file or fail.
+    // The file checked here may be replaced before the open as well, so it
+    // is truncated once it is open and checked again.
     bool creates = false; // makes the file
     bool held = false; // the mount stays writable until the open is done
-    struct inode_data *truncated = NULL; // counted as being written
-    int open_flags = flags;
-    if (((flags & O_CREAT_) || truncates) && mount->fs->stat != NULL) {
+    bool checked = ((flags & O_CREAT_) || truncates) && mount->fs->stat != NULL;
+    int open_flags = checked ? flags & ~O_TRUNC_ : flags;
+    int tries = 0;
+look_again:
+    if (checked) {
+        struct statbuf existing;
         err = mount->fs->stat(mount, path, &existing);
         bool exists = err == 0;
         if (exists && exclusive) {
             err = _EEXIST;
             goto error_no_fd;
         }
-        creates = !exists;
-        held = mount_write_begin(at_mount) == 0;
+        if (!held)
+            held = mount_write_begin(at_mount) == 0;
         if (!held) {
             // Devices, FIFOs and sockets open as they would without the
             // flags; a file is neither made nor truncated.
@@ -210,32 +256,30 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
                 err = _EROFS;
             if (err < 0)
                 goto error_no_fd;
-            open_flags &= ~(O_CREAT_ | O_EXCL_ | O_TRUNC_);
+            open_flags &= ~(O_CREAT_ | O_EXCL_);
         }
         if (exists && truncates && S_ISREG(existing.mode)) {
             // O_TRUNC needs write permission whatever the access mode.
-            err = fs_privileged() ? 0 : access_check(&existing, AC_W);
+            err = access_check(&existing, AC_W);
             // A running program's file is not truncated (ETXTBSY).
-            if (err == 0 && counts_writers(mount)) {
-                truncated = inode_get(mount, existing.inode);
-                err = truncated == NULL ? _ENOMEM : inode_write_begin(truncated);
-                if (err < 0 && truncated != NULL) {
-                    inode_release(truncated);
-                    truncated = NULL;
-                }
-            } else if (err == 0 && inode_is_executing(mount, existing.inode)) {
+            if (err == 0 && inode_is_executing(mount, existing.inode))
                 err = _ETXTBSY;
-            }
             if (err < 0)
                 goto error_no_fd;
         }
+        creates = !exists && held && (flags & O_CREAT_) && tries < CREATE_TRIES;
     }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
         fsnotify_lookup(mount, path, &before);
     uint64_t changes = atomic_load(&priv_changes);
-    struct fd *fd = mount->fs->open(mount, path, open_flags, mode);
+    struct fd *fd = mount->fs->open(mount, path, creates ? open_flags | O_EXCL_ : open_flags, mode);
+    if (IS_ERR(fd) && PTR_ERR(fd) == _EEXIST && creates && !exclusive) {
+        tries++;
+        sched_yield();
+        goto look_again;
+    }
     if (IS_ERR(fd)) {
         // if an error happens after this point, fd_close will release the
         // mounts, but right now we need to do it manually
@@ -345,6 +389,11 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
+    if (checked && truncates && !creates && S_ISREG(fd->type)) {
+        err = held ? truncate_opened(mount, path, fd, &stat) : _EROFS;
+        if (err < 0)
+            goto error;
+    }
     if (notify && before.mount != NULL) {
         fsnotify_opened(&before, fd); // IN_CREATE for a new file
         if (before.has_ino && flags & O_TRUNC_ && flags & (O_WRONLY_ | O_RDWR_) && S_ISREG(fd->type))
@@ -353,10 +402,6 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = 0;
 
 error:
-    if (truncated != NULL) {
-        inode_write_end(truncated);
-        inode_release(truncated);
-    }
     if (held)
         mount_write_end(fd_mount(fd));
     if (err == 0)
@@ -365,10 +410,6 @@ error:
     return ERR_PTR(err);
 
 error_no_fd:
-    if (truncated != NULL) {
-        inode_write_end(truncated);
-        inode_release(truncated);
-    }
     if (held)
         mount_write_end(at_mount);
     mount_release(at_mount);

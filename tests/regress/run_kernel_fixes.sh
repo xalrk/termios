@@ -772,8 +772,9 @@ else
     result fakefs_xattr_archive host FAIL
 fi
 # What Linux answers at the edges of its calls: processes, memory, files,
-# mounts, extended attributes, signals about descriptors.
-for edges in process memory files mounts xattrs signals; do
+# mounts, extended attributes, signals about descriptors,
+# pipes.
+for edges in process memory files mounts xattrs signals pipes; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done

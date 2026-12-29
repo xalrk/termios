@@ -53,8 +53,10 @@ The runtime implements Linux interfaces in user space. The following classes are
 
 Some calls that exist answer less than Linux does:
 
-- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
+- `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
 - a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
+- `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
+- all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;

@@ -44,6 +44,7 @@
 #include "fs/path.h"
 #include "fs/real.h"
 #include "fs/fd.h"
+#include "fs/pipe.h"
 #include "fs/tty.h"
 #include "fs/fake-db.h"
 #include "util/fchdir.h"
@@ -1142,7 +1143,7 @@ static void apply_exec_semantics(const char *guest_file) {
 // zero-filled for in-memory fds, and a device node keeps the host fd of its
 // placeholder file.
 static int host_backed_stdin(struct fd *fd) {
-    if (!fd || fd->real_fd < 3 || !fd->mount || !fd->mount->fs || !fd->mount->fs->fstat)
+    if (!fd || fd_pipe(fd) != NULL || fd->real_fd < 3 || !fd->mount || !fd->mount->fs || !fd->mount->fs->fstat)
         return -1;
     struct statbuf guest;
     struct stat host;
@@ -1708,7 +1709,10 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
-    int stdin_fd = host_backed_stdin(stdio[0]);
+    int stdin_fd = host_backed_stdin(stdio[0]), feed_err;
+    // A guest pipe reaches the program through a host one.
+    struct pipe_feed *feed = stdio[0] != NULL && fd_pipe(stdio[0]) != NULL ?
+        pipe_feed_start(stdio[0], &stdin_fd, &feed_err) : NULL;
     handler_envp = envp;
     for (unsigned i = 0; i < 3; i++)
         handler_tty[i] = guest_fd_isatty(stdio[i]);
@@ -1721,6 +1725,8 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     handler_envp = NULL;
     current->in_handler = false;
     handler_running = false;
+    if (feed != NULL)
+        pipe_feed_stop(feed);
     struct handler_next_exec *next = handler_next;
     handler_next = NULL;
     if (host_paths)
@@ -1850,7 +1856,8 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attrs;
     bool actions_live = false, attrs_live = false;
-    int err = _ENOMEM, host_err;
+    int err = _ENOMEM, host_err, stdin_fd = -1;
+    struct pipe_feed *feed = NULL;
     retain_exec_stdio(stdio);
     if (current->fs && current->fs->pwd) {
         host_cwd = get_host_cwd(&err);
@@ -1859,10 +1866,14 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
     // Refuse non-host-backed output, rather than silently redirecting it to
     // inherited host stdio. The portable handler path serves guest-only sinks.
     for (unsigned i = 0; i < 3; i++)
-        if (stdio[i] && stdio[i]->real_fd < 0) { err = _EBADF; goto spawn_rollback; }
-    err = prepare_offload_pipe(&output[0], stdio[1], false);
+        if (stdio[i] && stdio[i]->real_fd < 0 && !fd_pipe(stdio[i])) { err = _EBADF; goto spawn_rollback; }
+    if (stdio[0] && fd_pipe(stdio[0])) {
+        feed = pipe_feed_start(stdio[0], &stdin_fd, &err);
+        if (feed == NULL) goto spawn_rollback;
+    }
+    err = prepare_offload_pipe(&output[0], stdio[1], stdio[1] && fd_pipe(stdio[1]));
     if (err < 0) goto spawn_rollback;
-    err = prepare_offload_pipe(&output[1], stdio[2], false);
+    err = prepare_offload_pipe(&output[1], stdio[2], stdio[2] && fd_pipe(stdio[2]));
     if (err < 0) goto spawn_rollback;
 #define SPAWN_CHECK(call) do { \
     host_err = (call); \
@@ -1872,7 +1883,7 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
     actions_live = true;
     SPAWN_CHECK(posix_spawnattr_init(&attrs));
     attrs_live = true;
-    if (stdio[0]) SPAWN_CHECK(posix_spawn_file_actions_adddup2(&actions, stdio[0]->real_fd, 0));
+    if (stdio[0]) SPAWN_CHECK(posix_spawn_file_actions_adddup2(&actions, feed ? stdin_fd : stdio[0]->real_fd, 0));
     else SPAWN_CHECK(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0));
     for (unsigned i = 0; i < 2; i++) {
         if (output[i].started) {
@@ -1913,6 +1924,7 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
         // wait failure is fatal to this execution, never a setup rollback.
         if (ret < 0) die("native_offload: cannot reap child: %s", strerror(errno));
     }
+    if (feed) pipe_feed_stop(feed);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
@@ -1927,6 +1939,7 @@ static int exec_posix_spawn(const char *native_path, const char *guest_file,
 spawn_rollback:
     if (attrs_live) posix_spawnattr_destroy(&attrs);
     if (actions_live) posix_spawn_file_actions_destroy(&actions);
+    if (feed) pipe_feed_stop(feed);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
