@@ -476,6 +476,12 @@ static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat, int fd)
     fake_stat->inode = real_stat->st_ino;
     fake_stat->mode = real_stat->st_mode;
     fake_stat->nlink = real_stat->st_nlink;
+#ifdef __APPLE__
+    // Darwin counts the files in a folder too. 1 is what Linux file systems
+    // say that do not count: find and others take the number for the folders.
+    if (S_ISDIR(real_stat->st_mode))
+        fake_stat->nlink = 1;
+#endif
     fake_stat->uid = real_stat->st_uid;
     fake_stat->gid = real_stat->st_gid;
     fake_stat->rdev = dev_fake_from_real(real_stat->st_rdev);
@@ -823,6 +829,17 @@ int realfs_poll(struct fd *fd) {
     } else if (p.revents & POLLHUP) {
         p.revents |= POLLOUT;
     }
+    // The error of a datagram socket, such as a server that has gone, is only
+    // something to read here. A look at it leaves it for the next call.
+    if (p.revents & POLLIN && fd->ops == &socket_fdops && fd->socket.type == SOCK_DGRAM_ &&
+            fd->socket.domain != AF_LOCAL_) {
+        int avail;
+        char byte;
+        if (ioctl(fd->real_fd, FIONREAD, &avail) == 0 && avail == 0 &&
+                recv(fd->real_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) < 0 &&
+                errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            p.revents = (p.revents & ~POLLIN) | POLLERR;
+    }
     // A connection that could not be made is only POLLHUP here. Linux adds
     // the error, which is what programs look for, and that calls do not wait.
     if (fd->ops == &socket_fdops && fd->socket.connecting) {
@@ -1082,6 +1099,8 @@ int realfs_getpath(struct fd *fd, char *buf) {
         return err;
     if (gone)
         strlcat(buf, " (deleted)", MAX_PATH);
+    if (strcmp(buf, "/ (deleted)") == 0)
+        return 0; // no name is known, so none to look for in the mount
 #else
     int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
     if (err < 0)
