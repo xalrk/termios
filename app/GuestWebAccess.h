@@ -144,9 +144,15 @@ static inline bool web_cookie_belongs(const char *host, const char *domain) {
             !web_public_suffix(domain);
 }
 
-// --- confirm() ---
+// --- alert(), confirm(), and prompt() ---
 
-// The questions of one shown session.
+enum web_dialog {
+    WEB_DIALOG_ALERT,
+    WEB_DIALOG_CONFIRM,
+    WEB_DIALOG_PROMPT,
+};
+
+// The dialogs of one shown session, all kinds together.
 struct web_questions {
     unsigned long serial;
     unsigned asked;
@@ -164,7 +170,7 @@ enum web_confirm {
 // A page behind the terminal is driven by a program and gets yes. In a shown
 // one only the user says yes: what cannot be asked now (visible is false when
 // something covers the sheet) is answered no, and so is a second question
-// while one is open.
+// while one is open. No is false for confirm() and null for prompt().
 static inline enum web_confirm web_confirm_decide(const struct web_questions *questions, bool shown, bool visible) {
     if (!shown)
         return WEB_CONFIRM_YES;

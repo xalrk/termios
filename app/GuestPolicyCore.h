@@ -325,6 +325,18 @@ void guest_session_add_grant(struct guest_session *session, enum guest_capabilit
 // Ends every grant and hold except lasting grants: the app went to the
 // background.
 void guest_session_end_grants(struct guest_session *session);
+// Something was delivered under the grant for capability and key without a new
+// request, as a position to a program that reads on: its idle period starts
+// again. A grant that has ended stays ended, and a hold is not touched.
+void guest_session_grant_used(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now);
+// The policy changed: ends the grants and holds of each capability whose level
+// changed, and of each target whose allow-list entry was added, removed, or
+// changed; the others stay, and lasting grants do. A changed switch for the
+// saved sign-ins takes them out of every grant. True when anything about
+// levels or entries is different, also when no grant was in force.
+bool guest_session_policy_changed(struct guest_session *session, const struct guest_policy *from,
+        const struct guest_policy *to);
 // Whether a "Deny for now" hold for capability and key is in force at now.
 bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now);

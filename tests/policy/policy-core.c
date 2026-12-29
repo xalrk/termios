@@ -503,6 +503,30 @@ static void test_session_grant_end(void) {
     for (double t = last + 60; t < last + idle; t += 60)
         expect(GUEST_CAP_CLIPBOARD_READ, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
     expect(GUEST_CAP_CLIPBOARD_READ, "", last + idle + 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // A program that reads on without a new request: each delivery is a use.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_LOCATION, GUEST_LEVEL_SESSION));
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", true, true, GUEST_ANSWER_SESSION, 0);
+    for (int t = 1; t <= 3600; t++) {
+        expect(GUEST_CAP_LOCATION, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+        guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", t);
+    }
+    // Checks alone keep nothing; a delivery that comes too late brings
+    // nothing back.
+    for (double t = 3620; t < 3600 + idle; t += 20)
+        expect(GUEST_CAP_LOCATION, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 3600 + idle);
+    expect(GUEST_CAP_LOCATION, "", 3600 + idle, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // The background ends it at once, whatever is delivered after.
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", true, true, GUEST_ANSWER_SESSION, 5000);
+    guest_session_end_grants(&session);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 5001);
+    expect(GUEST_CAP_LOCATION, "", 5001, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    CHECK(session.grant_count == 0);
+    // A hold is no grant.
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", false, true, GUEST_ANSWER_HOLD, 5002);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 5003 + idle / 2);
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_LOCATION, "", 5002 + idle));
     // A use without a grant (Always) refreshes nothing and adds nothing.
     reset();
     guest_session_record(&session, GUEST_CAP_SAY, "", true, false, GUEST_ANSWER_ONCE, 0);
@@ -1361,6 +1385,76 @@ static void test_always_allow(void) {
     }
 }
 
+static void give(enum guest_capability capability, const char *key) {
+    guest_session_record(&session, capability, key, true, true, GUEST_ANSWER_SESSION, 0);
+}
+
+// Takes the policy in force to a changed copy, as saving a setting does.
+static bool change(const struct guest_policy *to) {
+    bool changed = guest_session_policy_changed(&session, &policy, to);
+    policy = *to;
+    return changed;
+}
+
+// A changed setting ends the grants it is about, and no others.
+static void test_changed_settings(void) {
+    static struct guest_policy next;
+    const enum guest_level between[] = {GUEST_LEVEL_OFF, GUEST_LEVEL_ASK};
+    for (size_t i = 0; i < sizeof(between) / sizeof(between[0]); i++) {
+        reset();
+        give(GUEST_CAP_CLIPBOARD_READ, "");
+        give(GUEST_CAP_OPEN_WEB, "example.com");
+        next = policy;
+        CHECK(!change(&next));
+        expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+        CHECK(guest_policy_set_level(&next, GUEST_CAP_CLIPBOARD_READ, between[i]));
+        CHECK(change(&next));
+        CHECK(guest_policy_set_level(&next, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_SESSION));
+        CHECK(change(&next));
+        expect(GUEST_CAP_CLIPBOARD_READ, "", 2, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+        expect(GUEST_CAP_OPEN_WEB, "example.com", 60, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    }
+    // One host blocked and unblocked.
+    reset();
+    give(GUEST_CAP_OPEN_WEB, "example.com");
+    give(GUEST_CAP_OPEN_WEB, "example.org");
+    give(GUEST_CAP_DOWNLOAD, "example.com");
+    next = policy;
+    CHECK(guest_policy_set_entry(&next, GUEST_CAP_OPEN_WEB, "example.com", GUEST_LEVEL_OFF));
+    CHECK(change(&next));
+    CHECK(guest_policy_remove_entry(&next, GUEST_CAP_OPEN_WEB, "example.com"));
+    CHECK(change(&next));
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 60, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    expect(GUEST_CAP_OPEN_WEB, "example.org", 60, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    expect(GUEST_CAP_DOWNLOAD, "example.com", 60, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // "Deny for now" ends with the setting too; a lasting grant stays.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, 0);
+    guest_session_add_grant(&session, GUEST_CAP_DOWNLOAD, "example.com", 0, true);
+    next = policy;
+    CHECK(guest_policy_set_level(&next, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_level(&next, GUEST_CAP_DOWNLOAD, GUEST_LEVEL_OFF));
+    CHECK(change(&next));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    CHECK(guest_policy_set_level(&next, GUEST_CAP_DOWNLOAD, GUEST_LEVEL_SESSION));
+    CHECK(change(&next));
+    expect(GUEST_CAP_DOWNLOAD, "example.com", 60, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // The switch for saved sign-ins, turned off and on: such a page asks
+    // again, the plain one does not.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_WEB_PERSISTENT, GUEST_LEVEL_ALWAYS));
+    guest_session_record_signed_in(&session, GUEST_CAP_WEB_REMOTE, "github.com", "", "", true, true, true,
+            GUEST_ANSWER_SESSION, 0);
+    next = policy;
+    CHECK(guest_policy_set_level(&next, GUEST_CAP_WEB_PERSISTENT, GUEST_LEVEL_OFF));
+    CHECK(change(&next));
+    CHECK(guest_policy_set_level(&next, GUEST_CAP_WEB_PERSISTENT, GUEST_LEVEL_ALWAYS));
+    CHECK(change(&next));
+    CHECK(guest_policy_decide_signed_in(&policy, &session, GUEST_CAP_WEB_REMOTE, "github.com", "", "", true, 1)
+            .verdict == GUEST_VERDICT_PROMPT);
+    expect(GUEST_CAP_WEB_REMOTE, "github.com", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+}
+
 static enum guest_verdict page(enum guest_capability capability, bool saved_signins, double now) {
     return guest_policy_decide_signed_in(&policy, &session, capability, "github.com", "", "", saved_signins, now)
             .verdict;
@@ -1434,6 +1528,7 @@ static void test_all(void) {
     test_session_grants();
     test_session_grant_end();
     test_signed_in_grants();
+    test_changed_settings();
     test_deny_hold();
     test_lists();
     test_safe_mode();

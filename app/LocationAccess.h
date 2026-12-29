@@ -13,12 +13,13 @@
 
 // How the use of the location was allowed.
 enum location_approval {
-    // termios location, which looks at the permission itself on every round.
+    // termios location for one position, or a watch allowed without a
+    // question: the command looks at the permission itself on every round.
     LOCATION_APPROVAL_COMMAND,
     // Without a question: the setting is Always Allow, or every program was
     // allowed for now.
     LOCATION_APPROVAL_STANDING,
-    // Allow Once: for this open file only.
+    // Allow Once: for this open file or this watch only.
     LOCATION_APPROVAL_ONCE,
 };
 
@@ -26,15 +27,16 @@ enum location_approval {
 struct location_permission_now {
     bool without_asking;  // a new open would be allowed without a question
     bool off;             // the setting is Off, or safe mode is on
-    unsigned departures;  // how often Termios has gone to the background
+    unsigned long departures;  // how often Termios has gone to the background,
+                              // or its session permissions were forgotten
 };
 
 // An answer that needed no question holds while that is still so. One open
-// allowed once reads until its file is closed, but no longer than Termios
+// or watch allowed once goes on until it is closed or stopped, but no longer than Termios
 // stays in the foreground, as "Allow All Programs for Now" does: the narrower
 // answer never lasts longer than the wider one. departures is the count from
 // before the question. Off ends both.
-static inline bool location_access_continues(enum location_approval approval, unsigned departures,
+static inline bool location_access_continues(enum location_approval approval, unsigned long departures,
         const struct location_permission_now *now) {
     switch (approval) {
         case LOCATION_APPROVAL_COMMAND: return true;

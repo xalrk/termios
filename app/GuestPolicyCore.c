@@ -636,6 +636,13 @@ bool guest_session_has_grant(const struct guest_session *session, enum guest_cap
     return has_grant_scoped(session, capability, key, "", false, now);
 }
 
+void guest_session_grant_used(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now) {
+    struct guest_session_grant *grant = grant_find(session, capability, key);
+    if (grant_live(grant, now) && !grant->hold)
+        grant->last_used = now;
+}
+
 bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now) {
     const struct guest_session_grant *grant = grant_find(session, capability, key);
@@ -715,6 +722,39 @@ void guest_session_end_grants(struct guest_session *session) {
     memset(&session->grants[kept], 0, (session->grant_count - kept) * sizeof(session->grants[0]));
     session->grant_count = kept;
     session->grant_next = 0;
+}
+
+// Whether every entry of one policy's list is the same in the other.
+static bool entries_kept(const struct guest_policy *from, const struct guest_policy *to,
+        enum guest_capability capability) {
+    const struct guest_policy_list *list = policy_list(from, capability);
+    for (unsigned i = 0; list != NULL && i < list->count; i++) {
+        if (guest_policy_entry_level(to, capability, list->entries[i].key) != list->entries[i].level)
+            return false;
+    }
+    return true;
+}
+
+bool guest_session_policy_changed(struct guest_session *session, const struct guest_policy *from,
+        const struct guest_policy *to) {
+    bool changed = false;
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        enum guest_capability capability = (enum guest_capability) i;
+        changed = changed || from->levels[i] != to->levels[i] || !entries_kept(from, to, capability) ||
+                !entries_kept(to, from, capability);
+    }
+    bool signins = from->levels[GUEST_CAP_WEB_PERSISTENT] != to->levels[GUEST_CAP_WEB_PERSISTENT];
+    for (unsigned i = session->grant_count; i-- > 0;) {
+        struct guest_session_grant *grant = &session->grants[i];
+        enum guest_capability capability = (enum guest_capability) grant->capability;
+        if (signins)
+            grant->saved_signins = false;
+        if (!grant->lasting && (from->levels[capability] != to->levels[capability] ||
+                guest_policy_entry_level(from, capability, grant->key) !=
+                        guest_policy_entry_level(to, capability, grant->key)))
+            grant_remove(session, grant);
+    }
+    return changed;
 }
 
 static double bucket_tokens(const struct guest_bucket *bucket, double rate, double burst, double now) {

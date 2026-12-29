@@ -54,6 +54,7 @@
 #define WEB_ASK_AGAIN (-1)
 #define WEB_CONFIRM_LIMIT 1000
 #define WEB_CONFIRM_CHECK 1.0
+#define WEB_PROMPT_LIMIT 4000
 
 static NSString *const web_handler_name = @"termiosWeb";
 static NSString *const desktop_user_agent =
@@ -284,7 +285,7 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
 @implementation TermiosWebSession {
     struct web_page _page;
     struct web_questions _questions;
-    void (^_questionHandler)(BOOL);
+    void (^_questionHandler)(NSString *);
     UIAlertController *_questionAlert;
 }
 
@@ -353,20 +354,21 @@ static NSString *script_host(NSURL *url) {
     [self endQuestion];
 }
 
-// --- confirm() of a shown page (main thread) ---
+// --- alert(), confirm(), and prompt() of a shown page (main thread) ---
 
-- (void)answerQuestion:(BOOL)yes serial:(unsigned long)serial {
+// answer is nil for no, else what was typed ("" where nothing can be).
+- (void)answerQuestion:(NSString *)answer serial:(unsigned long)serial {
     if (!web_question_answer(&_questions, serial))
         return;
-    void (^handler)(BOOL) = _questionHandler;
+    void (^handler)(NSString *) = _questionHandler;
     _questionHandler = nil;
     _questionAlert = nil;
-    handler(yes);
+    handler(answer);
 }
 
 // The page or its sheet goes away: the open question is answered no.
 - (void)endQuestion {
-    [self answerQuestion:NO serial:_questions.serial];
+    [self answerQuestion:nil serial:_questions.serial];
 }
 
 // The page goes away under its sheet, which stays.
@@ -387,7 +389,7 @@ static NSString *script_host(NSURL *url) {
             return;
         BOOL missing = self->_questionAlert.presentingViewController == nil;
         if (gone && missing)
-            [self answerQuestion:NO serial:serial];
+            [self answerQuestion:nil serial:serial];
         else
             [self watchQuestion:serial gone:missing];
     });
@@ -399,7 +401,25 @@ static NSString *script_host(NSURL *url) {
             UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
-- (void)ask:(NSString *)message frame:(WKFrameInfo *)frame offerStop:(BOOL)offerStop handler:(void (^)(BOOL))handler {
+// Settles a dialog of a page: handler is called once, with nil for no. In a
+// session behind the terminal the answer is automatic. defaultText is for
+// prompt() only.
+- (void)ask:(enum web_dialog)kind message:(NSString *)message defaultText:(NSString *)defaultText
+        frame:(WKFrameInfo *)frame handler:(void (^)(NSString *))handler {
+    enum web_confirm decision = web_confirm_decide(&_questions, self.shown, [self canAsk]);
+    if (decision == WEB_CONFIRM_YES) {
+        handler(defaultText ?: @"");
+        return;
+    }
+    if (decision == WEB_CONFIRM_NO) {
+        // A page that asks in a loop waits a little for each answer, so that
+        // it does not keep the main thread busy.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            handler(nil);
+        });
+        return;
+    }
     // The frame's own origin, so never the address of a page still loading.
     NSString *origin = frame.securityOrigin.host;
     NSString *host = frame.isMainFrame ? origin : self.pageURL.host;
@@ -417,19 +437,25 @@ static NSString *script_host(NSURL *url) {
     _questionHandler = [handler copy];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:host message:text
             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
-            handler:^(UIAlertAction *action) {
-        [self answerQuestion:NO serial:serial];
-    }]];
+    if (kind == WEB_DIALOG_PROMPT)
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.text = string_value(defaultText, WEB_PROMPT_LIMIT);
+        }];
+    if (kind != WEB_DIALOG_ALERT)
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                handler:^(UIAlertAction *action) {
+            [self answerQuestion:nil serial:serial];
+        }]];
+    __weak UIAlertController *asked = alert;
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
             handler:^(UIAlertAction *action) {
-        [self answerQuestion:YES serial:serial];
+        [self answerQuestion:asked.textFields.firstObject.text ?: @"" serial:serial];
     }]];
-    if (offerStop)
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel and Stop Asking" style:UIAlertActionStyleDefault
-                handler:^(UIAlertAction *action) {
+    if (decision == WEB_CONFIRM_ASK_OR_STOP)
+        [alert addAction:[UIAlertAction actionWithTitle:kind == WEB_DIALOG_ALERT ? @"Stop Showing These" :
+                @"Cancel and Stop Asking" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             self->_questions.stopped = true;
-            [self answerQuestion:NO serial:serial];
+            [self answerQuestion:nil serial:serial];
         }]];
     _questionAlert = alert;
     [self.sheet presentViewController:alert animated:YES completion:nil];
@@ -850,43 +876,30 @@ static NSNumber *number_value(id value) {
 
 // Page dialogs of a session behind the terminal are answered automatically so
 // a script never blocks: alerts are dismissed, confirm() returns true and
-// prompt() its default text. In a shown session the user answers confirm().
-// Each one is logged as a console entry.
+// prompt() its default text. In a shown session the user answers them; one
+// that cannot be shown is dismissed, and returns false or null. Each one is
+// logged as a console entry.
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
     [self receivedDialog:@"alert" message:message frame:frame];
-    completionHandler();
+    [self ask:WEB_DIALOG_ALERT message:message defaultText:nil frame:frame handler:^(NSString *answer) {
+        completionHandler();
+    }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
     [self receivedDialog:@"confirm" message:message frame:frame];
-    enum web_confirm answer = web_confirm_decide(&_questions, self.shown, [self canAsk]);
-    switch (answer) {
-        case WEB_CONFIRM_YES:
-            completionHandler(YES);
-            return;
-        case WEB_CONFIRM_NO: {
-            // A page that asks in a loop waits a little for each answer, so
-            // that it does not keep the main thread busy.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                completionHandler(NO);
-            });
-            return;
-        }
-        case WEB_CONFIRM_ASK:
-        case WEB_CONFIRM_ASK_OR_STOP:
-            [self ask:message frame:frame offerStop:answer == WEB_CONFIRM_ASK_OR_STOP handler:completionHandler];
-            return;
-    }
+    [self ask:WEB_DIALOG_CONFIRM message:message defaultText:nil frame:frame handler:^(NSString *answer) {
+        completionHandler(answer != nil);
+    }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
         defaultText:(NSString *)defaultText initiatedByFrame:(WKFrameInfo *)frame
         completionHandler:(void (^)(NSString *))completionHandler {
     [self receivedDialog:@"prompt" message:prompt frame:frame];
-    completionHandler(defaultText ?: @"");
+    [self ask:WEB_DIALOG_PROMPT message:prompt defaultText:defaultText frame:frame handler:completionHandler];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response

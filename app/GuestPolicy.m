@@ -70,8 +70,12 @@ NSNotificationName const GuestPolicyChangedNotification = @"GuestPolicyChangedNo
 static pthread_mutex_t policy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guest_policy policy;
 static struct guest_session session;
-// Counts the times session grants and holds were ended; under policy_lock.
+// Counts the times session grants and holds were ended, by leaving the app or by
+// a changed setting; under policy_lock.
 static unsigned long grant_epoch;
+// See guest_policy_departures in the header; written under policy_lock.
+static _Atomic unsigned long departures;
+static __thread unsigned long request_departures;
 static bool loaded;
 static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
 static OSStatus storage_status;
@@ -592,6 +596,7 @@ static int request(enum guest_capability capability, const char *target, const c
     if (prompted != NULL)
         *prompted = false;
     thread_requests++;
+    request_departures = departures;
     last_status_text[0] = '\0';
     if (info == NULL) {
         snprintf(last_denial, sizeof(last_denial), "unknown capability");
@@ -716,7 +721,7 @@ static int request(enum guest_capability capability, const char *target, const c
                     // request, but is never granted anything.
                     pthread_mutex_lock(&policy_lock);
                     // Grants and holds ended while the prompt was up (the
-                    // app went to the background): the answer counts for
+                    // app went to the background, a setting changed): the answer counts for
                     // this request only.
                     enum guest_answer kept = answer;
                     if (grant_epoch != epoch && answer == GUEST_ANSWER_SESSION)
@@ -954,8 +959,25 @@ int guest_policy_command_done(const char *command, int status) {
     return status;
 }
 
+void guest_policy_used(enum guest_capability capability) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_grant_used(&session, capability, "", now());
+    pthread_mutex_unlock(&policy_lock);
+}
+
+unsigned long guest_policy_departures(void) {
+    return departures;
+}
+
+unsigned long guest_policy_departures_at_request(void) {
+    return request_departures;
+}
+
 int guest_policy_device_open(enum guest_capability capability) {
-    return guest_policy_request(capability, "", NULL) == 0 ? 0 : _EACCES;
+    // An open file goes on being read, which the question's buttons do not say.
+    const char *detail = capability == GUEST_CAP_LOCATION ?
+            "Opens /dev/location. Allow Once lasts until the program closes it or you leave Termios." : NULL;
+    return guest_policy_request(capability, "", detail) == 0 ? 0 : _EACCES;
 }
 
 int guest_policy_dialog_begin(int fd, const char *name) {
@@ -1190,6 +1212,10 @@ bool guest_policy_password_route_now(void) {
 // Under policy_lock.
 static bool apply_locked(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
+    // An answer given under the old setting ends with it, also one to a
+    // question that is still open.
+    if (guest_session_policy_changed(&session, &policy, value))
+        grant_epoch++;
     policy = *value;
     loaded = true;
     apply_switches_locked();
@@ -1248,13 +1274,16 @@ const char *guest_policy_storage_description(void) {
 void guest_policy_clear_session(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_reset(&session);
     pthread_mutex_unlock(&policy_lock);
+    post_changed();
 }
 
 void guest_policy_end_session_grants(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_end_grants(&session);
     pthread_mutex_unlock(&policy_lock);
     dispatch_async(dispatch_get_main_queue(), ^{
