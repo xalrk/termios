@@ -1499,7 +1499,8 @@ int_t sys_semtimedop(int_t semid, addr_t sops_addr, size_t nsops, addr_t timeout
         (*(for_zero ? &sem->waiting_zero : &sem->waiting_more))++;
         err = ipc_wait(&sem_cond, timeout_ptr);
         set = (struct sem_set *) ipc_find_id(&sem_table, semid);
-        if (set != NULL) {
+        // Another one may have the id by now (sem_next_id), with fewer.
+        if (set != NULL && num < set->nsems) {
             sem = &set->sems[num];
             (*(for_zero ? &sem->waiting_zero : &sem->waiting_more))--;
         } else {
