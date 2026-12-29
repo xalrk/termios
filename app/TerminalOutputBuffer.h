@@ -43,8 +43,14 @@ static inline void terminal_output_free(TerminalOutputBuffer *b) {
     b->length = b->capacity = 0;
 }
 
-// Empties the buffer after its contents were taken.
+// Memory an empty buffer keeps for the next output.
+#define TERMINAL_OUTPUT_KEPT_CAPACITY (256 * 1024)
+
+// Empties the buffer after its contents were taken, and gives back the memory
+// of a flood while hidden.
 static inline void terminal_output_reset(TerminalOutputBuffer *b) {
+    if (b->capacity > TERMINAL_OUTPUT_KEPT_CAPACITY)
+        terminal_output_free(b);
     b->length = 0;
     b->markerStart = b->markerLength = 0;
     b->dropped = 0;
