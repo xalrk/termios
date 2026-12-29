@@ -974,7 +974,10 @@ unsigned long guest_policy_departures_at_request(void) {
 }
 
 int guest_policy_device_open(enum guest_capability capability) {
-    return guest_policy_request(capability, "", NULL) == 0 ? 0 : _EACCES;
+    // An open file goes on being read, which the question's buttons do not say.
+    const char *detail = capability == GUEST_CAP_LOCATION ?
+            "Opens /dev/location. Allow Once lasts until the program closes it or you leave Termios." : NULL;
+    return guest_policy_request(capability, "", detail) == 0 ? 0 : _EACCES;
 }
 
 int guest_policy_dialog_begin(int fd, const char *name) {
