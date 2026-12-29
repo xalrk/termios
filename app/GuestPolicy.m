@@ -959,6 +959,12 @@ int guest_policy_command_done(const char *command, int status) {
     return status;
 }
 
+void guest_policy_used(enum guest_capability capability) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_grant_used(&session, capability, "", now());
+    pthread_mutex_unlock(&policy_lock);
+}
+
 unsigned long guest_policy_departures(void) {
     return departures;
 }

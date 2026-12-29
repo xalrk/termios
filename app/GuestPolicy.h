@@ -117,6 +117,12 @@ bool guest_policy_allowed_always(enum guest_capability capability, const char *t
 // turned off, safe mode included. Asks nothing, records nothing.
 bool guest_policy_still_allowed(enum guest_capability capability, bool without_asking);
 
+// For a use that goes on under "Allow All Programs for Now" without new
+// requests: something was delivered just now, so the time without use starts
+// again. Call it for a real delivery only, never for a check. A grant that has
+// ended stays ended.
+void guest_policy_used(enum guest_capability capability);
+
 // For a use that was allowed once and goes on for a while, but no longer than
 // "Allow All Programs for Now" would: how often such grants have been ended by
 // leaving the app. at_request is the count when the calling thread's latest

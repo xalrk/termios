@@ -636,6 +636,13 @@ bool guest_session_has_grant(const struct guest_session *session, enum guest_cap
     return has_grant_scoped(session, capability, key, "", false, now);
 }
 
+void guest_session_grant_used(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now) {
+    struct guest_session_grant *grant = grant_find(session, capability, key);
+    if (grant_live(grant, now) && !grant->hold)
+        grant->last_used = now;
+}
+
 bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now) {
     const struct guest_session_grant *grant = grant_find(session, capability, key);

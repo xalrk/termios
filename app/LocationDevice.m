@@ -141,9 +141,8 @@ static dispatch_queue_t check_queue(void) {
     return queue;
 }
 
-// "Allow All Programs for Now" also ends after a while without a request,
-// which nothing announces. A file nobody reads is looked at this often, so
-// that location updates do not go on for it.
+// "Allow All Programs for Now" also ends after a while without use, which nothing announces. A file nobody reads is looked at this often, so
+// that location updates do not go on for it. Looking is no use.
 #define READERS_CHECK_SECONDS 20
 
 // On the check queue, while files are open.
@@ -495,6 +494,12 @@ static void readers_end(NSArray<LocationReader *> *readers) {
         if (bufferOffset == buffer.length)
             buffer = nil;
         self.pending = buffer != nil;
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+        // Reading counts as use, so a program that reads on keeps the grant
+        // it was let in with. Allow Once has none to keep.
+        if (size > 0 && self.reader.approval == LOCATION_APPROVAL_STANDING)
+            guest_policy_used(GUEST_CAP_LOCATION);
+#endif
         return size;
     }
 }
@@ -645,6 +650,7 @@ void location_keepalive_get(struct location_keepalive_state *state) {
 }
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#include <poll.h>
 #include <signal.h>
 #import "GuestCommandsSupport.h"
 
@@ -813,7 +819,13 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 break;
         }
         if (watch) {
+            // A line counts as use of the grant only when the reader has room
+            // for it: one that no longer reads keeps nothing alive.
+            struct pollfd room = {.fd = stdout_fd, .events = POLLOUT};
+            bool taken = report && poll(&room, 1, 0) == 1 && (room.revents & POLLOUT) != 0;
             bool flushed = [output flushNow:stdout_fd];
+            if (taken && flushed && without_asking)
+                guest_policy_used(GUEST_CAP_LOCATION);
             unsigned long lost = output.dropped;
             if (lost > reported) {
                 [notices add:[[NSString stringWithFormat:@"%s: %lu positions dropped: the output is read too slowly\n",

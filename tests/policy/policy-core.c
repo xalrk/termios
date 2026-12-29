@@ -503,6 +503,30 @@ static void test_session_grant_end(void) {
     for (double t = last + 60; t < last + idle; t += 60)
         expect(GUEST_CAP_CLIPBOARD_READ, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
     expect(GUEST_CAP_CLIPBOARD_READ, "", last + idle + 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // A program that reads on without a new request: each delivery is a use.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_LOCATION, GUEST_LEVEL_SESSION));
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", true, true, GUEST_ANSWER_SESSION, 0);
+    for (int t = 1; t <= 3600; t++) {
+        expect(GUEST_CAP_LOCATION, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+        guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", t);
+    }
+    // Checks alone keep nothing; a delivery that comes too late brings
+    // nothing back.
+    for (double t = 3620; t < 3600 + idle; t += 20)
+        expect(GUEST_CAP_LOCATION, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 3600 + idle);
+    expect(GUEST_CAP_LOCATION, "", 3600 + idle, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // The background ends it at once, whatever is delivered after.
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", true, true, GUEST_ANSWER_SESSION, 5000);
+    guest_session_end_grants(&session);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 5001);
+    expect(GUEST_CAP_LOCATION, "", 5001, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    CHECK(session.grant_count == 0);
+    // A hold is no grant.
+    guest_session_record(&session, GUEST_CAP_LOCATION, "", false, true, GUEST_ANSWER_HOLD, 5002);
+    guest_session_grant_used(&session, GUEST_CAP_LOCATION, "", 5003 + idle / 2);
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_LOCATION, "", 5002 + idle));
     // A use without a grant (Always) refreshes nothing and adds nothing.
     reset();
     guest_session_record(&session, GUEST_CAP_SAY, "", true, false, GUEST_ANSWER_ONCE, 0);
