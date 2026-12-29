@@ -43,7 +43,7 @@ class Runner:
 
     def watch(self, process, limit):
         """Waits for its end, and looks at what does not end while it is there."""
-        said, stacks = {process.stdout: b'', process.stderr: b''}, None
+        said, stacks, much = {process.stdout: b'', process.stderr: b''}, None, False
 
         def keep(pipe):
             for line in pipe:
@@ -60,12 +60,13 @@ class Runner:
                 os.killpg(process.pid, 19)
                 stacks = b'\n=== MUCH MEMORY ===\n' + self.stacks(process.pid)
                 os.killpg(process.pid, 9)
+                much = True
                 break
             if b'LEFT' in said[process.stdout] or time.time() > end:
                 time.sleep(1)
                 stacks = self.stacks(process.pid) + self.stacks(process.pid)
                 os.killpg(process.pid, 9)
-        code = process.wait() if stacks is None else 'hangs'
+        code = process.wait() if stacks is None else 'much memory' if much else 'hangs'
         for reader in readers:
             reader.join()
         out, err = said[process.stdout], said[process.stderr] + (stacks or b'')
