@@ -140,6 +140,28 @@ static BOOL program_running_now(TerminalSession *session) {
     return group > 0 && group != session.pid;
 }
 
+// Whether the session has a process besides its shell, such as a job in the
+// background. login may run the shell as a child instead of becoming it.
+static BOOL has_other_processes(TerminalSession *session) {
+    BOOL found = NO;
+#if SESSIONS_GUEST
+    if (session.startFailed)
+        return NO; // gone, and another process can have its number
+    lock(&pids_lock);
+    for (int id = 1; id <= MAX_PID && !found; id++) {
+        struct task *task = id != session.pid ? pid_get_task((dword_t) id) : NULL;
+        if (task == NULL || task->exiting || task->group == NULL || task->group->leader != task ||
+                task->group->sid != session.pid)
+            continue;
+        struct task *parent = task->parent;
+        found = parent == NULL || parent->pid != session.pid ||
+                strncmp(parent->comm, "login", sizeof(parent->comm)) != 0;
+    }
+    unlock(&pids_lock);
+#endif
+    return found;
+}
+
 #if SESSIONS_GUEST
 
 // --- termios-sessions ---
@@ -901,11 +923,12 @@ static NSString *join(NSArray<NSString *> *parts) {
             [delegate closeSessionWithoutAsking:session];
         [weakSelf refreshApp];
     };
-    if (!program_running(row) && !program_running_now(session)) {
+    if (!program_running(row) && !program_running_now(session) && !has_other_processes(session)) {
         close();
         return;
     }
-    NSString *program = sessions_clean_text(row[@"program"], 32);
+    // At the prompt the name is the shell's, not that of what still runs.
+    NSString *program = program_running(row) ? sessions_clean_text(row[@"program"], 32) : @"";
     [self confirm:[NSString stringWithFormat:@"Close Session %@?", row[@"id"]]
             message:[NSString stringWithFormat:@"%@ is running in it and will be stopped.",
                     program.length > 0 ? sessions_isolate(program) : @"A program"]
