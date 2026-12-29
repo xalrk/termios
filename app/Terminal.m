@@ -96,6 +96,7 @@ typedef struct linux_tty *tty_t;
 // Bumped when the web content process restarts, so a write still in flight
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
+@property (nonatomic) NSUInteger loadWatch;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -465,9 +466,12 @@ static CFAbsoluteTime spareCreated;
 // may have ended unseen, or the load stalled), load it again.
 - (void)watchForLoad:(int)attempts {
     __weak Terminal *weakSelf = self;
+    // Only the newest watch acts, so that two reloads close together do not
+    // interrupt each other's load.
+    NSUInteger watch = ++self.loadWatch;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         Terminal *terminal = weakSelf;
-        if (terminal == nil || terminal.loaded || attempts <= 0)
+        if (terminal == nil || terminal.loaded || attempts <= 0 || watch != terminal.loadWatch)
             return;
         NSLog(@"terminal: page did not load, loading it again");
         [terminal loadTerminalPage];
@@ -517,6 +521,8 @@ static CFAbsoluteTime spareCreated;
     }
 #endif
     [self loadTerminalPage];
+    // This load can stall too, as the first one can.
+    [self watchForLoad:2];
 }
 
 - (void)rememberOutput:(NSData *)data {
