@@ -2092,11 +2092,11 @@ long lazydiag_anon_pages(void) {
 // BAD_PAGE when none may: the next mapping above is no stack, the limits do
 // not allow it, or the stack would come too near to one below. Call with
 // mem->lock held.
-static page_t stack_above(struct mem *mem, page_t page, unsigned *flags) {
+static page_t stack_above(struct mem *mem, page_t page, int type, unsigned *flags) {
     struct mem_run above, run;
     // Programs that catch SIGSEGV come here often: one page tells.
     if (!next_run(mem, page, 1, &above) || above.data == NULL ||
-            !(above.flags & P_GROWSDOWN) || !(above.flags & P_RWX))
+            !(above.flags & P_GROWSDOWN) || !(above.flags & (type == MEM_READ ? P_RWX : P_WRITE)))
         return BAD_PAGE;
     *flags = above.flags & (P_RWX | P_GROWSDOWN | P_DONTFORK | P_WIPEONFORK | P_LOCKED | P_LOCKED_ONFAULT | P_FORKED);
 
@@ -2147,7 +2147,7 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // page does not exist
         // look to see if the next VM region is willing to grow down
         unsigned stack_flags;
-        if (stack_above(mem, page, &stack_flags) == BAD_PAGE)
+        if (stack_above(mem, page, type, &stack_flags) == BAD_PAGE)
             goto check_reservation;
 
         // Lock upgrade: release read, acquire write.
@@ -2191,7 +2191,7 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // have been removed/reprotected or a reservation installed meanwhile.
         // The mapping grows whole, as on Linux: also over the pages between
         // it and this one.
-        page_t above = mem_find_reservation(mem, page) == NULL ? stack_above(mem, page, &stack_flags) : BAD_PAGE;
+        page_t above = mem_find_reservation(mem, page) == NULL ? stack_above(mem, page, type, &stack_flags) : BAD_PAGE;
         if (above != BAD_PAGE)
             pt_map_nothing(mem, page, above - page, stack_flags);
         write_wrunlock(&mem->lock);

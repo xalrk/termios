@@ -700,11 +700,37 @@ static void *crowd_shares(void *arg) {
     }
     return arg;
 }
+// Read a little at a time, the lines are whole and in order all the same.
+static int lines_whole(void) {
+    char line[4400];
+    size_t have = 0;
+    unsigned long last = 0, start, end;
+    int fd = open("/proc/self/maps", O_RDONLY), whole = 1;
+    ssize_t n;
+    while ((n = read(fd, line + have, 200)) > 0) {
+        have += n;
+        for (char *stop; (stop = memchr(line, '\n', have)) != NULL; have -= stop + 1 - line,
+                memmove(line, stop + 1, have)) {
+            char prot[5];
+            *stop = '\0';
+            if (sscanf(line, "%lx-%lx %4[rwxsp-] ", &start, &end, prot) != 3 || strlen(prot) != 4 ||
+                    start < last || end <= start)
+                whole = 0;
+            last = end;
+        }
+        if (have > 4096)
+            return 0;
+    }
+    close(fd);
+    return whole && have == 0 && last != 0;
+}
 static void *crowd_looks(void *arg) {
     int fd = open("/proc/self/pagemap", O_RDONLY);
     uint64_t entry[512];
     for (int i = 0; i < ROUNDS / 5; i++) {
         struct region r;
+        if (!lines_whole())
+            return "read the lines of the mappings";
         if (!region(&fd, &r) || smaps_kb(&fd, "Rss:") <= 0 ||
                 pread(fd, entry, sizeof(entry), (uintptr_t) &fd / page * 8 / 4096 * 4096) != sizeof(entry))
             return "look at the mappings";

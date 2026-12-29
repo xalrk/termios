@@ -32,6 +32,9 @@ struct proc_dir_entry {
 
     // file with custom show data function
     int (*show)(struct proc_entry *entry, struct proc_data *data);
+    // a read that goes on where another ended sees the same data, not the
+    // rest of newer data: a line would be cut by a change in between
+    bool kept;
     
     // file with a custom write function
     int (*update)(struct proc_entry *entry, struct proc_data *data);
