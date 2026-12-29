@@ -34,6 +34,7 @@ const struct fd_ops socket_fdops;
 #include "fs/netif.h"
 #include "fs/net_policy.h"
 #include <ifaddrs.h>
+#include <limits.h>
 #include <stdatomic.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -2542,13 +2543,16 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     }
 
     // The same limits, for those who may go past the system's.
+    bool forced = false;
     if (level == SOL_SOCKET_ && (option == SO_SNDBUFFORCE_ || option == SO_RCVBUFFORCE_)) {
         if (!superuser()) {
             ret = _EPERM;
             goto out;
         }
         option = option == SO_SNDBUFFORCE_ ? SO_SNDBUF_ : SO_RCVBUF_;
+        forced = true;
     }
+    (void) forced; // only a Darwin host asks
     int real_opt = sock_opt_to_real(option, level);
     if (real_opt < 0) {
         ret = level != SOL_SOCKET_ && sock->socket.domain == AF_LOCAL_ ? _EOPNOTSUPP : _ENOPROTOOPT;
@@ -2567,11 +2571,12 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
 
 #if defined(__APPLE__)
     // Linux makes room for twice what is asked, and says so when it is read
-    // back; what it is asked for ends at net.core.wmem_max.
+    // back; what it is asked for ends at net.core.wmem_max, unless forced.
     if (real_level == SOL_SOCKET && (real_opt == SO_SNDBUF || real_opt == SO_RCVBUF)) {
         int size;
         memcpy(&size, value, sizeof(size));
-        size = (size < 0 || size > 212992 ? 212992 : size < 1152 ? 1152 : size) * 2;
+        int least = real_opt == SO_SNDBUF ? 2304 : 1152, most = forced ? INT_MAX / 2 : 212992;
+        size = (size < 0 || size > most ? most : size < least ? least : size) * 2;
         memcpy(value, &size, sizeof(size));
         value_len = sizeof(size);
     }
