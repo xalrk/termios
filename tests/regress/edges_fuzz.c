@@ -3,9 +3,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
@@ -69,7 +71,57 @@ static void full_fifo(void) {
     rmdir(folder);
 }
 
+// MSG_TRUNC gives the length of the whole datagram and no more bytes than were
+// asked for; on a TCP socket it throws bytes away.
+static void cut_datagrams(void) {
+    static char data[65536], buf[70000];
+    int sv[2], fine = 1;
+    memset(data, 'x', sizeof(data));
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sv) == 0, "socketpair");
+    CHECK(write(sv[0], data, sizeof(data)) == sizeof(data), "a datagram of 64 KB");
+    for (int i = 0; i < 50; i++) {
+        memset(buf, 0, sizeof(buf));
+        if (recv(sv[1], buf, 1000, MSG_PEEK | MSG_TRUNC) != sizeof(data) || memcmp(buf, data, 1000))
+            fine = 0;
+        for (size_t at = 1000; at < sizeof(buf); at++)
+            if (buf[at] != 0)
+                fine = 0;
+        struct iovec iov[2] = {{buf, 10}, {buf + 10, 20}};
+        struct msghdr msg = {.msg_iov = iov, .msg_iovlen = 2};
+        memset(buf, 0, sizeof(buf));
+        if (recvmsg(sv[1], &msg, MSG_PEEK | MSG_TRUNC) != sizeof(data) || memcmp(buf, data, 30) || buf[30] != 0 ||
+                !(msg.msg_flags & MSG_TRUNC))
+            fine = 0;
+    }
+    CHECK(fine, "a datagram that is cut stays in its buffer");
+    close(sv[0]);
+    close(sv[1]);
+
+    int listener = socket(AF_INET, SOCK_STREAM, 0), one = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(addr);
+    if (bind(listener, (void *) &addr, len) < 0 || listen(listener, 1) < 0 || getsockname(listener, (void *) &addr, &len) < 0 ||
+            connect(one, (void *) &addr, len) < 0) {
+        CHECK(0, "a connection");
+        return;
+    }
+    int two = accept(listener, NULL, NULL);
+    CHECK(send(one, data, 4000, 0) == 4000 && send(one, "end", 3, 0) == 3, "send");
+    memset(buf, 0, sizeof(buf));
+    CHECK(recv(two, buf, 4000, MSG_TRUNC | MSG_WAITALL) == 4000, "MSG_TRUNC on a stream");
+    fine = 1;
+    for (int i = 0; i < 4000; i++)
+        if (buf[i] != 0 && buf[i] != 'x')
+            fine = 0;
+    CHECK(fine, "MSG_TRUNC on a stream shows no other memory");
+    CHECK(recv(two, buf, 10, 0) == 3 && !memcmp(buf, "end", 3), "what comes after the bytes thrown away");
+    close(one);
+    close(two);
+    close(listener);
+}
+
 int main(void) {
+    cut_datagrams();
     new_timers();
     full_fifo();
     if (failures == 0)
