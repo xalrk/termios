@@ -295,6 +295,10 @@ void sigqueue_free(struct task *task, struct sigqueue *sigqueue) {
 #define SYNCHRONOUS_MASK (sig_mask(SIGSEGV_) | sig_mask(SIGBUS_) | sig_mask(SIGILL_) | \
         sig_mask(SIGTRAP_) | sig_mask(SIGFPE_) | sig_mask(SIGSYS_))
 
+// Those whose default action on Linux is to leave a core.
+#define COREDUMP_MASK (SYNCHRONOUS_MASK | sig_mask(SIGQUIT_) | sig_mask(SIGABRT_) | \
+        sig_mask(SIGXCPU_) | sig_mask(SIGXFSZ_))
+
 // Takes from one queue the entry Linux's next_signal picks: of the signals
 // of set queued, a synchronous one first, else the lowest numbered, and of
 // that signal the first sent. (The first entry of set was taken, whatever
@@ -2092,6 +2096,21 @@ int_t sys_pause() {
     return _EINTR;
 }
 
+// Which signals of set a wait for them takes, with the sighand lock held. One
+// that is not blocked and ends the process does so also during the wait, as
+// Linux's complete_signal has it, but for those that would leave a core.
+static sigset_t_ sigwait_takes(struct sighand *sighand, sigset_t_ set) {
+    // Nothing may end init this way.
+    if (current->ptrace.traced || current->tgid == 1)
+        return set;
+    sigset_t_ open = set & ~current->blocked & ~COREDUMP_MASK;
+    for (int sig = 1; open != 0 && sig < NUM_SIGS; sig++) {
+        if (sigset_has(open, sig) && signal_action(sighand, sig) == SIGNAL_KILL)
+            sigset_del(&set, sig);
+    }
+    return set;
+}
+
 int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr, uint_t set_size) {
     sigset_t_ set;
     int err = user_get_sigset(set_addr, set_size, &set);
@@ -2147,7 +2166,7 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     int wait_err = 0;
     struct sigqueue *sigqueue;
     for (;;) {
-        sigqueue = sigqueue_take_locked(set);
+        sigqueue = sigqueue_take_locked(sigwait_takes(sighand, set));
         if (sigqueue != NULL || wait_err != 0)
             break;
         struct timespec left, *timeout_left = NULL;

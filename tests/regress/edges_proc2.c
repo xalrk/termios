@@ -528,6 +528,50 @@ static void sending(void) {
     CHECK(old.sa_handler == SIG_DFL, "SA_RESETHAND");
 }
 
+// A signal that ends the process does so also while it waits for that signal,
+// unless it is blocked, or would leave a core.
+static void waiting_for_the_end(void) {
+    const struct { int sig; bool block, handled, taken; } cases[] = {
+        {SIGALRM, false, false, false}, {SIGRTMIN + 1, false, false, false},
+        {SIGALRM, true, false, true}, {SIGALRM, false, true, true},
+        {SIGQUIT, false, false, true}, {SIGCHLD, true, false, true},
+    };
+    struct rlimit none = {0, 0};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int ready[2];
+        if (pipe(ready) < 0)
+            exit(1);
+        pid_t pid = fork();
+        if (pid == 0) {
+            setrlimit(RLIMIT_CORE, &none);
+            caught = 0;
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, cases[i].sig);
+            if (cases[i].block)
+                sigprocmask(SIG_BLOCK, &set, NULL);
+            if (cases[i].handled)
+                handle(cases[i].sig, count, 0);
+            struct timespec limit = {5, 0};
+            if (write(ready[1], "", 1) != 1)
+                _exit(1);
+            _exit(sigtimedwait(&set, NULL, &limit) == cases[i].sig && caught == 0 ? 42 : 1);
+        }
+        char c;
+        int status;
+        CHECK(read(ready[0], &c, 1) == 1, "the waiting process");
+        pause_ms(100);
+        kill(pid, cases[i].sig);
+        waitpid(pid, &status, 0);
+        CHECK(cases[i].taken ? WIFEXITED(status) && WEXITSTATUS(status) == 42 :
+                WIFSIGNALED(status) && WTERMSIG(status) == cases[i].sig, "sigtimedwait and a signal's action");
+        if (failures)
+            printf("  case %u, status %#x\n", i, status);
+        close(ready[0]);
+        close(ready[1]);
+    }
+}
+
 // --- priority-inheritance locks ---
 
 static void *spin(void *arg) {
@@ -1102,6 +1146,7 @@ int main(int argc, char **argv) {
     job_control();
     alternate_stacks();
     sending();
+    waiting_for_the_end();
     inheritance_locks();
     across_exec(argv[0]);
     vfork_and_signals();
