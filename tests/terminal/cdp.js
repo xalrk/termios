@@ -87,10 +87,17 @@ async function launch(browser, extraArgs = []) {
         ...extraArgs,
         '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
     ], {stdio: 'ignore'});
+    const ended = new Promise((resolve) => child.once('exit', resolve));
     const close = async () => {
         child.kill();
-        await sleep(200);
-        fs.rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+        await Promise.race([ended, sleep(5000)]);
+        // Its helper processes can still write there for a moment. A folder
+        // left behind is no failure of a test.
+        try {
+            fs.rmSync(profile, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
+        } catch (error) {
+            console.log(`# ${profile} was not removed: ${error.code}`);
+        }
     };
     try {
         const portFile = path.join(profile, 'DevToolsActivePort');
