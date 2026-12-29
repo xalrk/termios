@@ -1054,7 +1054,8 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
 
 + (void)removeSavedScreensForWindow:(NSString *)identifier {
     NSURL *directory = identifier.length > 0 ? [self snapshotDirectoryForWindow:identifier] : nil;
-    if (directory != nil)
+    // Never the folder that holds the screens of all windows.
+    if (directory != nil && ![directory.lastPathComponent isEqualToString:@"terminal-snapshots"])
         [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
 }
 
