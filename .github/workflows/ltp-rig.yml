@@ -130,3 +130,21 @@ jobs:
       - name: Fixes
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - run: |
+          git fetch -q --depth 1 origin "$(cat rig/ref)"
+          mkdir "$RUNNER_TEMP/m"
+          { git show FETCH_HEAD:fs/real.c | sed -n '/^#ifdef __APPLE__$/,/^#endif$/p;' | sed -n '/^\/\/ Zeros written over/,/^}$/p'
+            git show FETCH_HEAD:fs/real.c | sed -n '/^int realfs_fallocate(/,/^}$/p'
+            git show FETCH_HEAD:fs/fake.c | sed -n '/^static bool host_name_differs(/,/^}$/p'; } > "$RUNNER_TEMP/m/cut.h"
+          cat "$RUNNER_TEMP/m/cut.h"
+          cc -Wall -I "$RUNNER_TEMP/m" -o "$RUNNER_TEMP/m/mac" rig/mac.c
+          cd "$RUNNER_TEMP/m" && ./mac
