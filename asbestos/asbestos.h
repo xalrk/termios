@@ -6,7 +6,8 @@
 #include "util/sync.h"
 
 #define FIBER_INITIAL_HASH_SIZE (1 << 10)
-#define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
+#define FIBER_CACHE_BITS 14 // also in control.S, and in guest-arm64/jit.c
+#define FIBER_CACHE_SIZE (1 << FIBER_CACHE_BITS)
 // Lock-free filter in front of the page hash: counts of blocks starting or
 // ending on pages that hash to the same slot, in two tables with independent
 // hashes. A zero count in either table means that no inserted block starts
