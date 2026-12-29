@@ -49,30 +49,31 @@ __attribute__((packed))
 
 int_t sys_epoll_ctl(fd_t epoll_f, int_t op, fd_t f, addr_t event_addr) {
     STRACE("epoll_ctl(%d, %d, %d, %#x)", epoll_f, op, f, event_addr);
+    // What is wrong is found in the order of Linux.
+    struct epoll_event_ event;
+    if (op != EPOLL_CTL_DEL_ && user_get(event_addr, event))
+        return _EFAULT;
     struct fd *epoll = f_get_retained(epoll_f);
     if (epoll == NULL)
         return _EBADF;
-    struct fd *fd = NULL;
-    int res = _EINVAL;
-    if (epoll->ops != &epoll_ops)
-        goto out;
-    fd = f_get_retained(f);
-    if (fd == NULL || (fd->flags & O_PATH_)) { res = _EBADF; goto out; }
-    if (fd == epoll)
+    int res = _EBADF;
+    struct fd *fd = f_get_retained(f);
+    if ((epoll->flags & O_PATH_) || fd == NULL || (fd->flags & O_PATH_))
         goto out;
     // Keep regular-file readiness in poll/select, not guest epoll.
-    if (op == EPOLL_CTL_ADD_ && (S_ISREG(fd->type) || S_ISDIR(fd->type) || mem_fd_lacks_poll(fd))) {
+    if ((S_ISREG(fd->type) || S_ISDIR(fd->type) || mem_fd_lacks_poll(fd))) {
         res = _EPERM;
         goto out;
     }
+    res = _EINVAL;
+    if (fd == epoll || epoll->ops != &epoll_ops)
+        goto out;
     if (op == EPOLL_CTL_DEL_) {
         res = poll_del_fd(epoll->epollfd.poll, fd, f);
         goto out;
     }
     if (op != EPOLL_CTL_ADD_ && op != EPOLL_CTL_MOD_)
         goto out;
-    struct epoll_event_ event;
-    if (user_get(event_addr, event)) { res = _EFAULT; goto out; }
     STRACE(" {events: %#x, data: %#x}", event.events, event.data);
     // EPOLLEXCLUSIVE as Linux takes it: with ADD only, on a file other than
     // an epoll, with no events beyond these (nginx's listening sockets).

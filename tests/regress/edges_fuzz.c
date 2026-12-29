@@ -130,7 +130,7 @@ static void stopped_waits(void) {
 }
 
 // POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
-// eventfds; a socket has POLLWRBAND too.
+// eventfds; a socket other than TCP's has POLLWRBAND too.
 static int polled(int fd, int events) {
     struct pollfd one = {fd, events};
     return poll(&one, 1, 0) == 1 ? one.revents : 0;
@@ -142,6 +142,12 @@ static void other_names(void) {
     CHECK(polled(p[1], POLLWRNORM | POLLWRBAND) == POLLWRNORM, "POLLWRNORM of a pipe");
     CHECK(polled(sv[0], POLLRDNORM | POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of a socket");
     CHECK(polled(number, POLLRDNORM | POLLWRNORM) == 0, "POLLRDNORM of an eventfd");
+    int tcp = socket(AF_INET, SOCK_STREAM, 0), udp = socket(AF_INET, SOCK_DGRAM, 0), file = open("/proc/self/exe", O_RDONLY);
+    CHECK(polled(tcp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLHUP), "POLLWRNORM of a new TCP socket");
+    CHECK(polled(udp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of UDP");
+    CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, file, NULL) == -1 && errno == EPERM, "EPOLL_CTL_DEL of a file");
+    CHECK(epoll_ctl(tcp, EPOLL_CTL_ADD, file, NULL) == -1 && errno == EFAULT, "epoll_ctl without an event");
+    close(tcp), close(udp), close(file);
     struct epoll_event event = {.events = EPOLLRDNORM | EPOLLET};
     CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &event) == 0 && epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM of an empty pipe");
     CHECK(write(p[1], "x", 1) == 1 && write(sv[1], "x", 1) == 1, "write");
