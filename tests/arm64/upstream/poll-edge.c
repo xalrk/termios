@@ -39,12 +39,13 @@ int __wrap_epoll_wait(int ep, struct epoll_event *events, int max, int ms) {
     return n;
 }
 // A waiter none of whose members has a host descriptor sleeps on a condition
-// instead. The second time it takes that condition's lock is the same
-// boundary: the scan was empty, no lock is held, and the sleep has not begun.
-static _Thread_local unsigned condition_locks;
+// instead. It takes that condition's lock at the same boundary: the scan was
+// empty, no lock is held, and the sleep has not begun.
+static _Thread_local bool condition_gated;
 int __real_pthread_mutex_lock(pthread_mutex_t *);
 int __wrap_pthread_mutex_lock(pthread_mutex_t *m) {
-    if (blocking_test && m == &current->waiting_cond_lock.m && ++condition_locks == 2) {
+    if (blocking_test && current->blocking && m == &current->waiting_cond_lock.m && !condition_gated) {
+        condition_gated = true;
         barrier(&entered); barrier(&resume);
     }
     return __real_pthread_mutex_lock(m);
