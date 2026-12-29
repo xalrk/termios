@@ -195,7 +195,7 @@ jobs:
           for d in old new; do new/build-arm64-linux/tools/fakefsify root.tar "$RUNNER_TEMP/$d.fs"; done
           rm root.tar
           sudo mount --bind /dev "$RUNNER_TEMP/root/dev"; sudo mount -t proc proc "$RUNNER_TEMP/root/proc"
-      - run: bash rig/speed/$(cat rig/speed/mode).sh speed-out 5
+      - run: bash rig/speed/$(cat rig/speed/mode).sh speed-out 7
       - run: cat speed-out/*.md speed-out/*.txt | head -400
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
