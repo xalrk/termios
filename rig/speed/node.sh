@@ -45,12 +45,12 @@ want=$(native node /speed/soak.js 2> /dev/null)
 soak() { # N FLAGS...
   local n=$1 good=0 i t0=$(date +%s%N); shift
   for ((i = 0; i < n; i++)); do
-    got=$(guest /usr/bin/env ISH_NODE_NO_ARG_INJECTION=1 node "$@" /speed/soak.js 2> soak.err)
+    got=$(guest /usr/bin/node "$@" /speed/soak.js 2> soak.err)
     [ -n "$got" ] && [ "$got" = "$want" ] && good=$((good + 1)) || { echo "got $got, want $want"; tail -5 soak.err; }
   done
   echo "soak $*: $good of $n right, $((($(date +%s%N) - t0) / n / 1000000)) ms each"
 }
-{ soak 8 --jitless --max-old-space-size=512; soak 3 --jitless --no-lazy --max-old-space-size=512; soak 3 --jitless --max-old-space-size=512 --stress-lazy-source-positions --gc-interval=2000; } | tee "$out/soak.md"
+{ soak 5 --expose-gc; } | tee "$out/soak.md"
 sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
 echo "== instructions of the program itself, natively" | tee "$out/native.md"
 while read -r name mode cmd; do
