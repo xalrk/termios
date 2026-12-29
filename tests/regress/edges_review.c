@@ -335,7 +335,6 @@ int main(int argc, char **argv) {
         perror(base);
         return 1;
     }
-    nameless();
     failed_start();
     if (geteuid() == 0) {
         // In a mount namespace of its own where there are such.
@@ -355,6 +354,8 @@ int main(int argc, char **argv) {
     } else {
         puts("not root: mounts and attributes are not checked");
     }
+    fflush(stdout); // before what may hang
+    nameless();
     char remove[64];
     snprintf(remove, sizeof(remove), "rm -rf %s", base);
     chdir("/");
