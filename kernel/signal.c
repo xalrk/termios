@@ -1397,8 +1397,12 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     lock(&current->ptrace.lock);
     // A SIGKILL may have come before the stop.
     for (bool waited = false; current->ptrace.stopped; waited = true) {
-        if (waited)
-            wait_for_ignore_signals(&current->ptrace.cond, &current->ptrace.lock, NULL);
+        if (waited) {
+            // In slices: a SIGKILL sent between the look for one below and the
+            // start of the wait wakes nobody.
+            struct timespec slice = {0, 100 * 1000000L};
+            wait_for_ignore_signals(&current->ptrace.cond, &current->ptrace.lock, &slice);
+        }
         // Its process may be gone: the host thread ends, holding nothing.
         if (waited && signal_wait_detached()) {
             unlock(&current->ptrace.lock);

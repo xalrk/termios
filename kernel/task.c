@@ -247,6 +247,12 @@ static void task_run_tlb_cleanup(void *arg) {
     // the whole guest address space instead of leaking it forever. `current`
     // is a __thread TLS pointer, still valid inside pthread cleanup.
     struct task *self = current;
+    if (self != NULL && self->exiting) {
+        // It may be in the middle of being taken out of its process, which is
+        // done with pids_lock held: what is deferred is all set after that.
+        lock(&pids_lock);
+        unlock(&pids_lock);
+    }
     if (self != NULL && self->sighand_release_deferred != NULL) {
         sighand_release(self->sighand_release_deferred);
         self->sighand_release_deferred = NULL;

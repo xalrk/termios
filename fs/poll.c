@@ -568,8 +568,8 @@ static void poll_take_edges(struct poll *poll, struct real_poll_event *events, i
             // A kqueue has an event for each kind. Linux tells of all that is
             // ready with any of them. Not for room alone: here that is an
             // event for all that the other side takes, there only after there
-            // was none.
-            if (types & ~POLL_WRITE & (member->types | POLL_ERR | POLL_HUP))
+            // was none. Nor for POLL_ERR, which comes with all that arrives.
+            if (types & ~(POLL_WRITE | POLL_ERR) & (member->types | POLL_HUP))
                 member->triggered_types = 0;
             else
                 member->triggered_types &= ~types;

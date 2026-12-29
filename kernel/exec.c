@@ -234,7 +234,7 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
 static bool files_shared(struct fdtable *files) {
     for (pid_t_ pid = 1; pid <= MAX_PID; pid++) {
         struct task *task = pid_get_task(pid);
-        if (task != NULL && task != current && task->files == files)
+        if (task != NULL && task != current && !task->detached && task->files == files)
             return true;
     }
     return false;
@@ -260,6 +260,16 @@ int task_unshare(bool files, bool fs) {
     }
     // Others read a task's tables under pids_lock (/proc).
     lock(&pids_lock);
+    if (current->exiting) {
+        // Taken out of its process: the table and fs it has are given up as
+        // they are (task_detached_end).
+        unlock(&pids_lock);
+        if (new_files != NULL)
+            fdtable_release(new_files);
+        if (new_fs != NULL)
+            fs_info_release(new_fs);
+        return _EINTR;
+    }
     bool keeps_locks = false;
     if (new_files != NULL) {
         old_files = current->files;

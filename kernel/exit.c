@@ -252,6 +252,10 @@ static void detach_stuck_thread(struct task *task) {
     task->detached = true;
     task->group->detached_threads++;
     vfork_notify(task); // whoever waits for it to end
+    // In a trace stop, it ends (signal_delivery_stop).
+    lock(&task->ptrace.lock);
+    notify(&task->ptrace.cond);
+    unlock(&task->ptrace.lock);
     // Its children would otherwise wait as zombies for a parent that no
     // wait() of the process looks at any more. The caller is the thread of
     // the process that stays (an execve's, or a group exit's, which passes
@@ -298,6 +302,10 @@ void task_detached_end(struct task *task) {
     }
     struct tgroup *group = task->group;
     struct task *leader = group->leader;
+    // A timer that a call still under way set since signals this thread.
+    itimer_hand_on(task);
+    if (list_empty(&group->threads))
+        group_free_timers(group);
     // From here on a leader is one that has ended, for its process to reap.
     task->detached = false;
     current = NULL;
@@ -306,7 +314,6 @@ void task_detached_end(struct task *task) {
         task_free(task);
     if (last) {
         // What a call that was still under way gave the group since.
-        group_free_timers(group);
         task_leave_session(leader);
         list_remove_safe(&group->pgroup);
         group_free(group);
