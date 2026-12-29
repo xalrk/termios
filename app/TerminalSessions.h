@@ -35,6 +35,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSTimeInterval startUptime;
 // It ended right after its start and only shows its screen now.
 @property BOOL startFailed;
+// It runs the plain shell in place of the launch command.
+@property BOOL plainShell;
 // The terminal's outputCount when its screen was last saved.
 @property NSUInteger savedOutputCount;
 // Why the session wants a look ("rang the bell"), while it was not on

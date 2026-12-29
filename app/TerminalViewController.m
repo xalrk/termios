@@ -101,6 +101,8 @@ static void scheduleSigningExpiryNotification(void);
 // whether the next one runs plainShellCommand instead of the launch command.
 @property unsigned endsInRow;
 @property BOOL startsPlainShell;
+// The last start failed because its program could not be run.
+@property BOOL programNotRun;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -329,11 +331,29 @@ static const NSUInteger kMaximumSessions = 9;
 - (TerminalSession *)openSessionPreparing:(void (^)(TerminalSession *session))prepare {
     TerminalSession *session = nil;
     int err = [self startSession:&session preparing:prepare];
+    if (err < 0 && self.programNotRun && !self.startsPlainShell && [self plainShellCommand] != nil) {
+        // Once, so that there is a way to repair it. The same user's shell.
+        int launchError = err;
+        BOOL hadCommand = self.pendingStartCommand != nil;
+        self.startsPlainShell = YES;
+        err = [self startSession:&session preparing:^(TerminalSession *started) {
+            if (prepare)
+                prepare(started);
+            NSString *message = [NSString stringWithFormat:@"[The launch command could not be started (error %d), so this "
+                                 "is a plain shell (/bin/sh).%@ Settings has the launch command.]\r\n", launchError,
+                                 hadCommand ? @" The command for this session was not run." : @""];
+            NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
+            [started.terminal sendOutput:utf8.bytes length:(int) utf8.length];
+        }];
+        self.startsPlainShell = NO;
+    }
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", err];
         if (err == _E2BIG)
             subtitle = @"The launch command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
+        else if (self.programNotRun)
+            subtitle = [NSString stringWithFormat:@"The launch command could not be started (error code %d). Change it in Settings.", err];
         [self showMessage:@"could not start session" subtitle:subtitle];
         return nil;
     }
@@ -537,6 +557,7 @@ static void remember_started_pid(int pid) {
 #endif
 
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
+    self.programNotRun = NO;
     BOOL plain = self.startsPlainShell && [self plainShellCommand] != nil;
     NSArray<NSString *> *command = plain ? [self plainShellCommand] : linux_setup_launch_command();
     if (command.count == 0) {
@@ -587,12 +608,16 @@ static void remember_started_pid(int pid) {
     [envp appendBytes:"" length:1];
     err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
     if (err < 0) {
+        self.programNotRun = YES;
         discard_current_task();
         return err;
     }
     int pid = current->pid;
-    [self writeSessionStartFileForPid:pid];
+    // Only a login shell reads and removes that file.
+    if (!plain)
+        [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
+    session.plainShell = plain;
     if (prepare)
         prepare(session);
     [self.sessions addObject:session];
@@ -1398,6 +1423,9 @@ static BOOL previousRunEndedUncleanly(void) {
     BOOL failed = session_start_failed(seconds, code, typed, self.endsInRow);
     self.endsInRow = session_ended_by_itself(seconds, code, typed) ? self.endsInRow + 1 : 0;
     [session.terminal destroy];
+    if (failed && session.plainShell)
+        [self showMessage:@"The plain shell ended too"
+                 subtitle:[NSString stringWithFormat:@"Exit code %d. Change the launch command in Settings.", session_exit_code(code)]];
     if (failed)
         [self keepFailedSession:session exitCode:session_exit_code(code)];
     else
