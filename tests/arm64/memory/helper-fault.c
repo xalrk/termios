@@ -19,7 +19,11 @@
 #include <unistd.h>
 
 #define PG 4096
-static char *p; // 1-byte file mapped 64 KiB: pages from 1 on lie past its end
+// A file of three pages and a byte, mapped from its last page on: the pages
+// from 1 on lie past its end, and past the end of its last 16 KB, which a host
+// with pages of that size (the iPhone) has as zeros.
+#define SKIP (3 * PG)
+static char *p;
 static sigjmp_buf env;
 static volatile int code;
 static char *volatile fault_at;
@@ -132,8 +136,8 @@ int main(int argc, char **argv) {
     char path[512];
     snprintf(path, sizeof(path), "%s/helper-fault-file", argv[1]);
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write(fd, "x", 1) != 1) { perror("file"); return 1; }
-    p = mmap(NULL, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (fd < 0 || ftruncate(fd, SKIP) != 0 || pwrite(fd, "x", 1, SKIP) != 1) { perror("file"); return 1; }
+    p = mmap(NULL, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, SKIP);
     if (p == MAP_FAILED) { perror("mmap"); return 1; }
     int failed = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

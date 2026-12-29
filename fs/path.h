@@ -11,6 +11,13 @@
 // of a rename (checked always).
 #define N_PARENT_DIR_WRITE 4
 #define N_PARENT_DIR_REMOVE 8
+// openat2(2)'s limits on the walk: no symbolic link at all, no link of /proc
+// that stands for an open file (ELOOP), nothing outside the directory the
+// walk starts from (EXDEV), no other mount (EXDEV).
+#define N_NO_SYMLINKS 16
+#define N_NO_MAGICLINKS 32
+#define N_BENEATH 64
+#define N_NO_XDEV 128
 
 // Normalizes the path specified and writes the result into the out buffer.
 //
@@ -33,7 +40,15 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags);
 struct fs_info;
 int path_normalize_in_fs(struct fs_info *fs, struct fd *at,
         const char *path, char *out, int flags);
+// path_normalize for openat2: with in_root the directory at is the root of
+// the walk (RESOLVE_IN_ROOT), for absolute paths and links too.
+int path_normalize_how(struct fd *at, const char *path, char *out, int flags, bool in_root);
 bool path_is_normalized(const char *path);
+
+// Set when the last walk of this thread ended, with ENOENT, at a /proc/PID/fd/N
+// whose file has no path (a pipe, a memory file): the process and the
+// descriptor. The process is 0 after any other walk.
+extern __thread int path_link_pid, path_link_fd;
 
 // Helper function for iterating through a normalized path.
 //

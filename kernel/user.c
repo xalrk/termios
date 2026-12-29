@@ -164,6 +164,13 @@ int user_read_mm_mem(struct mem *mem, addr_t addr, void *buf, size_t count) {
     return res;
 }
 
+int user_write_mm_mem(struct mem *mem, addr_t addr, const void *buf, size_t count) {
+    read_wrlock(&mem->lock);
+    int res = __user_write_mem(mem, addr, buf, count, false);
+    read_wrunlock(&mem->lock);
+    return res;
+}
+
 int user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count) {
     struct mem *mem = USER_MEM_OR_FAULT(task);
     read_wrlock(&mem->lock);

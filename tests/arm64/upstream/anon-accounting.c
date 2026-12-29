@@ -168,7 +168,7 @@ int main(void) {
         MMAP_PRIVATE | MMAP_ANONYMOUS | MMAP_FIXED, -1, 0);
     assert(a == 0x100000); count(0);
     assert(user_write(a + 4096, &value, 1) == 0); count(1);
-    assert(sys_mremap(a, 8192, 12288, 0) == a); count(1);
+    assert(sys_mremap(a, 8192, 12288, 0, 0) == a); count(1);
     assert(sys_munmap(a, 12288) == 0); count(0);
     // Force mremap's move path by obstructing in-place growth.
     a = sys_mmap64(0x100000, 8192, P_READ | P_WRITE,
@@ -176,7 +176,7 @@ int main(void) {
     assert(a == 0x100000);
     assert(user_write(a + 4096, &value, 1) == 0); count(1);
     assert(pt_map_nothing(current->mem, PAGE(a) + 2, 1, P_READ) == 0); count(1);
-    addr_t moved = sys_mremap(a, 8192, 16384, 1);
+    addr_t moved = sys_mremap(a, 8192, 16384, 1, 0);
     assert(moved != a && (int64_t)moved > 0); count(1);
     assert(user_read(moved + 4096, &probe, 1) == 0 && probe == value);
     assert(!(mem_pt(current->mem, PAGE(moved))->flags & P_CHARGED));

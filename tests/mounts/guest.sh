@@ -230,6 +230,17 @@ t_ro_write_refused() { if (echo x > $R/new) 2> /tmp/ro.err; then echo "write all
 t_ro_chmod_refused() { if chmod 777 $R/existing 2> /tmp/ro.err; then echo "chmod allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_touch_refused() { if touch -d '2000-01-01 00:00:00' $R/existing 2> /tmp/ro.err; then echo "touch allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo "link allowed"; return 1; fi; cat /tmp/ro.err; }
+# A bind mount of the folder, of the directory above it, and either of them
+# remounted read-write do not get around the folder's own setting.
+t_ro_bind_refused() {
+    mkdir -p /tmp/ro-bind && mount --bind $R /tmp/ro-bind && mount -o remount,bind,rw /tmp/ro-bind || return 1
+    if (echo x > /tmp/ro-bind/new) 2> /tmp/ro.err; then echo "write allowed"; umount /tmp/ro-bind; return 1; fi
+    mount -o remount,rw /tmp/ro-bind
+    if (echo x > /tmp/ro-bind/new) 2> /tmp/ro.err; then echo "write allowed after a remount"; umount /tmp/ro-bind; return 1; fi
+    umount /tmp/ro-bind && mount --bind /mnt /tmp/ro-bind || return 1
+    if rm /tmp/ro-bind/ro/existing 2> /tmp/ro.err; then echo "rm allowed"; umount /tmp/ro-bind; return 1; fi
+    umount /tmp/ro-bind && cat /tmp/ro.err
+}
 t_ro_fchmod_refused() { r=$($P fchmod $R/existing 600 2>&1); echo "$r"; case $r in *"errno 30"*) return 0 ;; esac; return 1; }
 t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
 t_file_mount_read() { test "$(cat $F)" = one && echo read; }
@@ -351,7 +362,7 @@ elif [ "$PHASE" = 1 ]; then
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
             chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro exec_user_rw exec_user_ro noexec_user_rw noexec_user_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
             symlink_outside host_symlink host_symlink_escape see_swap link_unseen long_host_path link_out_refused hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
-            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
+            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_bind_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
             git_status_guest git_clone_to_mount git_clone_links git_profile stat_cost file_mount_replace mount_point_unlink \

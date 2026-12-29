@@ -215,6 +215,9 @@ void handle_interrupt(int interrupt) {
                         case 64:  // write
                         case 65:  // readv
                         case 66:  // writev
+                        case 75:  // vmsplice
+                        case 76:  // splice
+                        case 77:  // tee
                         case 95:  // waitid
                         case 260: // wait4
                         case 202: // accept
@@ -308,21 +311,6 @@ void handle_interrupt(int interrupt) {
         if (current->exiting || current->group == NULL) {
             pthread_exit(NULL);
         }
-        // Update deadlock detection state.
-        atomic_fetch_add(&current->group->syscall_count, 1);
-        // Update last_unblocked_ns for non-blocking syscalls only.
-        // Blocking calls (futex, epoll, ppoll, waitid, nanosleep) that
-        // return and retry should NOT refresh the timestamp, as they
-        // don't represent real forward progress.
-        if (syscall_num != 22 && syscall_num != 73 && syscall_num != 95 &&
-            syscall_num != 98 && syscall_num != 101) {
-            struct timespec _ts;
-            clock_gettime(CLOCK_MONOTONIC, &_ts);
-            uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-            current->last_unblocked_ns = now;
-            atomic_store_explicit(&current->group->last_progress_ns, now,
-                                  memory_order_relaxed);
-        }
         // Check for pending group exit. When do_exit_group sends SIGKILL to
         // all threads, a thread stuck in a retrying syscall (e.g., musl's
         // futex_wait loops on EINTR) would never return to the JIT dispatch
@@ -374,7 +362,19 @@ void handle_interrupt(int interrupt) {
         }
         if (ptr != NULL) {
             uint32_t probe;
-            if (!ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe)) {
+            bool backed = ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+#ifdef __APPLE__
+            // The file may have grown since it was mapped private.
+            if (!backed && mem_map_file_again(current->mem, PAGE(cpu->segfault_addr))) {
+                read_wrlock(&current->mem->lock);
+                ptr = mem_ptr(current->mem, cpu->segfault_addr, MEM_READ);
+                backed = ptr != NULL && ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+                read_wrunlock(&current->mem->lock);
+                if (backed)
+                    goto gpf_handled;
+            }
+#endif
+            if (!backed) {
                 struct siginfo_ info = {
                     .code = BUS_ADRERR_,
                     .fault.addr = cpu->segfault_addr,

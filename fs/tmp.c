@@ -61,6 +61,8 @@
 #define UTIME_NOW_ ((1l << 30) - 1l)
 #define UTIME_OMIT_ ((1l << 30) - 2l)
 
+// fcntl(2) F_ADD_SEALS
+
 struct tmp_fs {
     lock_t lock;
     struct tmp_inode *root;
@@ -105,10 +107,13 @@ struct tmp_inode {
     // freed, also when the file shrinks (lock).
     bool touch_charge;
     uint8_t *touched;
+    unsigned seals;       // F_SEAL_*, kept from the first F_ADD_SEALS on (lock)
     uint64_t touched_bytes; // of the bitmap, whose pages count in nodes
 
     // symbolic links
     char *target;
+
+    struct tmp_xattr *xattrs; // extended attributes (fs->lock)
 
     // FIFOs: the host FIFO exists once fifo_made is set (fs->lock)
     bool fifo_made;
@@ -121,6 +126,15 @@ struct tmp_inode {
     // path of the last name, kept when the last name goes while the inode
     // is still open, for getpath (fs->lock)
     char *deleted_path;
+};
+
+// An extended attribute, charged like the rest of the metadata: the names and
+// values of a mount count against its size and the guest memory cap.
+struct tmp_xattr {
+    struct tmp_xattr *next;
+    size_t name_len; // with the zero byte
+    size_t size;     // of the value
+    char data[];     // the name, then the value
 };
 
 struct tmp_dirent {
@@ -227,12 +241,13 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     list_init(&inode->links);
     list_init(&inode->children);
     inode->host_fd = -1;
+    inode->seals = F_SEAL_SEAL_; // only a memfd made for it takes others
     static _Atomic ino_t next_inode = 1;
     inode->stat.inode = next_inode++;
     inode->stat.dev = fs->dev;
     inode->stat.mode = mode;
     inode->stat.nlink = S_ISDIR(mode) ? 2 : 1;
-    inode->stat.uid = current ? current->euid : 0;
+    inode->stat.uid = current ? current->fsuid : 0;
     inode->stat.gid = current ? current->egid : 0;
     inode->stat.blksize = TMPFS_BLOCK;
     if (S_ISDIR(mode))
@@ -243,6 +258,10 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
 }
 
 static void file_free_data(struct tmp_inode *inode);
+
+static size_t xattr_bytes(const struct tmp_xattr *xattr) {
+    return sizeof(struct tmp_xattr) + xattr->name_len + xattr->size;
+}
 
 static void inode_free(struct tmp_inode *inode) {
     struct tmp_fs *fs = inode->fs;
@@ -264,6 +283,12 @@ static void inode_free(struct tmp_inode *inode) {
     if (inode->deleted_path != NULL)
         meta += strlen(inode->deleted_path) + 1;
     free(inode->deleted_path);
+    while (inode->xattrs != NULL) {
+        struct tmp_xattr *xattr = inode->xattrs;
+        inode->xattrs = xattr->next;
+        meta += xattr_bytes(xattr);
+        free(xattr);
+    }
     cond_destroy(&inode->flock_cond);
     fs->inodes--;
     free(inode);
@@ -484,9 +509,9 @@ static int build_path(struct tmp_fs *fs, struct tmp_inode *inode, char *buf, siz
 // Linux's sticky directory rule: in a directory with S_ISVTX only the owner
 // of the entry or of the directory (or root) may remove or rename it.
 static int sticky_check(struct tmp_inode *dir, struct tmp_inode *inode) {
-    if (!(dir->stat.mode & S_ISVTX) || superuser())
+    if (!(dir->stat.mode & S_ISVTX) || fs_superuser())
         return 0;
-    if (current->euid == inode->stat.uid || current->euid == dir->stat.uid)
+    if (current->fsuid == inode->stat.uid || current->fsuid == dir->stat.uid)
         return 0;
     return _EPERM;
 }
@@ -682,6 +707,55 @@ static int host_zero_range(int fd, uint64_t from, uint64_t to) {
 static void file_set_size_locked(struct tmp_inode *inode, uint64_t size) {
     inode->stat.size = size;
     inode->stat.blocks = inode->charged * (TMPFS_BLOCK / 512);
+}
+
+// ======== SEALS (memfd) ========
+
+int tmpfs_get_seals(struct fd *fd) {
+    if (fd->ops != &tmpfs_fdops || !S_ISREG(fd->tmpfs.inode->stat.mode))
+        return _EINVAL;
+    lock(&fd->tmpfs.inode->lock);
+    int seals = fd->tmpfs.inode->seals;
+    unlock(&fd->tmpfs.inode->lock);
+    return seals;
+}
+
+// Whether this process has the file mapped shared and writable: it could not
+// be sealed against writing then.
+static bool file_has_writable_map(struct fd *fd) {
+    struct mem *mem = current->mem;
+    bool found = false;
+    read_wrlock(&mem->lock);
+    for (page_t page = 0; page < MEM_PAGES && !found; mem_next_page(mem, &page)) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL || (pt_entry_flags(entry) & (P_SHARED | P_WRITE)) != (P_SHARED | P_WRITE))
+            continue;
+        struct fd *mapped = entry->data->fd;
+        found = mapped != NULL && mapped->ops == &tmpfs_fdops && mapped->tmpfs.inode == fd->tmpfs.inode;
+    }
+    read_wrunlock(&mem->lock);
+    return found;
+}
+
+int tmpfs_add_seals(struct fd *fd, dword_t seals) {
+    if (fd->ops != &tmpfs_fdops || !S_ISREG(fd->tmpfs.inode->stat.mode))
+        return _EINVAL;
+    if (!(fd->flags & (O_WRONLY_ | O_RDWR_)))
+        return _EPERM;
+    if (seals & ~F_ALL_SEALS_)
+        return _EINVAL;
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    int err = 0;
+    bool mapped = (seals & F_SEAL_WRITE_) && file_has_writable_map(fd); // mem->lock comes first
+    lock(&inode->lock);
+    if (inode->seals & F_SEAL_SEAL_)
+        err = _EPERM;
+    else if ((seals & F_SEAL_WRITE_) && !(inode->seals & F_SEAL_WRITE_) && mapped)
+        err = _EBUSY;
+    else
+        inode->seals |= seals;
+    unlock(&inode->lock);
+    return err;
 }
 
 // ======== CHARGED BY THE PAGE (memfd) ========
@@ -938,6 +1012,19 @@ static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_
     return done;
 }
 
+// write(2) on a file that may have seals.
+static ssize_t file_write_sealed_locked(struct tmp_inode *inode, const void *buf, size_t bufsize, uint64_t off) {
+    if (bufsize > 0 && (inode->seals & (F_SEAL_WRITE_ | F_SEAL_FUTURE_WRITE_)))
+        return _EPERM;
+    if ((inode->seals & F_SEAL_GROW_) && off + bufsize > inode->stat.size) {
+        // A write that begins inside the file ends at its end.
+        if (off >= inode->stat.size)
+            return _EPERM;
+        bufsize = inode->stat.size - off;
+    }
+    return file_write_locked(inode, buf, bufsize, off);
+}
+
 // Moves a file's data to a host shared-memory file, for mmap. From then on
 // every page up to the host file's length is charged, holes included
 // (file_host_cover_locked).
@@ -1162,6 +1249,27 @@ static int tmpfs_mount(struct mount *mount) {
     return 0;
 }
 
+// The limits only, as on Linux, and none below what is in use.
+static int tmpfs_remount(struct mount *mount, const char *info) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct platform_sysinfo sys = platform_get_sysinfo();
+    uint64_t ram = sys.totalram * (sys.mem_unit ? sys.mem_unit : 1);
+    struct tmp_fs wanted = {.size_limit = fs->size_limit, .inode_limit = fs->inode_limit};
+    struct tmp_inode root = {};
+    int err = parse_options(&wanted, info, tmpfs_memory(ram ? ram : 1ull << 32), &root);
+    if (err < 0)
+        return err;
+    lock(&fs->lock);
+    if (wanted.size_limit / TMPFS_BLOCK < fs->blocks_used || wanted.inode_limit < fs->inodes) {
+        err = _EINVAL;
+    } else {
+        fs->size_limit = wanted.size_limit;
+        fs->inode_limit = wanted.inode_limit;
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
 // Frees the whole tree. Only called once nothing refers to the mount, so no
 // descriptor holds an inode or a directory position: every reference left is
 // the tree's own.
@@ -1233,11 +1341,14 @@ static struct fd *tmpfs_open(struct mount *mount, const char *path, int flags, i
             goto fail;
         }
         if (inode == NULL) {
-            inode = inode_new(fs, S_IFREG | (mode & 07777));
+            mode_t_ new_mode = S_IFREG | (mode & 07777);
+            uid_t_ gid = new_file_gid(dir->stat.mode, dir->stat.gid, &new_mode);
+            inode = inode_new(fs, new_mode);
             if (IS_ERR(inode)) {
                 err = PTR_ERR(inode);
                 goto fail;
             }
+            inode->stat.gid = gid;
             tmp_inode_get(inode);
             err = dir_link(dir, name, inode);
             tmp_inode_put(inode);
@@ -1261,7 +1372,10 @@ static struct fd *tmpfs_open(struct mount *mount, const char *path, int flags, i
             goto fail_inode;
         }
         lock(&inode->lock);
-        err = file_resize_locked(inode, 0);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
         if (err == 0)
             inode_touch_locked(inode, TOUCH_M | TOUCH_C);
         unlock(&inode->lock);
@@ -1365,11 +1479,13 @@ static int make_node(struct mount *mount, const char *path, mode_t_ mode, const 
         err = _EEXIST;
         goto out;
     }
+    uid_t_ gid = new_file_gid(dir->stat.mode, dir->stat.gid, &mode);
     struct tmp_inode *inode = inode_new(fs, mode);
     if (IS_ERR(inode)) {
         err = PTR_ERR(inode);
         goto out;
     }
+    inode->stat.gid = gid;
     tmp_inode_get(inode);
     inode->stat.rdev = rdev;
     if (target != NULL) {
@@ -1386,13 +1502,6 @@ static int make_node(struct mount *mount, const char *path, mode_t_ mode, const 
             err = _ENOMEM;
             goto out;
         }
-    }
-    // A directory set-group-ID passes its group, and for a new directory the
-    // bit itself, to what is made in it.
-    if (dir->stat.mode & S_ISGID) {
-        inode->stat.gid = dir->stat.gid;
-        if (S_ISDIR(mode))
-            inode->stat.mode |= S_ISGID;
     }
     err = dir_link(dir, name, inode);
     if (err == 0 && S_ISDIR(mode))
@@ -1548,7 +1657,58 @@ out:
     return err;
 }
 
+static int tmpfs_rename2(struct mount *mount, const char *src, const char *dst, int flags);
+
+// RENAME_EXCHANGE: the two entries trade inodes. Caller holds fs->lock.
+static int tmp_exchange(struct tmp_fs *fs, struct tmp_dirent *a, struct tmp_dirent *b) {
+    if (a->inode == b->inode)
+        return 0;
+    int err;
+    if ((err = sticky_check(a->dir, a->inode)) < 0 || (err = sticky_check(b->dir, b->inode)) < 0)
+        return err;
+    struct tmp_inode *a_dir = a->dir, *b_dir = b->dir, *a_inode = a->inode, *b_inode = b->inode;
+    struct tmp_dirent *new_a = dirent_new(fs, a->name);
+    if (IS_ERR(new_a))
+        return PTR_ERR(new_a);
+    struct tmp_dirent *new_b = dirent_new(fs, b->name);
+    if (IS_ERR(new_b)) {
+        free(new_a);
+        meta_uncharge(fs, sizeof(struct tmp_dirent));
+        return PTR_ERR(new_b);
+    }
+    tmp_inode_get(a_dir);
+    tmp_inode_get(b_dir);
+    dir_insert(a_dir, new_a, b_inode);
+    dir_insert(b_dir, new_b, a_inode);
+    struct tmp_dirent *old[] = {a, b};
+    for (int i = 0; i < 2; i++) {
+        old[i]->removed = true;
+        fs->names--;
+        dir_size_add(old[i]->dir, -1);
+        dirent_put(old[i]);
+    }
+    if (a_dir != b_dir) {
+        if (S_ISDIR(a_inode->stat.mode)) {
+            inode_add_nlink(a_dir, -1);
+            inode_add_nlink(b_dir, 1);
+        }
+        if (S_ISDIR(b_inode->stat.mode)) {
+            inode_add_nlink(b_dir, -1);
+            inode_add_nlink(a_dir, 1);
+        }
+    }
+    inode_touch(a_inode, TOUCH_C);
+    inode_touch(b_inode, TOUCH_C);
+    tmp_inode_put(a_dir);
+    tmp_inode_put(b_dir);
+    return 0;
+}
+
 static int tmpfs_rename(struct mount *mount, const char *src, const char *dst) {
+    return tmpfs_rename2(mount, src, dst, 0);
+}
+
+static int tmpfs_rename2(struct mount *mount, const char *src, const char *dst, int flags) {
     struct tmp_fs *fs = tmp_fs_of(mount);
     lock(&fs->lock);
     int err;
@@ -1571,6 +1731,14 @@ static int tmpfs_rename(struct mount *mount, const char *src, const char *dst) {
     struct tmp_inode *inode = from->inode;
     bool is_dir = S_ISDIR(inode->stat.mode);
     struct tmp_dirent *to = dir_find(dst_dir, dst_name);
+    if ((flags & RENAME_NOREPLACE_) && to != NULL) {
+        err = _EEXIST;
+        goto out;
+    }
+    if (flags & RENAME_EXCHANGE_) {
+        err = to != NULL ? tmp_exchange(fs, from, to) : _ENOENT;
+        goto out;
+    }
     // Two names of one file: nothing to do.
     if (to != NULL && to->inode == inode) {
         err = 0;
@@ -1674,6 +1842,10 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
         inode->stat.mode = (inode->stat.mode & S_IFMT) | (attr.mode & 07777);
         inode_touch_locked(inode, TOUCH_C);
         break;
+    case attr_kill_priv:
+        inode->stat.mode = setattr_chown_mode(inode->stat.mode);
+        inode_touch_locked(inode, TOUCH_C);
+        break;
     case attr_size:
         if (S_ISDIR(inode->stat.mode)) {
             err = _EISDIR;
@@ -1690,6 +1862,11 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
             }
         } else if (access_check(&inode->stat, AC_W) < 0) {
             err = _EACCES;
+            break;
+        }
+        if (((inode->seals & F_SEAL_SHRINK_) && (uint64_t) attr.size < inode->stat.size) ||
+                ((inode->seals & F_SEAL_GROW_) && (uint64_t) attr.size > inode->stat.size)) {
+            err = _EPERM;
             break;
         }
         err = file_resize_locked(inode, (uint64_t) attr.size);
@@ -1725,20 +1902,13 @@ static void set_time(dword_t *sec, dword_t *nsec, struct timespec t) {
     *nsec = (dword_t) t.tv_nsec;
 }
 
-static int tmpfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
-    struct tmp_fs *fs = tmp_fs_of(mount);
-    lock(&fs->lock);
-    struct tmp_inode *inode = walk(fs, path);
+static int inode_utime(struct tmp_inode *inode, struct timespec atime, struct timespec mtime) {
     int err = 0;
-    if (IS_ERR(inode)) {
-        err = PTR_ERR(inode);
-        goto out;
-    }
     lock(&inode->lock);
     // Setting times to now needs write access; any other time, ownership.
     bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
         (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_);
-    if (!superuser() && current->euid != inode->stat.uid &&
+    if (!fs_superuser() && current->fsuid != inode->stat.uid &&
             (!only_now || access_check(&inode->stat, AC_W) < 0)) {
         err = only_now ? _EACCES : _EPERM;
     } else if (atime.tv_nsec != UTIME_OMIT_ || mtime.tv_nsec != UTIME_OMIT_) {
@@ -1747,7 +1917,154 @@ static int tmpfs_utime(struct mount *mount, const char *path, struct timespec at
         inode_touch_locked(inode, TOUCH_C);
     }
     unlock(&inode->lock);
-out:
+    return err;
+}
+
+static int tmpfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : inode_utime(inode, atime, mtime);
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    struct tmp_fs *fs = tmp_fs_of(fd->mount);
+    lock(&fs->lock);
+    int err = inode_utime(fd->tmpfs.inode, atime, mtime);
+    unlock(&fs->lock);
+    return err;
+}
+
+// ======== EXTENDED ATTRIBUTES ========
+
+// The inode of a call: the open file's, or path's, which must let the caller
+// at the attribute name (NULL for all of them). Caller holds fs->lock.
+static struct tmp_inode *xattr_inode(struct tmp_fs *fs, const char *path, struct fd *fd, const char *name, bool write) {
+    if (fd != NULL)
+        return fd->tmpfs.inode;
+    struct tmp_inode *inode = walk(fs, path);
+    if (IS_ERR(inode) || name == NULL)
+        return inode;
+    struct statbuf stat;
+    stat_copy(inode, &stat);
+    int err = xattr_check(stat.mode, stat.uid, stat.gid, name, write);
+    return err < 0 ? ERR_PTR(err) : inode;
+}
+
+// The pointer to the attribute, or to the NULL at the end of the list.
+static struct tmp_xattr **xattr_find(struct tmp_inode *inode, const char *name) {
+    struct tmp_xattr **at = &inode->xattrs;
+    while (*at != NULL && strcmp((*at)->data, name) != 0)
+        at = &(*at)->next;
+    return at;
+}
+
+static ssize_t tmpfs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
+        size_t size) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, false);
+    ssize_t res;
+    if (IS_ERR(inode)) {
+        res = PTR_ERR(inode);
+    } else {
+        struct tmp_xattr *xattr = *xattr_find(inode, name);
+        res = xattr == NULL ? _ENODATA : size != 0 && xattr->size > size ? _ERANGE : (ssize_t) xattr->size;
+        if (res > 0 && size != 0)
+            memcpy(value, xattr->data + xattr->name_len, xattr->size);
+    }
+    unlock(&fs->lock);
+    return res;
+}
+
+static ssize_t tmpfs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, NULL, false);
+    ssize_t res = IS_ERR(inode) ? PTR_ERR(inode) : 0;
+    for (struct tmp_xattr *xattr = res == 0 ? inode->xattrs : NULL; xattr != NULL; xattr = xattr->next) {
+        if (!xattr_listed(xattr->data))
+            continue;
+        if (size != 0) {
+            if (res + xattr->name_len > size) {
+                res = _ERANGE;
+                break;
+            }
+            memcpy(list + res, xattr->data, xattr->name_len);
+        }
+        res += (ssize_t) xattr->name_len;
+    }
+    unlock(&fs->lock);
+    return res;
+}
+
+// Caller holds fs->lock.
+static int xattr_set_locked(struct tmp_inode *inode, const char *name, const void *value, size_t size, int flags) {
+    struct tmp_xattr **at = xattr_find(inode, name), *old = *at;
+    if (old != NULL && (flags & XATTR_CREATE_))
+        return _EEXIST;
+    if (old == NULL && (flags & XATTR_REPLACE_))
+        return _ENODATA;
+    size_t name_len = strlen(name) + 1;
+    if (old == NULL) {
+        size_t names = name_len;
+        for (struct tmp_xattr *xattr = inode->xattrs; xattr != NULL; xattr = xattr->next)
+            names += xattr->name_len;
+        if (names > XATTR_LIST_MAX_)
+            return _ENOSPC;
+    }
+    // Both are there for a moment, so both are charged.
+    int err = meta_charge(inode->fs, sizeof(struct tmp_xattr) + name_len + size);
+    if (err < 0)
+        return err;
+    struct tmp_xattr *xattr = malloc(sizeof(struct tmp_xattr) + name_len + size);
+    if (xattr == NULL) {
+        meta_uncharge(inode->fs, sizeof(struct tmp_xattr) + name_len + size);
+        return _ENOMEM;
+    }
+    xattr->name_len = name_len;
+    xattr->size = size;
+    memcpy(xattr->data, name, name_len);
+    if (size != 0)
+        memcpy(xattr->data + name_len, value, size);
+    xattr->next = old != NULL ? old->next : NULL;
+    *at = xattr;
+    if (old != NULL) {
+        meta_uncharge(inode->fs, xattr_bytes(old));
+        free(old);
+    }
+    inode_touch(inode, TOUCH_C);
+    return 0;
+}
+
+static int tmpfs_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, true);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : xattr_set_locked(inode, name, value, size, flags);
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = xattr_inode(fs, path, fd, name, true);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : 0;
+    if (err == 0) {
+        struct tmp_xattr **at = xattr_find(inode, name), *xattr = *at;
+        if (xattr == NULL) {
+            err = _ENODATA;
+        } else {
+            *at = xattr->next;
+            meta_uncharge(fs, xattr_bytes(xattr));
+            free(xattr);
+            inode_touch(inode, TOUCH_C);
+        }
+    }
     unlock(&fs->lock);
     return err;
 }
@@ -1868,7 +2185,7 @@ static ssize_t tmpfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_
     if (off < 0)
         return _EINVAL;
     lock(&inode->lock);
-    ssize_t res = file_write_locked(inode, buf, bufsize, (uint64_t) off);
+    ssize_t res = file_write_sealed_locked(inode, buf, bufsize, (uint64_t) off);
     if (res > 0)
         inode_touch_locked(inode, TOUCH_M | TOUCH_C);
     unlock(&inode->lock);
@@ -1894,7 +2211,7 @@ static ssize_t tmpfs_write(struct fd *fd, const void *buf, size_t bufsize) {
     lock(&inode->lock);
     if (fd->flags & O_APPEND_)
         fd->offset = inode->stat.size;
-    ssize_t res = file_write_locked(inode, buf, bufsize, fd->offset);
+    ssize_t res = file_write_sealed_locked(inode, buf, bufsize, fd->offset);
     if (res > 0) {
         fd->offset += res;
         inode_touch_locked(inode, TOUCH_M | TOUCH_C);
@@ -1981,7 +2298,15 @@ static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t page
     if (!S_ISREG(inode->stat.mode))
         return _ENODEV;
     lock(&inode->lock);
-    int err = file_make_host_locked(inode);
+    int err = 0;
+    if ((flags & MMAP_SHARED) && (inode->seals & (F_SEAL_WRITE_ | F_SEAL_FUTURE_WRITE_))) {
+        if (prot & P_WRITE)
+            err = _EPERM;
+        // Nor may mprotect make it writable later.
+        prot |= P_NEVER_WRITE;
+    }
+    if (err == 0)
+        err = file_make_host_locked(inode);
     if (err == 0 && offset >= 0)
         err = file_host_extend_locked(inode, (uint64_t) offset + ((uint64_t) pages << PAGE_BITS));
     int host_fd = inode->host_fd;
@@ -2042,7 +2367,7 @@ static struct mount *memfd_mount_get(void) {
     return mount;
 }
 
-struct fd *tmpfs_memfd_create(const char *name) {
+struct fd *tmpfs_memfd_create(const char *name, bool allow_sealing) {
     struct mount *mount = memfd_mount_get();
     if (mount == NULL)
         return ERR_PTR(_ENOMEM);
@@ -2068,6 +2393,8 @@ struct fd *tmpfs_memfd_create(const char *name) {
     }
     inode->stat.nlink = 0;
     inode->touch_charge = true;
+    if (allow_sealing)
+        inode->seals = 0;
     inode->deleted_path = strdup(path);
     if (inode->deleted_path == NULL)
         meta_uncharge(fs, strlen(path) + 1);
@@ -2086,10 +2413,76 @@ struct fd *tmpfs_memfd_create(const char *name) {
     return fd;
 }
 
+struct fd *tmpfs_reopen(struct fd *old, int flags) {
+    if (old->ops != &tmpfs_fdops || !S_ISREG(old->tmpfs.inode->stat.mode) || (flags & (O_PATH_ | O_DIRECTORY_)))
+        return NULL;
+    struct tmp_inode *inode = old->tmpfs.inode;
+    bool writes = flags & (O_WRONLY_ | O_RDWR_);
+    struct statbuf stat;
+    stat_copy(inode, &stat);
+    // One that still has a name is found by it, with the checks of any open.
+    if (stat.nlink != 0)
+        return NULL;
+    if ((flags & O_CREAT_) && (flags & O_EXCL_))
+        return ERR_PTR(_EEXIST);
+    if (writes && !mount_writable(fd_mount(old)))
+        return ERR_PTR(_EROFS);
+    if ((flags & O_NOATIME_) && !fs_superuser() && current->fsuid != stat.uid)
+        return ERR_PTR(_EPERM);
+    int err = access_check(&stat, ((flags & O_WRONLY_) ? 0 : AC_R) | (writes || (flags & O_TRUNC_) ? AC_W : 0));
+    if (err < 0)
+        return ERR_PTR(err);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    struct tmp_fs *fs = tmp_fs_of(old->mount);
+    lock(&fs->lock);
+    fd->tmpfs.inode = tmp_inode_get(inode);
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    unlock(&fs->lock);
+    mount_retain(old->mount);
+    fd->mount = old->mount;
+    if (old->bind != NULL) {
+        mount_retain(old->bind);
+        fd->bind = old->bind;
+    }
+    fd->type = S_IFREG;
+    fd->flags = flags;
+    inode_retain(old->inode);
+    fd->inode = old->inode;
+    // Counted as open for writing before anything is changed: no program is
+    // started from the file from here on, and none runs from it (ETXTBSY).
+    if (writes || (flags & O_TRUNC_))
+        err = fd_write_hold_file(fd);
+    if (err == 0 && (flags & O_TRUNC_)) {
+        lock(&fs->lock);
+        lock(&inode->lock);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        unlock(&inode->lock);
+        unlock(&fs->lock);
+    }
+    // As in generic_openat: opened for writing by someone other than root,
+    // it loses its set-user-ID and set-group-ID bits.
+    if (err == 0 && writes && !fs_superuser() && setattr_chown_mode(stat.mode) != stat.mode)
+        err = tmpfs_fsetattr(fd, make_kill_priv_attr());
+    if (err < 0) {
+        fd_close(fd);
+        return ERR_PTR(err);
+    }
+    return fd;
+}
+
 const struct fs_ops tmpfs = {
     .name = "tmpfs", .magic = TMPFS_MAGIC,
     .mount = tmpfs_mount,
     .umount = tmpfs_umount,
+    .remount = tmpfs_remount,
     .statfs = tmpfs_statfs,
     .open = tmpfs_open,
     .readlink = tmpfs_readlink,
@@ -2097,6 +2490,7 @@ const struct fs_ops tmpfs = {
     .unlink = tmpfs_unlink,
     .rmdir = tmpfs_rmdir,
     .rename = tmpfs_rename,
+    .rename2 = tmpfs_rename2,
     .symlink = tmpfs_symlink,
     .mknod = tmpfs_mknod,
     .mkdir = tmpfs_mkdir,
@@ -2106,6 +2500,11 @@ const struct fs_ops tmpfs = {
     .setattr = tmpfs_setattr,
     .fsetattr = tmpfs_fsetattr,
     .utime = tmpfs_utime,
+    .futime = tmpfs_futime,
+    .getxattr = tmpfs_getxattr,
+    .setxattr = tmpfs_setxattr,
+    .listxattr = tmpfs_listxattr,
+    .removexattr = tmpfs_removexattr,
     .getpath = tmpfs_getpath,
     .flock = tmpfs_flock,
 };

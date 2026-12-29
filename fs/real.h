@@ -44,6 +44,8 @@ int realfs_link(struct mount *mount, const char *src, const char *dst);
 int realfs_unlink(struct mount *mount, const char *path);
 int realfs_rmdir(struct mount *mount, const char *path);
 int realfs_rename(struct mount *mount, const char *src, const char *dst);
+// The two names trade files, at once; EINVAL where the host cannot.
+int realfs_exchange(struct mount *mount, const char *a, const char *b);
 int realfs_symlink(struct mount *mount, const char *target, const char *link);
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev));
 
@@ -57,6 +59,7 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode);
 
 int realfs_truncate(struct mount *mount, const char *path, off_t_ size);
 int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime);
+int realfs_futime(struct fd *fd, struct timespec atime, struct timespec mtime);
 
 int realfs_statfs(struct mount *mount, struct statfsbuf *stat);
 int realfs_flock(struct fd *fd, int operation);

@@ -13,6 +13,8 @@ struct timer *timer_new(clockid_t clockid, timer_callback_t callback, void *data
     timer->thread_running = false;
     lock_init(&timer->lock);
     cond_init(&timer->cond);
+    timer->expirations = 0;
+    timer->sets = 0;
     timer->dead = false;
     return timer;
 }
@@ -47,11 +49,27 @@ void timer_retarget(struct timer *timer, void *from, void *to) {
 // change of the wall clock is seen within this for a CLOCK_REALTIME timer.
 #define TIMER_WAIT_MAX_SEC 60
 
+// The shortest time between two callbacks of an interval timer. Periods
+// shorter than this are counted, not called back for one by one.
+#define TIMER_PAUSE_NS 50000
+
+static struct timespec timer_remaining(struct timer *timer, struct timespec pause_end) {
+    struct timespec now = timespec_now(timer->clockid);
+    struct timespec remaining = timespec_subtract(timer->end, now);
+    struct timespec pause = timespec_subtract(pause_end, now);
+    // A clock set back does not make the pause longer.
+    if (timespec_positive(pause) && pause.tv_sec == 0 && pause.tv_nsec <= TIMER_PAUSE_NS &&
+            timespec_ns(remaining) < timespec_ns(pause))
+        return pause;
+    return remaining;
+}
+
 static void *timer_thread(void *param) {
     struct timer *timer = param;
+    struct timespec pause_end = {0};
     lock(&timer->lock);
     while (true) {
-        struct timespec remaining = timespec_subtract(timer->end, timespec_now(timer->clockid));
+        struct timespec remaining = timer_remaining(timer, pause_end);
         // Waits on timer->cond, which timer_set and timer_free signal with
         // timer->lock held: a change made between the look at the time left
         // and the wait cannot be missed. (A nanosleep outside the lock, ended
@@ -61,10 +79,24 @@ static void *timer_thread(void *param) {
             if (remaining.tv_sec >= TIMER_WAIT_MAX_SEC)
                 remaining = (struct timespec) {TIMER_WAIT_MAX_SEC, 0};
             wait_for_ignore_signals(&timer->cond, &timer->lock, &remaining);
-            remaining = timespec_subtract(timer->end, timespec_now(timer->clockid));
+            remaining = timer_remaining(timer, pause_end);
         }
-        if (timer->active)
+        unsigned sets = timer->sets;
+        if (timer->active) {
+            struct timespec now = timespec_now(timer->clockid);
+            timer->expirations = 1;
+            if (timespec_positive(timer->interval)) {
+                __int128 interval = timespec_ns(timer->interval);
+                __int128 late = timespec_ns(now) - timespec_ns(timer->end);
+                __int128 missed = late > 0 ? late / interval : 0;
+                timer->expirations += missed;
+                timer->end = timespec_from_ns(timespec_ns(timer->end) + missed * interval);
+            }
             timer->callback(timer->data);
+            pause_end = timespec_add(now, (struct timespec) {0, TIMER_PAUSE_NS});
+        }
+        if (timer->active && timer->sets != sets)
+            continue; // the callback set it again
         if (timer->active && timespec_positive(timer->interval)) {
             timer->start = timer->end;
             timer->end = timespec_add_capped(timer->start, timer->interval);
@@ -94,6 +126,11 @@ static struct timer_spec timer_get_locked(struct timer *timer, struct timespec n
     // A one-shot timer that has fired stays active with its end passed.
     if (timer->active && timespec_positive(remaining))
         spec.value = remaining;
+    else if (timer->active && timespec_positive(spec.interval)) {
+        // Its thread is about to run: the time to the next period.
+        __int128 interval = timespec_ns(spec.interval);
+        spec.value = timespec_from_ns(interval - -timespec_ns(remaining) % interval);
+    }
     return spec;
 }
 
@@ -116,6 +153,7 @@ int timer_set_locked(struct timer *timer, struct timer_spec spec, struct timer_s
     timer->end = timespec_add_capped(timer->start, spec.value);
     timer->interval = spec.interval;
     timer->active = !timespec_is_zero(spec.value);
+    timer->sets++;
     if (timer->thread_running) {
         notify(&timer->cond);
     } else if (timer->active) {
