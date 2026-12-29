@@ -161,6 +161,10 @@ static void scheduleSigningExpiryNotification(void);
 #endif
 
     self.terminal = self.terminal;
+    __weak TerminalViewController *weakController = self;
+    self.termView.terminalTaken = ^{
+        [weakController terminalWasTaken];
+    };
     [self.termView becomeFirstResponder];
 
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
