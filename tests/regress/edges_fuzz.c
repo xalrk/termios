@@ -150,7 +150,7 @@ static void attachments(void) {
     CHECK(shmdt(room) == 0 && attached(five) == 1, "shmdt of the first");
     room[4 * 4096] = 'x';
     CHECK(room[4 * 4096] == 'x' && munmap(room + 3 * 4096, 5 * 4096) == 0 && attached(five) == 0, "munmap of the second");
-    CHECK(semctl(-1, 0, SETVAL, -1) == -1 && errno == ERANGE, "SETVAL of a negative value");
+    CHECK(semctl(0x7ffffff, 0, SETVAL, -1) == -1 && errno == ERANGE, "SETVAL of a negative value");
     shmctl(one, IPC_RMID, NULL);
     shmctl(five, IPC_RMID, NULL);
     munmap(room, 16 * 4096);
