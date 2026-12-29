@@ -70,7 +70,7 @@ def parts(line):
     found = LINE.match(line)
     if not found:
         return None, re.sub(r'\d+', 'N', line)
-    text = re.sub(r'^(?:fd\[\d+\] = |close\(fd\[\d+\]\), |\(char \*\) )*', '', found[3])
+    text = re.sub(r'^(?:(?:fd|id)\[\d+\] = |close\(fd\[\d+\]\), |\(char \*\) )*', '', found[3])
     name = re.match(r'\W*(?:syscall\(SYS_)?(\w+)', text)
     result = found[4]
     kind = re.match(r'-1 \w+|ok|sleeps|ends|stops|not mapped|SIG\w+ code \d+', result)

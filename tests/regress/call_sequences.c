@@ -37,11 +37,15 @@
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/msg.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/sem.h>
 #include <sys/sendfile.h>
+#include <sys/shm.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -80,6 +84,9 @@ static struct shared {
     struct actor actor[ACTORS];
     struct sockaddr_storage addr[FDS]; // what a socket was bound to
     socklen_t addrlen[FDS];
+    int id[12];        // queues, semaphores and shared memory
+    int made[3][200];  // every one of them, to be removed at the end
+    int nmade[3];
 } *shared;
 
 static __thread int me;
@@ -1238,9 +1245,9 @@ static void do_mmap(const uint32_t *a) {
     long size = pages * PAGE - (a[5] % 11 == 0 ? 100 : 0);
     const char *fixed = careful ? "0x100000 /* fixed, no replace */" : "MAP_FIXED";
     if (anonymous)
-        T("mmap(REGION + %#x, %#lx, %s, %s|%s, -1, 0) - REGION", page * PAGE, size, prot->name, kind->name, fixed);
+        T("(char *) mmap(REGION + %#x, %#lx, %s, %s|%s, -1, 0) - REGION", page * PAGE, size, prot->name, kind->name, fixed);
     else
-        T("mmap(REGION + %#x, %#lx, %s, %s|%s, fd[%d], %#lx) - REGION", page * PAGE, size, prot->name, kind->name, fixed, s, offset);
+        T("(char *) mmap(REGION + %#x, %#lx, %s, %s|%s, fd[%d], %#lx) - REGION", page * PAGE, size, prot->name, kind->name, fixed, s, offset);
     show_place(mmap(REGION + page * PAGE, size, prot->value, kind->value | (careful ? 0x100000 : MAP_FIXED),
             anonymous ? -1 : FD(s), anonymous ? 0 : offset));
 }
@@ -1968,6 +1975,294 @@ static void do_change(const uint32_t *a) {
     }
 }
 
+// ---- System V queues, semaphores and memory, and POSIX queues ----
+
+#define KEY 0x7e570000
+enum { QUEUES, SEMAPHORES, MEMORY };
+
+static const struct name get_flags[] = {
+    N(IPC_CREAT|0666), N(IPC_CREAT|0666), N(IPC_CREAT|0600), N(IPC_CREAT|IPC_EXCL|0666), {"0", 0}, N(IPC_CREAT|0444), {"0666", 0666},
+};
+static const struct name keys[] = {{"0x7e570000", KEY}, {"0x7e570000", KEY}, {"0x7e570001", KEY + 1}, N(IPC_PRIVATE)};
+
+// Four slots of each kind.
+static void keep_id(int kind, int slot, int id) {
+    if (ret_fd(id) < 0)
+        return;
+    shared->id[slot] = id;
+    if (shared->nmade[kind] < COUNT(shared->made[kind]))
+        shared->made[kind][shared->nmade[kind]++] = id;
+}
+static int id_slot(int kind, uint32_t random) {
+    for (int i = 0; i < 4; i++) {
+        int slot = kind * 4 + (random + i) % 4;
+        if (shared->id[slot] >= 0 && random % 32 != 0)
+            return slot;
+    }
+    return kind * 4 + random % 4;
+}
+
+static void show_perm(const struct ipc_perm *perm) {
+    R(" mode %o uid %d gid %d by %d %d", perm->mode & 07777, perm->uid, perm->gid, perm->cuid, perm->cgid);
+}
+
+static void do_msgget(const uint32_t *a) {
+    int slot = QUEUES * 4 + a[0] % 4;
+    const struct name *key = PICK(keys, a[1]), *how = PICK(get_flags, a[2]);
+    T("id[%d] = msgget(%s, %s)", slot, key->name, how->name);
+    keep_id(QUEUES, slot, msgget(key->value, how->value));
+}
+
+struct message { long type; char data[9000]; };
+static __thread struct message message;
+
+static void do_msgsnd(const uint32_t *a) {
+    static const long types[] = {1, 1, 2, 3, 7, 0, -1};
+    static const int lengths[] = {0, 1, 5, 10, 100, 1000, 8192, 8193, -1};
+    int slot = id_slot(QUEUES, a[0]), size = *PICK(lengths, a[2]);
+    const char *wait = a[3] % 6 == 0 ? "0" : "IPC_NOWAIT";
+    message.type = *PICK(types, a[1]);
+    memcpy(message.data, fill(step, 8200), 8200);
+    T("msgsnd(id[%d], message(%ld, %d), %d, %s)", slot, message.type, step, size, wait);
+    ret(msgsnd(shared->id[slot], &message, size, a[3] % 6 == 0 ? 0 : IPC_NOWAIT));
+}
+
+static void do_msgrcv(const uint32_t *a) {
+    static const struct name kinds[] = {
+        N(IPC_NOWAIT), N(IPC_NOWAIT), N(IPC_NOWAIT|MSG_NOERROR), {"IPC_NOWAIT|020000 /* except */", IPC_NOWAIT | 020000}, {"0", 0},
+        {"IPC_NOWAIT|040000 /* copy */", IPC_NOWAIT | 040000},
+    };
+    static const long types[] = {0, 0, 0, 1, 2, 3, -1, -2, -7};
+    static const int lengths[] = {9000, 9000, 9000, 0, 5, 100, -1};
+    int slot = id_slot(QUEUES, a[0]), size = *PICK(lengths, a[1]);
+    long type = *PICK(types, a[2]);
+    const struct name *how = PICK(kinds, a[3]);
+    T("msgrcv(id[%d], buf, %d, %ld, %s)", slot, size, type, how->name);
+    long got = ret(msgrcv(shared->id[slot], &message, size, type, how->value));
+    if (got >= 0)
+        R(" type %ld", message.type);
+    show_data(message.data, got);
+}
+
+static void do_msgctl(const uint32_t *a) {
+    int slot = id_slot(QUEUES, a[0]);
+    struct msqid_ds state = {0};
+    if (a[1] % 8 == 0) {
+        T("msgctl(id[%d], IPC_RMID, NULL)", slot);
+        ret(msgctl(shared->id[slot], IPC_RMID, NULL));
+        return;
+    }
+    if (a[1] % 8 < 3) {
+        static const int limits[] = {100, 1000, 16384, 20000};
+        int limit = *PICK(limits, a[2]), mode = *PICK(modes, a[3]);
+        T("set_queue(id[%d], %d, %#o)", slot, limit, mode);
+        if (msgctl(shared->id[slot], IPC_STAT, &state) < 0) {
+            ret(-1);
+            return;
+        }
+        state.msg_qbytes = limit;
+        state.msg_perm.mode = mode;
+        ret(msgctl(shared->id[slot], IPC_SET, &state));
+        return;
+    }
+    T("msgctl(id[%d], IPC_STAT, (void *) buf)", slot);
+    if (ret(msgctl(shared->id[slot], IPC_STAT, &state)) == 0) {
+        show_perm(&state.msg_perm);
+        R(" messages %d of %d last %s %s", (int) state.msg_qnum, (int) state.msg_qbytes, slot_of_pid(state.msg_lspid), slot_of_pid(state.msg_lrpid));
+    }
+}
+
+static void do_semget(const uint32_t *a) {
+    static const int counts[] = {1, 2, 3, 3, 0, -1, 4};
+    int slot = SEMAPHORES * 4 + a[0] % 4, count = *PICK(counts, a[3]);
+    const struct name *key = PICK(keys, a[1]), *how = PICK(get_flags, a[2]);
+    T("id[%d] = semget(%s, %d, %s)", slot, key->name, count, how->name);
+    keep_id(SEMAPHORES, slot, semget(key->value, count, how->value));
+}
+
+static void do_semop(const uint32_t *a) {
+    static const int changes[] = {1, 1, 2, -1, -1, -2, 0, 5, 32767};
+    int slot = id_slot(SEMAPHORES, a[0]), count = a[1] % 8 == 0 ? 0 : 1 + a[1] % 3;
+    struct sembuf ops[3];
+    T("semop(id[%d], (struct sembuf[]) {", slot);
+    for (int i = 0; i < 3; i++) {
+        uint32_t random = mix(a[2] + i * 91);
+        bool nowait = random / 128 % 4 != 0, undo = random / 512 % 4 == 0;
+        ops[i] = (struct sembuf) {random % 16 == 0 ? 9 : random % 3, *PICK(changes, random / 16), (nowait ? IPC_NOWAIT : 0) | (undo ? SEM_UNDO : 0)};
+        if (i < count)
+            T("%s{%d, %d, %s%s}", i ? ", " : "", ops[i].sem_num, ops[i].sem_op, nowait ? "IPC_NOWAIT" : "0", undo ? "|SEM_UNDO" : "");
+    }
+    T("}, %d)", count);
+    ret(semop(shared->id[slot], ops, count));
+}
+
+static void do_semctl(const uint32_t *a) {
+    static const struct name kinds[] = {N(GETVAL), N(SETVAL), N(GETPID), N(GETNCNT), N(GETZCNT), N(IPC_STAT), N(GETALL), N(GETALL), N(SETALL), N(IPC_RMID), {"99", 99}};
+    static const int values[] = {0, 1, 2, 5, 32767, 32768, -1};
+    int slot = id_slot(SEMAPHORES, a[0]), number = a[2] % 16 == 0 ? 9 : a[2] % 16 == 1 ? -1 : (int) (a[2] % 3), value = *PICK(values, a[3]);
+    const struct name *how = PICK(kinds, a[1]);
+    unsigned short all[8] = {1, 2, value, 4};
+    struct semid_ds state = {0};
+    union { int val; struct semid_ds *buf; unsigned short *array; } arg = {0};
+    if (how->value == SETVAL) {
+        arg.val = value;
+        T("semctl(id[%d], %d, SETVAL, %d)", slot, number, value);
+    } else if (how->value == SETALL || how->value == GETALL) {
+        arg.array = all;
+        T("semctl(id[%d], %d, %s, (unsigned short[8]) {1, 2, %d, 4})", slot, number, how->name, value);
+    } else {
+        arg.buf = &state;
+        T("semctl(id[%d], %d, %s, (void *) buf)", slot, number, how->name);
+    }
+    errno = 0;
+    int got = semctl(shared->id[slot], number, how->value, arg);
+    if (how->value == GETPID && got > 0) {
+        R("%s", slot_of_pid(got));
+        return;
+    }
+    ret(got);
+    if (got == 0 && how->value == GETALL)
+        R(" %d %d %d %d", all[0], all[1], all[2], all[3]);
+    if (got == 0 && how->value == IPC_STAT) {
+        show_perm(&state.sem_perm);
+        R(" count %d", (int) state.sem_nsems);
+    }
+}
+
+static void do_shmget(const uint32_t *a) {
+    static const int lengths[] = {4096, 4096, 100, 8192, 20000, 0, 1};
+    int slot = MEMORY * 4 + a[0] % 4, size = *PICK(lengths, a[3]);
+    const struct name *key = PICK(keys, a[1]), *how = PICK(get_flags, a[2]);
+    T("id[%d] = shmget(%s, %d, %s)", slot, key->name, size, how->name);
+    keep_id(MEMORY, slot, shmget(key->value, size, how->value));
+}
+
+static void do_shmat(const uint32_t *a) {
+    static const struct name kinds[] = {{"0", 0}, {"0", 0}, N(SHM_RDONLY), N(SHM_RND), N(SHM_REMAP), N(SHM_REMAP|SHM_RDONLY)};
+    int slot = id_slot(MEMORY, a[0]), page = a[1] % 6, odd = a[3] % 6 == 0 ? 100 : 0;
+    const struct name *how = PICK(kinds, a[2]);
+    T("(char *) shmat(id[%d], REGION + %#x, %s) - REGION", slot, page * PAGE + odd, how->name);
+    show_place(shmat(shared->id[slot], REGION + page * PAGE + odd, how->value));
+}
+
+static void do_shmdt(const uint32_t *a) {
+    int page = a[0] % 6, odd = a[1] % 12 == 0 ? 100 : 0;
+    T("shmdt(REGION + %#x)", page * PAGE + odd);
+    ret(shmdt(REGION + page * PAGE + odd));
+}
+
+static void do_shmctl(const uint32_t *a) {
+    int slot = id_slot(MEMORY, a[0]);
+    struct shmid_ds state = {0};
+    if (a[1] % 5 == 0) {
+        T("shmctl(id[%d], IPC_RMID, NULL)", slot);
+        ret(shmctl(shared->id[slot], IPC_RMID, NULL));
+        return;
+    }
+    T("shmctl(id[%d], IPC_STAT, (void *) buf)", slot);
+    if (ret(shmctl(shared->id[slot], IPC_STAT, &state)) == 0) {
+        show_perm(&state.shm_perm);
+        R(" flags %o size %ld attached %d by %s last %s", state.shm_perm.mode & ~07777, (long) state.shm_segsz, (int) state.shm_nattch,
+                slot_of_pid(state.shm_cpid), slot_of_pid(state.shm_lpid));
+    }
+}
+
+static void do_shm_use(const uint32_t *a) {
+    uint32_t args[3] = {a[0] % 6, a[1], 1};
+    (a[2] % 2 ? do_load : do_store)(args);
+}
+
+struct queue_attr { long flags, most, size, now, unused[4]; };
+
+static void do_mq_open(const uint32_t *a) {
+    static const char *const names[] = {"cs-one", "cs-one", "cs-two", "", "cs/one"};
+    static const struct name base[] = {N(O_RDWR), N(O_RDWR), N(O_RDONLY), N(O_WRONLY)};
+    static const struct name more[] = {N(O_CREAT), N(O_CREAT), N(O_CREAT), N(O_EXCL), N(O_NONBLOCK), N(O_NONBLOCK), N(O_NONBLOCK)};
+    static const long most[] = {1, 2, 3, 10, 0, -1}, lengths[] = {10, 100, 100, 8192, 0, -1};
+    int s = new_slot(a[0]), mode = *PICK(modes, a[4]);
+    const char *name = *PICK(names, a[1]);
+    char text[300];
+    long value = FLAGS(text, a[2], base, more, 2);
+    struct queue_attr attr = {.most = *PICK(most, a[3]), .size = *PICK(lengths, a[5])};
+    bool own = a[6] % 3 != 0;
+    if (own)
+        T("fd[%d] = syscall(SYS_mq_open, \"%s\", %s, %#o, (long[8]) {0, %ld, %ld})", s, name, text, mode, attr.most, attr.size);
+    else
+        T("fd[%d] = syscall(SYS_mq_open, \"%s\", %s, %#o, NULL)", s, name, text, mode);
+    fd[s] = ret_fd(syscall(SYS_mq_open, name, value, mode, own ? &attr : NULL));
+}
+
+static void do_mq_unlink(const uint32_t *a) {
+    const char *name = a[0] % 3 ? "cs-one" : "cs-two";
+    T("syscall(SYS_mq_unlink, \"%s\")", name);
+    ret(syscall(SYS_mq_unlink, name));
+}
+
+static const struct { const char *text; long sec, nsec; } waits[] = {
+    {"NULL", -7, 0}, {"&(struct timespec) {1, 0}", 1, 0}, {"&(struct timespec) {1, 0}", 1, 0}, {"&(struct timespec) {1, 0}", 1, 0},
+    {"&(struct timespec) {1, 1000000000}", 1, 1000000000}, {"&(struct timespec) {-1, 0}", -1, 0},
+};
+
+static void do_mq_send(const uint32_t *a) {
+    static const unsigned priorities[] = {0, 0, 1, 2, 5, 32767, 32768};
+    static const int lengths[] = {0, 1, 5, 10, 11, 100, 101};
+    int s = slot_in_use(a[0]), size = *PICK(lengths, a[1]), wait = a[3] % COUNT(waits);
+    unsigned priority = *PICK(priorities, a[2]);
+    struct timespec until = {waits[wait].sec, waits[wait].nsec};
+    T("syscall(SYS_mq_timedsend, fd[%d], fill(%d, %d), %dL, %u, %s)", s, step, size, size, priority, waits[wait].text);
+    ret(syscall(SYS_mq_timedsend, FD(s), fill(step, size), (size_t) size, priority, wait ? &until : NULL));
+}
+
+static void do_mq_receive(const uint32_t *a) {
+    static const int lengths[] = {10000, 10000, 10000, 100, 10, 0};
+    int s = slot_in_use(a[0]), size = *PICK(lengths, a[1]), wait = a[3] % COUNT(waits);
+    unsigned priority = 77;
+    struct timespec until = {waits[wait].sec, waits[wait].nsec};
+    T("syscall(SYS_mq_timedreceive, fd[%d], buf, %dL, &status, %s)", s, size, waits[wait].text);
+    long got = ret(syscall(SYS_mq_timedreceive, FD(s), buf, (size_t) size, &priority, wait ? &until : NULL));
+    if (got >= 0)
+        R(" priority %u", priority);
+    show_data(buf, got);
+}
+
+static void do_mq_attr(const uint32_t *a) {
+    int s = slot_in_use(a[0]);
+    struct queue_attr set = {.flags = a[2] % 4 == 0 ? 1 : a[2] % 2 ? O_NONBLOCK : 0, .most = 5}, got = {0};
+    bool change = a[1] % 2;
+    if (change)
+        T("syscall(SYS_mq_getsetattr, fd[%d], (long[8]) {%ld, 5}, buf)", s, set.flags);
+    else
+        T("syscall(SYS_mq_getsetattr, fd[%d], NULL, buf)", s);
+    if (ret(syscall(SYS_mq_getsetattr, FD(s), change ? &set : NULL, &got)) == 0)
+        R(" flags %#lx most %ld size %ld now %ld", got.flags, got.most, got.size, got.now);
+}
+
+static void do_mq_notify(const uint32_t *a) {
+    static const struct name kinds[] = {N(SIGEV_SIGNAL), N(SIGEV_SIGNAL), N(SIGEV_NONE), {"9", 9}};
+    int s = slot_in_use(a[0]);
+    const struct name *how = PICK(kinds, a[1]);
+    struct sigevent event = {.sigev_notify = how->value, .sigev_signo = a[2] % 8 ? SIGUSR1 : 99, .sigev_value.sival_int = step};
+    if (a[3] % 4 == 0) {
+        T("syscall(SYS_mq_notify, fd[%d], NULL)", s);
+        ret(syscall(SYS_mq_notify, FD(s), NULL));
+    } else {
+        T("syscall(SYS_mq_notify, fd[%d], &(struct sigevent) {.sigev_notify = %s, .sigev_signo = %d, .sigev_value.sival_int = %d})",
+                s, how->name, event.sigev_signo, step);
+        ret(syscall(SYS_mq_notify, FD(s), &event));
+    }
+}
+
+static void remove_ipc(void) {
+    for (int i = 0; i < shared->nmade[QUEUES]; i++)
+        msgctl(shared->made[QUEUES][i], IPC_RMID, NULL);
+    for (int i = 0; i < shared->nmade[SEMAPHORES]; i++)
+        semctl(shared->made[SEMAPHORES][i], 0, IPC_RMID);
+    for (int i = 0; i < shared->nmade[MEMORY]; i++)
+        shmctl(shared->made[MEMORY][i], IPC_RMID, NULL);
+    syscall(SYS_mq_unlink, "cs-one");
+    syscall(SYS_mq_unlink, "cs-two");
+}
+
 // ---- Worlds ----
 
 struct call { int weight; call_fn *run; };
@@ -2003,6 +2298,12 @@ static const struct call event_calls[] = {
     {7, do_poll}, {2, do_epoll_create}, {7, do_epoll_ctl}, {7, do_epoll_wait}, {1, do_setfl}, {1, do_getfl}, {1, do_sigpending}, {0, NULL},
 };
 
+static const struct call ipc_calls[] = {
+    {4, do_msgget}, {8, do_msgsnd}, {8, do_msgrcv}, {4, do_msgctl}, {3, do_semget}, {9, do_semop}, {9, do_semctl}, {3, do_shmget}, {4, do_shmat},
+    {3, do_shmdt}, {4, do_shmctl}, {5, do_shm_use}, {8, do_mq_open}, {1, do_mq_unlink}, {9, do_mq_send}, {8, do_mq_receive}, {4, do_mq_attr},
+    {3, do_mq_notify}, {3, do_poll}, {1, do_close}, {1, do_epoll_create}, {2, do_epoll_ctl}, {2, do_epoll_wait}, {2, do_sigwait}, {0, NULL},
+};
+
 enum { TWO_THREADS, TWO_USERS, FAMILY };
 static const struct world {
     const char *name;
@@ -2016,6 +2317,7 @@ static const struct world {
     {"memory", memory_calls, FAMILY, {do_mmap, do_mmap, do_mmap, do_mmap, do_mmap, do_store}},
     {"processes", process_calls, FAMILY, {do_fork, do_sigaction, do_fork, do_sigaction, do_fork, do_sigprocmask}},
     {"events", event_calls, TWO_THREADS, {do_eventfd, do_inotify, do_add_watch, do_timerfd, do_signalfd, do_epoll_create}},
+    {"ipc", ipc_calls, TWO_USERS, {do_msgget, do_semget, do_shmget, do_mq_open, do_mq_open, do_shmat}},
 };
 static const struct world *world;
 static uint64_t seed;
@@ -2101,10 +2403,18 @@ static void start_actors(void) {
         if (mkdir("d", 0755) < 0 || symlink("a", "l") < 0)
             _exit(97);
     }
-    if (world->calls == memory_calls) {
+    if (world->calls == ipc_calls) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+    }
+    if (world->calls == memory_calls || world->calls == ipc_calls) {
         struct sigaction action = {.sa_sigaction = on_fault, .sa_flags = SA_SIGINFO | SA_NODEFER};
         sigaction(SIGSEGV, &action, NULL);
         sigaction(SIGBUS, &action, NULL);
+    }
+    if (world->calls == memory_calls) {
         fd[0] = open("m0", O_RDWR | O_CREAT, 0644);
         fd[1] = open("m1", O_RDWR | O_CREAT, 0644);
         fd[2] = open("m0", O_RDONLY);
@@ -2316,11 +2626,11 @@ static const char *const c_start =
     "#include <errno.h>\n#include <fcntl.h>\n#include <grp.h>\n#include <netinet/in.h>\n#include <netinet/tcp.h>\n#include <poll.h>\n#include <pthread.h>\n"
     "#include <signal.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
     "#include <sys/epoll.h>\n#include <sys/eventfd.h>\n#include <sys/file.h>\n#include <sys/inotify.h>\n#include <sys/ioctl.h>\n#include <sys/mman.h>\n"
-    "#include <sys/prctl.h>\n#include <sys/sendfile.h>\n#include <sys/signalfd.h>\n#include <sys/socket.h>\n#include <sys/stat.h>\n"
+    "#include <sys/msg.h>\n#include <sys/prctl.h>\n#include <sys/sem.h>\n#include <sys/sendfile.h>\n#include <sys/shm.h>\n#include <sys/signalfd.h>\n#include <sys/socket.h>\n#include <sys/stat.h>\n"
     "#include <sys/syscall.h>\n#include <sys/time.h>\n#include <sys/timerfd.h>\n#include <sys/uio.h>\n#include <sys/un.h>\n#include <sys/wait.h>\n#include <sys/xattr.h>\n"
     "#include <time.h>\n#include <unistd.h>\n"
     "#define REGION ((char *) 0x3000000000)\n"
-    "struct shared { volatile int turn; int pid[8]; } *shared;\n"
+    "struct shared { volatile int turn; int pid[8], id[12]; } *shared;\n"
     "__thread int me; int fd[16], back, status; char buf[1 << 18]; struct stat st; siginfo_t info; sigset_t set; struct epoll_event events[32];\n"
     "struct itimerspec old; struct sockaddr_storage addr[16]; socklen_t addrlen[16];\n"
     "char *fill(int seed, int size) { static char data[1 << 18]; for (int i = 0; i < size; i++) data[i] = 'a' + (seed * 7 + i + i / 26) % 26; return data; }\n"
@@ -2338,14 +2648,16 @@ static const char *const c_start =
     "int store_wide(char *at, int value) { *(volatile uint64_t *) at = value * 0x0101010101010101u; return 0; }\n"
     "int show_region(void) { char line[600]; FILE *f = fopen(\"/proc/self/maps\", \"r\"); while (fgets(line, 600, f)) if (!strncmp(line, \"30000\", 5)) printf(\"  %s\", line); return fclose(f); }\n"
     "int touch(char *name, int flags, char *data, int size) { int f = open(name, flags, 0644); write(f, data, size); return close(f); }\n"
-    "#define pid shared->pid\n"
+    "void *message(long type, int seed) { static struct { long type; char data[9000]; } m; m.type = type; memcpy(m.data, fill(seed, 9000), 9000); return &m; }\n"
+    "int set_queue(int queue, int limit, int mode) { struct msqid_ds s; if (msgctl(queue, IPC_STAT, &s) < 0) return -1; s.msg_qbytes = limit; s.msg_perm.mode = mode; return msgctl(queue, IPC_SET, &s); }\n"
+    "#define pid shared->pid\n#define id shared->id\n"
     "#define FORK(n) ({ int child = fork(); if (child == 0) me = n; else pid[n] = child; child; })\n"
     "#define STEP(who, ...) do { int number = ++steps, was = me; if (was == who) { while (shared->turn != number) usleep(100); errno = 0; "
     "long r = (long) ({ __VA_ARGS__; }); if (me == was) { printf(\"%s = %ld %s\\n\", #__VA_ARGS__, r, r == -1 ? strerror(errno) : \"\"); usleep(20000); shared->turn = number + 1; } } } while (0)\n"
     "void *steps_of(void *who) {\n    int steps = 0;\n    me = (int) (long) who;\n";
 
 static void c_end(void) {
-    printf("    exit(0);\n}\nint main(void) {\n"
+    printf("    while (shared->turn <= steps) usleep(100);\n    exit(0);\n}\nint main(void) {\n"
         "    setvbuf(stdout, NULL, _IONBF, 0);\n    shared = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED|MAP_ANONYMOUS, -1, 0);\n"
         "    shared->turn = 1; pid[0] = getpid(); back = open(\".\", O_PATH); memset(fd, -1, sizeof(fd)); signal(SIGPIPE, SIG_IGN);\n");
     if (world->calls == event_calls)
@@ -2354,6 +2666,8 @@ static void c_end(void) {
     if (world->calls == memory_calls)
         printf("    fd[0] = open(\"m0\", O_RDWR|O_CREAT, 0644); fd[1] = open(\"m1\", O_RDWR|O_CREAT, 0644); fd[2] = open(\"m0\", O_RDONLY); pipe2(&fd[4], O_NONBLOCK);\n"
             "    write(fd[0], fill(1, 20480), 20480); write(fd[1], fill(2, 6000), 6000);\n");
+    if (world->calls == ipc_calls)
+        printf("    memset(id, -1, sizeof(id)); sigprocmask(SIG_BLOCK, SET(0, SIGUSR1), NULL);\n");
     if (world->actors == TWO_THREADS)
         printf("    pthread_t other; pthread_create(&other, NULL, steps_of, (void *) 1);\n");
     if (world->actors == TWO_USERS)
@@ -2371,6 +2685,9 @@ static void run_seed(const char *keep, int calls) {
     }
     memset(shared, 0, sizeof(*shared));
     memset(asleep, 0, sizeof(asleep));
+    memset(shared->id, -1, sizeof(shared->id));
+    if (world->calls == ipc_calls)
+        remove_ipc();
     for (int i = 0; i < ACTORS; i++) {
         shared->actor[i].pid = NO_PID;
         if (pipe(command_pipe[i]) < 0)
@@ -2422,6 +2739,8 @@ static void run_seed(const char *keep, int calls) {
         if (got == 0)
             usleep(500);
     }
+    if (world->calls == ipc_calls)
+        remove_ipc();
     nftw(folder, remove_one, 20, FTW_DEPTH | FTW_PHYS);
 }
 
