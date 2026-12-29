@@ -450,6 +450,57 @@ static void endless_sendfile(void) {
     CHECK(status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "SIGKILL during a long sendfile");
 }
 
+// Several threads that read one open file of /proc shared the text it was
+// being made in without a lock.
+static void *read_from_start(void *fd) {
+    char text[1000];
+    for (int i = 0; i < 300; i++) {
+        lseek((int) (intptr_t) fd, 0, SEEK_SET);
+        while (read((int) (intptr_t) fd, text, sizeof(text)) > 0)
+            continue;
+    }
+    return NULL;
+}
+static void one_file_of_proc(void) {
+    pthread_t threads[4];
+    int fd = open("/proc/self/smaps", O_RDONLY);
+    CHECK(fd >= 0, "smaps");
+    for (int i = 0; i < 4; i++)
+        pthread_create(&threads[i], NULL, read_from_start, (void *) (intptr_t) fd);
+    for (int i = 0; i < 4; i++)
+        pthread_join(threads[i], NULL);
+    close(fd);
+    // One that tells of itself.
+    char name[40], text[200] = "";
+    int next = dup(0);
+    close(next);
+    snprintf(name, sizeof(name), "/proc/self/fdinfo/%d", next);
+    dup2(0, next);
+    fd = open(name, O_RDONLY);
+    CHECK(fd >= 0 && dup2(fd, next) == next, "fdinfo");
+    CHECK(read(next, text, sizeof(text) - 1) > 0 && strncmp(text, "pos:\t0\n", 7) == 0, "fdinfo of itself");
+    CHECK(pread(next, text, sizeof(text) - 1, 0) > 0, "pread of the same");
+    close(fd), close(next);
+}
+
+// A page a petabyte into a file: every page up to there was looked for.
+static void mapped_far_out(void) {
+    int fd = syscall(SYS_memfd_create, "far", 0);
+    CHECK(fd >= 0, "memfd_create");
+    if (pwrite(fd, "x", 1, (off_t) 1 << 50) != 1) {
+        CHECK(errno == EFBIG || errno == ENOSPC || errno == ENOMEM, "a write a petabyte into a file");
+        close(fd);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *at = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+        _exit(at == MAP_FAILED ? errno != ENOMEM && errno != ENOSPC && errno != EFBIG : at[0] != 0);
+    }
+    CHECK(status_in_time(pid) == 0, "mmap of a file with a page far out");
+    close(fd);
+}
+
 // New settings for a pty, made on its master while others poll both ends and
 // write to them: this stopped the whole kernel.
 static int pty_ends[2];
@@ -517,6 +568,8 @@ int main(void) {
     files_of_a_thread();
     huge_mappings();
     endless_sendfile();
+    one_file_of_proc();
+    mapped_far_out();
     settings_under_poll();
     if (failures == 0)
         printf("edges_fuzz: ok\n");

@@ -36,20 +36,13 @@ class Runner:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True, restore_signals=False) as process:
             try:
-                if self.options.whole:
-                    return self.watch(process, limit)
-                out, err = process.communicate(timeout=limit)
-                code = process.returncode
-            except subprocess.TimeoutExpired:
-                stacks = self.stacks(process.pid)
-                os.killpg(process.pid, 9)
-                out, err = process.communicate()
-                err += stacks
-                code = 'hangs'
-        return out.decode(errors='replace'), err.decode(errors='replace'), code
+                return self.watch(process, limit)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, 9)
 
     def watch(self, process, limit):
-        """As run, and what does not end is looked at while it is there."""
+        """Waits for its end, and looks at what does not end while it is there."""
         said, stacks = {process.stdout: b'', process.stderr: b''}, None
 
         def keep(pipe):
@@ -61,7 +54,7 @@ class Runner:
             reader.start()
         end = time.time() + limit
         while process.poll() is None and stacks is None:
-            time.sleep(0.05)
+            time.sleep(0.01)
             if b'LEFT' in said[process.stdout] or time.time() > end:
                 time.sleep(1)
                 stacks = self.stacks(process.pid) + self.stacks(process.pid)
