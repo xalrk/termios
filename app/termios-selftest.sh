@@ -22,6 +22,9 @@ HEARTBEAT=${TERMIOS_SELFTEST_HEARTBEAT:-90}
 
 # termios doctor terminal: the app answers OSC 6973 "?" on the terminal with
 # its layout report, base64-encoded, as input; it is read here in raw mode.
+# The query carries the time: the app leaves one that waited behind output for
+# longer than the reads below last unanswered, as the answer would arrive on
+# the shell's command line.
 terminal_report() {
     if ! saved=$(stty -g < /dev/tty 2>/dev/null); then
         echo "termios doctor terminal: needs to run in a terminal" >&2
@@ -33,7 +36,7 @@ terminal_report() {
     # terminal is still drawing. Gives up after 15 s without a byte.
     stty raw -echo min 0 time 50 < /dev/tty
     bel=$(printf '\007')
-    printf '\033]6973;?\007' > /dev/tty
+    printf '\033]6973;?;%s\007' "$(date +%s)" > /dev/tty
     reply= waits=0
     while [ "$waits" -lt 3 ]; do
         chunk=$(dd bs=4096 count=1 < /dev/tty 2>/dev/null)

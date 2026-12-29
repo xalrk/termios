@@ -326,6 +326,20 @@ static const NSUInteger kMaximumSessions = 9;
     if (_sessions != nil && _sessions != group)
         [TerminalSessionRegistry unregisterGroup:_sessions];
     _sessions = group;
+    for (TerminalSession *session in group)
+        self.sessionCounter = MAX(self.sessionCounter, session.number);
+    // Sessions that ended while there was no window for them.
+    for (TerminalSession *session in [group copy]) {
+        if (!session.ended)
+            continue;
+        [session.terminal destroy];
+        [group removeObjectIdenticalTo:session];
+        [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
+    }
+    if (group.count == 0) {
+        [self openSessionPreparing:nil];
+        return;
+    }
     TerminalSession *active = group.firstObject;
     for (TerminalSession *session in group) {
         if ([session.terminal.uuid isEqual:uuid])
@@ -493,9 +507,12 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     [self setInitialWindowSizeForTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    // The session's standard streams hold the tty now, or nothing does.
+    lock(&ttys_lock);
+    tty_release(tty);
+    unlock(&ttys_lock);
     if (err < 0)
         return err;
-    tty_release(tty);
     // The user Set Up asked for, for login-as to create.
     linux_setup_write_request();
 
@@ -1122,24 +1139,7 @@ static BOOL previousRunEndedUncleanly(void) {
         [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
         return;
     }
-    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
-    NSMutableArray *entries = [NSMutableArray new];
-    for (TerminalSession *session in self.sessions) {
-        NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
-        if (session.customTitle != nil)
-            entry[@"custom"] = @YES;
-        if (session.terminal.workingDirectory.length > 0)
-            entry[@"cwd"] = session.terminal.workingDirectory;
-        [entries addObject:entry];
-    }
-    NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
-    NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
-    // Screen contents: readable only while the phone is unlocked, and kept
-    // out of backups.
-    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
-    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
-
+    NSDataWritingOptions options = [self writeSessionIndex];
     UIApplication *application = UIApplication.sharedApplication;
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithName:@"Save terminal screens" expirationHandler:^{
         [application endBackgroundTask:task];
@@ -1159,7 +1159,9 @@ static BOOL previousRunEndedUncleanly(void) {
         NSURL *url = [self snapshotURLForSession:session];
         NSUInteger outputCount = session.terminal.outputCount;
         [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
-            session.savedOutputCount = outputCount;
+            // No screen from a page that is still loading: try again next time.
+            if (snapshot != nil)
+                session.savedOutputCount = outputCount;
             NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
             if (data.length > 0 && data.length <= kSnapshotLimit)
                 [data writeToURL:url options:options error:nil];
@@ -1169,6 +1171,30 @@ static BOOL previousRunEndedUncleanly(void) {
             }
         }];
     }
+}
+
+// The list of this window's sessions, which names their saved screens.
+// Returns the options to write those with.
+- (NSDataWritingOptions)writeSessionIndex {
+    NSURL *directory = self.snapshotDirectory;
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray *entries = [NSMutableArray new];
+    for (TerminalSession *session in self.sessions) {
+        NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
+        if (session.customTitle != nil)
+            entry[@"custom"] = @YES;
+        NSString *working = session.terminal.workingDirectory;
+        entry[@"cwd"] = working.length > 0 ? working : session.restoredDirectory;
+        [entries addObject:entry];
+    }
+    NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
+    NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
+    // Screen contents: readable only while the phone is unlocked, and kept
+    // out of backups.
+    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
+    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
+    return options;
 }
 
 // Opens the sessions saved by the previous run of this window, once per
@@ -1203,6 +1229,7 @@ static BOOL previousRunEndedUncleanly(void) {
 
     NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
     TerminalSession *active = nil;
+    NSMutableSet<NSString *> *kept = [NSMutableSet setWithObject:@"index.json"];
     for (id entry in [entries subarrayWithRange:NSMakeRange(0, MIN(entries.count, kMaximumSessions))]) {
         if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"id"] isKindOfClass:NSString.class])
             continue;
@@ -1232,12 +1259,25 @@ static BOOL previousRunEndedUncleanly(void) {
                 [opened.terminal restoreSnapshot:snapshot note:note];
         }];
         self.pendingStartDirectory = nil;
+        if (session == nil)
+            continue;
+        session.restoredDirectory = [entry[@"cwd"] isKindOfClass:NSString.class] ? entry[@"cwd"] : nil;
+        // The saved screen stays, as this session's, until its next save: the
+        // app can be ended again before that.
+        if (snapshot.length > 0 && [NSFileManager.defaultManager moveItemAtURL:url
+                toURL:[self snapshotURLForSession:session] error:nil])
+            [kept addObject:[self snapshotURLForSession:session].lastPathComponent];
         if ([entry[@"id"] isEqual:index[@"active"]])
             active = session;
     }
-    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
     if (active != nil)
         [self activateSession:active];
+    if (self.sessions.count > 0)
+        [self writeSessionIndex];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory.path error:nil]) {
+        if (![kept containsObject:name])
+            [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathComponent:name] error:nil];
+    }
     return self.sessions.count > 0;
 }
 
@@ -1816,6 +1856,10 @@ static void scheduleSigningExpiryNotification(void) {
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    // The strip's height follows the text size.
+    if (![previousTraitCollection.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory])
+        [self reloadSessionStrip];
     // Hack to resolve a layering mismatch between the UI and preferences.
     if (@available(iOS 12.0, *)) {
         if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
@@ -2135,6 +2179,12 @@ static void scheduleSigningExpiryNotification(void) {
         self.composeView.translatesAutoresizingMaskIntoConstraints = NO;
     }
     TerminalComposeView *compose = self.composeView;
+    // A drag that has only just ended still holds the terminal's bottom edge.
+    if (self.frozenTerminalBottom != nil) {
+        self.frozenTerminalBottom.active = NO;
+        self.frozenTerminalBottom = nil;
+        self.termView.extensionBelow = 0;
+    }
     [self.view addSubview:compose];
     self.terminalAboveKeyboard.active = NO;
     [NSLayoutConstraint activateConstraints:@[

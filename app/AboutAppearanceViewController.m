@@ -11,6 +11,9 @@
 #import "ThemesViewController.h"
 #import "UserPreferences.h"
 #import "NSObject+SaneKVO.h"
+#if !ISH_LINUX
+#include "fs/tty.h"
+#endif
 
 @interface AboutAppearanceViewController ()
 @property (strong, nonatomic) IBOutlet UISwitch *blinkCursor;
@@ -81,6 +84,8 @@ char *previewString = "# cat /proc/ish/colors\r\n"
 #if !ISH_LINUX
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"recovery"]) {
         _terminal = [Terminal createPseudoTerminal:&_tty];
+        if (_terminal == nil)
+            _tty = NULL; // it held an error
         [_terminal sendOutput:previewString length:(int)strlen(previewString)];
         // Select "/proc/ish/colors" and draw the cursor solid, so the preview
         // shows both in the theme and accent.
@@ -93,6 +98,18 @@ char *previewString = "# cat /proc/ish/colors\r\n"
     }
 #endif
 }
+
+#if !ISH_LINUX
+// The preview's terminal lives as long as its tty, with a web page of its
+// own, so it is let go with this screen.
+- (void)dealloc {
+    if (_tty == NULL)
+        return;
+    lock(&ttys_lock);
+    tty_release(_tty);
+    unlock(&ttys_lock);
+}
+#endif
 
 #pragma mark - Table view data source
 
