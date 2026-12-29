@@ -1700,8 +1700,10 @@ static int fakefs_mount(struct mount *mount) {
         return err;
 
     err = fake_db_init(&mount->fakefs, db_path, mount->root_fd);
-    if (err < 0)
+    if (err < 0) {
+        close(mount->root_fd);
         return err;
+    }
 
     /* Store global reference for bind mount API */
     g_fakefs_mount = mount;
