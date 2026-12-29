@@ -819,7 +819,9 @@ static struct fd *fakefs_open_locked(struct mount *mount, const char *path, int 
     db_begin_read(fs);
     bool there = path_read_stat(fs, path, &ishstat, &inode);
     struct fd *fd = NULL;
-    if (there && !S_ISFIFO(ishstat.mode))
+    if (there && S_ISDIR(ishstat.mode) && (flags & O_CREAT_))
+        fd = ERR_PTR(_EISDIR); // as the host answers to the flag
+    else if (there && !S_ISFIFO(ishstat.mode))
         fd = realfs.open(mount, path, flags & ~O_CREAT_, 0);
     db_commit(fs);
     // An entry without its host file: O_CREAT makes the file.

@@ -121,6 +121,7 @@ static void moves(void) {
     CHECK(unlink("top/way") == 0, "remove the link");
     make("top/way", "file");
     FAILS(open("top/way/low/c", O_RDONLY), ENOTDIR, "through a file");
+    FAILS(open("top/mid", O_CREAT, 0644), EISDIR, "O_CREAT on a directory");
     unlink("top/way"), mkdir("top/way", 0755), mkdir("top/way/low", 0755);
     make("top/way/low/c", "way");
     CHECK(strcmp(text_at(AT_FDCWD, "top/way/low/c"), "way") == 0, "through a directory");
