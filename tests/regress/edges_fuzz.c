@@ -520,6 +520,39 @@ static void access_taken_while_read(void) {
     close(fd);
 }
 
+// A gigabyte without the end of a line for a terminal, which drops it: a
+// signal ends that.
+static void on_alarm(int sig) {
+    (void) sig;
+}
+static void endless_line(void) {
+    size_t size = 1ul << 30;
+    char *memory = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    CHECK(memory != MAP_FAILED && master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0, "a pty");
+    int slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+    struct termios settings;
+    CHECK(slave >= 0 && tcgetattr(slave, &settings) == 0, "the slave");
+    settings.c_lflag &= ~(ECHO | ISIG);
+    settings.c_cc[VEOF] = 4;
+    tcsetattr(slave, TCSANOW, &settings);
+    for (int kills = 0; kills < 2; kills++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct sigaction action = {.sa_handler = on_alarm};
+            sigaction(SIGALRM, &action, NULL);
+            long written = write(master, memory, size);
+            _exit(written > 0 || (written == -1 && errno == EINTR) ? 0 : 1);
+        }
+        usleep(300000);
+        kill(pid, kills ? SIGKILL : SIGALRM);
+        int status = status_in_time(pid);
+        CHECK(kills ? status == SIGKILL || status == 0 : status == 0, kills ? "SIGKILL ends an endless line" : "a signal ends an endless line");
+    }
+    munmap(memory, size);
+    close(slave), close(master);
+}
+
 // Lengths no buffer has.
 static void huge_messages(void) {
     int two[2];
@@ -626,6 +659,7 @@ int main(void) {
     one_file_of_proc();
     mapped_far_out();
     access_taken_while_read();
+    endless_line();
     huge_messages();
     settings_under_poll();
     if (failures == 0)
