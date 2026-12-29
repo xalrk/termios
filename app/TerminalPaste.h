@@ -79,6 +79,18 @@ static inline bool terminal_paste_needs_confirmation(const char *text, size_t le
     return false;
 }
 
+// Whether text a keyboard inserts gets the question of a paste: more than one
+// key's worth, with a line break or another control character in it. A single
+// Enter, Tab, Escape, or Delete is a key, and words are only text.
+static inline bool terminal_insertion_is_paste(const char *text, size_t length) {
+    if (length <= 1 || (length == 2 && text[0] == '\r' && text[1] == '\n'))
+        return false;
+    // One C1 control character alone, two bytes in UTF-8, is a key too.
+    if (length == 2 && (unsigned char) text[0] == 0xc2)
+        return false;
+    return terminal_paste_needs_confirmation(text, length);
+}
+
 // How many lines a paste enters: CR LF, LF, and CR each end one, and a break
 // at the very end starts no further line. 0 when there is no line break.
 static inline size_t terminal_paste_lines(const char *text, size_t length) {

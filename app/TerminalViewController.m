@@ -2184,7 +2184,7 @@ static void scheduleSigningExpiryNotification(void) {
         case TerminalKeySpecText: {
             NSString *text = [[NSString alloc] initWithBytes:spec.text length:spec.textLength encoding:NSUTF8StringEncoding];
             if (text != nil)
-                [self.termView insertText:text];
+                [self.termView insertConfirmedText:text];
             break;
         }
         case TerminalKeySpecKey:

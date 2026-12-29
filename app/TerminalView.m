@@ -1158,7 +1158,21 @@ static BOOL consumeStickyKey(UIButton *key) {
         [self sendString:sequence];
 }
 
+// Keyboards insert whole texts too: a clipboard panel, scanned text, a text
+// replacement. One with line breaks is a paste like any other.
 - (void)insertText:(NSString *)text {
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (terminal_insertion_is_paste(utf8.bytes, utf8.length)) {
+        self.markedText = nil;
+        self.deletesInRow = 0;
+        self.heldDeleteRange = nil;
+        [self pasteText:text];
+        return;
+    }
+    [self insertConfirmedText:text];
+}
+
+- (void)insertConfirmedText:(NSString *)text {
     self.markedText = nil;
     self.deletesInRow = 0;
     self.heldDeleteRange = nil;
