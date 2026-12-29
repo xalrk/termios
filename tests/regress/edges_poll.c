@@ -324,8 +324,8 @@ static void pairs(double seconds) {
             } else if (now_ns() - moved[i] > STUCK_MS * 1000000ull) {
                 for (int side = 0; side < 2; side++) {
                     struct player *p = &all[i][side];
-                    if (p->waits)
-                        printf("FAIL pair %d waits in %s, the last message came by %s\n", i, way_names[p->way], by_names[p->by]);
+                    printf("FAIL pair %d, player %d %s in %s, the last message came by %s\n", i, side,
+                            p->waits ? "waits" : "was last", way_names[p->way], by_names[p->by]);
                 }
                 for (int j = 0; j < PAIRS; j++)
                     if (children[j] > 0)
