@@ -30,8 +30,7 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     // Signal delivery walks the threads under the sighand lock alone. Not
     // held past here: timer_free below waits for a timer callback, which
     // may be sending a signal under that lock.
-    bool sighand_locked = sighand != NULL && !pthread_equal(sighand->lock.owner, pthread_self());
-    if (sighand_locked)
+    if (sighand != NULL)
         lock(&sighand->lock);
     list_remove(&task->group_links);
     notify(&group->thread_left);
@@ -39,7 +38,7 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     // The process's shared signals go with its last thread.
     if (group_dead)
         signal_group_flush(group);
-    if (sighand_locked)
+    if (sighand != NULL)
         unlock(&sighand->lock);
     if (group_dead) {
         // don't need to lock the group since the only pointers to it come from:
@@ -562,8 +561,10 @@ noreturn void do_exit_group(int status) {
     }
     bool is_group_leader = false;
     if (!group->doing_group_exit) {
-        group->doing_group_exit = true;
+        // In this order: a thread that sees the first without a lock ends
+        // with the second (handle_interrupt).
         group->group_exit_code = status;
+        group->doing_group_exit = true;
         is_group_leader = true;  // First thread to call exit_group
         // An execve waiting for the other threads stops waiting.
         notify(&group->thread_left);
