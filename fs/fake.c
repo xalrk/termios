@@ -130,7 +130,15 @@ struct fakefs_bind_mount {
  * protects it and is the innermost lock: it may be taken while the fakefs
  * database lock, inode locks or other VFS locks are held, and nothing else is
  * acquired while it is held. Readers copy what they need out of the table. */
-static pthread_rwlock_t g_bind_lock = PTHREAD_RWLOCK_INITIALIZER;
+static host_rwlock_t g_bind_lock = HOST_RWLOCK_INITIALIZER;
+/* A writer tries again and again: host_rwlock_t has no queue for writers, and
+ * the readers are short. */
+static void bind_write_lock(void) {
+    while (host_rwlock_trywrlock(&g_bind_lock) != 0) {
+        const struct timespec pause = {0, 50000};
+        nanosleep(&pause, NULL);
+    }
+}
 /* Serializes fakefs_bind_mount and fakefs_bind_unmount, which change both
  * the table and the root filesystem. Lock order: g_bind_change_lock, then the
  * fakefs database lock, then g_bind_lock. */
@@ -211,11 +219,11 @@ bool fakefs_host_path_read_only(const char *resolved) {
     if (bind_none() || host_path_in_root(resolved))
         return false;
     bool found = false;
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++)
         found = g_bind_mounts[i].active && g_bind_mounts[i].read_only &&
             bind_host_rest(&g_bind_mounts[i], resolved) != NULL;
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return found;
 }
 
@@ -230,7 +238,7 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
      * names the mount the file was reached through. */
     int best = -1, best_len = -1;
     const char *best_rest = NULL;
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (!g_bind_mounts[i].active)
             continue;
@@ -246,7 +254,7 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
         int n = snprintf(out_path, out_size, "%s%s", g_bind_mounts[best].path, best_rest);
         fits = n >= 0 && (size_t) n < out_size;
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return fits;
 }
 
@@ -262,14 +270,14 @@ static bool bind_mount_translate_path(const char *path, char *out_path, size_t o
         return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, false);
     if (i >= 0) {
         int n = snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].host_path, cmp_path + g_bind_mounts[i].path_len);
         if (n < 0 || (size_t) n >= out_size)
             out_path[0] = '\0';
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return i >= 0;
 }
 
@@ -280,7 +288,7 @@ bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_si
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     char host_root[PATH_MAX];
     bool fits = true;
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, false);
     if (i >= 0) {
         strcpy(host_root, g_bind_mounts[i].host_path);
@@ -290,7 +298,7 @@ bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_si
         int n = snprintf(rest, rest_size, "%s", tail);
         fits = n >= 0 && (size_t) n < rest_size;
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     if (i < 0)
         return false;
     if (!fits) {
@@ -325,9 +333,9 @@ static int bind_mount_slot(const char *path) {
         return -1;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, false);
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return i;
 }
 
@@ -337,9 +345,9 @@ static bool is_under_bind_mount(const char *path) {
         return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, false);
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return i >= 0;
 }
 
@@ -353,9 +361,9 @@ static bool is_under_readonly_bind_mount(const char *path) {
         return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, true);
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return i >= 0;
 }
 
@@ -375,7 +383,7 @@ static bool is_bind_mount_point(const char *path, bool ancestors) {
     while (len > 1 && cmp_path[len - 1] == '/')
         len--;
     bool found = false;
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++) {
         if (!g_bind_mounts[i].active)
             continue;
@@ -385,7 +393,7 @@ static bool is_bind_mount_point(const char *path, bool ancestors) {
         else if (ancestors && (len == 1 || (strncmp(point, cmp_path, len) == 0 && point[len] == '/')))
             found = true;
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     return found;
 }
 
@@ -2094,7 +2102,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     uint32_t file_mode = read_only ? 0444 : 0644;
     uint32_t top_mode = is_file_mount ? (S_IFREG | file_mode) : (S_IFDIR | dir_mode);
 
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     int slot = -1, free_slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (g_bind_mounts[i].active && strcmp(g_bind_mounts[i].path, linux_path) == 0)
@@ -2103,7 +2111,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
             free_slot = i;
     }
     bool same_host = slot >= 0 && strcmp(g_bind_mounts[slot].host_path, host_path) == 0;
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     if (slot < 0 && free_slot < 0)
         return _ENOMEM;
 
@@ -2118,7 +2126,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
             return err;
     }
 
-    pthread_rwlock_wrlock(&g_bind_lock);
+    bind_write_lock();
     struct fakefs_bind_mount *entry = &g_bind_mounts[slot >= 0 ? slot : free_slot];
     if (slot < 0) {
         strlcpy(entry->path, linux_path, sizeof(entry->path));
@@ -2128,14 +2136,14 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     entry->host_path_len = (int) strlen(host_path);
     entry->read_only = read_only;
     bind_set_active_locked(entry, true);
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
 
     /* Create the symlink data/<linux_path> -> <host_path>, relative so it
      * can be followed inside the iOS sandbox. */
     if (!same_host && create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
-        pthread_rwlock_wrlock(&g_bind_lock);
+        bind_write_lock();
         bind_set_active_locked(entry, false);
-        pthread_rwlock_unlock(&g_bind_lock);
+        host_rwlock_unlock(&g_bind_lock);
         return _EINVAL;
     }
 
@@ -2217,7 +2225,7 @@ int fakefs_bind_unmount(const char *requested_path) {
     bool linked = fstatat(g_fakefs_mount->root_fd, host_link, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
     if (linked)
         unlinkat(g_fakefs_mount->root_fd, host_link, 0);
-    pthread_rwlock_wrlock(&g_bind_lock);
+    bind_write_lock();
     int slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (g_bind_mounts[i].active && strcmp(g_bind_mounts[i].path, linux_path) == 0) {
@@ -2225,7 +2233,7 @@ int fakefs_bind_unmount(const char *requested_path) {
             slot = i;
         }
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     if (slot >= 0 || linked)
         bind_mount_forget_metadata(linux_path);
     pthread_mutex_unlock(&g_bind_change_lock);
@@ -2254,10 +2262,10 @@ static int fakefs_mount(struct mount *mount) {
 
     /* Store global reference for bind mount API */
     g_fakefs_mount = mount;
-    pthread_rwlock_wrlock(&g_bind_lock);
+    bind_write_lock();
     memset(g_bind_mounts, 0, sizeof(g_bind_mounts));
     atomic_store_explicit(&g_bind_active, 0, memory_order_release);
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
 
     return 0;
 }

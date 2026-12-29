@@ -352,7 +352,8 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
     self.userField.text = @"mobile";
     self.userField.textContentType = UITextContentTypeUsername;
     self.userField.returnKeyType = UIReturnKeyNext;
-    self.passwordField = [self fieldWithPlaceholder:@"Password" label:@"Password" identifier:@"setup.password"];
+    self.passwordField = [self fieldWithPlaceholder:@"Password, at least 8 characters" label:@"Password"
+            identifier:@"setup.password"];
     self.confirmField = [self fieldWithPlaceholder:@"Password again" label:@"Password again"
             identifier:@"setup.confirm"];
     for (UITextField *field in @[self.passwordField, self.confirmField]) {
@@ -389,13 +390,24 @@ static UILabel *make_label(NSString *text, UIFontTextStyle style) {
         UILabel *label = make_label([NSString stringWithFormat:@"Use %@ for sudo", kind], UIFontTextStyleBody);
         self.biometricSwitch = [UISwitch new];
         self.biometricSwitch.on = YES;
+        NSString *note = @"Off: sudo asks for the password instead.";
+#if LINUX_SETUP_GUEST
+        // The permission outlives a Linux system that was reset, and Set Up
+        // can only turn it off: raising it takes Settings, which authenticates.
+        struct guest_policy policy;
+        guest_policy_copy(&policy);
+        if (policy.levels[GUEST_CAP_ADMIN] == GUEST_LEVEL_OFF) {
+            self.biometricSwitch.on = NO;
+            self.biometricSwitch.enabled = NO;
+            note = @"Off: sudo asks for the password instead. Turn this on in Settings > Permissions.";
+        }
+#endif
         self.biometricSwitch.accessibilityLabel = label.text;
         self.biometricSwitch.accessibilityIdentifier = @"setup.biometric";
         [row addArrangedSubview:label];
         [row addArrangedSubview:self.biometricSwitch];
         [self.stack addArrangedSubview:row];
-        [self.stack addArrangedSubview:make_label(@"Off: sudo asks for the password instead.",
-                UIFontTextStyleFootnote)];
+        [self.stack addArrangedSubview:make_label(note, UIFontTextStyleFootnote)];
     }
 
     UILabel *install = make_label(@"Install", UIFontTextStyleHeadline);
