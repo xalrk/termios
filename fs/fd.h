@@ -38,6 +38,9 @@ struct fd {
     struct fd_async *_Atomic async;
     atomic_bool async_on; // O_ASYNC
     atomic_bool async_full; // a send found no room: room again is news
+    // Receives begun and done on a socket with async: an urgent byte may have
+    // been taken by one.
+    atomic_uint async_reads[2];
     _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;

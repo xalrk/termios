@@ -18,6 +18,8 @@ struct fd;
 
 void sockrestart_begin_listen(struct fd *sock);
 void sockrestart_end_listen(struct fd *sock);
+// Whether listen() was called on it, and no shutdown() has ended that.
+bool sockrestart_is_listening(struct fd *sock);
 void sockrestart_begin_listen_wait(struct fd *sock);
 void sockrestart_end_listen_wait(struct fd *sock);
 // Balance a snapshot even if poll members were removed during the host wait.

@@ -603,17 +603,9 @@ noreturn void do_exit_group(int status) {
                        current->pid, leaked);
         } else {
             unlock(&pids_lock);
-#if __APPLE__
             // The threads have left the group, and touch nothing of it or of
-            // the process any more (their remaining host teardown is their
-            // TLB, their JIT scratch and their pthread). They are given time
-            // to finish that teardown before Darwin's malloc zones are asked
-            // to drop thread caches, so that their memory is returned too.
-            // Elsewhere nothing needs it, and every program with threads
-            // took 50ms more to end.
-            struct timespec extra_delay = {0, 50 * 1000000L};  // 50ms for pthread cleanup
-            nanosleep(&extra_delay, NULL);
-#endif
+            // the process any more; their remaining host teardown is their
+            // TLB, their JIT scratch and their pthread.
             platform_release_thread_memory_pressure();
         }
 
