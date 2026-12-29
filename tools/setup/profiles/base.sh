@@ -23,13 +23,25 @@ base_release() {
     esac
 }
 
+# The shell offered: bash or zsh where the user has it already, or root, whose
+# shell an earlier run set; else ash. Enter then changes nothing.
+base_current_shell() {
+    for _u in "$TS_USER" root; do
+        case $(ts_passwd_field "$_u" 7) in
+            */bash) echo bash; return ;;
+            */zsh) echo zsh; return ;;
+        esac
+    done
+    echo ash
+}
+
 base_questions() {
     [ -n "${TS_BASE_ASKED-}" ] && return 0
     TS_BASE_ASKED=1
     ts_ask MIRROR "Package mirror" "https://dl-cdn.alpinelinux.org/alpine"
     TS_MIRROR=${TS_MIRROR%/}
     case $TS_MIRROR in https://*) ;; *) ts_die "the mirror must be an https:// URL" ;; esac
-    ts_ask SHELL "Login shell: ash, bash or zsh" "ash"
+    ts_ask SHELL "Login shell: ash, bash or zsh" "$(base_current_shell)"
     case $TS_SHELL in ash|bash|zsh) ;; *) ts_die "unknown shell: $TS_SHELL" ;; esac
     ts_ask EDITOR "Editor: nano, vim or both" "nano"
     case $TS_EDITOR in nano|vim|both) ;; *) ts_die "unknown editor: $TS_EDITOR" ;; esac
