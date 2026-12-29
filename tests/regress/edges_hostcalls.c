@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/timerfd.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -377,6 +378,43 @@ static void connected_once(void) {
     close(listener);
 }
 
+static void *late_accept(void *arg) {
+    usleep(300000);
+    close(accept(*(int *) arg, NULL, NULL));
+    return NULL;
+}
+
+// A listener with a full queue is not a refusal.
+static void full_unix_queue(void) {
+    struct sockaddr_un at = {.sun_family = AF_UNIX, .sun_path = "full"};
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0), clients[64], n = 0;
+    CHECK(bind(listener, (struct sockaddr *) &at, sizeof(at)) == 0 && listen(listener, 2) == 0, "a listener");
+    for (; n < 64; n++) {
+        clients[n] = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        if (connect(clients[n], (struct sockaddr *) &at, sizeof(at)) != 0)
+            break;
+    }
+    CHECK(n > 0 && n < 64 && errno == EAGAIN, "a full queue says EAGAIN");
+    pthread_t thread;
+    pthread_create(&thread, NULL, late_accept, &listener);
+    int client = socket(AF_UNIX, SOCK_STREAM, 0);
+    long start = now_ms();
+    CHECK(connect(client, (struct sockaddr *) &at, sizeof(at)) == 0, "connect waits for room");
+    CHECK(now_ms() - start >= 200, "until there is room");
+    pthread_join(thread, NULL);
+    struct timeval limit = {.tv_usec = 100000};
+    int late = socket(AF_UNIX, SOCK_STREAM, 0);
+    setsockopt(late, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+    CHECK(connect(late, (struct sockaddr *) &at, sizeof(at)) == -1 && errno == EAGAIN, "for as long as SO_SNDTIMEO says");
+    close(listener);
+    CHECK(connect(late, (struct sockaddr *) &at, sizeof(at)) == -1 && errno == ECONNREFUSED, "a listener that is gone");
+    close(late);
+    close(client);
+    for (int i = 0; i <= n && i < 64; i++)
+        close(clients[i]);
+    unlink("full");
+}
+
 // More open files than the host gives one process (10240 on Darwin), in four
 // processes of the guest: calls may fail, but what is there goes on, and all of
 // it works again afterwards.
@@ -529,6 +567,7 @@ int main(void) {
     interrupted_connect(true);
     interrupted_connect(false);
     connected_once();
+    full_unix_queue();
     many_timers();
     signal_at_the_door();
     host_descriptors();

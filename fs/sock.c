@@ -1358,6 +1358,54 @@ static int sock_connect_again(struct fd *sock, int error) {
 }
 #endif
 
+#ifdef __APPLE__
+// Whether a socket of ours listens at this host name.
+static bool unix_name_listens(const struct sockaddr_un *name) {
+    bool listens = false;
+    lock(&unix_bound_lock);
+    struct fd *sock;
+    list_for_each_entry(&unix_bound, sock, socket.unix_bound_link) {
+        struct sockaddr_un bound;
+        if (unix_host_path(bound.sun_path, sizeof(bound.sun_path), sock->socket.unix_id) >= 0 &&
+                strcmp(bound.sun_path, name->sun_path) == 0) {
+            listens = sock_listening(sock);
+            break;
+        }
+    }
+    unlock(&unix_bound_lock);
+    return listens;
+}
+
+// Darwin refuses a Unix connection when the listener's queue is full. On Linux
+// the call waits for room, or says EAGAIN. There is nothing to wait on, so it
+// is tried again from time to time.
+static int unix_connect_host(struct fd *sock, struct sockaddr_un *name, socklen_t len) {
+    long timeout_ms = -1, start_ms = 0;
+    for (useconds_t pause = 1000;; pause = pause < 16000 ? pause * 2 : pause) {
+        int err = connect(sock->real_fd, (struct sockaddr *) name, len);
+        if (err == 0 || errno != ECONNREFUSED || sock->socket.type == SOCK_DGRAM_)
+            return err;
+        if (!unix_name_listens(name)) {
+            errno = ECONNREFUSED;
+            return -1;
+        }
+        if (timeout_ms < 0) {
+            timeout_ms = sock_get_timeout_ms(sock->real_fd, SO_SNDTIMEO);
+            start_ms = monotonic_ms();
+        }
+        int flags = fcntl(sock->real_fd, F_GETFL);
+        errno = 0;
+        if ((flags >= 0 && flags & O_NONBLOCK) || (timeout_ms > 0 && monotonic_ms() - start_ms >= timeout_ms))
+            errno = EAGAIN;
+        else if (sock_wait_over())
+            errno = EINTR;
+        if (errno != 0)
+            return -1;
+        usleep(pause);
+    }
+}
+#endif
+
 // The host's connect for a TCP socket, which may wait for long. A signal ends
 // the wait, but the connection goes on being made, so it must have begun.
 static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
@@ -1432,6 +1480,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     sock->socket.listen_shut = 0;
     if (sock_is_tcp(sock))
         err = sock_connect_host(sock, &sockaddr, sockaddr_len);
+#ifdef __APPLE__
+    else if (sock->socket.domain == AF_LOCAL_)
+        err = unix_connect_host(sock, (struct sockaddr_un *) &sockaddr, sockaddr_len);
+#endif
     else
         err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
 #ifdef __APPLE__
