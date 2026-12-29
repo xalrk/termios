@@ -2156,6 +2156,12 @@ static void scheduleSigningExpiryNotification(void) {
         self.composeView.translatesAutoresizingMaskIntoConstraints = NO;
     }
     TerminalComposeView *compose = self.composeView;
+    // A drag that has only just ended still holds the terminal's bottom edge.
+    if (self.frozenTerminalBottom != nil) {
+        self.frozenTerminalBottom.active = NO;
+        self.frozenTerminalBottom = nil;
+        self.termView.extensionBelow = 0;
+    }
     [self.view addSubview:compose];
     self.terminalAboveKeyboard.active = NO;
     [NSLayoutConstraint activateConstraints:@[
