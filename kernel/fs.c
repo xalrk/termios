@@ -672,9 +672,23 @@ dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     return sys_mknodat(AT_FDCWD_, path_addr, mode, dev);
 }
 
-static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
+// Opened by path, a file knows how: its flags are the open's. The others, such
+// as pipes and sockets, tell by themselves.
+int fd_rw_allowed(struct fd *fd, bool write) {
     if (fd->flags & O_PATH_)
         return _EBADF;
+    if (fd->mount == NULL || is_adhoc_fd(fd))
+        return 0;
+    int mode = fd->flags & O_ACCMODE_;
+    return mode == O_RDWR_ || mode == (write ? O_WRONLY_ : O_RDONLY_) ? 0 : _EBADF;
+}
+
+// The error of a descriptor that has no such operation.
+static int fd_no_rw(struct fd *fd) {
+    return fd->ops->access == O_RDWR_ || (fd->mount != NULL && !is_adhoc_fd(fd)) ? _EINVAL : _EBADF;
+}
+
+static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
     if (S_ISDIR(fd->type))
         return _EISDIR;
 
@@ -687,7 +701,7 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
     } else {
-        return _EBADF;
+        return fd_no_rw(fd);
     }
 
     if (res >= 0) {
@@ -706,8 +720,6 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
 #define MAX_RW_COUNT_ 0x7ffff000u
 
 static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
-    if (fd->flags & O_PATH_)
-        return _EBADF;
     ssize_t res;
     if (fd->ops->write) {
         res = fd->ops->write(fd, buf, size);
@@ -717,7 +729,7 @@ static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
     } else {
-        return _EBADF;
+        return fd_no_rw(fd);
     }
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_MODIFY_);
@@ -838,23 +850,52 @@ static size_t iov_accessible(struct iov_cursor c, size_t max, bool guest_writes)
 }
 
 // Copies n bytes between buf and the guest at the cursor and moves it on.
-static int iov_copy(struct iov_cursor *c, char *buf, size_t n, bool to_guest) {
-    while (n > 0 && c->i < c->count) {
+// Returns how many there were before a page that cannot be accessed after all
+// (one past the end of a mapped file).
+static size_t iov_copy(struct iov_cursor *c, char *buf, size_t n, bool to_guest) {
+    size_t done = 0;
+    bool by_page = false;
+    while (done < n && c->i < c->count) {
         size_t len = c->iov[c->i].len - c->in;
-        if (len > n)
-            len = n;
+        if (len > n - done)
+            len = n - done;
         addr_t addr = c->iov[c->i].base + c->in;
-        if (len > 0 && (to_guest ? user_write(addr, buf, len) : user_read(addr, buf, len)))
-            return _EFAULT;
-        buf += len;
-        n -= len;
+        size_t in_page = PAGE_SIZE - PGOFFSET(addr);
+        if (by_page && len > in_page)
+            len = in_page;
+        if (len > 0 && (to_guest ? user_write(addr, buf + done, len) : user_read(addr, buf + done, len))) {
+            if (by_page || len <= in_page)
+                break;
+            by_page = true;
+            continue;
+        }
+        done += len;
         c->in += len;
         if (c->in == c->iov[c->i].len) {
             c->i++;
             c->in = 0;
         }
     }
-    return 0;
+    return done;
+}
+
+// What a read into a buffer that is not there gives, where Linux does not
+// come to look at the buffer: nothing at the end of a file, EAGAIN from an
+// empty pipe or socket that does not wait. EFAULT otherwise.
+static ssize_t read_nowhere(struct fd *fd, bool positional, off_t_ off) {
+    if (S_ISREG(fd->type) && (fd->ops->pread != NULL || positional)) {
+        char byte;
+        lock(&fd->lock);
+        if (!positional && fd->ops->lseek != NULL)
+            off = fd->ops->lseek(fd, 0, LSEEK_CUR);
+        ssize_t res = off < 0 ? off : fd_pread_buf(fd, &byte, 1, off);
+        unlock(&fd->lock);
+        return res > 0 ? _EFAULT : res;
+    }
+    if (!positional && fd->ops->poll != NULL && (fd_getflags(fd) & O_NONBLOCK_) &&
+            !(fd->ops->poll(fd) & (POLL_READ | POLL_ERR | POLL_HUP)))
+        return _EAGAIN;
+    return _EFAULT;
 }
 
 // A file or a memory device hands over all it is asked for, so a read goes
@@ -918,6 +959,9 @@ static ssize_t rw_call_plain(struct fd *fd, char *buf, size_t size, bool write, 
 }
 
 ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+    int err = fd_rw_allowed(fd, write);
+    if (err < 0)
+        return err;
     if (write && size > 0)
         fd_priv_written(fd);
     ssize_t res = rw_call_plain(fd, buf, size, write, positional, off);
@@ -929,10 +973,11 @@ ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool position
 // read, readv, pread, preadv and their writing counterparts.
 static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, bool write,
                             bool positional, off_t_ off) {
-    if (positional && (fd->flags & O_PATH_))
-        return _EBADF;
-    if (positional && off < 0)
-        return _EINVAL;
+    if (positional && !(fd->flags & O_PATH_) && S_ISFIFO(fd->type))
+        return _ESPIPE;
+    int err = fd_rw_allowed(fd, write);
+    if (err < 0)
+        return err;
     size_t total = 0;
     for (unsigned i = 0; i < count && total < MAX_RW_COUNT_; i++)
         total += iov[i].len;
@@ -963,12 +1008,15 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
             // A descriptor error comes before the fault, as on Linux.
             res = done > 0 ? 0 : rw_call(fd, buf, 0, write, positional, off);
             if (res >= 0)
-                res = _EFAULT;
+                res = write || done > 0 ? _EFAULT : read_nowhere(fd, positional, off);
             break;
         }
-        if (write && iov_copy(&c, buf, ok, false) < 0) {
-            res = _EFAULT;
-            break;
+        if (write && ok > 0) {
+            ok = iov_copy(&c, buf, ok, false);
+            if (ok == 0 || (one && ok < want)) {
+                res = _EFAULT;
+                break;
+            }
         }
         ssize_t r = rw_call(fd, buf, ok, write, positional, off + (off_t_) done);
         if (r < 0) {
@@ -977,9 +1025,19 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
         }
         if ((size_t) r > ok)
             r = (ssize_t) ok;
-        if (!write && r > 0 && iov_copy(&c, buf, (size_t) r, true) < 0) {
-            res = _EFAULT;
-            break;
+        if (!write && r > 0) {
+            size_t taken = iov_copy(&c, buf, (size_t) r, true);
+            if (taken < (size_t) r) {
+                // The position moves by what was handed over.
+                if (!positional && S_ISREG(fd->type) && fd->ops->lseek != NULL) {
+                    lock(&fd->lock);
+                    fd->ops->lseek(fd, (off_t_) taken - r, LSEEK_CUR);
+                    unlock(&fd->lock);
+                }
+                done += taken;
+                res = _EFAULT;
+                break;
+            }
         }
         done += (size_t) r;
         if ((size_t) r < ok || ok < want || !repeats)
@@ -995,6 +1053,8 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
 // another thread may close the descriptor while this one is blocked in it.
 static ssize_t rw_vector(fd_t fd_no, struct iovec_ *iov, unsigned count, bool write,
                          bool positional, off_t_ off) {
+    if (positional && off < 0)
+        return _EINVAL;
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
@@ -1005,6 +1065,8 @@ static ssize_t rw_vector(fd_t fd_no, struct iovec_ *iov, unsigned count, bool wr
 
 static ssize_t rw_guest_vector(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, bool write,
                                bool positional, off_t_ off) {
+    if (positional && off < 0)
+        return _EINVAL;
     struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
     if (IS_ERR(iovec))
         return PTR_ERR(iovec);
@@ -1061,8 +1123,10 @@ dword_t sys__llseek(fd_t f, dword_t off_high, dword_t off_low, addr_t res_addr, 
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     off_t_ off = ((qword_t) off_high << 32) | off_low;
     STRACE("llseek(%d, %lu, %#x, %d)", f, off, res_addr, whence);
@@ -1080,8 +1144,10 @@ dword_t sys_lseek(fd_t f, dword_t off, dword_t whence) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     off_t res = fd->ops->lseek(fd, off, whence);
     unlock(&fd->lock);
@@ -1096,8 +1162,10 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     STRACE("lseek64(%d, %lld, %d)", f, (long long)off, whence);
     off_t_ res = fd->ops->lseek(fd, off, whence);
@@ -1648,6 +1716,9 @@ dword_t sys_fstatfs_arm64(fd_t f, addr_t buf_addr) {
 #endif
 
 dword_t sys_flock(fd_t f, dword_t operation) {
+    dword_t want = operation & ~LOCK_NB_;
+    if (want != LOCK_SH_ && want != LOCK_EX_ && want != LOCK_UN_)
+        return _EINVAL;
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
@@ -1909,6 +1980,15 @@ dword_t sys_fchownat(fd_t at_f, addr_t path_addr, dword_t owner, dword_t group, 
         return mount_writable(fd_mount(at)) ? 0 : _EROFS;
     int err;
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
+    if (owner == (uid_t) -1 && group == (uid_t) -1) {
+        // Neither changes, but the file must be there, and it loses the bits
+        // that every chown takes away.
+        struct statbuf stat;
+        err = generic_statat(at, path, &stat, follow_links);
+        if (err < 0 || setattr_chown_mode(stat.mode) == stat.mode)
+            return err;
+        return generic_setattrat(at, path, make_attr(mode, setattr_chown_mode(stat.mode) & 07777), follow_links);
+    }
     if (owner != (uid_t) -1) {
         err = generic_setattrat(at, path, make_attr(uid, owner), follow_links);
         if (err < 0)

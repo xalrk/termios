@@ -1028,6 +1028,27 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     return err;
 }
 
+// Truncates the file of a host descriptor that is open for reading only, by
+// another one: the file is the same, or it is not touched.
+static int truncate_again(struct fd *fd, off_t_ size) {
+    char path[MAX_PATH];
+    struct stat had, found;
+    int err = realfs_getpath(fd, path);
+    if (err < 0)
+        return err;
+    int again = realfs_host_openat(fd->mount, path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW, 0);
+    if (again < 0)
+        return again;
+    if (fstat(fd->real_fd, &had) < 0 || fstat(again, &found) < 0)
+        err = errno_map();
+    else if (had.st_dev != found.st_dev || had.st_ino != found.st_ino)
+        err = _ENOENT;
+    else if (ftruncate(again, size) < 0)
+        err = errno_map();
+    close(again);
+    return err;
+}
+
 int realfs_fsetattr(struct fd *fd, struct attr attr) {
     int real_fd = fd->real_fd;
     int err;
@@ -1057,6 +1078,9 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
         }
         case attr_size:
             err = ftruncate(real_fd, attr.size);
+            // O_TRUNC with O_RDONLY.
+            if (err < 0 && errno == EINVAL && (fcntl(real_fd, F_GETFL) & O_ACCMODE) == O_RDONLY)
+                return truncate_again(fd, attr.size);
             break;
         default: abort();
     }

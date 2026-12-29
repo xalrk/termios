@@ -660,7 +660,7 @@ int fd_getflags(struct fd *fd) {
         flags = (flags & ~kept) | (fd->flags & kept);
     }
     // What was for the open itself is over.
-    return (flags & ~(O_CREAT_ | O_EXCL_ | O_NOCTTY_ | O_TRUNC_ | O_CLOEXEC_)) | async;
+    return fd->ops->access | (flags & ~(O_CREAT_ | O_EXCL_ | O_NOCTTY_ | O_TRUNC_ | O_CLOEXEC_)) | async;
 }
 
 #define FD_ALLOWED_FLAGS (O_APPEND_ | O_NONBLOCK_)

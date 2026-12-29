@@ -853,8 +853,22 @@ int generic_link_open(struct fd *file, struct fd *dst_at, const char *dst_raw) {
     return err;
 }
 
+// Whether the last name of a path is "." or "..", which are not renamed.
+static bool ends_with_dots(const char *path) {
+    size_t n = strlen(path), dots = 0;
+    while (n > 0 && path[n - 1] == '/')
+        n--;
+    while (n > 0 && path[n - 1] == '.')
+        n--, dots++;
+    return (dots == 1 || dots == 2) && (n == 0 || path[n - 1] == '/');
+}
+
 int generic_unlinkat(struct fd *at, const char *path_raw) {
     char path[MAX_PATH];
+    if (ends_with_dots(path_raw)) {
+        int found = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW);
+        return found < 0 ? found : _EISDIR;
+    }
     /* Include N_PARENT_DIR_REMOVE so path_normalize checks write permission
      * on the parent directory. This makes read-only bind mounts (whose
      * top-level directory is mode 0555 in meta.db) reject `rm` with EACCES
@@ -975,16 +989,6 @@ static struct mount *parent_mount(const char *path) {
 
 int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
     return generic_renameat2(src_at, src_raw, dst_at, dst_raw, 0);
-}
-
-// Whether the last name of a path is "." or "..", which are not renamed.
-static bool ends_with_dots(const char *path) {
-    size_t n = strlen(path), dots = 0;
-    while (n > 0 && path[n - 1] == '/')
-        n--;
-    while (n > 0 && path[n - 1] == '.')
-        n--, dots++;
-    return (dots == 1 || dots == 2) && (n == 0 || path[n - 1] == '/');
 }
 
 int generic_renameat2(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, int flags) {

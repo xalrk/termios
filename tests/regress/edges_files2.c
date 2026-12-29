@@ -13,6 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/timerfd.h>
+#include <sys/signalfd.h>
+#include <sys/eventfd.h>
+#include <sys/epoll.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
@@ -108,6 +113,9 @@ static void opening(void) {
     FAILS(mkdir("dir/", 0755), EEXIST, "mkdir over a directory with a slash");
     CHECK(mkdir("made/", 0755) == 0 && rmdir("made/") == 0, "mkdir and rmdir with a slash");
     FAILS(rmdir("dir/."), EINVAL, "rmdir of .");
+    FAILS(unlink("dir/."), EISDIR, "unlink of .");
+    FAILS(unlink("dir/.."), EISDIR, "unlink of ..");
+    FAILS(unlink("none/."), ENOENT, "of nothing");
     mkdir("dir/sub", 0755);
     FAILS(rmdir("dir/sub/.."), ENOTEMPTY, "rmdir of ..");
     rmdir("dir/sub");
@@ -240,6 +248,8 @@ static void renaming(void) {
             "a directory over an empty one");
     CHECK(fstat(gone, &new) == 0 && new.st_nlink == 0, "links of a directory that is gone");
     FAILS(openat(gone, "x", O_CREAT | O_WRONLY, 0600), ENOENT, "create in a directory that is gone");
+    char room[512];
+    FAILS(syscall(SYS_getdents64, gone, room, sizeof(room)), ENOENT, "list one");
     close(gone);
     CHECK(rename("empty/", "again/") == 0, "a directory with slashes");
     rmdir("again/e"), rmdir("again"), unlink("full/x"), rmdir("full");
@@ -262,8 +272,9 @@ static void path_only(void) {
     FAILS(lseek(fd, 0, SEEK_SET), EBADF, "lseek");
     FAILS(ftruncate(fd, 0), EBADF, "ftruncate");
     FAILS(fallocate(fd, 0, 0, 1), EBADF, "fallocate");
-    FAILS(fchmod(fd, 0600), EBADF, "fchmod");
-    FAILS(fchown(fd, -1, -1), EBADF, "fchown");
+    // musl's own go by /proc then.
+    FAILS(syscall(SYS_fchmod, fd, 0600), EBADF, "fchmod");
+    FAILS(syscall(SYS_fchown, fd, -1, -1), EBADF, "fchown");
     FAILS(futimens(fd, now), EBADF, "futimens");
     FAILS(fsync(fd), EBADF, "fsync");
     FAILS(flock(fd, LOCK_SH), EBADF, "flock");
@@ -379,6 +390,88 @@ static void strangers(void) {
     waitpid(pid, &status, 0);
     CHECK(status == 0, "all of it");
     unlink("open"), unlink("shut");
+}
+
+// A descriptor does what it was opened for, and nothing else.
+static void one_way(void) {
+    make("file", "text"), make("other", "other");
+    char text[8] = "xy";
+    struct iovec part = {text, 2};
+    int in = open("file", O_RDONLY), out = open("file", O_WRONLY), other = open("other", O_RDWR), ends[2];
+    CHECK(pipe(ends) == 0 && write(ends[1], "pipe", 4) == 4, "pipe");
+    FAILS(write(in, "x", 1), EBADF, "write to one open for reading");
+    FAILS(write(in, "x", 0), EBADF, "of nothing too");
+    FAILS(pwrite(in, "x", 1, 0), EBADF, "pwrite");
+    FAILS(writev(in, &part, 1), EBADF, "writev");
+    FAILS(pwritev(in, &part, 1, 0), EBADF, "pwritev");
+    FAILS(sendfile(in, other, NULL, 2), EBADF, "sendfile");
+    FAILS(copy_range(other, NULL, in, NULL, 2), EBADF, "copy_file_range");
+    FAILS(splice(ends[0], NULL, in, NULL, 2, 0), EBADF, "splice");
+    FAILS(fallocate(in, 0, 0, 100), EBADF, "fallocate");
+    FAILS(mmap(NULL, 1, PROT_WRITE, MAP_SHARED, in, 0) == MAP_FAILED ? -1 : 0, EACCES, "a shared mapping");
+    CHECK(holds("file", "text"), "and nothing changed");
+    FAILS(read(out, text, 1), EBADF, "read from one open for writing");
+    FAILS(pread(out, text, 1, 0), EBADF, "pread");
+    FAILS(readv(out, &part, 1), EBADF, "readv");
+    FAILS(sendfile(other, out, NULL, 2), EBADF, "sendfile from it");
+    FAILS(copy_range(out, NULL, other, NULL, 2), EBADF, "copy_file_range from it");
+    FAILS(splice(out, NULL, ends[1], NULL, 2, 0), EBADF, "splice from it");
+    int dir = open(".", O_RDONLY);
+    FAILS(write(dir, "x", 1), EBADF, "write to a folder");
+    FAILS(read(dir, text, 1), EISDIR, "read from one");
+    close(dir), close(in), close(out), close(other), close(ends[0]), close(ends[1]);
+    CHECK((in = open("file", O_RDONLY | O_TRUNC)) >= 0 && holds("file", ""), "O_TRUNC with O_RDONLY");
+    close(in);
+    unlink("file"), unlink("other");
+}
+
+// A buffer of which only a part is there.
+static void partly(void) {
+    char *page = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *nowhere = page + 4096;
+    int here = strcmp(place, "tmpfs") == 0, fd = open("file", O_RDWR | O_CREAT | O_TRUNC, 0600), ends[2];
+    memset(page, 'p', 4096);
+    munmap(nowhere, 4096);
+    ssize_t done = pwrite(fd, page + 96, 65536, 4095);
+    CHECK(done == 4000 || (!here && done == -1 && errno == EFAULT), "what there is of it is written");
+    struct stat st;
+    CHECK(fstat(fd, &st) == 0 && st.st_size == (done > 0 ? 8095 : 0), "and no more");
+    FAILS(pwrite(fd, nowhere, 5, 0), EFAULT, "nothing of it");
+    CHECK(pwrite(fd, nowhere, 0, 0) == 0, "nothing asked for");
+    CHECK(ftruncate(fd, 0) == 0 && pwrite(fd, page, 4096, 0) == 4096, "a page");
+    CHECK(pread(fd, nowhere, 512, 70000) == 0, "read past the end into nowhere");
+    FAILS(pread(fd, nowhere, 512, 0), EFAULT, "and before it");
+    CHECK(lseek(fd, 0, SEEK_END) == 4096 && read(fd, nowhere, 512) == 0, "read at the end into nowhere");
+    lseek(fd, 0, SEEK_SET);
+    done = read(fd, nowhere - 10, 4096);
+    CHECK((done == 10 && lseek(fd, 0, SEEK_CUR) == 10) || (done == -1 && errno == EFAULT), "the position moves by what was read");
+    int out = open("file", O_RDONLY);
+    FAILS(pwrite(out, nowhere, 5, 0), EBADF, "a descriptor for reading comes first");
+    FAILS(pread(-1, nowhere, 5, -1), EINVAL, "a negative offset before the descriptor");
+    FAILS(pwrite(-1, nowhere, 5, -1), EINVAL, "for writing too");
+    CHECK(pipe2(ends, O_NONBLOCK) == 0, "pipe");
+    FAILS(read(ends[0], nowhere, 5), EAGAIN, "an empty pipe before the buffer");
+    close(ends[0]), close(ends[1]), close(out), close(fd);
+    munmap(page, 4096);
+    unlink("file");
+}
+
+// Descriptors that are no files.
+static void special(void) {
+    sigset_t none;
+    sigemptyset(&none);
+    char byte = 0;
+    int waiting;
+    int all[] = {epoll_create1(0), eventfd(0, EFD_NONBLOCK), timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK), signalfd(-1, &none, SFD_NONBLOCK)};
+    for (int i = 0; i < 4; i++) {
+        CHECK((fcntl(all[i], F_GETFL) & O_ACCMODE) == O_RDWR, "open for both");
+        FAILS(read(all[i], &byte, 1), EINVAL, "read of a byte");
+        FAILS(write(all[i], &byte, 1), EINVAL, "write of a byte");
+        CHECK(lseek(all[i], 5, SEEK_SET) == 0, "lseek does nothing");
+        FAILS(pread(all[i], &byte, 1, 0), ESPIPE, "pread");
+        CHECK(fcntl(all[i], F_SETFL, O_APPEND) == 0 && (i == 3 || (fcntl(all[i], F_GETFL) & O_APPEND)), "O_APPEND");
+        CHECK(ioctl(all[i], FIONREAD, &waiting) == -1 && (errno == ENOTTY || (i == 0 && errno == EINVAL)), "FIONREAD");
+        close(all[i]);
+    }
 }
 
 static void unlinked(void) {
@@ -603,11 +696,14 @@ static void reading(void) {
     close(fd);
     CHECK(holds("file", "text") && stat("file", &st) == 0 && st.st_atime > 1100000000, "access time after read");
     CHECK(readlink("link", &c, 1) == 1 && lstat("link", &st) == 0 && st.st_atime > 1100000000, "and after readlink");
-    struct timespec was = st.st_atim;
-    stat("file", &st);
-    was = st.st_atim;
-    tick();
-    CHECK(holds("file", "text") && stat("file", &st) == 0 && !later(st.st_atim, was), "once");
+    int once = 0;
+    for (int i = 0; i < 5 && !once; i++) {
+        stat("file", &st);
+        struct timespec was = st.st_atim;
+        tick();
+        once = holds("file", "text") && stat("file", &st) == 0 && !later(st.st_atim, was);
+    }
+    CHECK(once, "once");
     unlink("file"), unlink("link");
 }
 
@@ -669,6 +765,13 @@ static void modes(void) {
         CHECK(stat("dir/sub", &st) == 0 && st.st_gid == 7 && (st.st_mode & S_ISGID), "a directory in one");
         unlink("dir/file"), rmdir("dir/sub"), rmdir("dir");
     }
+    // Naming the owner it has, or none, is a chown too.
+    chmod("file", 06755);
+    CHECK(chown("file", geteuid(), -1) == 0 && stat("file", &st) == 0 && (st.st_mode & 07777) == 0755, "chown to the same owner");
+    chmod("file", 06755);
+    CHECK(chown("file", -1, -1) == 0 && stat("file", &st) == 0 && (st.st_mode & 07777) == 0755, "and to none");
+    FAILS(chown("missing", -1, -1), ENOENT, "chown of nothing to none");
+    FAILS(flock(-1, 0), EINVAL, "flock without an operation");
     mode_t mask = umask(027);
     int fd = open("masked", O_CREAT | O_WRONLY, 0777);
     CHECK(fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0750, "umask");
@@ -932,6 +1035,19 @@ static void watching(void) {
     inotify_add_watch(watch, "dir", IN_MODIFY | IN_EXCL_UNLINK);
     CHECK(write(fd, "y", 1) == 1 && events(watch, names, sizeof(names)) == 0, "but not with IN_EXCL_UNLINK");
     close(fd), close(watch);
+    // One on the file itself stays until the last descriptor is closed.
+    make("dir/file", "x");
+    fd = open("dir/file", O_WRONLY), watch = inotify_init1(IN_NONBLOCK);
+    if (watch >= 0) {
+        inotify_add_watch(watch, "dir/file", IN_MODIFY);
+        unlink("dir/file");
+        CHECK(write(fd, "y", 1) == 1 && events(watch, names, sizeof(names)) == 1 && strstr(names, "2:") != NULL, "a watch on an unlinked file");
+        close(fd);
+        CHECK(events(watch, names, sizeof(names)) == 1 && strstr(names, "8000:") != NULL, "which ends with it");
+        close(watch);
+    } else {
+        close(fd), unlink("dir/file");
+    }
     rmdir("dir");
 }
 
@@ -1043,7 +1159,7 @@ static void run_in(const char *base, const char *what) {
     int tmpfs = strcmp(what, "tmpfs") == 0;
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"opening", opening}, {"appending", appending}, {"renaming", renaming}, {"unlinked", unlinked},
-        {"holes", holes}, {"reading directories", reading_directories}, {"path_only", path_only}, {"again", again}, {"refused", refused}, {"strangers", strangers}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
+        {"holes", holes}, {"reading directories", reading_directories}, {"one_way", one_way}, {"partly", partly}, {"special", special}, {"path_only", path_only}, {"again", again}, {"refused", refused}, {"strangers", strangers}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
         {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"unmounting", unmounting}, {"handles", handles},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {

@@ -276,6 +276,11 @@ struct fd_ops {
     int (*fsync)(struct fd *fd);
     int (*close)(struct fd *fd);
 
+    // Of a descriptor that is no file (epoll, eventfd): the access mode that
+    // F_GETFL shows, and whether lseek does nothing (0) instead of ESPIPE.
+    int access;
+    bool stays;
+
     // handle F_GETFL, i.e. return open flags for this fd
     int (*getflags)(struct fd *fd);
     // handle F_SETFL, i.e. set O_NONBLOCK

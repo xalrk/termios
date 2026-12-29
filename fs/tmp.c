@@ -2059,16 +2059,8 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
         // do anything else.
         if ((err = setattr_check(inode->stat.uid, inode->stat.gid, &attr)) < 0)
             break;
-        if (*field == value) {
-            inode_touch_locked(inode, TOUCH_C);
-            break;
-        }
         *field = value;
-        if (!S_ISDIR(inode->stat.mode)) {
-            inode->stat.mode &= ~S_ISUID;
-            if (inode->stat.mode & S_IXGRP)
-                inode->stat.mode &= ~S_ISGID;
-        }
+        inode->stat.mode = setattr_chown_mode(inode->stat.mode);
         inode_touch_locked(inode, TOUCH_C);
         break;
     }
@@ -2091,12 +2083,9 @@ static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *f
             err = _EINVAL;
             break;
         }
-        if (fd != NULL) {
-            if (!(fd->flags & (O_WRONLY_ | O_RDWR_))) {
-                err = _EINVAL;
-                break;
-            }
-        } else if (access_check(&inode->stat, AC_W) < 0) {
+        // An open file was checked when it was opened: ftruncate asks for one
+        // open for writing, and O_TRUNC works with O_RDONLY too.
+        if (fd == NULL && access_check(&inode->stat, AC_W) < 0) {
             err = _EACCES;
             break;
         }

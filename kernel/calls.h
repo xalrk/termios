@@ -120,6 +120,9 @@ struct iovec64_ {
 struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count);
 // A read or write of the file through a host buffer, with the file size limit,
 // the set-user-ID bits a write clears, and (unless positional) fsnotify.
+// Whether a descriptor may be read, or written: EBADF if it was not opened for
+// that. rw_call asks it too.
+int fd_rw_allowed(struct fd *fd, bool write);
 ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off);
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size);
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count);

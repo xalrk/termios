@@ -6,6 +6,7 @@
 #include "kernel/errno.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
+#include "fs/real.h"
 
 #define DENTS_DEBUG 0
 
@@ -87,6 +88,7 @@ int_t sys_getdents_common(fd_t f, addr_t dirents, dword_t count,
     long ptr;
     int err;
     int printed = 0;
+    unsigned entries = 0;
     while (true) {
         ptr = fd_telldir(fd);
         struct dir_entry entry = {0};
@@ -126,6 +128,17 @@ int_t sys_getdents_common(fd_t f, addr_t dirents, dword_t count,
             return _EFAULT;
         dirents += reclen;
         count -= reclen;
+        entries++;
+    }
+
+    // One that has been removed is empty but for "." and "..", which Linux
+    // does not list any more. Not every file system counts links.
+    struct statbuf stat;
+    if (entries <= 2 && fd->mount != NULL &&
+            (fd->mount->fs == &tmpfs || fd->mount->fs == &fakefs || fd->mount->fs == &realfs) &&
+            fd->mount->fs->fstat(fd, &stat) == 0 && stat.nlink == 0) {
+        fd_seekdir(fd, ptr);
+        return _ENOENT;
     }
 
     fd_seekdir(fd, ptr);
