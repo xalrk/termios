@@ -665,6 +665,58 @@ static enum bind_meta_verdict bind_meta_verdict_locked(struct fakefs_db *fs, ino
     return verdict;
 }
 
+/* The same as bind_host_path by reading the folders on the way, for a host
+ * that tells no full path (some file providers). A name that is there as it is
+ * asked for is the host's own; otherwise it is the entry of the same file. */
+static bool bind_host_listed(const char *path, char *real, size_t size) {
+    char asked[MAX_PATH], normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    host_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, false);
+    size_t len = i >= 0 ? (size_t) g_bind_mounts[i].path_len : 0;
+    host_rwlock_unlock(&g_bind_lock);
+    if (i < 0 || strlen(cmp_path) >= sizeof(asked) || len >= size)
+        return false;
+    memcpy(real, cmp_path, len);
+    real[len] = '\0';
+    size_t used = len;
+    for (const char *name = cmp_path + len; *name == '/';) {
+        name++;
+        const char *end = name + strcspn(name, "/");
+        size_t name_len = (size_t) (end - name);
+        memcpy(asked, cmp_path, end - cmp_path);
+        asked[end - cmp_path] = '\0';
+        const char *last = asked + (name - cmp_path);
+        struct stat host;
+        int fd = realfs_host_lstat(g_fakefs_mount, asked, &host) < 0 ? -1 :
+            realfs_host_openat(g_fakefs_mount, real, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+        DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+        if (dir == NULL) {
+            if (fd >= 0)
+                close(fd);
+            return false;
+        }
+        char spelled[MAX_NAME * 4 + 1] = "";
+        for (struct dirent *entry; (entry = readdir(dir)) != NULL;) {
+            if (strcmp(entry->d_name, last) == 0) {
+                strlcpy(spelled, entry->d_name, sizeof(spelled));
+                break;
+            }
+            if (entry->d_ino == host.st_ino || (spelled[0] == '\0' && strcasecmp(entry->d_name, last) == 0))
+                strlcpy(spelled, entry->d_name, sizeof(spelled));
+        }
+        closedir(dir);
+        size_t spelled_len = strlen(spelled);
+        if (name_len == 0 || spelled_len == 0 || used + 1 + spelled_len >= size)
+            return false;
+        real[used] = '/';
+        memcpy(real + used + 1, spelled, spelled_len + 1);
+        used += 1 + spelled_len;
+        name = end;
+    }
+    return true;
+}
+
 /* The guest path of a host file as the host itself spells it, every folder
  * included, or false when the host does not tell. */
 static bool bind_host_path(const char *path, const char *host_abs, char *real, size_t size) {
@@ -710,7 +762,7 @@ static bool bind_host_path(const char *path, const char *host_abs, char *real, s
         if (told)
             return true;
     }
-    return false;
+    return bind_host_listed(path, real, size);
 }
 
 /* Copies up to max paths of inode, all of them if there are fewer. */
