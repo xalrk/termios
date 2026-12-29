@@ -675,8 +675,14 @@ static void remember_started_pid(int pid) {
     [self activateSession:session];
 }
 
+// The setup screen of a new Linux system is up: the first session opens when
+// it is done, as the user it makes. One opened behind it would run as root.
+- (BOOL)waitsForSetup {
+    return self.sessions.count == 0 && linux_setup_needed();
+}
+
 - (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory {
-    if (self.sessions.count >= kMaximumSessions)
+    if (self.sessions.count >= kMaximumSessions || self.waitsForSetup)
         return NO;
     self.pendingStartDirectory = directory;
     self.pendingStartCommand = command;
@@ -701,6 +707,8 @@ static void remember_started_pid(int pid) {
 }
 
 - (void)addSession {
+    if (self.waitsForSetup)
+        return;
     if (self.sessions.count >= kMaximumSessions) {
         [self showMessage:@"Too many sessions" subtitle:[NSString stringWithFormat:@"Close one first; a window holds up to %lu.", (unsigned long) kMaximumSessions]];
         return;
