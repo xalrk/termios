@@ -61,6 +61,7 @@ jobs:
           mkdir -p root/tmp root/proc root/dev
           musl-gcc -O1 -static -Wall -pthread rig/call_sequences.c -o root/call_sequences
           musl-gcc -O1 -static -Wall -pthread rig/random_calls.c -o root/random_calls
+          musl-gcc -O1 -static -Wall -pthread rig/races.c -o root/races
           musl-gcc -O1 -static -Wall rig/cut.c -o root/cut
           musl-gcc -O1 -static -Wall -pthread rig/edges_fuzz.c -o root/edges_fuzz
           tar --owner=0 --group=0 --numeric-owner -C root -cf root.tar .
@@ -72,7 +73,7 @@ jobs:
           done
       - if: ${{ !startsWith(matrix.world, 'random') }}
         run: |
-          sudo sysctl -w fs.protected_hardlinks=0 fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
+          sudo sysctl -w fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
           sudo unshare -p -f --mount-proc --kill-child python3 rig/call_sequences.py \
             --native "unshare -i sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
             --guest "$PWD/out/ish -f $PWD/fake{} /call_sequences" \
@@ -82,12 +83,14 @@ jobs:
       - if: ${{ startsWith(matrix.world, 'random') }}
         run: |
           arguments='${{ matrix.world }}'
-          export ASAN_OPTIONS="handle_segv=0:allow_user_segv_handler=1:detect_leaks=0" UBSAN_OPTIONS="print_stacktrace=1"
+          export ASAN_OPTIONS="handle_segv=0:allow_user_segv_handler=1:detect_leaks=0:allocator_may_return_null=1" UBSAN_OPTIONS="print_stacktrace=1"
           program=ish
           case "$arguments" in *address*) program=ish-address;; *undefined*) program=ish-undefined;; esac
-          arguments=$(echo "$arguments" | sed 's/^random//; s/address//; s/undefined//')
-          sudo -E unshare -p -f --mount-proc --kill-child python3 rig/random_calls.py \
-            --guest "$PWD/out/$program -f $PWD/fake{} /random_calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
+          calls=random_calls
+          case "$arguments" in *races*) calls=races;; esac
+          arguments=$(echo "$arguments" | sed 's/^random//; s/address//; s/undefined//; s/races/--whole/')
+          sudo -E unshare -p -f --mount-proc --kill-child bash -c 'ulimit -f 1000000; exec "$@"' - python3 rig/random_calls.py \
+            --guest "$PWD/out/$program -f $PWD/fake{} /$calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
           tail -80 report.txt
           mkdir -p logs && mv report.txt logs/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,7 +114,7 @@ jobs:
       - name: The noted sequences on Linux itself
         if: ${{ !cancelled() }}
         run: |
-          sudo sysctl -w fs.protected_hardlinks=0 fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
+          sudo sysctl -w fs.protected_symlinks=0 fs.protected_regular=0 fs.protected_fifos=0
           mkdir native && musl-gcc -O1 -static -Wall -pthread src/tests/regress/call_sequences.c -o call_sequences
           cd native && sudo unshare -i -p -f --mount-proc --kill-child python3 ../src/tests/regress/call_sequences.py --guest "$PWD/../call_sequences" --expected ../src/tests/regress/call_sequences.expected
       - name: Root file system
