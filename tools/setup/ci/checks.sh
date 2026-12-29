@@ -69,6 +69,7 @@ go-build|go|3600|900|go build of a tiny module with an empty build cache, then r
 zig-build|zig|3600|900|zig build-exe of hello world with an empty cache, then run it
 java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
+install-cut-off|base|900|300|a first installation of tools ended in the middle five times, then finished by the next session
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1 with the password, refused without it, stop
@@ -372,6 +373,35 @@ PY
             printf 'before: %s\nafter: %s\n' "$_before" "$_after"
             case $_before in *"termios setup base"*) ;; *) return 1 ;; esac
             case $_after in *"termios setup base"*) return 1 ;; esac ;;
+        install-cut-off)
+            # login-as as the app starts it, with the real apk. SIGKILL for
+            # all of the session's programs is what they get when iOS ends
+            # the app.
+            _s=/tmp/install-cut-off
+            _p=/etc/termios-setup/profiles
+            rm -rf "$_s"
+            mkdir -p "$_s" "$_p"
+            printf '# termios setup profile\n# name: cut-off\n# packages: gnupg gawk\n' > "$_p/cut-off.sh"
+            echo cut-off > "$_s/pending-profiles"
+            _u=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1; exit }' /etc/passwd)
+            for _d in 1 2 3 5 8; do
+                TERMIOS_LOGIN_STATE=$_s TERMIOS_LOGIN_PROGRAM=/bin/true setsid \
+                    sh /usr/local/libexec/termios/login-as "$_u" > "$_s/out" 2>&1 < /dev/null &
+                _pid=$!
+                sleep "$_d"
+                kill -9 "-$_pid" 2>/dev/null || break # finished before that
+                wait "$_pid" 2>/dev/null
+                echo "ended after $_d s, at: $(tail -n 1 "$_s/out")"
+            done
+            TERMIOS_LOGIN_STATE=$_s TERMIOS_LOGIN_PROGRAM=/bin/true \
+                sh /usr/local/libexec/termios/login-as "$_u" > "$_s/out" 2>&1 < /dev/null
+            tail -n 3 "$_s/out"
+            _rc=0
+            [ ! -e "$_s/pending-profiles" ] && gpg --version | head -n 1 && gawk 'BEGIN { print "gawk ok" }' &&
+                apk info -e gnupg gawk || _rc=1
+            apk del --quiet gnupg gawk
+            rm -rf "$_s" "$_p/cut-off.sh"
+            return $_rc ;;
         archive-install)
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;

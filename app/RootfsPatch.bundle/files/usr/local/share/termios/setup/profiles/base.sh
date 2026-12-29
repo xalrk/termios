@@ -201,6 +201,11 @@ if [ -n "$ZSH_VERSION" ]; then
 else
     PS1='\$ '
 fi
+# Tells the Termios terminal the folder, and where prompts and output start.
+# After the prompt above; a prompt set further down is left as it is.
+if [ -r /usr/local/share/termios/setup/shell-integration.sh ]; then
+    . /usr/local/share/termios/setup/shell-integration.sh
+fi
 EOF
     if [ "$TS_SHELL" = bash ]; then
         ts_block "$_home/.bashrc" interactive <<'EOF'
