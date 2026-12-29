@@ -126,8 +126,14 @@ typedef struct {
     // -1: write-locked
     // >0: read-locked with this many readers
     atomic_int val;
-    // writers retrying in __write_wrlock; see read_wrlock_behind_writer
+    // writers waiting in __write_wrlock; see read_wrlock_behind_writer
     atomic_int writers;
+    // how many times a waiting writer has got the lock
+    atomic_uint turns;
+    // held by the one waiting writer that tries for the lock, and until it
+    // unlocks it (then queued is set): the others wait for this
+    pthread_mutex_t queue;
+    bool queued;
     const char *file;
     int line;
     int pid;
@@ -143,12 +149,16 @@ static inline void wrlock_init(wrlock_t *lock) {
     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
     lock->val = lock->line = lock->pid = 0;
     lock->writers = 0;
+    lock->turns = 0;
+    lock->queued = false;
+    if (pthread_mutex_init(&lock->queue, NULL)) __builtin_trap();
     lock->file = NULL;
 }
 
 extern int current_pid(void);
 static inline void wrlock_destroy(wrlock_t *lock) {
     if (pthread_rwlock_destroy(&lock->l) != 0) __builtin_trap();
+    pthread_mutex_destroy(&lock->queue);
 }
 static inline void read_wrlock(wrlock_t *lock) {
 #ifdef ISH_PROFILE_COUNTERS
@@ -172,18 +182,22 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
     lock->val++;
     return true;
 }
-// Take the read lock again between guest quanta, first giving a writer that
-// is retrying for the lock the chance to get it: wait while one is, but at
-// most about a millisecond, so a writer that cannot win (one waiting for this
-// very thread to reach a GC safepoint, say) never holds this thread up for
-// long; a writer-preferring lock that blocked here deadlocked Bun and other
+// Take the read lock again between guest quanta, first giving the writers that
+// are waiting for the lock the chance to get it: wait until as many have had
+// it as were waiting (with many threads that map memory there is always
+// another one, and this thread would lose its whole millisecond at every
+// quantum), but at most about a millisecond, so a writer that cannot win (one
+// waiting for this very thread to reach a GC safepoint, say) never holds this
+// thread up for long; a writer-preferring lock that blocked here deadlocked Bun and other
 // JIT-heavy runtimes. The bound is on elapsed time, not on the number of
 // pauses: a host that coalesces timers stretches each 20 us pause to a
 // millisecond or more, and fifty of them held every quantum up for tens of
 // milliseconds.
 #define WRLOCK_READER_PAUSE_NS 1000000
 static inline void read_wrlock_behind_writer(wrlock_t *lock) {
-    if (atomic_load_explicit(&lock->writers, memory_order_relaxed)) {
+    int writers = atomic_load_explicit(&lock->writers, memory_order_relaxed);
+    if (writers > 0) {
+        unsigned first_turn = atomic_load_explicit(&lock->turns, memory_order_relaxed);
         const struct timespec pause = {0, 20000};
         struct timespec start, now;
         clock_gettime(CLOCK_MONOTONIC, &start);
@@ -192,7 +206,8 @@ static inline void read_wrlock_behind_writer(wrlock_t *lock) {
             nanosleep(&pause, NULL);
             clock_gettime(CLOCK_MONOTONIC, &now);
             waited = (long long) (now.tv_sec - start.tv_sec) * 1000000000 + (now.tv_nsec - start.tv_nsec);
-        } while (waited < WRLOCK_READER_PAUSE_NS && atomic_load_explicit(&lock->writers, memory_order_relaxed));
+        } while (waited < WRLOCK_READER_PAUSE_NS && atomic_load_explicit(&lock->writers, memory_order_relaxed) &&
+                atomic_load_explicit(&lock->turns, memory_order_relaxed) - first_turn < (unsigned) writers);
 #ifdef ISH_PROFILE_COUNTERS
         prof_add(PROF_RDLOCK_DEFERS, 1);
         prof_add(PROF_RDLOCK_DEFER_NS, (uint64_t) waited);
@@ -227,13 +242,19 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     // seconds. So a writer that has to retry announces itself in `writers`,
     // and a thread about to take the lock again between guest quanta holds
     // back for a moment (read_wrlock_behind_writer).
+    //
+    // Only one waiting writer retries at a time. The others wait for `queue`,
+    // which no reader ever takes, and one of them goes on as soon as the
+    // writer before it unlocks: sixty writers that all slept and retried
+    // left the lock free most of the time.
     if (pthread_rwlock_trywrlock(&lock->l) != 0) {
         atomic_fetch_add(&lock->writers, 1);
         long pause_ns = 1000;
 #ifdef ISH_PROFILE_COUNTERS
         uint64_t spins = 0, start = prof_now_ns();
 #endif
-        do {
+        if (pthread_mutex_lock(&lock->queue) != 0) __builtin_trap();
+        while (pthread_rwlock_trywrlock(&lock->l) != 0) {
 #ifdef ISH_PROFILE_COUNTERS
             spins++;
 #endif
@@ -241,7 +262,9 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
             nanosleep(&pause, NULL);
             if (pause_ns < 100000)
                 pause_ns *= 2;
-        } while (pthread_rwlock_trywrlock(&lock->l) != 0);
+        }
+        lock->queued = true;
+        atomic_fetch_add(&lock->turns, 1);
         atomic_fetch_sub(&lock->writers, 1);
 #ifdef ISH_PROFILE_COUNTERS
         uint64_t waited = prof_now_ns() - start;
@@ -270,7 +293,10 @@ static inline void write_wrunlock(wrlock_t *lock) {
     assert(lock->val == -1);
     lock->val = lock->line = lock->pid = 0;
     lock->file = NULL;
+    bool queued = lock->queued;
+    lock->queued = false;
     if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
+    if (queued && pthread_mutex_unlock(&lock->queue) != 0) __builtin_trap();
 }
 
 extern __thread sigjmp_buf unwind_buf;

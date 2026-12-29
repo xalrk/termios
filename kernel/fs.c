@@ -1,5 +1,7 @@
 #include "debug.h"
+#include <fcntl.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -13,6 +15,7 @@
 #include "fs/poll.h"
 #include "fs/inode.h"
 #include "fs/path.h"
+#include "fs/pipe.h"
 #include "fs/dev.h"
 #include "kernel/resource.h"
 #include "kernel/signal.h"
@@ -164,6 +167,77 @@ dword_t sys_faccessat2(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags)
     return err;
 }
 
+// A standard input or output of the host's that the app gave the first
+// program (a Shortcuts command, the command-line build).
+static struct fd *reopen_host_stdio(struct fd *old, int flags) {
+    int have = fcntl(old->real_fd, F_GETFL);
+    struct stat host;
+    if (have < 0 || fstat(old->real_fd, &host) < 0)
+        return ERR_PTR(errno_map());
+    if ((flags & O_CREAT_) && (flags & O_EXCL_))
+        return ERR_PTR(_EEXIST);
+    if (flags & O_DIRECTORY_)
+        return ERR_PTR(_ENOTDIR);
+    if ((flags & O_PATH_) || S_ISSOCK(host.st_mode))
+        return NULL;
+    int access = (flags & O_ACCMODE_) == O_WRONLY_ ? O_WRONLY : (flags & O_ACCMODE_) == O_RDWR_ ? O_RDWR : O_RDONLY;
+    bool regular = S_ISREG(host.st_mode);
+    int extra = (flags & O_NONBLOCK_ ? O_NONBLOCK : 0) | (flags & O_APPEND_ ? O_APPEND : 0) |
+        (regular && (flags & O_TRUNC_) && access != O_RDONLY ? O_TRUNC : 0);
+    int host_fd = -1;
+#if defined(__linux__)
+    char name[64];
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", old->real_fd);
+    host_fd = open(name, access | extra | O_CLOEXEC | O_NOCTTY);
+#else
+    // Darwin finds a file again by its path only, and a pipe not at all.
+    char name[MAX_PATH];
+    if (regular && platform_fd_get_path(old->real_fd, name, sizeof(name)) >= 0) {
+        struct stat found;
+        host_fd = open(name, access | (extra & ~O_TRUNC) | O_CLOEXEC | O_NOFOLLOW);
+        if (host_fd >= 0 && (fstat(host_fd, &found) < 0 || found.st_dev != host.st_dev || found.st_ino != host.st_ino)) {
+            close(host_fd);
+            host_fd = -1;
+        }
+    }
+#endif
+    // Else the same open file again: with the access it has, and its position
+    // and flags shared.
+    if (host_fd < 0) {
+        int mode = have & O_ACCMODE;
+        if (mode != O_RDWR && mode != access)
+            return ERR_PTR(S_ISFIFO(host.st_mode) ? _ENXIO : _EACCES);
+        host_fd = fcntl(old->real_fd, F_DUPFD_CLOEXEC, 3);
+        if (host_fd < 0)
+            return ERR_PTR(errno_map());
+    }
+#if !defined(__linux__)
+    if ((extra & O_TRUNC) && ftruncate(host_fd, 0) < 0) {
+        int err = errno_map();
+        close(host_fd);
+        return ERR_PTR(err);
+    }
+#endif
+    struct fd *fd = adhoc_fd_create(&realfs_fdops);
+    if (fd == NULL) {
+        close(host_fd);
+        return ERR_PTR(_ENOMEM);
+    }
+    fd->real_fd = host_fd;
+    fd->stat = old->stat;
+    return fd;
+}
+
+// Opens the file old is open on again: NULL when its path is the way, or when
+// it is of a kind that cannot be opened (a socket, an eventfd).
+static struct fd *reopen_fd(struct fd *old, int flags) {
+    if (fd_pipe(old) != NULL)
+        return pipe_reopen(old, flags);
+    if (is_adhoc_fd(old))
+        return old->ops == &realfs_fdops ? reopen_host_stdio(old, flags) : NULL;
+    return tmpfs_reopen(old, flags);
+}
+
 // /proc/self/fd/N names the open file itself: one without a path, which
 // reading the link could not find again, is opened from its descriptor.
 static struct fd *reopen_own_fd(const char *path, int flags) {
@@ -177,7 +251,18 @@ static struct fd *reopen_own_fd(const char *path, int flags) {
     if (flags & O_NOFOLLOW_)
         return NULL;
     struct fd *old FD_REF = f_get_retained(n);
-    return old == NULL ? NULL : tmpfs_reopen(old, flags);
+    return old == NULL ? NULL : reopen_fd(old, flags);
+}
+
+// The same for a name the walk of a path ended at (path_link_pid): another
+// process's descriptor, or a link such as /dev/stdout to one of our own.
+static struct fd *reopen_linked_fd(int flags) {
+    int err;
+    struct fd *old FD_REF = task_fd_take(path_link_pid, path_link_fd, NULL, NULL, &err);
+    if (old == NULL)
+        return ERR_PTR(err == _EPERM ? _EACCES : _ENOENT);
+    struct fd *fd = reopen_fd(old, flags);
+    return fd == NULL ? ERR_PTR(_ENXIO) : fd;
 }
 
 static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, const struct open_walk *how) {
@@ -199,9 +284,12 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
         if (err < 0)
             return err;
     }
+    path_link_pid = 0;
     struct fd *fd = how == NULL && (path[1] == 'p' || path[1] == 'd') ? reopen_own_fd(path, flags) : NULL;
     if (fd == NULL)
         fd = generic_openat_how(at, path, flags, mode, how);
+    if (IS_ERR(fd) && path_link_pid != 0)
+        fd = reopen_linked_fd(flags);
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);
     }
@@ -521,7 +609,7 @@ static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
 }
 
 
-static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
+struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
     if (iovec_count > UIO_MAXIOV_)
         return ERR_PTR(_EINVAL);
 #ifdef GUEST_ARM64
@@ -713,7 +801,7 @@ static ssize_t rw_call_plain(struct fd *fd, char *buf, size_t size, bool write, 
     return res;
 }
 
-static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
     if (write && size > 0)
         fd_priv_written(fd);
     ssize_t res = rw_call_plain(fd, buf, size, write, positional, off);
@@ -1061,7 +1149,7 @@ bool fd_takes_async(struct fd *fd) {
         return true;
     if (S_ISFIFO(fd->type))
         return true;
-    // pipe2's ends: no path, a host pipe, the type only in the stat.
+    // The app's standard input or output: no path, the type only in the stat.
     return fd->type == 0 && fd->ops == &realfs_fdops && S_ISFIFO(fd->stat.mode);
 }
 
@@ -2016,9 +2104,6 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count
     else if (user_put(offset_addr, offset))
         return _EFAULT;
     return total;
-}
-dword_t sys_splice(fd_t UNUSED(in_fd), addr_t UNUSED(in_off_addr), fd_t UNUSED(out_fd), addr_t UNUSED(out_off_addr), dword_t UNUSED(count), dword_t UNUSED(flags)) {
-    return _EINVAL;
 }
 // Linux's MAX_RW_COUNT: the most one call copies.
 #define COPY_FILE_RANGE_MAX_ 0x7ffff000

@@ -53,8 +53,10 @@ The runtime implements Linux interfaces in user space. The following classes are
 
 Some calls that exist answer less than Linux does:
 
-- `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
+- `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
 - a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
+- `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
+- all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. When an update of the app has no space left to add them to its database, setting one fails with `ENOSPC` until a later start of the app finds the space. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;
@@ -93,6 +95,8 @@ Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial laun
 ## Memory and code protection
 
 The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservations. Host memory remains managed by the application process. Mapping, copy-on-write, translated-block invalidation, and host-fault recovery have concurrency-sensitive paths; tests cover known failures but do not prove all memory races absent.
+
+Taking memory away from a program (`munmap`, `mprotect`, `MAP_FIXED`, the copy after a `fork`) stops all its threads for a moment, because each runs guest code with the address space locked for reading. Linux needs no such stop, so a program whose many threads unmap or protect memory all the time runs at a fraction of the speed that its computing alone would suggest. Mapping new memory does not stop the others. See [the address space](ARCHITECTURE.md#address-space-and-memory).
 
 On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock. These emulated operations are atomic against each other, but not against other atomics on the same memory.
 
