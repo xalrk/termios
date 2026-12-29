@@ -182,17 +182,43 @@ static bool host_path_within(const char *path, const char *dir) {
     return strncmp(path, dir, length) == 0 && (path[length] == '/' || path[length] == '\0');
 }
 
+/* What follows the host folder of a mount in a resolved host path, or NULL
+ * when the path is elsewhere. F_GETPATH resolves /var -> /private/var on iOS,
+ * so the path is also tried without its /private prefix. */
+static const char *bind_host_rest(const struct fakefs_bind_mount *entry, const char *resolved) {
+    if (host_path_within(resolved, entry->host_path))
+        return resolved + entry->host_path_len;
+    if (strncmp(entry->host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0 &&
+            host_path_within(resolved + 8, entry->host_path))
+        return resolved + 8 + entry->host_path_len;
+    return NULL;
+}
+
+static bool host_path_in_root(const char *resolved) {
+    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
+    return root != NULL && (host_path_within(resolved, root) ||
+            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
+            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8)));
+}
+
+bool fakefs_host_path_read_only(const char *resolved) {
+    if (bind_none() || host_path_in_root(resolved))
+        return false;
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++)
+        found = g_bind_mounts[i].active && g_bind_mounts[i].read_only &&
+            bind_host_rest(&g_bind_mounts[i], resolved) != NULL;
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
+}
+
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
     /* A host path inside the root filesystem's own data directory is a guest
      * path, also when a mounted folder contains that directory: mapping it to
      * the mount would move every guest file under the mount point, with the
      * mount's read-only flag and metadata. */
-    if (bind_none())
-        return false;
-    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    if (root != NULL && (host_path_within(resolved, root) ||
-            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
-            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8))))
+    if (bind_none() || host_path_in_root(resolved))
         return false;
     /* With nested or repeated host folders, the longest matching host path
      * names the mount the file was reached through. */
@@ -202,20 +228,11 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (!g_bind_mounts[i].active)
             continue;
-        int hlen = g_bind_mounts[i].host_path_len;
-        /* F_GETPATH resolves /var -> /private/var on iOS, so also try the
-         * resolved path without its /private prefix. */
-        const char *candidates[2] = {resolved, NULL};
-        if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0)
-            candidates[1] = resolved + 8;
-        for (int c = 0; c < 2; c++) {
-            const char *candidate = candidates[c];
-            if (candidate != NULL && hlen > best_len && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
-                    (candidate[hlen] == '/' || candidate[hlen] == '\0')) {
-                best = i;
-                best_len = hlen;
-                best_rest = candidate + hlen;
-            }
+        const char *rest = bind_host_rest(&g_bind_mounts[i], resolved);
+        if (rest != NULL && g_bind_mounts[i].host_path_len > best_len) {
+            best = i;
+            best_len = g_bind_mounts[i].host_path_len;
+            best_rest = rest;
         }
     }
     bool fits = false;
@@ -334,6 +351,10 @@ static bool is_under_readonly_bind_mount(const char *path) {
     int i = bind_find_locked(cmp_path, true);
     pthread_rwlock_unlock(&g_bind_lock);
     return i >= 0;
+}
+
+bool fakefs_path_read_only(const char *path) {
+    return is_under_readonly_bind_mount(path);
 }
 
 /* True when path is a bind mount point or, with ancestors, a directory that
@@ -1370,8 +1391,10 @@ static int fakefs_utime(struct mount *mount, const char *path, struct timespec a
 // shown, changed or copied, and other apps never see the guest's.
 
 // Begins a section and finds the file's inode: 0, or an error with the
-// section begun all the same.
-static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, bool write, inode_t *inode) {
+// section begun all the same. name is the attribute the call is about, NULL
+// for all of them.
+static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, const char *name, bool write,
+        inode_t *inode) {
     struct fakefs_db *fs = &mount->fakefs;
     if (write)
         db_begin_write(fs);
@@ -1380,13 +1403,15 @@ static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, boo
     // The caller's stat has made the entry of a file under a bind mount.
     *inode = fd != NULL ? fd->fake_inode : path_get_inode(fs, path);
     struct ish_stat ishstat;
-    return *inode != 0 && inode_read_stat_if_exist(fs, *inode, &ishstat) ? 0 : _ENOENT;
+    if (*inode == 0 || !inode_read_stat_if_exist(fs, *inode, &ishstat))
+        return _ENOENT;
+    return fd != NULL || name == NULL ? 0 : xattr_check(ishstat.mode, ishstat.uid, ishstat.gid, name, write);
 }
 
 static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
         size_t size) {
     inode_t inode;
-    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    ssize_t res = xattr_begin(mount, path, fd, name, false, &inode);
     if (res == 0)
         res = inode_xattr_get(&mount->fakefs, inode, name, value, size);
     return db_finish(&mount->fakefs, res);
@@ -1394,7 +1419,7 @@ static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd 
 
 static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
     inode_t inode;
-    ssize_t res = xattr_begin(mount, path, fd, false, &inode);
+    ssize_t res = xattr_begin(mount, path, fd, NULL, false, &inode);
     if (res == 0)
         res = inode_xattr_list(&mount->fakefs, inode, list, size, xattr_listed);
     return db_finish(&mount->fakefs, res);
@@ -1428,7 +1453,7 @@ static int xattr_change(struct mount *mount, const char *path, struct fd *fd, co
             return _EROFS;
     }
     inode_t inode;
-    int err = xattr_begin(mount, path, fd, true, &inode);
+    int err = xattr_begin(mount, path, fd, name, true, &inode);
     if (err == 0)
         err = value != NULL ? inode_xattr_set(&mount->fakefs, inode, name, value, size, flags) :
                 inode_xattr_remove(&mount->fakefs, inode, name);
@@ -1803,8 +1828,10 @@ static int fakefs_mount(struct mount *mount) {
         return err;
 
     err = fake_db_init(&mount->fakefs, db_path, mount->root_fd);
-    if (err < 0)
+    if (err < 0) {
+        close(mount->root_fd);
         return err;
+    }
 
     /* Store global reference for bind mount API */
     g_fakefs_mount = mount;

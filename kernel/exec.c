@@ -301,6 +301,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // look for an interpreter
     char *interp_name = NULL;
     struct fd *interp_fd = NULL;
+    bool replaced = false; // the old memory is gone
     bool interp_held = false; // fd_exec_begin
     exec_elf_header interp_header;
     exec_prg_header *interp_ph = NULL;
@@ -411,6 +412,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     struct mm *old_mm = current->mm;
     task_set_mm(current, new_mm);
     mm_release(old_mm);
+    replaced = true;
     unlock(&current->general_lock);
     write_wrlock(&current->mem->lock);
 
@@ -480,6 +482,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     current->mm->vdso = vdso_page << PAGE_BITS;
 
     // map empty vvar pages alongside the VDSO
+    err = _ENOMEM;
     page_t vvar_page = pt_find_hole(current->mem, VVAR_PAGES);
     if (vvar_page == BAD_PAGE)
         goto beyond_hope;
@@ -565,13 +568,13 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     addr_t p = sp;
 
     // argc
-    {uint64_t argc64 = argv.count; if (user_put(p, argc64)) return _EFAULT;}
+    {uint64_t argc64 = argv.count; if (user_put(p, argc64)) goto out_free_interp;}
     p += ELF_PTR_SIZE;
 
     // argv
     size_t argc = argv.count;
     while (argc-- > 0) {
-        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) return _EFAULT;}
+        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) goto out_free_interp;}
         argv_addr += user_strlen(argv_addr) + 1;
         p += ELF_PTR_SIZE;
     }
@@ -580,7 +583,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // envp
     size_t envc = envp.count;
     while (envc-- > 0) {
-        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) return _EFAULT;}
+        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) goto out_free_interp;}
         envp_addr += user_strlen(envp_addr) + 1;
         p += ELF_PTR_SIZE;
     }
@@ -589,7 +592,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // copy auxv
     current->mm->auxv_start = p;
     if (user_put(p, aux))
-        goto beyond_hope;
+        goto out_free_interp;
     p += sizeof(aux);
     current->mm->auxv_end = p;
 
@@ -629,6 +632,15 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
 
     err = 0;
 out_free_interp:
+    if (err < 0 && replaced) {
+        // There is no program to return the error to: the process ends by
+        // SIGSEGV, which neither the old one's handler nor its mask keeps
+        // off, as on Linux.
+        lock(&current->sighand->lock);
+        current->sighand->action[SIGSEGV_].handler = SIG_DFL_;
+        unlock(&current->sighand->lock);
+        force_signal(current, SIGSEGV_, SIGINFO_NIL);
+    }
     if (interp_name != NULL)
         free(interp_name);
     if (interp_held)
@@ -641,8 +653,7 @@ out_free_ph:
     free(ph);
     return err;
 
-beyond_hope:
-    // TODO force sigsegv
+beyond_hope: // with the memory locked
     write_wrunlock(&current->mem->lock);
     goto out_free_interp;
 }

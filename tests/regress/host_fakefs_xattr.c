@@ -5,7 +5,11 @@
 //   2. set, get, list and remove with Linux's flags, sizes and limits, by
 //      inode: through hard links and renames, gone with the inode;
 //   3. a rebuild, which gives every file a new inode number, takes them along;
-//   4. a full disk is ENOSPC to the guest, never the end of the app.
+//   4. a full disk is ENOSPC to the guest, never the end of the app;
+//   5. nor is one during the mount: an upgrade that only adds something waits
+//      for a later mount, any other and a rebuild fail the mount with ENOSPC
+//      and leave the database and the files as they were.
+// And without a root file system every path is missing, instead of an end.
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +19,8 @@
 #include <sqlite3.h>
 #include "fs/fake-db.h"
 #include "kernel/errno.h"
+#include "kernel/fs.h"
+#include "fs/fd.h"
 
 static int failures;
 #define CHECK(ok) do { if (!(ok)) { printf("FAIL line %d: %s\n", __LINE__, #ok); failures++; } } while (0)
@@ -219,7 +225,91 @@ static void full_disk(void) {
     stop();
 }
 
+// The database files grow by this many pages at most while a mount runs, as
+// sqlite3_auto_extension's hook sets it for the next connection.
+static long page_limit;
+static int limit_pages(sqlite3 *db, char **UNUSED(message), const struct sqlite3_api_routines *UNUSED(api)) {
+    char text[64];
+    snprintf(text, sizeof(text), "pragma max_page_count = %ld", page_limit);
+    return sqlite3_exec(db, text, NULL, NULL, NULL);
+}
+static int start_limited(long room) {
+    page_limit = number("pragma page_count") + room;
+    sqlite3_auto_extension((void (*)(void)) limit_pages);
+    memset(&fs, 0, sizeof(fs));
+    int err = fake_db_init(&fs, db_path, root_fd);
+    sqlite3_reset_auto_extension();
+    return err;
+}
+static ino_t host_inode(const char *path) {
+    struct stat stat;
+    return fstatat(root_fd, path + 1, &stat, 0) == 0 ? stat.st_ino : 0;
+}
+
+static void full_disk_mount(void) {
+    // From version 3 only additions: they wait.
+    sql("drop table xattrs; drop table bind_meta; drop trigger if exists xattrs_cleanup;"
+        "drop trigger if exists bind_meta_cleanup; delete from paths; delete from stats; pragma user_version=3; vacuum;");
+    CHECK(start_limited(0) == 0);
+    CHECK(number("pragma user_version") == 3);
+    sqlite3_exec(fs.db, "pragma max_page_count = 1000000", NULL, NULL, NULL);
+    inode_t f = make_file("/early");
+    CHECK(set(f, "user.a", "1", 1, 0) == _ENOSPC && set(f, "user.a", "1", 1, XATTR_REPLACE_) == _ENODATA);
+    CHECK(get(f, "user.a", NULL, 0) == _ENODATA && list(f, NULL, 0) == 0 && drop(f, "user.a") == _ENODATA);
+    CHECK(inode_of("/early") == f);
+    stop();
+    start();
+    CHECK(number("pragma user_version") == 5);
+    CHECK(inode_of("/early") == f && set(f, "user.a", "1", 1, 0) == 0);
+
+    // Hard links and enough files for a rebuild to need space.
+    db_begin_write(&fs);
+    path_link(&fs, "/early", "/link");
+    db_commit(&fs);
+    int fd = openat(root_fd, "link", O_WRONLY | O_CREAT, 0666); // a copy, as after a move to another disk
+    close(fd);
+    for (int i = 0; i < 300; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "/file-with-a-name-of-some-length-%d", i);
+        make_file(path);
+    }
+    stop();
+    sql("vacuum");
+    long paths = number("select count(*) from paths");
+    sql("update meta set db_inode = 1");
+    ino_t link_before = host_inode("/link");
+    CHECK(start_limited(2) == _ENOSPC && fs.db == NULL);
+    CHECK(number("select count(*) from paths") == paths && number("select count(*) from xattrs") == 1);
+    CHECK(number("select count(*) from sqlite_master where name like '%_old'") == 0);
+    CHECK(number("select db_inode from meta") == 1);
+    CHECK(host_inode("/link") != 0 && (host_inode("/link") == link_before || host_inode("/link") == host_inode("/early")));
+    start();
+    CHECK(number("select count(*) from paths") == paths);
+    CHECK(host_inode("/link") == host_inode("/early"));
+    CHECK(inode_of("/link") == inode_of("/early") && inode_of("/early") == host_inode("/early"));
+    CHECK(has(inode_of("/link"), "user.a", "1"));
+    stop();
+
+    // A version that changes what is there is needed: the mount fails.
+    sql("drop index inode_to_path; pragma user_version=0; vacuum;");
+    CHECK(start_limited(0) == _ENOSPC && fs.db == NULL);
+    CHECK(number("pragma user_version") == 0 && number("select count(*) from paths") == paths);
+    start();
+    CHECK(number("pragma user_version") == 5 && number("select count(*) from paths") == paths);
+    stop();
+}
+
+static void no_root(void) {
+    struct statbuf stat;
+    CHECK(generic_statat(AT_PWD, "/etc/resolv.conf", &stat, true) == _ENOENT);
+    CHECK(generic_open("/etc/resolv.conf", O_RDONLY_, 0) == ERR_PTR(_ENOENT));
+    CHECK(IS_ERR(generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_EXCL_, 0644)));
+    CHECK(generic_mkdirat(AT_PWD, "/etc", 0755) < 0 && generic_unlinkat(AT_PWD, "/etc") < 0);
+}
+
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    no_root();
     strcpy(dir, "/tmp/fakefs-xattr-XXXXXX");
     if (mkdtemp(dir) == NULL)
         return 1;
@@ -231,6 +321,7 @@ int main(void) {
     calls();
     rebuild();
     full_disk();
+    full_disk_mount();
     char command[128];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
     if (system(command) != 0)

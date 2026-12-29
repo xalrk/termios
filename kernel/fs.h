@@ -196,6 +196,21 @@ bool mount_writable(struct mount *mount);
 int mount_access_check(struct mount *mount, struct statbuf *stat, int mode);
 int mount_write_begin(struct mount *mount);
 void mount_write_end(struct mount *mount);
+// Names of a file system that are about to go or change. A bind mount shows
+// what has a name, so none is made of a name on its way. With name_goes, name
+// stands for nothing or for something else afterwards: EBUSY when a bind mount
+// shows it, where Linux keeps what it showed. Bind mounts follow the names
+// that only move (mounts_renamed). other may be NULL; both strings must stay
+// until mount_names_end. Waits for others who change the same names, or those
+// above or below them.
+struct mount_names {
+    struct list list;
+    struct mount *origin;
+    const char *name, *other;
+};
+int mount_names_begin(struct mount_names *names, struct mount *origin, const char *name, const char *other,
+        bool name_goes);
+void mount_names_end(struct mount_names *names);
 // The name src became dst (exchange: and dst src): bind mounts follow.
 void mounts_renamed(struct mount *origin, const char *src, const char *dst, bool exchange);
 // Whether a mount is mounted on the path or below it.
