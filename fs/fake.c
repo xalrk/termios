@@ -1484,6 +1484,38 @@ static int fakefs_removexattr(struct mount *mount, const char *path, struct fd *
     return xattr_change(mount, path, fd, name, NULL, 0, 0);
 }
 
+// The database gives an inode number again once its file is gone, and so does
+// the host: a file is known by its host file's number and birth time too.
+static int fakefs_handle_key(struct fd *fd, uint64_t *key) {
+    struct stat host;
+    if (fstat(fd->real_fd, &host) < 0)
+        return errno_map();
+    struct host_identity id;
+    host_identity(&host, fd->real_fd, NULL, &id);
+    host_identity_add_birth(fd->real_fd, NULL, &id);
+    *key = ((uint64_t) id.ino * UINT64_C(0x9e3779b97f4a7c15)) ^ (uint64_t) id.birth_ns;
+    return 0;
+}
+
+static int fakefs_handle_path(struct mount *mount, ino_t inode, char *path) {
+    struct fakefs_db *fs = &mount->fakefs;
+    db_begin_read(fs);
+    db_ensure_txn(fs);
+    sqlite3_stmt *stmt = fs->stmt.path_from_inode;
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64) inode);
+    int err = _ENOENT;
+    if (db_exec(fs, stmt)) {
+        const char *found = (const char *) sqlite3_column_text(stmt, 0);
+        if (found != NULL && strlen(found) < MAX_PATH) {
+            strcpy(path, found);
+            err = 0;
+        }
+    }
+    db_reset(fs, stmt);
+    db_commit(fs);
+    return err;
+}
+
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
@@ -1884,6 +1916,8 @@ const struct fs_ops fakefs = {
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
     .rename2 = fakefs_rename2,
+    .handle_key = fakefs_handle_key,
+    .handle_path = fakefs_handle_path,
     .symlink = fakefs_symlink,
     .mknod = fakefs_mknod,
 

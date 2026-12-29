@@ -8,6 +8,11 @@
 struct mount;
 struct fd;
 
+struct gone_name {
+    ino_t dir;
+    char name[256];
+};
+
 struct inode_data {
     unsigned refcount;
     bool orphan_pending; // protected by inodes_lock, set on namespace removal
@@ -29,6 +34,9 @@ struct inode_data {
     // and the list of them, under that file's lock.
     atomic_uint leased;
     struct list leases;
+    // The last name taken from the file while it is open, for inotify
+    // (inodes_lock).
+    struct gone_name *gone;
 
     lock_t lock;
 };
@@ -51,6 +59,10 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t inode);
 void inode_check_orphaned(struct mount *mount, ino_t ino);
 // true while something (an open file, a lock, a socket name) holds the inode
 bool inode_in_use(struct mount *mount, ino_t ino);
+// Notes that the file, if something holds it, was called name in dir until
+// now; and what was noted last, false if nothing.
+void inode_name_gone(struct mount *mount, ino_t ino, ino_t dir, const char *name);
+bool inode_gone_name(struct inode_data *inode, struct gone_name *out);
 // A program started from the file, or one fewer (delta +1 or -1).
 void inode_executing_add(struct inode_data *inode, int delta);
 // Whether a running program was started from the file (see executing).

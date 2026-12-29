@@ -243,9 +243,8 @@ static struct fd *reopen_fd(struct fd *old, int flags) {
     return tmpfs_reopen(old, flags);
 }
 
-// /proc/self/fd/N names the open file itself: one without a path, which
-// reading the link could not find again, is opened from its descriptor.
-static struct fd *reopen_own_fd(const char *path, int flags) {
+// The descriptor of this process that path, /proc/self/fd/N, names, or NULL.
+static struct fd *own_fd_named(const char *path) {
     int n, end = 0;
     if ((sscanf(path, "/proc/self/fd/%d%n", &n, &end) != 1 || path[end] != '\0') &&
             (sscanf(path, "/dev/fd/%d%n", &n, &end) != 1 || path[end] != '\0')) {
@@ -253,9 +252,15 @@ static struct fd *reopen_own_fd(const char *path, int flags) {
         if (sscanf(path, "/proc/%d/fd/%d%n", &pid, &n, &end) != 2 || path[end] != '\0' || pid != current->tgid)
             return NULL;
     }
+    return f_get_retained(n);
+}
+
+// /proc/self/fd/N names the open file itself: one without a path, which
+// reading the link could not find again, is opened from its descriptor.
+static struct fd *reopen_own_fd(const char *path, int flags) {
     if (flags & O_NOFOLLOW_)
         return NULL;
-    struct fd *old FD_REF = f_get_retained(n);
+    struct fd *old FD_REF = own_fd_named(path);
     return old == NULL ? NULL : reopen_fd(old, flags);
 }
 
@@ -268,6 +273,19 @@ static struct fd *reopen_linked_fd(int flags) {
         return ERR_PTR(err == _EPERM ? _EACCES : _ENOENT);
     struct fd *fd = reopen_fd(old, flags);
     return fd == NULL ? ERR_PTR(_ENXIO) : fd;
+}
+
+// Hands a file just opened to the program.
+static fd_t open_install(struct fd *fd, dword_t flags) {
+    if (!(flags & O_PATH_)) {
+        fd->fsnotify_flags |= FSNOTIFY_FD_OPENED;
+        if (fsnotify_active()) {
+            fsnotify_fd_event(fd, IN_OPEN_);
+            if (fd->fsnotify_flags & FSNOTIFY_FD_TRUNCATED)
+                fsnotify_fd_event(fd, IN_MODIFY_);
+        }
+    }
+    return f_install(fd, flags);
 }
 
 static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, const struct open_walk *how) {
@@ -298,15 +316,7 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);
     }
-    if (!(flags & O_PATH_)) {
-        fd->fsnotify_flags |= FSNOTIFY_FD_OPENED;
-        if (fsnotify_active()) {
-            fsnotify_fd_event(fd, IN_OPEN_);
-            if (fd->fsnotify_flags & FSNOTIFY_FD_TRUNCATED)
-                fsnotify_fd_event(fd, IN_MODIFY_);
-        }
-    }
-    return f_install(fd, flags);
+    return open_install(fd, flags);
 }
 
 fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
@@ -375,6 +385,100 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     return do_openat(at_f, path_addr, (dword_t) how.flags, (mode_t_) how.mode, &walk);
 }
 
+// File handles: name_to_handle_at gives a file a name of bytes that stays good
+// when it is moved, and that open_by_handle_at, for root only, opens. Only for
+// file systems on which an inode number with its key is one file for good.
+#define MAX_HANDLE_SZ_ 128
+#define HANDLE_FILE_ 1    // handle_data
+#define HANDLE_ID_ONLY_ 2 // the same, to compare only (AT_HANDLE_FID)
+#define AT_HANDLE_MNT_ID_UNIQUE_ 0x001
+#define AT_HANDLE_CONNECTABLE_ 0x002
+#define AT_HANDLE_FID_ 0x200
+
+struct handle_head {
+    dword_t bytes;
+    int_t type;
+};
+struct handle_data {
+    uint64_t inode, key;
+};
+
+int_t sys_name_to_handle_at(fd_t at_f, addr_t path_addr, addr_t handle_addr, addr_t mount_id_addr, int_t flags) {
+    if ((flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH_ | AT_HANDLE_MNT_ID_UNIQUE_ | AT_HANDLE_CONNECTABLE_ | AT_HANDLE_FID_)) ||
+            ((flags & AT_HANDLE_FID_) && (flags & AT_HANDLE_CONNECTABLE_)))
+        return _EINVAL;
+    char path[MAX_PATH];
+    int err = user_read_path(path_addr, path, sizeof(path));
+    if (err < 0)
+        return err;
+    STRACE("name_to_handle_at(%d, \"%s\", %#x, %#x, %#x)", at_f, path, handle_addr, mount_id_addr, flags);
+    struct fd *at FD_REF = at_fd(at_f, path);
+    if (at == NULL)
+        return _EBADF;
+    struct fd *file FD_REF = NULL;
+    if (path[0] == '\0' && (flags & AT_EMPTY_PATH_)) {
+        file = at == AT_PWD ? generic_open(".", O_PATH_, 0) : fd_retain(at);
+    } else {
+        file = generic_openat(at, path, O_PATH_ | (flags & AT_SYMLINK_FOLLOW_ ? 0 : O_NOFOLLOW_), 0);
+    }
+    if (IS_ERR(file)) {
+        err = PTR_ERR(file);
+        file = NULL;
+        return err;
+    }
+    struct handle_data data = {.inode = file->inode != NULL ? file->inode->number : 0};
+    err = fd_handle_key(file, &data.key);
+    // One only to compare needs no way back to the file.
+    if (err == _EOPNOTSUPP && (flags & AT_HANDLE_FID_) && file->inode != NULL)
+        err = 0;
+    if (err < 0)
+        return err;
+    struct handle_head head;
+    if (user_get(handle_addr, head))
+        return _EFAULT;
+    if (head.bytes > MAX_HANDLE_SZ_)
+        return _EINVAL;
+    bool fits = head.bytes >= sizeof(data);
+    head.bytes = sizeof(data);
+    head.type = flags & AT_HANDLE_FID_ ? HANDLE_ID_ONLY_ : HANDLE_FILE_;
+    uint64_t mount_id = fd_mount(file)->id;
+    int_t short_id = (int_t) mount_id;
+    if (flags & AT_HANDLE_MNT_ID_UNIQUE_ ? user_put(mount_id_addr, mount_id) : user_put(mount_id_addr, short_id))
+        return _EFAULT;
+    if (user_put(handle_addr, head) || (fits && user_write(handle_addr + sizeof(head), &data, sizeof(data))))
+        return _EFAULT;
+    return fits ? 0 : _EOVERFLOW;
+}
+
+fd_t sys_open_by_handle_at(fd_t mount_f, addr_t handle_addr, dword_t flags) {
+    STRACE("open_by_handle_at(%d, %#x, %#x)", mount_f, handle_addr, flags);
+    struct handle_head head;
+    if (user_get(handle_addr, head))
+        return _EFAULT;
+    if (head.bytes == 0 || head.bytes > MAX_HANDLE_SZ_)
+        return _EINVAL;
+    struct fd *at FD_REF = at_fd(mount_f, "");
+    if (at == NULL)
+        return _EBADF;
+    // A handle can be guessed, and leads past the permissions of every
+    // directory on the way.
+    if (!fs_superuser() || !(task_cap_effective(current) >> CAP_DAC_READ_SEARCH_ & 1))
+        return _EPERM;
+    struct handle_data data;
+    if (head.type != HANDLE_FILE_ || head.bytes != sizeof(data))
+        return _ESTALE;
+    if (user_read(handle_addr + sizeof(head), &data, sizeof(data)))
+        return _EFAULT;
+    struct fd *in FD_REF = at == AT_PWD ? generic_open(".", O_PATH_, 0) : fd_retain(at);
+    if (IS_ERR(in)) {
+        int err = PTR_ERR(in);
+        in = NULL;
+        return err;
+    }
+    struct fd *fd = generic_open_handle(in, (ino_t) data.inode, data.key, (int) flags);
+    return IS_ERR(fd) ? PTR_ERR(fd) : open_install(fd, flags);
+}
+
 #define MFD_CLOEXEC_ 0x0001U
 #define MFD_ALLOW_SEALING_ 0x0002U
 #define MFD_NOEXEC_SEAL_ 0x0008U
@@ -437,7 +541,6 @@ dword_t sys_readlink(addr_t path_addr, addr_t buf_addr, dword_t bufsize) {
     return sys_readlinkat(AT_FDCWD_, path_addr, buf_addr, bufsize);
 }
 
-#define AT_SYMLINK_FOLLOW_ 0x400
 dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr, dword_t flags) {
     if (flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH_))
         return _EINVAL;
@@ -460,10 +563,19 @@ dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_add
     if ((flags & AT_EMPTY_PATH_) && src[0] == '\0') {
         if (src_at == AT_PWD || S_ISDIR(src_at->type))
             return _EPERM;
+        if (tmpfs_is_nameless(src_at))
+            return generic_link_open(src_at, dst_at, dst);
         int err = generic_getpath(src_at, src);
         if (err < 0)
             return err;
         return generic_linkat(AT_PWD, src, dst_at, dst, false);
+    }
+    // The link of a descriptor in /proc, how a file made with O_TMPFILE gets
+    // its name.
+    if (flags & AT_SYMLINK_FOLLOW_) {
+        struct fd *own FD_REF = own_fd_named(src);
+        if (own != NULL && tmpfs_is_nameless(own))
+            return generic_link_open(own, dst_at, dst);
     }
     return generic_linkat(src_at, src, dst_at, dst, flags & AT_SYMLINK_FOLLOW_);
 }
@@ -1611,6 +1723,10 @@ dword_t sys_utimensat(fd_t at_f, addr_t path_addr, addr_t times_addr, dword_t fl
         struct timespec_ times[2];
         if (user_get(times_addr, times))
             return _EFAULT;
+        for (int i = 0; i < 2; i++) {
+            if ((uint64_t) times[i].nsec >= 1000000000 && times[i].nsec != UTIME_NOW_ && times[i].nsec != UTIME_OMIT_)
+                return _EINVAL;
+        }
         atime = convert_timespec(times[0]);
         mtime = convert_timespec(times[1]);
     }
@@ -1626,6 +1742,8 @@ dword_t sys_utimes(addr_t path_addr, addr_t times_addr) {
         struct timeval_ times[2];
         if (user_get(times_addr, times))
             return _EFAULT;
+        if ((uint64_t) times[0].usec >= 1000000 || (uint64_t) times[1].usec >= 1000000)
+            return _EINVAL;
         atime = convert_timeval(times[0]);
         mtime = convert_timeval(times[1]);
     }

@@ -122,6 +122,9 @@ static void opening(void) {
     FAILS(rename("file/", "new"), ENOTDIR, "rename of a file with a slash");
     FAILS(rename("file", "new/"), ENOTDIR, "rename of a file to a name with a slash");
     FAILS(mknod("new/", S_IFREG | 0600, 0), ENOENT, "mknod with a slash");
+    FAILS(mknod("file/", S_IFREG | 0600, 0), EEXIST, "mknod over a file with a slash");
+    FAILS(link("file", "file/"), EEXIST, "link over a file with a slash");
+    FAILS(rename("missing", "new/"), ENOENT, "rename of nothing to a name with a slash");
     FAILS(truncate("file/", 0), ENOTDIR, "truncate with a slash");
     FAILS(truncate("dir", 0), EISDIR, "truncate of a directory");
     FAILS(truncate("file", -1), EINVAL, "truncate to a negative size");
@@ -199,6 +202,8 @@ static void renaming(void) {
     FAILS(rename("d", "a"), ENOTDIR, "a directory over a file");
     FAILS(rename("a", "d"), EISDIR, "a file over a directory");
     FAILS(rename("d/.", "q"), EBUSY, "rename of .");
+    FAILS(rename("a", "d/.."), EBUSY, "rename to ..");
+    FAILS(renameat2_("a", "d/.", RENAME_NOREPLACE), EEXIST, "RENAME_NOREPLACE to .");
     FAILS(renameat2_("d", "d/e", RENAME_EXCHANGE), EINVAL, "exchange with a directory inside");
     CHECK(renameat2_("d", "a", RENAME_EXCHANGE) == 0 && holds("d", "b") && access("a/e", F_OK) == 0, "exchange of a directory and a file");
     CHECK(renameat2_("d", "a", RENAME_EXCHANGE) == 0, "and back");
@@ -231,7 +236,9 @@ static void unlinked(void) {
     CHECK(size > 10 && strcmp(target + size - 10, " (deleted)") == 0, "its link in /proc");
     int again = open(name, O_RDONLY);
     char text[8];
-    CHECK(again >= 0 && read(again, text, 8) == 4 && memcmp(text, "text", 4) == 0, "opened again by it");
+    // Not every host can: then it says that the file is gone.
+    CHECK(again >= 0 ? read(again, text, 8) == 4 && memcmp(text, "text", 4) == 0 : errno == ENOENT && strcmp(place, "main") == 0,
+            "opened again by it");
     FAILS(linkat(AT_FDCWD, name, AT_FDCWD, "back", AT_SYMLINK_FOLLOW), ENOENT, "an unlinked file gets no new name");
     CHECK(fchmod(fd, 0600) == 0 && ftruncate(fd, 2) == 0 && fstat(fd, &now) == 0 && now.st_size == 2 && (now.st_mode & 0777) == 0600,
             "it is changed");

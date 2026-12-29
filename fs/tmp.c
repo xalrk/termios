@@ -126,6 +126,7 @@ struct tmp_inode {
     // path of the last name, kept when the last name goes while the inode
     // is still open, for getpath (fs->lock)
     char *deleted_path;
+    bool nameless; // made with O_TMPFILE: may get its first name (fs->lock)
 };
 
 // An extended attribute, charged like the rest of the metadata: the names and
@@ -1521,6 +1522,49 @@ fail:
     return ERR_PTR(err);
 }
 
+// O_TMPFILE. With O_EXCL the file never gets a name.
+static struct fd *tmpfs_open_nameless(struct mount *mount, const char *path, int flags, int mode) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    char name[MAX_PATH + 64];
+    lock(&fs->lock);
+    struct tmp_inode *dir = walk(fs, path), *inode = NULL;
+    int err = IS_ERR(dir) ? PTR_ERR(dir) : !S_ISDIR(dir->stat.mode) ? _ENOTDIR :
+        !inode_may(dir, AC_W | AC_X) ? _EACCES : build_path(fs, dir, name, MAX_PATH);
+    if (err == 0) {
+        mode_t_ new_mode = S_IFREG | (mode & 07777);
+        uid_t_ gid = new_file_gid(dir->stat.mode, dir->stat.gid, &new_mode);
+        inode = inode_new(fs, new_mode);
+        if (IS_ERR(inode)) {
+            err = PTR_ERR(inode);
+        } else {
+            inode->stat.gid = gid;
+            inode->stat.nlink = 0;
+            inode->nameless = !(flags & O_EXCL_);
+            tmp_inode_get(inode);
+            // What /proc/PID/fd shows of it.
+            size_t n = strlen(name);
+            snprintf(name + n, sizeof(name) - n, "/#%llu (deleted)", (unsigned long long) inode->stat.inode);
+            if (strlen(name) < MAX_PATH && meta_charge(fs, strlen(name) + 1) == 0) {
+                inode->deleted_path = strdup(name);
+                if (inode->deleted_path == NULL)
+                    meta_uncharge(fs, strlen(name) + 1);
+            }
+        }
+    }
+    unlock(&fs->lock);
+    if (err < 0) {
+        free(fd);
+        return ERR_PTR(err);
+    }
+    fd->tmpfs.inode = inode;
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    return fd;
+}
+
 static void stat_copy(struct tmp_inode *inode, struct statbuf *stat) {
     lock(&inode->lock);
     *stat = inode->stat;
@@ -1691,6 +1735,79 @@ static int tmpfs_link(struct mount *mount, const char *src, const char *dst) {
     if (err == 0)
         inode_add_nlink(inode, 1);
 out:
+    unlock(&fs->lock);
+    return err;
+}
+
+bool tmpfs_is_nameless(struct fd *fd) {
+    if (fd->ops != &tmpfs_fdops || !S_ISREG(fd->tmpfs.inode->stat.mode))
+        return false;
+    struct statbuf stat;
+    stat_copy(fd->tmpfs.inode, &stat);
+    return stat.nlink == 0;
+}
+
+int tmpfs_link_open(struct fd *fd, const char *dst) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    struct tmp_fs *fs = inode->fs;
+    char name[MAX_NAME + 1];
+    lock(&fs->lock);
+    struct tmp_inode *dir = walk_parent(fs, dst, name);
+    int err = dir == ERR_PTR(_EBUSY) ? _EEXIST : IS_ERR(dir) ? PTR_ERR(dir) :
+        dir_find(dir, name) != NULL ? _EEXIST : !inode->nameless ? _ENOENT : dir_link(dir, name, inode);
+    if (err == 0) {
+        inode->nameless = false;
+        inode_add_nlink(inode, 1);
+        // Its place is that name's from now on, also once it is deleted.
+        if (inode->deleted_path != NULL) {
+            meta_uncharge(fs, strlen(inode->deleted_path) + 1);
+            free(inode->deleted_path);
+            inode->deleted_path = NULL;
+        }
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
+// Inode numbers are never given twice (inode_new): they need no key.
+static int tmpfs_handle_key(struct fd *UNUSED(fd), uint64_t *key) {
+    *key = 0;
+    return 0;
+}
+
+static int tmpfs_handle_path(struct mount *mount, ino_t number, char *path) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err = fs->root->stat.inode == number ? 0 : _ENOENT;
+    path[0] = '\0';
+    // Through every directory and its entries, and up again by the entry that
+    // names the directory.
+    struct tmp_inode *dir = fs->root;
+    struct list *at = dir->children.next;
+    while (err < 0) {
+        if (at == &dir->children) {
+            if (dir == fs->root)
+                break;
+            struct tmp_dirent *up = inode_name(dir);
+            if (up == NULL)
+                break;
+            dir = up->dir;
+            at = up->dir_link.next;
+            continue;
+        }
+        struct tmp_dirent *entry = list_entry(at, struct tmp_dirent, dir_link);
+        at = at->next;
+        if (entry->removed)
+            continue;
+        if (entry->inode->stat.inode == number) {
+            err = build_path(fs, entry->inode, path, MAX_PATH);
+            break;
+        }
+        if (S_ISDIR(entry->inode->stat.mode)) {
+            dir = entry->inode;
+            at = dir->children.next;
+        }
+    }
     unlock(&fs->lock);
     return err;
 }
@@ -2656,6 +2773,9 @@ const struct fs_ops tmpfs = {
     .rmdir = tmpfs_rmdir,
     .rename = tmpfs_rename,
     .rename2 = tmpfs_rename2,
+    .open_nameless = tmpfs_open_nameless,
+    .handle_key = tmpfs_handle_key,
+    .handle_path = tmpfs_handle_path,
     .symlink = tmpfs_symlink,
     .mknod = tmpfs_mknod,
     .mkdir = tmpfs_mkdir,

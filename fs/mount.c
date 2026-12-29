@@ -747,6 +747,18 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     if (err < 0)
         return err;
 
+    // A descriptor in /proc that is open on such a link itself (O_PATH with
+    // O_NOFOLLOW) leads to no place in a file system, only to that link.
+    char link[MAX_PATH];
+    int link_pid, link_fd, end = 0;
+    if (path_normalize(AT_PWD, point_raw, link, N_SYMLINK_NOFOLLOW) == 0 &&
+            sscanf(link, "/proc/%d/fd/%d%n", &link_pid, &link_fd, &end) == 2 && link[end] == '\0') {
+        int fd_err;
+        struct fd *fd FD_REF = task_fd_take(link_pid, link_fd, NULL, NULL, &fd_err);
+        if (fd != NULL && S_ISLNK(fd->type))
+            return _ENOENT;
+    }
+
     if (flags & MS_REMOUNT_) {
         lock(&mounts_lock);
         err = mount_remount(point, flags, data);

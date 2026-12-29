@@ -39,6 +39,7 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t ino) {
         atomic_init(&inode->readers, 0);
         atomic_init(&inode->leased, 0);
         list_init(&inode->leases);
+        inode->gone = NULL;
         cond_init(&inode->posix_unlock);
         list_init(&inode->posix_locks);
         list_init(&inode->chain);
@@ -74,6 +75,32 @@ bool inode_in_use(struct mount *mount, ino_t ino) {
     return in_use;
 }
 
+void inode_name_gone(struct mount *mount, ino_t ino, ino_t dir, const char *name) {
+    struct gone_name *gone = malloc(sizeof(*gone));
+    if (gone == NULL)
+        return;
+    gone->dir = dir;
+    strlcpy(gone->name, name, sizeof(gone->name));
+    lock(&inodes_lock);
+    struct inode_data *inode = inode_get_data(mount, ino);
+    if (inode != NULL) {
+        struct gone_name *old = inode->gone;
+        inode->gone = gone;
+        gone = old;
+    }
+    unlock(&inodes_lock);
+    free(gone);
+}
+
+bool inode_gone_name(struct inode_data *inode, struct gone_name *out) {
+    lock(&inodes_lock);
+    bool found = inode->gone != NULL;
+    if (found)
+        *out = *inode->gone;
+    unlock(&inodes_lock);
+    return found;
+}
+
 void inode_executing_add(struct inode_data *inode, int delta) {
     lock(&inodes_lock);
     inode->executing += delta;
@@ -106,6 +133,7 @@ void inode_release(struct inode_data *inode) {
         if (fsnotify_active())
             fsnotify_inode_released(inode->mount, inode->number);
         mount_release(inode->mount);
+        free(inode->gone);
         free(inode);
     } else {
         unlock(&inode->lock);
