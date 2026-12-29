@@ -1,0 +1,229 @@
+#include "fs/proc.h"
+#include "fs/proc/ish.h"
+#include "kernel/errno.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <inttypes.h>
+#include <time.h>
+
+const char *proc_ish_version = "";
+char **(*get_all_defaults_keys)(void);
+char *(*get_friendly_name)(const char *name);
+char *(*get_underlying_name)(const char *name);
+bool (*get_user_default)(const char *name, char **buffer, size_t *size);
+bool (*set_user_default)(const char *name, char *buffer, size_t size);
+bool (*remove_user_default)(const char *name);
+char *(*get_documents_directory)(void);
+bool (*user_default_guest_writable)(const char *name);
+
+static int proc_ish_show_colors(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf,
+                "\x1B[30m" "iSH" "\x1B[39m "
+                "\x1B[31m" "iSH" "\x1B[39m "
+                "\x1B[32m" "iSH" "\x1B[39m "
+                "\x1B[33m" "iSH" "\x1B[39m "
+                "\x1B[34m" "iSH" "\x1B[39m "
+                "\x1B[35m" "iSH" "\x1B[39m "
+                "\x1B[36m" "iSH" "\x1B[39m "
+                "\x1B[37m" "iSH" "\x1B[39m" "\n\x1B[7m"
+                "\x1B[40m" "iSH" "\x1B[39m "
+                "\x1B[41m" "iSH" "\x1B[39m "
+                "\x1B[42m" "iSH" "\x1B[39m "
+                "\x1B[43m" "iSH" "\x1B[39m "
+                "\x1B[44m" "iSH" "\x1B[39m "
+                "\x1B[45m" "iSH" "\x1B[39m "
+                "\x1B[46m" "iSH" "\x1B[39m "
+                "\x1B[47m" "iSH" "\x1B[39m" "\x1B[0m\x1B[1m\n"
+                "\x1B[90m" "iSH" "\x1B[39m "
+                "\x1B[91m" "iSH" "\x1B[39m "
+                "\x1B[92m" "iSH" "\x1B[39m "
+                "\x1B[93m" "iSH" "\x1B[39m "
+                "\x1B[94m" "iSH" "\x1B[39m "
+                "\x1B[95m" "iSH" "\x1B[39m "
+                "\x1B[96m" "iSH" "\x1B[39m "
+                "\x1B[97m" "iSH" "\x1B[39m" "\n\x1B[7m"
+                "\x1B[100m" "iSH" "\x1B[39m "
+                "\x1B[101m" "iSH" "\x1B[39m "
+                "\x1B[102m" "iSH" "\x1B[39m "
+                "\x1B[103m" "iSH" "\x1B[39m "
+                "\x1B[104m" "iSH" "\x1B[39m "
+                "\x1B[105m" "iSH" "\x1B[39m "
+                "\x1B[106m" "iSH" "\x1B[39m "
+                "\x1B[107m" "iSH" "\x1B[39m" "\x1B[0m\n"
+                );
+    return 0;
+}
+
+static int proc_ish_show_documents(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    if (get_documents_directory == NULL) {
+        proc_printf(buf, "\n");
+        return 0;
+    }
+    char *directory = get_documents_directory();
+    proc_printf(buf, "%s\n", directory);
+    free(directory);
+    return 0;
+}
+
+static void proc_ish_defaults_getname(struct proc_entry *entry, char *buf) {
+    strcpy(buf, entry->name);
+}
+
+static int proc_ish_defaults_readlink(struct proc_entry *entry, char *buf) {
+    char *name = get_underlying_name(entry->name);
+    sprintf(buf, "../.defaults/%s", name);
+    free(name);
+    return 0;
+}
+
+static int proc_ish_underlying_defaults_show(struct proc_entry *entry, struct proc_data *data) {
+    size_t size;
+    char *buffer;
+    if (get_user_default == NULL || !get_user_default(entry->name, &buffer, &size))
+        return _EIO;
+    proc_buf_append(data, buffer, size);
+    free(buffer);
+    return 0;
+}
+
+// Guest programs may change only the keys the app lists as writable.
+static bool guest_may_change_default(const char *name) {
+    return user_default_guest_writable != NULL && user_default_guest_writable(name);
+}
+
+static ssize_t proc_ish_underlying_defaults_write(struct proc_entry *entry, struct proc_data *data,
+        off_t UNUSED(offset)) {
+    if (!guest_may_change_default(entry->name))
+        return _EACCES;
+    if (set_user_default == NULL || !set_user_default(entry->name, data->data, data->size))
+        return _EIO;
+    return (ssize_t) data->size;
+}
+
+static int proc_ish_underlying_defaults_unlink(struct proc_entry *entry) {
+    if (!guest_may_change_default(entry->name))
+        return _EACCES;
+    return (remove_user_default != NULL && remove_user_default(entry->name)) ? 0 : _EIO;
+}
+
+static int proc_ish_defaults_unlink(struct proc_entry *entry) {
+    if (get_underlying_name == NULL)
+        return _EIO;
+    char *name = get_underlying_name(entry->name);
+    int err = _EIO;
+    if (name == NULL)
+        err = _ENOENT;
+    else if (!guest_may_change_default(name))
+        err = _EACCES;
+    else if (remove_user_default != NULL && remove_user_default(name))
+        err = 0;
+    free(name);
+    return err;
+}
+
+struct proc_dir_entry proc_ish_underlying_defaults_fd = { NULL,
+    .getname = proc_ish_defaults_getname,
+    .show = proc_ish_underlying_defaults_show,
+    .pwrite = proc_ish_underlying_defaults_write,
+    .unlink = proc_ish_underlying_defaults_unlink,
+};
+struct proc_dir_entry proc_ish_defaults_fd = { NULL, S_IFLNK,
+    .getname = proc_ish_defaults_getname,
+    .readlink = proc_ish_defaults_readlink,
+    .unlink = proc_ish_defaults_unlink,
+};
+
+static void get_child_names(struct proc_entry *entry, unsigned long index) {
+    if (index == 0 || entry->child_names == NULL) {
+        if (entry->child_names != NULL)
+            free_string_array(entry->child_names);
+        if (get_all_defaults_keys == NULL) {
+            entry->child_names = NULL;
+        } else {
+            entry->child_names = get_all_defaults_keys();
+        }
+    }
+}
+
+static bool proc_ish_underlying_defaults_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
+    get_child_names(entry, *index);
+    if (entry->child_names == NULL || entry->child_names[*index] == NULL)
+        return false;
+    next_entry->meta = &proc_ish_underlying_defaults_fd;
+    next_entry->name = strdup(entry->child_names[*index]);
+    (*index)++;
+    return true;
+}
+
+static bool proc_ish_defaults_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
+    get_child_names(entry, *index);
+    char *friendly_name;
+    do {
+        const char *name = NULL;
+        if (entry->child_names != NULL) {
+            name = entry->child_names[*index];
+        }
+        if (name == NULL)
+            return false;
+        friendly_name = get_friendly_name(name);
+        (*index)++;
+    } while (friendly_name == NULL);
+    next_entry->meta = &proc_ish_defaults_fd;
+    next_entry->name = friendly_name;
+    return true;
+}
+
+static int proc_ish_show_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "%s\n", proc_ish_version);
+    return 0;
+}
+
+// Read-only observation for diagnostic clock correlation. Does not initialize
+// the backend, allocate executable memory, or alter any clock/policy state.
+static int proc_ish_profile_clock(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) < 0 || t.tv_sec < 0 ||
+            t.tv_nsec < 0 || t.tv_nsec >= 1000000000L ||
+            (uint64_t)t.tv_sec > (UINT64_MAX - (uint64_t)t.tv_nsec) / 1000000000ULL)
+        return _EIO;
+    uint64_t ns = (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+    proc_printf(buf, "{\"schema\":1,\"clock\":\"monotonic\",\"ns\":\"%" PRIu64 "\"}\n", ns);
+    return 0;
+}
+
+#ifdef ISH_JIT
+#include "asbestos/guest-arm64/jit.h"
+static int proc_ish_jit_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    char *text = malloc(16384);
+    if (!text) return _ENOMEM;
+    jit_describe(text, 16384);
+    proc_printf(buf, "%s", text);
+    free(text);
+    return 0;
+}
+static int proc_ish_jit_layout_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    char text[2048];
+    jit_layout_describe(text,sizeof(text));
+    proc_printf(buf,"%s",text);
+    return 0;
+}
+static ssize_t proc_ish_jit_update(struct proc_entry *UNUSED(entry), struct proc_data *buf,
+                                  off_t UNUSED(offset)) {
+    return jit_control(buf->data, buf->size) ? (ssize_t)buf->size : _EINVAL;
+}
+#endif
+struct proc_children proc_ish_children = PROC_CHILDREN({
+#ifdef ISH_JIT
+    {"jit", S_IFREG | 0644, .show = proc_ish_jit_show, .pwrite = proc_ish_jit_update},
+    {"jit-layout", S_IFREG | 0444, .show = proc_ish_jit_layout_show},
+#endif
+    {"profile-clock", S_IFREG | 0444, .show = proc_ish_profile_clock},
+    {"colors", .show = proc_ish_show_colors},
+    {".defaults", S_IFDIR, .readdir = proc_ish_underlying_defaults_readdir},
+    {"defaults", S_IFDIR, .readdir = proc_ish_defaults_readdir},
+    {"documents", .show = proc_ish_show_documents},
+    {"version", .show = proc_ish_show_version},
+});

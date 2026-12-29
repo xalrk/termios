@@ -1,0 +1,13 @@
+diff --git a/asbestos/guest-arm64/gadgets-aarch64/control.S b/asbestos/guest-arm64/gadgets-aarch64/control.S
+index 8b1a21e3..68a920fe 100644
+--- a/asbestos/guest-arm64/gadgets-aarch64/control.S
++++ b/asbestos/guest-arm64/gadgets-aarch64/control.S
+@@ -102,8 +102,6 @@
+     // A block retired since it was cached is a miss: retiring does not wipe
+     // the caches, and the block stays allocated while this thread holds
+     // jetsam_lock (asbestos.h, rules 2 and 3).
+-    ldrb w12, [x9, #FIBER_BLOCK_is_jetsam]
+-    cbnz w12, \miss
+     // Hit: count the transition and check for a poke as inline_chain does.
+     ldr w8, [_cpu, #CPU_cycle]
+     add w8, w8, #1

@@ -1,0 +1,30 @@
+#!/usr/bin/python3 -I
+# termios job: queue and inspect jobs for termios jobd. The implementation is
+# in termios jobd, next to this file or in /usr/local/bin. See docs/JOB_SPOOL.md.
+#
+# This file is part of Termios and is distributed under the GNU General Public
+# License version 3 with the additional terms in LICENSE.IOS.
+
+import os
+import sys
+
+sys.dont_write_bytecode = True
+
+
+def load():
+    import importlib.machinery
+    import importlib.util
+    here = os.path.dirname(os.path.realpath(__file__))
+    for path in (os.path.join(here, "termios-jobd"), "/usr/local/bin/termios-jobd", "/usr/bin/termios-jobd"):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("termios_jobd", path)
+            spec = importlib.util.spec_from_loader("termios_jobd", loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            return module
+    sys.stderr.write("termios job: termios-jobd not found next to %s or in /usr/local/bin\n" % __file__)
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    sys.exit(load().cli_main(sys.argv[1:]))

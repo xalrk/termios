@@ -1,0 +1,12 @@
+# Thread sanitizer suppression for one lock-order pair, used by
+# .github/workflows/sanitizer-tests.yml.
+#
+# A thread inside cpu_step_to_interrupt holds jetsam_lock for reading and may
+# take mem->lock for writing (copy-on-write, lazy commit); at a quantum end a
+# thread holding mem->lock for reading takes jetsam_lock for writing. This
+# cannot deadlock because jetsam_lock is only ever write-locked with trylock
+# and mem->lock writers retry with trylock (util/sync.h), so neither lock ever
+# has a queued writer. A blocking write lock on jetsam_lock would deadlock on
+# a writer-preferring rwlock; see jetsam_lock in asbestos/asbestos.h.
+deadlock:jetsam_read_lock
+deadlock:jetsam_try_write_lock

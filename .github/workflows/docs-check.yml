@@ -1,0 +1,43 @@
+name: Documentation check
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - docs/manual
+      - integration
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Links, anchors, style and command coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests of the checker
+        run: python3 -m unittest discover -s tools/docs-check -p 'test_*.py'
+
+      - name: Local link targets
+        run: python3 tools/docs-check/docs_check.py links README.md docs tools
+
+      - name: Anchors
+        run: python3 tools/docs-check/docs_check.py anchors
+
+      - name: Style of the maintained documents
+        run: |
+          python3 tools/docs-check/docs_check.py style
+          python3 tools/docs-check/docs_check.py style docs/guest-commands/*.md docs/manual/*.md
+
+      - name: termios subcommands against app/GuestCommands.m
+        run: python3 tools/docs-check/docs_check.py commands

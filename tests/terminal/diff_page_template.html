@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{NONCE}}'; style-src 'nonce-{{NONCE}}'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Diff</title>
+</head><body>
+<script type="application/json" id="termios-diff-data">{{DATA}}</script>
+<script nonce="{{NONCE}}">{{SCRIPT}}
+TermiosDiff.start(document);</script>
+</body></html>

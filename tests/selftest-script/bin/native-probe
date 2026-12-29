@@ -1,0 +1,41 @@
+#!/bin/sh
+# Stand-in for the probe framework program: realistic --json lines.
+line() { printf '{"check":"%s","result":"%s"}\n' "$1" "$2"; }
+[ "$1" = --json ] && shift
+line native-probe start
+case $1 in
+--sleep) trap 'exit 143' TERM; while :; do sleep 1; done ;;
+--symbols) shift; for s in "$@"; do line "dlsym $s" found; done; exit 0 ;;
+--bench) i=1; while [ $i -le "$2" ] && [ $i -le 3 ]; do line "bench ${i}s" "812.4 M rounds/s, thermal 0, low power 0"; i=$((i + 1)); done
+    line bench "best 812.4, mean 812.4 M rounds/s"; exit 0 ;;
+--alloc|--alloc-file)
+    name=${1#--}
+    line "$name" "start: available 2900 MiB, footprint 210 MiB"
+    line "$name" "64 MiB touched, available 2836 MiB, footprint 274 MiB"
+    line "$name" "stopping at 2752 MiB: only 148 MiB available"; exit 0 ;;
+--locked-io) line locked-io "protection class 3 (3 is until first unlock)"
+    line locked-io "${2} writes succeeded, 0 failed"; exit 0 ;;
+--return|--exit|'')
+    if [ -p /dev/stdin ]; then
+        bytes=$(head -c 256 | wc -c | tr -d ' ')
+        line stdin "fifo, $bytes bytes readable at once"
+    else
+        line stdin "character device, 0 bytes readable at once"
+    fi
+    line "posix_openpt" "failed: errno 1 (Operation not permitted)"
+    line "mmap RWX MAP_JIT" "failed: errno 13 (Permission denied)"
+    line "page size" 16384
+    line "4 KiB-offset mapping" "mmap failed: errno 22 (Invalid argument)"
+    line "debugger attached" no
+    line "continued processing" "API present; a trial needs an identifier registered by the app at launch, so it is not run here"
+    case $1 in
+    --return) exit 3 ;;
+    --exit) exit 5 ;;
+    esac
+    # The default run can simulate the app ending in the middle of a check.
+    if [ -n "${STUB_CRASH:-}" ]; then
+        pkill -9 -f "^sh .*termios-selftest[.]sh"
+        sleep 5
+    fi
+    exit 7 ;;
+esac

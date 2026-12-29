@@ -1,0 +1,13 @@
+diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
+index 6be71544..2a203a68 100644
+--- a/asbestos/asbestos.c
++++ b/asbestos/asbestos.c
+@@ -1243,8 +1243,6 @@ static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *bloc
+ static void fiber_free_jetsam(struct asbestos *asbestos) {
+     if (list_empty(&asbestos->jetsam) && asbestos->hash_retired == NULL)
+         return;
+-    PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
+-    atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
+     while (asbestos->hash_retired != NULL) {
+         struct fiber_hash *old = asbestos->hash_retired;
+         asbestos->hash_retired = old->retired_next;

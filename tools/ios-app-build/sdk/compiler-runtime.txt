@@ -1,0 +1,55 @@
+# ios-app-build mini-SDK: symbols that clang, the Objective-C and C++ language
+# features or ld64.lld reference without a declaration in sdk/include.
+# lib/sdk_check.py adds them to the stubs. Format: LIBRARY SYMBOL [weak] # reason
+libobjc __objc_empty_cache                       # empty method cache of every class
+libobjc _objc_msgSend                            # message sends and selector stubs
+libobjc _objc_msgSendSuper2                      # [super ...]
+libobjc _objc_alloc                              # [X alloc]
+libobjc _objc_alloc_init                         # [[X alloc] init]
+libobjc _objc_opt_new                            # [X new]
+libobjc _objc_opt_class                          # [x class]
+libobjc _objc_opt_isKindOfClass                  # [x isKindOfClass:]
+libobjc _objc_opt_respondsToSelector             # [x respondsToSelector:]
+libobjc _objc_retain                             # ARC
+libobjc _objc_release                            # ARC
+libobjc _objc_autorelease                        # ARC
+libobjc _objc_autoreleaseReturnValue             # ARC
+libobjc _objc_retainAutoreleasedReturnValue      # ARC
+libobjc _objc_retainAutoreleaseReturnValue       # ARC
+libobjc _objc_unsafeClaimAutoreleasedReturnValue # ARC, results that are not used
+libobjc _objc_retainBlock                        # ARC block copies
+libobjc _objc_storeStrong                        # ARC
+libobjc _objc_initWeak                           # ARC __weak
+libobjc _objc_destroyWeak                        # ARC __weak
+libobjc _objc_loadWeakRetained                   # ARC __weak
+libobjc _objc_copyWeak                           # ARC __weak in blocks
+libobjc _objc_storeWeak                          # ARC __weak properties
+libobjc _objc_autoreleasePoolPush                # @autoreleasepool
+libobjc _objc_autoreleasePoolPop                 # @autoreleasepool
+libobjc _objc_enumerationMutation                # for (x in collection)
+libobjc ___objc_personality_v0                   # unwind tables of Objective-C code with cleanups (ARC, __weak)
+libSystem ___stack_chk_fail                      # stack protector
+libSystem ___stack_chk_guard                     # stack protector
+libSystem __NSConcreteStackBlock                 # blocks that capture variables
+libSystem __NSConcreteGlobalBlock                # blocks that capture nothing
+libSystem __Block_object_assign                  # block copy helpers
+libSystem __Block_object_dispose                 # block dispose helpers
+libSystem _fputc                                 # clang rewrites one-character fputs
+libSystem _fwrite                                # clang rewrites fputs and fprintf of constant text
+libSystem ___cxa_atexit                          # C++ static destructors
+libSystem __Unwind_Resume                        # C++ exception cleanup
+libSystem __availability_version_check           # sdk/runtime/minisdk_availability.c
+libc++ ___cxa_allocate_exception                 # throw
+libc++ ___cxa_throw                              # throw
+libc++ ___cxa_begin_catch                        # catch
+libc++ ___cxa_end_catch                          # catch
+libc++ ___gxx_personality_v0                     # C++ exception tables
+libc++ __ZTVN10__cxxabiv117__class_type_infoE    # type information of classes
+libc++ __ZTVN10__cxxabiv120__si_class_type_infoE # type information of derived classes
+libc++ __Znwm weak                               # operator new
+libc++ __Znam weak                               # operator new[]
+libc++ __ZdlPvm weak                             # sized operator delete
+libc++ __ZdaPv weak                              # operator delete[]
+CoreFoundation ___CFConstantStringClassReference # @"..." literals
+CoreFoundation ___NSArray0__                     # @[] (the shared empty array)
+CoreFoundation ___NSDictionary0__                # @{} (the shared empty dictionary)

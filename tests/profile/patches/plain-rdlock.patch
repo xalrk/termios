@@ -1,0 +1,13 @@
+Take mem->lock for reading between guest quanta without waiting behind a retrying writer (undoes the reader wait of adf05ebc), for timing it.
+
+--- a/kernel/task.c
++++ b/kernel/task.c
+@@ -228,7 +228,7 @@
+             pthread_exit(NULL);
+         }
+         struct mem *mem = self->mem;
+-        read_wrlock_behind_writer(&mem->lock);
++        read_wrlock(&mem->lock);
+ #ifdef GUEST_ARM64
+         tlb_attach(tlb, &mem->mmu);
+ #endif

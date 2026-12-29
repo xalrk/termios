@@ -1,0 +1,1199 @@
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <sys/mman.h>
+#include <sys/xattr.h>
+#include <sys/file.h>
+#include <sys/statvfs.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <stdatomic.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <linux/openat2.h>
+#endif
+
+#include "debug.h"
+#include "kernel/errno.h"
+#include "kernel/calls.h"
+#include "kernel/fs.h"
+#include "fs/dev.h"
+#include "fs/devices.h"
+#include "fs/real.h"
+#define ISH_INTERNAL
+#include "fs/fake.h"
+#include "fs/tty.h"
+#include "platform/platform.h"
+#include "util/fchdir.h"
+
+int realfs_getpath(struct fd *fd, char *buf);
+
+static int open_flags_real_from_fake(int flags) {
+    int real_flags = 0;
+    if (flags & O_RDONLY_) real_flags |= O_RDONLY;
+    if (flags & O_WRONLY_) real_flags |= O_WRONLY;
+    if (flags & O_RDWR_) real_flags |= O_RDWR;
+    if (flags & O_CREAT_) real_flags |= O_CREAT;
+    if (flags & O_EXCL_) real_flags |= O_EXCL;
+    if (flags & O_TRUNC_) real_flags |= O_TRUNC;
+    if (flags & O_APPEND_) real_flags |= O_APPEND;
+    if (flags & O_NONBLOCK_) real_flags |= O_NONBLOCK;
+    if (flags & O_NOFOLLOW_) real_flags |= O_NOFOLLOW;
+    /* O_DIRECTORY is deliberately not forwarded: generic_openat() already
+     * enforces ENOTDIR against the guest's view of the type, and Darwin's
+     * open() has no O_DIRECTORY. O_PATH/O_DIRECT have no Darwin equivalent
+     * either (F_NOCACHE is the closest to O_DIRECT and is advisory), so they
+     * stay guest-side only. */
+    return real_flags;
+}
+
+static int open_flags_fake_from_real(int flags) {
+    int fake_flags = 0;
+    if (flags & O_RDONLY) fake_flags |= O_RDONLY_;
+    if (flags & O_WRONLY) fake_flags |= O_WRONLY_;
+    if (flags & O_RDWR) fake_flags |= O_RDWR_;
+    if (flags & O_CREAT) fake_flags |= O_CREAT_;
+    if (flags & O_EXCL) fake_flags |= O_EXCL_;
+    if (flags & O_TRUNC) fake_flags |= O_TRUNC_;
+    if (flags & O_APPEND) fake_flags |= O_APPEND_;
+    if (flags & O_NONBLOCK) fake_flags |= O_NONBLOCK_;
+    if (flags & O_NOFOLLOW) fake_flags |= O_NOFOLLOW_;
+    return fake_flags;
+}
+
+// Map well-known /dev paths to device numbers. Returns 0 if not recognized.
+static dev_t_ realfs_devnum_for_path(const char *path) {
+    if (strncmp(path, "/dev/", 5) != 0)
+        return 0;
+    const char *devname = path + 5;
+    if (strcmp(devname, "null") == 0)
+        return dev_make(MEM_MAJOR, DEV_NULL_MINOR);
+    if (strcmp(devname, "zero") == 0)
+        return dev_make(MEM_MAJOR, DEV_ZERO_MINOR);
+    if (strcmp(devname, "full") == 0)
+        return dev_make(MEM_MAJOR, DEV_FULL_MINOR);
+    if (strcmp(devname, "random") == 0)
+        return dev_make(MEM_MAJOR, DEV_RANDOM_MINOR);
+    if (strcmp(devname, "urandom") == 0)
+        return dev_make(MEM_MAJOR, DEV_URANDOM_MINOR);
+    if (strcmp(devname, "tty") == 0)
+        return dev_make(TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR);
+    if (strcmp(devname, "console") == 0)
+        return dev_make(TTY_ALTERNATE_MAJOR, DEV_CONSOLE_MINOR);
+    if (strcmp(devname, "ptmx") == 0)
+        return dev_make(TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR);
+    return 0;
+}
+
+// --- Host symbolic links ---
+//
+// The guest path walk resolves symbolic links itself (fs/path.c), so the host
+// never has to follow one: a fakefs stores the guest's links as rows in its
+// database and plain files on the host. Every path is therefore opened without
+// following any host link, on every mount: a link swapped in after the guest
+// walk (a rename race), a link that came with a shared folder, or a mount
+// point's own link in data/ fails with ELOOP instead of leading out of the
+// tree. On a fakefs a path inside a Files-folder (bind) mount starts at that
+// mount's host folder (fakefs_bind_root), whose own path is the one link that
+// is followed; until the mount is registered its link in data/ leads nowhere.
+
+struct realfs_at {
+    int dirfd;        // the directory that holds the last component
+    const char *leaf; // the last component, relative to dirfd
+    int owned;        // dirfd when this call opened it, else -1
+    char buffer[MAX_PATH];
+};
+
+static void realfs_at_done_(struct realfs_at *at) {
+    if (at->owned >= 0)
+        close(at->owned);
+    at->owned = -1;
+}
+
+static bool realfs_strict(struct mount *mount) {
+    return mount->fs != &fakefs;
+}
+
+// Opens dir below base one component at a time with O_NOFOLLOW. dir is
+// modified. Returns the descriptor or a negative errno.
+static int realfs_open_dir_walk(int base, char *dir) {
+    int fd = base, owned = -1;
+    char *component = dir;
+    for (;;) {
+        char *slash = strchr(component, '/');
+        if (slash != NULL)
+            *slash = '\0';
+        if (component[0] != '\0') {
+            int next = openat(fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (next < 0) {
+                int err = errno_map();
+                // Linux reports a link here as ENOTDIR (O_DIRECTORY wins);
+                // report it as a link, as Darwin does.
+                struct stat info;
+                if (err == _ENOTDIR && fstatat(fd, component, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+                        S_ISLNK(info.st_mode))
+                    err = _ELOOP;
+                if (owned >= 0)
+                    close(owned);
+                return err;
+            }
+            if (owned >= 0)
+                close(owned);
+            fd = owned = next;
+        }
+        if (slash == NULL)
+            break;
+        component = slash + 1;
+    }
+    return owned >= 0 ? owned : openat(base, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+// The same in one host call where the host can refuse every link on a path:
+// openat2(RESOLVE_NO_SYMLINKS) on Linux, O_NOFOLLOW_ANY on Darwin. Falls back
+// to the walk where neither is available.
+static int realfs_open_dir(int base, char *dir) {
+#if defined(__linux__) && defined(SYS_openat2)
+    static atomic_bool no_openat2;
+    if (!atomic_load_explicit(&no_openat2, memory_order_relaxed)) {
+        struct open_how how = {
+            .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+            .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH,
+        };
+        int fd = (int) syscall(SYS_openat2, base, dir, &how, sizeof(how));
+        if (fd >= 0)
+            return fd;
+        if (errno != ENOSYS && errno != EPERM && errno != E2BIG)
+            return errno_map();
+        atomic_store_explicit(&no_openat2, true, memory_order_relaxed);
+    }
+#elif defined(O_NOFOLLOW_ANY)
+    static atomic_bool no_nofollow_any;
+    if (!atomic_load_explicit(&no_nofollow_any, memory_order_relaxed)) {
+        int fd = openat(base, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+        if (fd >= 0)
+            return fd;
+        if (errno != EINVAL)
+            return errno_map();
+        atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
+    }
+#endif
+    return realfs_open_dir_walk(base, dir);
+}
+
+// Finds the directory that holds the last component of path below the
+// mount's root, without following a host link on the way. Returns 0 or a
+// negative errno; call realfs_at_done after.
+static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at) {
+    path = fix_path(path);
+    at->dirfd = mount->root_fd;
+    at->owned = -1;
+    char rest[MAX_PATH];
+    if (!realfs_strict(mount)) {
+        int root;
+        if (fakefs_bind_root(path, &root, rest, sizeof(rest))) {
+            if (root < 0)
+                return root;
+            at->dirfd = at->owned = root;
+            path = rest;
+        }
+    }
+    size_t length = strlen(path);
+    if (length >= sizeof(at->buffer)) {
+        realfs_at_done_(at);
+        return _ENAMETOOLONG;
+    }
+    memcpy(at->buffer, path, length + 1);
+    char *slash = strrchr(at->buffer, '/');
+    if (slash == NULL) {
+        at->leaf = at->buffer[0] != '\0' ? at->buffer : ".";
+        return 0;
+    }
+    *slash = '\0';
+    at->leaf = slash[1] != '\0' ? slash + 1 : ".";
+    if (at->buffer[0] == '\0')
+        return 0;
+    int dir = realfs_open_dir(at->dirfd, at->buffer);
+    realfs_at_done_(at);
+    if (dir < 0)
+        return dir;
+    at->dirfd = at->owned = dir;
+    return 0;
+}
+
+static void realfs_at_done(struct realfs_at *at) {
+    realfs_at_done_(at);
+}
+
+int realfs_host_openat(struct mount *mount, const char *path, int real_flags, int mode) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int fd = openat(at.dirfd, at.leaf, real_flags | O_NOFOLLOW, mode);
+    int res = fd < 0 ? errno_map() : fd;
+    realfs_at_done(&at);
+    return res;
+}
+
+// a and b name the same path, also when one has Darwin's /private prefix on
+// /var or /tmp and the other does not.
+static bool same_host_path(const char *a, const char *b) {
+    if (strcmp(a, b) == 0)
+        return true;
+    if (strncmp(a, "/private/", 9) == 0 && strcmp(a + 8, b) == 0)
+        return true;
+    return strncmp(b, "/private/", 9) == 0 && strcmp(b + 8, a) == 0;
+}
+
+int realfs_contained_host_path(struct mount *mount, const char *path, char *out, size_t size) {
+    char expected[MAX_PATH];
+    if (realfs_strict(mount)) {
+        size_t source = strlen(mount->source);
+        while (source > 0 && mount->source[source - 1] == '/')
+            source--;
+        const char *rest = fix_path(path);
+        int n = snprintf(expected, sizeof(expected), "%.*s/%s", (int) source, mount->source,
+                strcmp(rest, ".") == 0 ? "" : rest);
+        if (n < 0 || (size_t) n >= sizeof(expected))
+            return _ENAMETOOLONG;
+    } else if (!fakefs_bind_mount_translate_path(path, expected, sizeof(expected))) {
+        const char *rest = fix_path(path);
+        int n = snprintf(expected, sizeof(expected), "%s/%s", mount->source, strcmp(rest, ".") == 0 ? "" : rest);
+        if (n < 0 || (size_t) n >= sizeof(expected))
+            return _ENAMETOOLONG;
+    } else if (expected[0] == '\0') {
+        return _ENAMETOOLONG;
+    }
+    size_t length = strlen(expected);
+    while (length > 1 && expected[length - 1] == '/')
+        expected[--length] = '\0';
+#if defined(O_PATH)
+    int flags = O_PATH | O_CLOEXEC;
+#elif defined(O_EVTONLY)
+    int flags = O_EVTONLY | O_NONBLOCK | O_CLOEXEC;
+#else
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
+#endif
+    int fd = realfs_host_openat(mount, path, flags, 0);
+    if (fd < 0)
+        return fd;
+    char actual[MAX_PATH];
+    struct stat info;
+    int err = fstat(fd, &info) < 0 ? errno_map() : S_ISLNK(info.st_mode) ? _ELOOP : 0;
+    if (err == 0 && platform_fd_get_path(fd, actual, sizeof(actual)) < 0)
+        err = _ENAMETOOLONG;
+    close(fd);
+    if (err < 0)
+        return err;
+    if (!same_host_path(actual, expected))
+        return _EXDEV;
+    if (strlen(actual) >= size)
+        return _ENAMETOOLONG;
+    strcpy(out, actual);
+    return 0;
+}
+
+int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (fstatat(at.dirfd, at.leaf, st, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+void realfs_clear_nonblock(int real_fd) {
+    int real_flags = fcntl(real_fd, F_GETFL);
+    if (real_flags >= 0 && (real_flags & O_NONBLOCK))
+        fcntl(real_fd, F_SETFL, real_flags & ~O_NONBLOCK);
+}
+
+struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode) {
+    int real_flags = open_flags_real_from_fake(flags);
+    // Opening a FIFO for reading waits for a writer. Linux fails an
+    // O_DIRECTORY open of a FIFO with ENOTDIR, and an O_PATH open does not
+    // open the FIFO at all, so neither may wait in the host's open().
+    bool no_wait = (flags & (O_DIRECTORY_ | O_PATH_)) && !(flags & O_NONBLOCK_);
+    if (no_wait)
+        real_flags |= O_NONBLOCK;
+#if defined(__linux__)
+#ifndef O_PATH
+#define O_PATH 010000000 // the build does not define _GNU_SOURCE
+#endif
+    // The host's O_PATH opens a link itself under O_NOFOLLOW. Fakefs keeps
+    // links as regular files, so only realfs mounts need it.
+    if ((flags & O_PATH_) && mount->fs == &realfs)
+        real_flags |= O_PATH;
+#endif
+    // Allocate before O_CREAT/O_TRUNC can change the backing filesystem.
+    struct fd *fd = fd_create(&realfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0) {
+        free(fd);
+        return ERR_PTR(err);
+    }
+    int fd_no = openat(at.dirfd, at.leaf, real_flags | O_NOFOLLOW, mode);
+    if (fd_no < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    if (fd_no < 0) {
+        free(fd);
+        return ERR_PTR(err);
+    }
+    // F_GETFL reads the host's flags: drop the O_NONBLOCK added above.
+    if (no_wait)
+        realfs_clear_nonblock(fd_no);
+    fd->real_fd = fd_no;
+    fd->dir = NULL;
+    return fd;
+}
+
+int realfs_close(struct fd *fd) {
+    if (fd->dir != NULL)
+        closedir(fd->dir);
+    int err = close(fd->real_fd);
+    if (err < 0)
+        return errno_map();
+    return 0;
+}
+
+static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat) {
+    fake_stat->dev = dev_fake_from_real(real_stat->st_dev);
+    fake_stat->inode = real_stat->st_ino;
+    fake_stat->mode = real_stat->st_mode;
+    fake_stat->nlink = real_stat->st_nlink;
+    fake_stat->uid = real_stat->st_uid;
+    fake_stat->gid = real_stat->st_gid;
+    fake_stat->rdev = dev_fake_from_real(real_stat->st_rdev);
+    fake_stat->size = real_stat->st_size;
+    fake_stat->blksize = real_stat->st_blksize;
+    fake_stat->blocks = real_stat->st_blocks;
+    fake_stat->atime = platform_stat_atime_sec(real_stat);
+    fake_stat->mtime = platform_stat_mtime_sec(real_stat);
+    fake_stat->ctime = platform_stat_ctime_sec(real_stat);
+    fake_stat->atime_nsec = platform_stat_atime_nsec(real_stat);
+    fake_stat->mtime_nsec = platform_stat_mtime_nsec(real_stat);
+    fake_stat->ctime_nsec = platform_stat_ctime_nsec(real_stat);
+}
+
+int realfs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
+    struct stat real_stat;
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (fstatat(at.dirfd, at.leaf, &real_stat, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    if (err < 0)
+        return err;
+    copy_stat(fake_stat, &real_stat);
+    // Override mode/rdev for well-known device paths backed by placeholder files
+    dev_t_ devnum = realfs_devnum_for_path(path);
+    if (devnum != 0) {
+        fake_stat->mode = S_IFCHR | 0666;
+        fake_stat->rdev = devnum;
+    }
+    return 0;
+}
+
+int realfs_fstat(struct fd *fd, struct statbuf *fake_stat) {
+    struct stat real_stat;
+    if (fstat(fd->real_fd, &real_stat) < 0)
+        return errno_map();
+    copy_stat(fake_stat, &real_stat);
+
+    // For fakefs/rootfs images we often ship placeholder regular files under
+    // /dev rather than real device nodes. Preserve the Linux-visible device
+    // semantics by reclassifying well-known device paths on fstat(), just like
+    // realfs_stat() already does for path-based lookup.
+    char path[MAX_PATH];
+    if (fd->mount != NULL && realfs_getpath(fd, path) == 0) {
+        dev_t_ devnum = realfs_devnum_for_path(path);
+        if (devnum != 0) {
+            fake_stat->mode = S_IFCHR | 0666;
+            fake_stat->rdev = devnum;
+        }
+    }
+    return 0;
+}
+
+bool realfs_should_surface_eintr(void) {
+    if (current->group->doing_group_exit)
+        return true;
+    if (current->sighand != NULL) {
+        lock(&current->sighand->lock);
+        bool pending = task_signal_pending(current);
+        unlock(&current->sighand->lock);
+        if (pending)
+            return true;
+    }
+    return false;
+}
+
+ssize_t realfs_read(struct fd *fd, void *buf, size_t bufsize) {
+    ssize_t res;
+    do {
+        res = read(fd->real_fd, buf, bufsize);
+    } while (res < 0 && errno == EINTR && !realfs_should_surface_eintr());
+    if (res < 0)
+        return errno_map();
+    return res;
+}
+
+ssize_t realfs_write(struct fd *fd, const void *buf, size_t bufsize) {
+    ssize_t res;
+    do {
+        res = write(fd->real_fd, buf, bufsize);
+    } while (res < 0 && errno == EINTR && !realfs_should_surface_eintr());
+    if (res < 0)
+        return errno_map();
+    return res;
+}
+
+ssize_t realfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
+    ssize_t res;
+    do {
+        res = pread(fd->real_fd, buf, bufsize, off);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0)
+        return errno_map();
+    return res;
+}
+
+ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off) {
+    ssize_t res;
+    do {
+        res = pwrite(fd->real_fd, buf, bufsize, off);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0)
+        return errno_map();
+    return res;
+}
+
+void realfs_opendir(struct fd *fd) {
+    if (fd->dir == NULL) {
+        int dirfd = dup(fd->real_fd);
+        if (dirfd < 0) return;
+        fd->dir = fdopendir(dirfd);
+        if (fd->dir == NULL) {
+            // fdopendir failed (fd may not be a directory, or was closed).
+            // Close the dup'd fd and leave fd->dir NULL for callers to handle.
+            close(dirfd);
+        }
+    }
+}
+
+int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
+    realfs_opendir(fd);
+    if (fd->dir == NULL) return _EIO;
+    // Darwin filenames (APFS/HFS+) can be up to 255 UTF-16 units, which in
+    // UTF-8 may exceed Linux NAME_MAX (255 bytes). An unchecked strcpy into
+    // entry->name[NAME_MAX + 1] smashes the caller's stack-allocated
+    // dir_entry (see sys_getdents64 in fs/dir.c) and trips __stack_chk_fail.
+    // Skip any entry whose name doesn't fit so the guest can continue walking.
+    for (;;) {
+        errno = 0;
+        struct dirent *dirent = readdir(fd->dir);
+        if (dirent == NULL) {
+            if (errno != 0)
+                return errno_map();
+            return 0;
+        }
+        size_t namelen = strlen(dirent->d_name);
+        if (namelen > NAME_MAX) {
+            FIXME("realfs_readdir: skipping entry with name longer than NAME_MAX (%zu bytes)", namelen);
+            continue;
+        }
+        entry->inode = dirent->d_ino;
+        entry->type = dirent->d_type;
+        memcpy(entry->name, dirent->d_name, namelen + 1);
+        return 1;
+    }
+}
+
+unsigned long realfs_telldir(struct fd *fd) {
+    realfs_opendir(fd);
+    if (fd->dir == NULL) return 0;
+    return telldir(fd->dir);
+}
+
+void realfs_seekdir(struct fd *fd, unsigned long ptr) {
+    realfs_opendir(fd);
+    if (fd->dir == NULL) return;
+    seekdir(fd->dir, ptr);
+}
+
+off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
+    if (fd->dir != NULL && whence == LSEEK_SET) {
+        realfs_seekdir(fd, offset);
+        return offset;
+    }
+
+    if (whence == LSEEK_SET)
+        whence = SEEK_SET;
+    else if (whence == LSEEK_CUR)
+        whence = SEEK_CUR;
+    else if (whence == LSEEK_END)
+        whence = SEEK_END;
+    else
+        return _EINVAL;
+    off_t res = lseek(fd->real_fd, offset, whence);
+    if (res < 0)
+        return errno_map();
+    return res;
+}
+
+int realfs_poll(struct fd *fd) {
+    // Linux poll/select report regular files and directories ready for both
+    // directions regardless of open access mode or EOF. No host registration
+    // is needed; read/write themselves still enforce mode and file semantics.
+    if (fd->type == S_IFREG || fd->type == S_IFDIR)
+        return POLLIN | POLLOUT;
+    struct pollfd p = {.fd = fd->real_fd, .events = POLLPRI};
+    // prevent POLLNVAL
+    int flags = fcntl(fd->real_fd, F_GETFL, 0);
+    if ((flags & O_ACCMODE) != O_WRONLY)
+        p.events |= POLLIN;
+    if ((flags & O_ACCMODE) != O_RDONLY)
+        p.events |= POLLOUT;
+    if (poll(&p, 1, 0) <= 0)
+        return 0;
+
+#if defined(__APPLE__)
+    // this is the "WTF is apple smoking" section
+
+    // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
+    if (p.revents & POLLHUP)
+        p.revents |= POLLOUT;
+    // An empty pipe whose writers are gone is POLLIN|POLLHUP here but only
+    // POLLHUP on Linux. CoreCLR's PAL worker waits for exactly that bare
+    // POLLHUP at shutdown; given POLLIN it spun in ppoll until the 2 s
+    // shutdown timeout, on every .NET process exit.
+    if ((p.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP)) {
+        struct stat st;
+        int avail;
+        if (fstat(fd->real_fd, &st) == 0 && S_ISFIFO(st.st_mode) &&
+                ioctl(fd->real_fd, FIONREAD, &avail) == 0 && avail == 0)
+            p.revents &= ~POLLIN;
+    }
+    // apparently you can sometimes get POLLPRI on a pipe??? please ignore how much of a mess this condition is
+    if (is_adhoc_fd(fd) && S_ISFIFO(fd->stat.mode))
+        p.revents &= ~POLLPRI;
+
+    if (p.revents & POLLNVAL) {
+        printk("pollnval %d flags %d events %d revents %d\n", fd->real_fd, flags, p.events, p.revents);
+        // Darwin poll can report POLLNVAL for broad event masks without
+        // telling us which individual readiness bits are still meaningful.
+        // Ask for each event class separately and ignore POLLNVAL noise.
+        // This is no longer atomic, but it preserves useful readiness bits.
+        int events = 0;
+        static const int pollbits[] = {POLLIN, POLLOUT, POLLPRI};
+        for (unsigned i = 0; i < sizeof(pollbits)/sizeof(pollbits[0]); i++) {
+            p.events = pollbits[i];
+            if (poll(&p, 1, 0) > 0 && !(p.revents & POLLNVAL))
+                events |= p.revents;
+        }
+        assert(!(events & POLLNVAL));
+        return events;
+    }
+#endif
+
+    assert(!(p.revents & POLLNVAL));
+    return p.revents;
+}
+
+int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off_t offset, int prot, int flags) {
+    int mmap_flags = 0;
+    if (flags & MMAP_PRIVATE) mmap_flags |= MAP_PRIVATE;
+    if (flags & MMAP_SHARED) mmap_flags |= MAP_SHARED;
+    int mmap_prot = PROT_READ;
+    if (prot & P_WRITE) mmap_prot |= PROT_WRITE;
+
+    off_t real_offset = (offset / real_page_size) * real_page_size;
+    off_t correction = offset - real_offset;
+    size_t map_size = (pages * PAGE_SIZE) + correction;
+
+    struct stat st;
+    int have_stat = (fstat(fd->real_fd, &st) == 0);
+
+    // Check if the mapping extends beyond the file size.
+    if (have_stat && (off_t)(real_offset + map_size) > st.st_size) {
+        // For MAP_SHARED writable mappings, use a direct file-backed mmap.
+        // The host kernel handles beyond-EOF correctly: writes within the
+        // file are flushed on munmap, and the zero-filled region between
+        // file end and page boundary is discarded. This is what apk needs
+        // for its posix_fallocate + mmap(MAP_SHARED) extraction pattern.
+        // We must NOT extend the file via ftruncate, because apk doesn't
+        // truncate it back, leaving trailing null bytes that corrupt files.
+        // Read-only shared mappings too: a database (bbolt, LMDB) maps more
+        // than its file and grows the file with write(2) afterwards; the
+        // mapping must then show the new pages, as on Linux, not anonymous
+        // zeros. A page still past the end faults on the host and the guest
+        // gets SIGBUS (kernel/calls.c), as on Linux; the app recovers the
+        // host fault as the command-line build does (platform/native_fault*.c).
+        if (mmap_flags & MAP_SHARED) {
+            char *memory = mmap(NULL, map_size,
+                    mmap_prot, mmap_flags, fd->real_fd, real_offset);
+            if (memory != MAP_FAILED) {
+                return pt_map(mem, start, pages, memory, correction, prot);
+            }
+            // A file opened without write access cannot be mapped shared
+            // and writable: EACCES, as on Linux, not a private copy.
+            if (errno == EACCES)
+                return _EACCES;
+            // mmap failed — fall through to anonymous path
+        }
+
+        // Create anonymous backing for the full range (zeros for BSS)
+        char *memory = mmap(NULL, map_size,
+                PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED)
+            return _ENOMEM;
+        size_t file_bytes = 0;
+        if (st.st_size > real_offset)
+            file_bytes = st.st_size - real_offset;
+        if (file_bytes > map_size)
+            file_bytes = map_size;
+        size_t file_map_size = (file_bytes / real_page_size) * real_page_size;
+        if (file_map_size > 0) {
+            char *file_map = mmap(memory, file_map_size,
+                    mmap_prot, mmap_flags | MAP_FIXED, fd->real_fd, real_offset);
+            if (file_map == MAP_FAILED)
+                file_map_size = 0;
+        }
+        if (file_map_size < file_bytes) {
+            size_t remaining = file_bytes - file_map_size;
+            size_t total_read = 0;
+            while (total_read < remaining) {
+                ssize_t n = pread(fd->real_fd, memory + file_map_size + total_read,
+                                  remaining - total_read,
+                                  real_offset + file_map_size + total_read);
+                if (n <= 0) break;
+                total_read += n;
+            }
+        }
+        if (!(mmap_prot & PROT_WRITE) && file_map_size < map_size)
+            mprotect(memory + file_map_size, map_size - file_map_size, mmap_prot);
+
+        // Past the end of the file the backing is anonymous, also under a
+        // shared mapping: a written page is charged (P_PRIVATE_COPY).
+        return pt_map(mem, start, pages, memory, correction, prot | P_PRIVATE_COPY);
+    }
+
+    char *memory = mmap(NULL, map_size,
+            mmap_prot, mmap_flags, fd->real_fd, real_offset);
+    if (memory == MAP_FAILED)
+        return errno == EACCES ? _EACCES : _ENOMEM;
+
+    return pt_map(mem, start, pages, memory, correction, prot);
+}
+
+ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    ssize_t size = readlinkat(at.dirfd, at.leaf, buf, bufsize);
+    if (size < 0)
+        size = errno_map();
+    realfs_at_done(&at);
+    return size;
+}
+
+int realfs_getpath(struct fd *fd, char *buf) {
+    errno = 0;
+    int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
+    if (err < 0)
+        return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
+
+    /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
+     * host persistent path (e.g. /Users/.../MinisChat/minis/<sid>/attachments).
+     * This won't start with mount->source, so the normal prefix strip fails.
+     * Detect and translate back to the Linux path. */
+    char linux_path[MAX_PATH];
+    if (fakefs_bind_mount_resolve_path(buf, linux_path, sizeof(linux_path))) {
+        strlcpy(buf, linux_path, MAX_PATH);
+        return 0;
+    }
+
+    if (strcmp(fd->mount->source, "/") != 0 || strcmp(buf, "/") == 0) {
+        size_t source_len = strlen(fd->mount->source);
+        /* Verify buf actually starts with mount->source before stripping.
+         * F_GETPATH resolves symlinks, so bind-mounted paths may point outside
+         * mount->source when the bind mount table has been cleared (e.g. after
+         * app restart before mountMinis re-registers the mounts). */
+        if (strncmp(buf, fd->mount->source, source_len) == 0) {
+            memmove(buf, buf + source_len, MAX_PATH - source_len);
+        } else if (strncmp(fd->mount->source, "/var/", 5) == 0 &&
+                   strncmp(buf, "/private", 8) == 0 &&
+                   strncmp(buf + 8, fd->mount->source, source_len) == 0) {
+            /* F_GETPATH returns /private/var/... but mount->source is /var/...
+             * Strip /private prefix + mount->source from buf. */
+            memmove(buf, buf + 8 + source_len, MAX_PATH - 8 - source_len);
+        } else {
+            /* Outside the root and every bind mount: a folder that was
+             * unmounted, or moved away by another app. Answering "/" would
+             * make relative paths of a process working there act on the
+             * guest root; like a deleted directory on Linux, it has no path. */
+            return _ENOENT;
+        }
+    }
+    return 0;
+}
+
+int realfs_link(struct mount *mount, const char *src, const char *dst) {
+    struct realfs_at from, to;
+    int res = realfs_at(mount, src, &from);
+    if (res < 0)
+        return res;
+    res = realfs_at(mount, dst, &to);
+    if (res == 0) {
+        if (linkat(from.dirfd, from.leaf, to.dirfd, to.leaf, 0) < 0)
+            res = errno_map();
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
+    return res;
+}
+
+int realfs_unlink(struct mount *mount, const char *path) {
+    struct realfs_at at;
+    int res = realfs_at(mount, path, &at);
+    if (res < 0)
+        return res;
+    res = unlinkat(at.dirfd, at.leaf, 0);
+    if (res < 0) {
+#ifdef __APPLE__
+        // Darwin uses EPERM for directory unlink; Linux callers expect EISDIR.
+        int saved_errno = errno;
+        struct stat statbuf;
+        if (saved_errno == EPERM &&
+                fstatat(at.dirfd, at.leaf, &statbuf, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISDIR(statbuf.st_mode)) {
+            realfs_at_done(&at);
+            return _EISDIR;
+        }
+        errno = saved_errno;
+#endif
+        res = errno_map();
+    }
+    realfs_at_done(&at);
+    return res;
+}
+
+int realfs_rmdir(struct mount *mount, const char *path) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (unlinkat(at.dirfd, at.leaf, AT_REMOVEDIR) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_rename(struct mount *mount, const char *src, const char *dst) {
+    struct realfs_at from, to;
+    int err = realfs_at(mount, src, &from);
+    if (err < 0)
+        return err;
+    err = realfs_at(mount, dst, &to);
+    if (err == 0) {
+        if (renameat(from.dirfd, from.leaf, to.dirfd, to.leaf) < 0)
+            err = errno_map();
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
+    return err;
+}
+
+int realfs_symlink(struct mount *mount, const char *target, const char *link) {
+    struct realfs_at at;
+    int err = realfs_at(mount, link, &at);
+    if (err < 0)
+        return err;
+    if (symlinkat(target, at.dirfd, at.leaf) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (!S_ISFIFO(mode) && !S_ISREG(mode) && !S_ISSOCK(mode)) {
+        // Linux answers EEXIST for a name that exists before anything else.
+        struct stat existing;
+        err = fstatat(at.dirfd, at.leaf, &existing, AT_SYMLINK_NOFOLLOW) == 0 ? _EEXIST : _EPERM;
+        realfs_at_done(&at);
+        return err;
+    }
+    if (S_ISFIFO(mode)) {
+        // Only this thread's working directory moves (util/fchdir.h).
+        err = lock_fchdir(at.dirfd);
+        if (err == 0) {
+            err = mkfifo(at.leaf, mode & ~S_IFMT);
+            int saved = errno;
+            unlock_fchdir();
+            errno = saved;
+        }
+    } else if (S_ISREG(mode)) {
+        err = openat(at.dirfd, at.leaf, O_CREAT|O_EXCL|O_RDONLY|O_NOFOLLOW, mode & ~S_IFMT);
+        if (err >= 0)
+            err = close(err);
+    } else {
+        // The node only names a guest AF_UNIX socket (its identity is the
+        // inode; see unix_socket_get), so make a real one. Linux lets anyone
+        // mknod a socket; where that is refused, binding a throwaway socket
+        // to the name leaves the same node behind.
+#if defined(__APPLE__)
+        // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
+        // refuses socket nodes to non-root anyway: always bind.
+        err = -1;
+        errno = EPERM;
+#else
+        err = mknodat(at.dirfd, at.leaf, S_IFSOCK | (mode & 0777), 0);
+#endif
+        if (err < 0 && errno == EPERM) {
+            struct sockaddr_un addr = {.sun_family = AF_UNIX};
+            const char *name = at.leaf;
+            int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (sock < 0) {
+                err = errno_map();
+                realfs_at_done(&at);
+                return err;
+            }
+            if (lock_fchdir(at.dirfd) < 0) {
+                err = errno_map();
+                close(sock);
+                realfs_at_done(&at);
+                return err;
+            }
+            if (strlen(name) < sizeof(addr.sun_path)) {
+                strcpy(addr.sun_path, name);
+                err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+                // The name itself: a link renamed into place since the
+                // bind is not followed.
+                if (err == 0)
+                    err = fchmodat(at.dirfd, at.leaf, mode & 0777, AT_SYMLINK_NOFOLLOW);
+            } else {
+                err = -1;
+                errno = ENAMETOOLONG;
+            }
+            int saved = errno;
+            unlock_fchdir();
+            close(sock);
+            // bind() names an existing name EADDRINUSE; mknod says EEXIST.
+            errno = saved == EADDRINUSE ? EEXIST : saved;
+        }
+    }
+    if (err < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int fd = openat(at.dirfd, at.leaf, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    if (fd < 0)
+        return err;
+    if (ftruncate(fd, size) < 0)
+        err = errno_map();
+    close(fd);
+    return err;
+}
+
+int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
+    if (attr.type == attr_size)
+        return realfs_truncate(mount, path, attr.size);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int root = at.dirfd;
+    path = at.leaf;
+    // The guest walk has resolved every link the guest should follow: a link
+    // at the leaf here is the object itself, never followed on the host.
+    switch (attr.type) {
+        case attr_uid:
+            err = fchownat(root, path, attr.uid, -1, AT_SYMLINK_NOFOLLOW);
+            if (err < 0 && errno == EPERM)
+                err = 0; // silently ignore, we're not root on host
+            break;
+        case attr_gid:
+            err = fchownat(root, path, attr.gid, -1, AT_SYMLINK_NOFOLLOW);
+            if (err < 0 && errno == EPERM)
+                err = 0;
+            break;
+        case attr_mode:
+            err = fchmodat(root, path, attr.mode, AT_SYMLINK_NOFOLLOW);
+#if defined(__linux__)
+            // An older C library or kernel cannot do this without following
+            // and refuses it for every file; a link stays refused.
+            if (err < 0 && (errno == ENOTSUP || errno == EOPNOTSUPP)) {
+                struct stat info;
+                if (fstatat(root, path, &info, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(info.st_mode))
+                    err = fchmodat(root, path, attr.mode, 0);
+                else
+                    errno = EOPNOTSUPP;
+            }
+#endif
+            break;
+        default:
+            TODO("other attrs");
+    }
+    if (err < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_fsetattr(struct fd *fd, struct attr attr) {
+    int real_fd = fd->real_fd;
+    int err;
+    switch (attr.type) {
+        case attr_uid:
+            err = fchown(real_fd, attr.uid, -1);
+            if (err < 0 && errno == EPERM)
+                return 0;
+            break;
+        case attr_gid:
+            err = fchown(real_fd, attr.gid, -1);
+            if (err < 0 && errno == EPERM)
+                return 0;
+            break;
+        case attr_mode:
+            err = fchmod(real_fd, attr.mode);
+            break;
+        case attr_size:
+            err = ftruncate(real_fd, attr.size);
+            break;
+        default: abort();
+    }
+    if (err < 0)
+        return errno_map();
+    return err;
+}
+
+int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    struct timespec times[2] = {atime, mtime};
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (utimensat(at.dirfd, at.leaf, times, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (mkdirat(at.dirfd, at.leaf, mode) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
+int realfs_flock(struct fd *fd, int operation) {
+    int real_op = 0;
+    if (operation & LOCK_SH_) real_op |= LOCK_SH;
+    if (operation & LOCK_EX_) real_op |= LOCK_EX;
+    if (operation & LOCK_UN_) real_op |= LOCK_UN;
+    if (operation & LOCK_NB_) real_op |= LOCK_NB;
+    if (flock(fd->real_fd, real_op) < 0)
+        return errno_map(); // a raw -1 reads as EPERM in the guest
+    return 0;
+}
+
+int realfs_statfs(struct mount *mount, struct statfsbuf *stat) {
+    struct statvfs vfs = {};
+    fstatvfs(mount->root_fd, &vfs);
+    stat->bsize = vfs.f_bsize;
+    stat->blocks = vfs.f_blocks;
+    stat->bfree = vfs.f_bfree;
+    stat->bavail = vfs.f_bavail;
+    stat->files = vfs.f_files;
+    stat->ffree = vfs.f_ffree;
+    stat->namelen = vfs.f_namemax;
+    stat->frsize = vfs.f_frsize;
+    return 0;
+}
+
+int (*realfs_guest_mount_policy)(const char *host_path);
+__thread bool realfs_mounting_for_guest;
+
+// Asks the policy about the directory actually opened, so a symlink swapped
+// in after realpath() cannot redirect the mount.
+static int realfs_check_guest_mount(int root_fd) {
+    char path[MAX_PATH];
+    if (platform_fd_get_path(root_fd, path, sizeof(path)) < 0)
+        return _EPERM;
+    return realfs_guest_mount_policy(path);
+}
+
+int realfs_mount(struct mount *mount) {
+    char *source_realpath = realpath(mount->source, NULL);
+    if (source_realpath == NULL)
+        return errno_map();
+    free((void *) mount->source);
+    mount->source = source_realpath;
+
+    mount->root_fd = open(mount->source, O_DIRECTORY);
+    if (mount->root_fd < 0)
+        return errno_map();
+    if (realfs_mounting_for_guest && realfs_guest_mount_policy != NULL) {
+        int err = realfs_check_guest_mount(mount->root_fd);
+        if (err < 0) {
+            close(mount->root_fd);
+            return err;
+        }
+    }
+    return 0;
+}
+
+int realfs_fsync(struct fd *fd) {
+    int err = fsync(fd->real_fd);
+    if (err < 0)
+        return errno_map();
+    return 0;
+}
+
+int realfs_getflags(struct fd *fd) {
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    if (flags < 0)
+        return errno_map();
+    return open_flags_fake_from_real(flags);
+}
+
+int realfs_setflags(struct fd *fd, dword_t flags) {
+    int ret = fcntl(fd->real_fd, F_SETFL, open_flags_real_from_fake(flags));
+    if (ret < 0)
+        return errno_map();
+    return 0;
+}
+
+ssize_t realfs_ioctl_size(int cmd) {
+    if (cmd == FIONREAD_)
+        return sizeof(dword_t);
+    if (cmd == TCGETS_)
+        return sizeof(struct termios_);
+    if (cmd == TIOCGWINSZ_)
+        return sizeof(struct winsize_);
+    return -1;
+}
+
+int realfs_ioctl(struct fd *fd, int cmd, void *arg) {
+    int err;
+    size_t nread;
+    switch (cmd) {
+        case FIONREAD_:
+            err = ioctl(fd->real_fd, FIONREAD, &nread);
+            if (err < 0)
+                return errno_map();
+            *(dword_t *) arg = nread;
+            return 0;
+        case TCGETS_:
+            // For piped stdio fds backed by a real host TTY, return a
+            // plausible termios so that musl isatty() succeeds.
+            if (isatty(fd->real_fd)) {
+                struct termios host_termios;
+                if (tcgetattr(fd->real_fd, &host_termios) == 0) {
+                    struct termios_ *guest = (struct termios_ *)arg;
+                    memset(guest, 0, sizeof(*guest));
+                    guest->iflags = host_termios.c_iflag;
+                    guest->oflags = host_termios.c_oflag;
+                    guest->cflags = host_termios.c_cflag;
+                    guest->lflags = host_termios.c_lflag;
+                    return 0;
+                }
+            }
+            return _ENOTTY;
+        case TIOCGWINSZ_: {
+            // libuv calls TIOCGWINSZ during uv_tty_init to get terminal size.
+            if (isatty(fd->real_fd)) {
+                struct winsize host_ws;
+                if (ioctl(fd->real_fd, TIOCGWINSZ, &host_ws) == 0) {
+                    struct winsize_ *guest_ws = (struct winsize_ *)arg;
+                    guest_ws->row = host_ws.ws_row;
+                    guest_ws->col = host_ws.ws_col;
+                    guest_ws->xpixel = host_ws.ws_xpixel;
+                    guest_ws->ypixel = host_ws.ws_ypixel;
+                    return 0;
+                }
+            }
+            return _ENOTTY;
+        }
+    }
+    return _ENOTTY;
+}
+
+const struct fs_ops realfs = {
+    .name = "real", .magic = 0x7265616c,
+    .mount = realfs_mount,
+    .statfs = realfs_statfs,
+
+    .open = realfs_open,
+    .readlink = realfs_readlink,
+    .link = realfs_link,
+    .unlink = realfs_unlink,
+    .rmdir = realfs_rmdir,
+    .rename = realfs_rename,
+    .symlink = realfs_symlink,
+    .mknod = realfs_mknod,
+
+    .close = realfs_close,
+    .stat = realfs_stat,
+    .fstat = realfs_fstat,
+    .setattr = realfs_setattr,
+    .fsetattr = realfs_fsetattr,
+    .utime = realfs_utime,
+    .getpath = realfs_getpath,
+    .flock = realfs_flock,
+
+    .mkdir = realfs_mkdir,
+};
+
+const struct fd_ops realfs_fdops = {
+    .read = realfs_read,
+    .write = realfs_write,
+    .pread = realfs_pread,
+    .pwrite = realfs_pwrite,
+    .readdir = realfs_readdir,
+    .telldir = realfs_telldir,
+    .seekdir = realfs_seekdir,
+    .lseek = realfs_lseek,
+    .mmap = realfs_mmap,
+    .poll = realfs_poll,
+    .ioctl_size = realfs_ioctl_size,
+    .ioctl = realfs_ioctl,
+    .fsync = realfs_fsync,
+    .close = realfs_close,
+    .getflags = realfs_getflags,
+    .setflags = realfs_setflags,
+};

@@ -1,0 +1,14 @@
+diff --git a/asbestos/guest-arm64/jit.c b/asbestos/guest-arm64/jit.c
+index b5cac8cf..84ddcb0c 100644
+--- a/asbestos/guest-arm64/jit.c
++++ b/asbestos/guest-arm64/jit.c
+@@ -1785,8 +1785,7 @@ static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *mis
+     put(e, 0xF9400000u | ((FIBER_BLOCK_addr / 8) << 10) | (9u << 5) | 12);       // ldr x12, [x9, #addr]
+     put(e, 0xEB0A019Fu);                                                         // cmp x12, x10
+     *miss3 = e->n; put(e, 0x54000001u);                                  // b.ne miss
+-    put(e, 0x39400000u | ((uint32_t) offsetof(struct fiber_block, is_jetsam) << 10) | (9u << 5) | 12);  // ldrb w12, [x9, #is_jetsam]
+-    *miss4 = e->n; put(e, 0x3500000Cu);                                  // cbnz w12, miss
++    *miss4 = *miss3;
+ }
+ 
+ // PIC, at a block end's `unchained` exit with the slot in x9: a slot

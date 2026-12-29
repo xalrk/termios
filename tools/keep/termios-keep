@@ -1,0 +1,1339 @@
+#!/bin/sh
+# termios keep: keep a long-lived terminal program running between visits,
+# and start it again where it left off after the app was stopped. Built on
+# tmux, with a server of its own. See docs/KEEP.md.
+#
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
+# terms in LICENSE.IOS; see LICENSE.md.
+
+set -u
+PROG='termios keep'
+TMUX_BIN=${TERMIOS_KEEP_TMUX:-tmux}
+SOCKET=${TERMIOS_KEEP_SOCKET:-termios-keep}
+STATE=${TERMIOS_KEEP_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep}
+INITTAB=${TERMIOS_KEEP_INITTAB:-/etc/inittab}
+SNAPSHOT_BIN=${TERMIOS_KEEP_SNAPSHOT:-termios-snapshot}
+# One line that changes at each app launch (made by the app), or nothing.
+LAUNCH_FILE=${TERMIOS_KEEP_LAUNCH:-/run/termios/launch-id}
+# With nothing kept, "status --brief" and the login hint (_login) end here,
+# before the rest of the script is read and without running tmux. _login
+# then marks the launch as done, so later shells of this launch skip it.
+if [ "${1:-}" = _login ] || { [ "${1:-}" = status ] && [ "${2:-}" = --brief ] && [ $# = 2 ]; }; then
+    for first in "$STATE"/*.conf; do break; done
+    if [ ! -e "$first" ]; then
+        if [ "$1" = _login ] && [ -d "$STATE" ] && { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null &&
+                [ -n "$launch" ]; then
+            { printf '%s\n' "$launch" > "$STATE/.hinted"; } 2>/dev/null
+        fi
+        exit 0
+    fi
+fi
+case $0 in
+    /*) SELF=$0 ;;
+    */*) SELF=$(pwd)/$0 ;;
+    *) SELF=$(command -v "$0" 2>/dev/null) || SELF=/usr/local/bin/termios-keep ;;
+esac
+NL='
+'
+
+usage() {
+    cat <<EOF
+Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [--detached]
+                 [--prompt TEXT] [-- COMMAND...]
+                            attach to the kept program NAME; when it is not
+                            running, start COMMAND (or the recorded one) in
+                            DIR (default: here) and attach. After the app was
+                            stopped, the recorded program starts again in its
+                            directory, with the --resume command if one was
+                            given; --fresh ignores the record; --snapshot
+                            takes a snapshot of DIR before COMMAND first
+                            starts (=require: not without one); --detached
+                            starts it without attaching, and leaves a
+                            running one as it is: exit 3 when COMMAND or
+                            --prompt was given, and nothing was started;
+                            --prompt adds TEXT as the last argument of the
+                            command this start runs, and is never recorded
+                            (COMMAND is, and runs again at later starts)
+       $PROG send NAME [--no-enter] [--settle MS] [--unless-screen ERE] [--] TEXT...
+       $PROG send NAME [--no-enter] [--settle MS] [--unless-screen ERE] -
+                            type TEXT (or standard input) into the running
+                            program NAME as one pasted line, then Enter
+                            (Enter alone for an empty argument ''); with
+                            --unless-screen, not while a line of its screen
+                            matches ERE (checked before the text and again
+                            before Enter); with --settle, only once its
+                            screen stayed the same for MS milliseconds
+                            (100 to 10000; waits up to 20 s); exit 0 sent,
+                            1 not running (has a record), 2 unknown NAME or
+                            usage error, 3 the screen matched, 4 tmux failed
+                            (the messages say whether the text was typed),
+                            5 not ready (the screen never settled)
+       $PROG waiting NAME [TEXT]
+       $PROG waiting NAME --clear
+                            mark the running program NAME as waiting for
+                            you, with TEXT (the question, up to 200 bytes)
+                            shown by list, status, the sessions screen and
+                            the widgets; the mark goes when keys are typed
+                            into it, when send types into it, when it ends
+                            or stops, and with --clear. A program can mark
+                            itself: $PROG waiting "\$TERMIOS_KEEP" TEXT.
+                            Exit statuses as for send
+       $PROG screen NAME [--lines N]
+                            print the text the running program NAME shows
+                            (its last N lines), without control characters;
+                            exit statuses as for send
+       $PROG list [--json]  kept programs: state, directory, last seen
+       $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown;
+                            names the snapshot taken before its first start
+       $PROG status --brief one line per kept program that was stopped
+       $PROG stop NAME      end NAME; the record stays
+       $PROG forget NAME    remove the record of a program that is not running
+       $PROG warm NAME on|off
+                            start NAME, detached, whenever the guest starts
+       $PROG auto on|off|status
+                            resume the only stopped program in the first
+                            terminal after it stopped (default: off)
+       $PROG help
+
+Detach with Ctrl-B then D; the program keeps running. Names use letters,
+digits, '_' and '-'. Exit status: 0 success, 1 failure, 2 usage error, 3
+running already (--detached with COMMAND or --prompt).
+EOF
+}
+
+warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { warn "$*"; exit 1; }
+# send_failed: tmux failed in send or screen (exit 4).
+send_failed() { warn "$*"; exit 4; }
+usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit 2; }
+
+valid_name() {
+    case $1 in
+        ''|-*|_*|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    ! reserved_name "$1" && [ "${#1}" -le 64 ]
+}
+
+reserved_name() {
+    case $1 in list|ls|status|send|screen|waiting|stop|forget|warm|auto|help) return 0 ;; esac
+    return 1
+}
+
+need_name() {
+    [ -n "${1:-}" ] || usage_error "a name is needed"
+    valid_name "$1" || usage_error "invalid name '$1' (letters, digits, '_' and '-'; not a subcommand)"
+}
+
+have_tmux() {
+    command -v "$TMUX_BIN" >/dev/null 2>&1 || die "tmux is not installed; install it with: apk add tmux"
+}
+
+# t ARGS: tmux on this tool's own server, with a terminal type it knows.
+t() {
+    case ${TERM:-} in ''|dumb|unknown|linux) TERM=xterm-256color; export TERM ;; esac
+    "$TMUX_BIN" -L "$SOCKET" "$@"
+}
+
+has_session() { t has-session -t "=$1" 2>/dev/null; }
+
+# alive NAME: the session exists and the program in it has not ended.
+alive() { [ ! -e "$STATE/$1.exit" ] && has_session "$1"; }
+
+# program_pane NAME: print the tmux pane that runs NAME's program, while it
+# is in the session NAME, whichever window or pane is current there. For a
+# session started before NAME.pane was kept: the pane whose command is _run.
+program_pane() {
+    local p='' s
+    { read -r p < "$STATE/$1.pane"; } 2>/dev/null
+    case $p in
+        %[0-9]*) ;;
+        *) p=$(t list-panes -s -t "=$1" -F '#{pane_id} #{pane_start_command}' 2>/dev/null |
+               awk '/ _run / { print $1; exit }') ;;
+    esac
+    case $p in %[0-9]*) ;; *) return 1 ;; esac
+    case ${p#%} in *[!0-9]*) return 1 ;; esac
+    s=$(t display-message -p -t "$p" '#{session_name}' 2>/dev/null) && [ "$s" = "$1" ] || return 1
+    printf '%s\n' "$p"
+}
+
+ensure_state() {
+    [ -d "$STATE" ] && return 0
+    (umask 077 && mkdir -p "$STATE") 2>/dev/null || return 1
+    chmod 700 "$STATE" 2>/dev/null
+    return 0
+}
+
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+
+# seen NAME: when NAME was last seen running, or '-'.
+seen() {
+    [ -e "$STATE/$1.seen" ] || { printf -- '-'; return; }
+    date -r "$STATE/$1.seen" '+%Y-%m-%d %H:%M' 2>/dev/null || printf -- '-'
+}
+
+# touch FILE: create or update FILE, quietly. Not ':', whose failed
+# redirection would end the script.
+touch_file() { { printf '' > "$1"; } 2>/dev/null; }
+
+mark_seen() { touch_file "$STATE/$1.seen"; }
+
+# read_record NAME: sets r_dir, r_cmd, r_resume, r_warm, r_home, r_path,
+# r_snapshot; fails when there is no usable record. The file is read, never
+# run.
+read_record() {
+    r_dir='' r_cmd='' r_resume='' r_warm=0 r_home='' r_path='' r_version='' r_snapshot=''
+    [ -f "$STATE/$1.conf" ] || return 1
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            version=*) r_version=${line#version=} ;;
+            dir=*) r_dir=${line#dir=} ;;
+            command=*) r_cmd=${line#command=} ;;
+            resume=*) r_resume=${line#resume=} ;;
+            warm=*) r_warm=${line#warm=} ;;
+            home=*) r_home=${line#home=} ;;
+            path=*) r_path=${line#path=} ;;
+            snapshot=*) r_snapshot=${line#snapshot=} ;;
+        esac
+    done < "$STATE/$1.conf" 2>/dev/null
+    [ "$r_version" = 1 ] && [ -n "$r_dir" ] && [ -n "$r_cmd" ]
+}
+
+# write_record NAME: from r_*; atomic, so a full disk leaves the old record.
+write_record() {
+    ensure_state || { warn "cannot create $STATE; $1 runs, but is not recorded"; return 1; }
+    local tmp="$STATE/.$1.conf.$$"
+    if (umask 077 && { printf 'version=1\ndir=%s\ncommand=%s\nresume=%s\nwarm=%s\nhome=%s\npath=%s\n' \
+            "$r_dir" "$r_cmd" "$r_resume" "$r_warm" "$r_home" "$r_path" &&
+            { [ -z "$r_snapshot" ] || printf 'snapshot=%s\n' "$r_snapshot"; }; } > "$tmp") 2>/dev/null &&
+       mv -f "$tmp" "$STATE/$1.conf" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    warn "could not save the record of $1 (disk full?); it runs, but cannot be started again after the app stops"
+    return 1
+}
+
+need_terminal() {
+    [ -t 0 ] && [ -t 1 ] && return 0
+    die "attaching needs a terminal; with ssh, use ssh -t"
+}
+
+# attach NAME [hint]: attach this terminal, or switch to NAME when already
+# inside a kept program.
+attach() {
+    need_terminal
+    release_lock
+    local hint=
+    [ "${2:-}" = hint ] && hint="$1 keeps running when you leave. Detach: #{prefix} then d"
+    case ${TMUX:-} in
+        */"$SOCKET",*)
+            exec "$TMUX_BIN" -L "$SOCKET" switch-client -t "=$1" ;;
+        ?*)
+            # Inside another tmux: run this server's client nested in it.
+            unset TMUX ;;
+    esac
+    if [ -n "$hint" ]; then
+        exec "$TMUX_BIN" -L "$SOCKET" attach-session -t "=$1" \; display-message -d 6000 "$hint"
+    fi
+    exec "$TMUX_BIN" -L "$SOCKET" attach-session -t "=$1"
+}
+
+# start NAME SHELL-COMMAND: a detached session in r_dir running the command
+# through this script (_run), which records how the program ends. NAME.pane
+# names the tmux pane that runs the program.
+start() {
+    local pane
+    [ -d "$r_dir" ] || die "directory $(shown "$r_dir") does not exist"
+    # First, so that a run still ending in an earlier session of NAME no
+    # longer finds its own pane there and leaves NAME.exit alone.
+    { printf 'starting\n' > "$STATE/$1.pane"; } 2>/dev/null
+    # Started again: the next stop is worth a new login hint.
+    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.waiting" "$STATE/.hinted" 2>/dev/null
+    # A trailing space: tmux takes an argument ending in ';' as a separator.
+    pane=$(t new-session -d -P -F '#{pane_id}' -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 ") ||
+        die "could not start $1"
+    case $pane in %[0-9]*) { printf '%s\n' "$pane" > "$STATE/$1.pane"; } 2>/dev/null ;; esac
+    mark_seen "$1"
+    local seenf="$STATE/$1.seen" attf="$STATE/$1.attached"
+    # NAME.attached: when a terminal last attached, which tmux counts as
+    # activity in the session as it counts typed keys (waiting_now).
+    case $seenf in
+        *[!A-Za-z0-9/._-]*) ;;
+        *) t set-hook -t "=$1:" client-attached "run-shell -b \"touch '$seenf' '$attf'\"" \; \
+             set-hook -t "=$1:" client-detached "run-shell -b \"touch '$seenf'\"" 2>/dev/null ;;
+    esac
+}
+
+# take_snapshot NAME try|require: a snapshot of r_dir before the first start,
+# named after NAME and the time; sets r_snapshot. A failure ends the command
+# only with require.
+take_snapshot() {
+    local id out
+    id="keep-$1-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! command -v "$SNAPSHOT_BIN" >/dev/null 2>&1; then
+        [ "$2" = require ] && die "no snapshot: $SNAPSHOT_BIN is not installed (see docs/SNAPSHOTS.md); $1 was not started"
+        warn "no snapshot: $SNAPSHOT_BIN is not installed (see docs/SNAPSHOTS.md); starting $1 anyway"
+        return 0
+    fi
+    printf '%s: taking snapshot %s of %s\n' "$PROG" "$id" "$(shown "$r_dir")"
+    if out=$("$SNAPSHOT_BIN" create --name="$id" --reason="termios keep $1: before its first start" -- "$r_dir" 2>&1); then
+        r_snapshot=$id
+        printf '%s: snapshot %s taken (undo the run with: termios snapshot restore %s)\n' "$PROG" "$id" "$id"
+        return 0
+    fi
+    out=$(printf '%s\n' "$out" | tail -n 1)
+    [ "$2" = require ] && die "snapshot failed: ${out:-no message}; $1 was not started"
+    warn "snapshot failed: ${out:-no message}; starting $1 anyway"
+}
+
+# The keep command itself.
+cmd_keep() {
+    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0 snapshot='' detached=0
+    local prompt='' have_prompt=0 st
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --detached) detached=1 ;;
+            --prompt) [ $# -ge 2 ] || usage_error "--prompt needs text"; prompt=$2; have_prompt=1; shift ;;
+            --prompt=*) prompt=${1#--prompt=}; have_prompt=1 ;;
+            --snapshot) snapshot=try ;;
+            --snapshot=require) snapshot=require ;;
+            --snapshot=*) usage_error "--snapshot takes no value but require" ;;
+            --dir) [ $# -ge 2 ] || usage_error "--dir needs a directory"; dir=$2; shift ;;
+            --dir=*) dir=${1#--dir=} ;;
+            --resume) [ $# -ge 2 ] || usage_error "--resume needs a command"; resume=$2; have_resume=1; shift ;;
+            --resume=*) resume=${1#--resume=}; have_resume=1 ;;
+            --fresh) fresh=1 ;;
+            --) shift; have_cmd=1; break ;;
+            -*) usage_error "unknown option: $1" ;;
+            *) [ -z "$name" ] || usage_error "put the command after --"; name=$1 ;;
+        esac
+        shift
+    done
+    need_name "$name"
+    [ $have_cmd = 0 ] || [ $# -gt 0 ] || usage_error "no command after --"
+    if [ $have_prompt = 1 ]; then
+        # Cleaned as send cleans a line, and quoted once for sh -c.
+        prompt=$(printf '%s' "$prompt" | clean_line)
+        st=$?
+        [ $st != 3 ] || usage_error "the --prompt text is longer than $SEND_MAX bytes"
+        [ $st = 0 ] || die "could not read the --prompt text"
+        case $prompt in *[!' ']*) ;; *) usage_error "--prompt: no text once control characters and spaces are removed" ;; esac
+        prompt=$(q "$prompt")
+    fi
+    have_tmux
+
+    # Inside the kept program itself: never nest.
+    if [ $detached = 0 ] && [ "${TERMIOS_KEEP:-}" = "$name" ]; then
+        case ${TMUX:-} in
+            */"$SOCKET",*) warn "already inside $name; detach with Ctrl-B then D"; exit 0 ;;
+        esac
+    fi
+
+    # The fast path: the program is running.
+    [ $fresh = 1 ] || ! alive "$name" || keep_running "$name" "$@"
+    if [ $fresh = 1 ] && alive "$name"; then
+        die "$name is running; stop it first: $PROG stop $name"
+    fi
+
+    case $dir$resume in *"$NL"*) usage_error "the directory and resume command must be one line" ;; esac
+    for a; do case $a in *"$NL"*) usage_error "the command must be one line" ;; esac; done
+    if [ -n "$dir" ]; then
+        dir=$(cd "$dir" 2>/dev/null && pwd) || die "no such directory: $dir"
+    fi
+
+    # One start of NAME at a time, from here to the end of start: another
+    # start that came first may have started it meanwhile. Without a
+    # records folder there is no lock, and write_record says so.
+    name_lock "$name" start 60
+    [ $? != 3 ] || die "another start of $name is still in progress; nothing was started"
+    if alive "$name"; then
+        [ $fresh = 0 ] || die "$name is running; stop it first: $PROG stop $name"
+        keep_running "$name" "$@"
+    fi
+    # alive is false, so a session left is one whose program ended; one
+    # without that mark is never ended here.
+    local ended_left=0
+    if has_session "$name"; then
+        [ -e "$STATE/$name.exit" ] || die "$name has a session whose program has not ended; nothing was started"
+        ended_left=1
+    fi
+
+    local how=start record=0 given=
+    for a; do given="$given${given:+ }$(q "$a")"; done
+    # Bounded, so that a record never holds a command that tmux cannot start.
+    [ "$(printf '%s' "$given" | wc -c)" -le $CMD_MAX ] ||
+        usage_error "the command is longer than $CMD_MAX bytes once quoted; nothing was started"
+    [ "$(printf '%s' "$resume" | wc -c)" -le $CMD_MAX ] ||
+        usage_error "the resume command is longer than $CMD_MAX bytes; nothing was started"
+    if [ $fresh = 0 ] && read_record "$name"; then
+        record=1
+    elif [ $fresh = 0 ] && [ -f "$STATE/$name.conf" ] && [ $have_cmd = 0 ]; then
+        die "the record of $name cannot be read; start it with: $PROG $name --fresh -- COMMAND"
+    fi
+    if [ $record = 1 ] && { [ $have_cmd = 0 ] || [ "$given" = "$r_cmd" ]; }; then
+        # Start the recorded program again.
+        [ -z "$dir" ] || r_dir=$dir
+        [ $have_resume = 0 ] || r_resume=$resume
+        local when
+        when=$(seen "$name")
+        if [ -f "$STATE/$name.exit" ]; then
+            local st
+            st=$(cut -d ' ' -f 1 "$STATE/$name.exit" 2>/dev/null)
+            printf '%s: %s ended by itself (status %s, last seen %s); starting %s in %s\n' \
+                "$PROG" "$name" "${st:-?}" "$when" "$(shown "$r_cmd")" "$(shown "$r_dir")"
+        elif [ -n "$r_resume" ]; then
+            how=resume
+            [ $have_prompt = 0 ] || takes_argument "$r_resume" ||
+                usage_error "--prompt cannot follow the resume command '$(shown "$r_resume")': it ends in an operator, '\\' or a comment"
+            printf '%s: %s was running %s in %s, last seen %s; continuing with: %s\n' \
+                "$PROG" "$name" "$(shown "$r_cmd")" "$(shown "$r_dir")" "$when" "$(shown "$r_resume")"
+        else
+            printf '%s: %s was running %s in %s, last seen %s; starting it again\n' \
+                "$PROG" "$name" "$(shown "$r_cmd")" "$(shown "$r_dir")" "$when"
+        fi
+        [ -z "$snapshot" ] || warn "no snapshot: --snapshot applies only when a command first starts"
+        [ $have_resume = 0 ] && [ -z "$dir" ] || write_record "$name"
+    else
+        [ $have_cmd = 1 ] || die "nothing is kept as $name; start it with: $PROG $name -- COMMAND"
+        local warm=0
+        [ $record = 1 ] && warm=$r_warm
+        r_dir=${dir:-$(pwd)} r_cmd=$given r_resume=$resume r_warm=$warm r_home=${HOME:-} r_path=${PATH:-}
+        r_snapshot=
+        [ -z "$snapshot" ] || take_snapshot "$name" "$snapshot"
+        write_record "$name"
+        rm -f "$STATE/$name.exit" 2>/dev/null
+    fi
+    # A session left from a program that ended (waiting for Enter) goes.
+    [ $ended_left = 0 ] || t kill-session -t "=$name" 2>/dev/null
+    local run=$r_cmd
+    [ $how = start ] || run=$r_resume
+    [ $have_prompt = 0 ] || run="$run $prompt"
+    start "$name" "$run"
+    release_lock
+    if [ $detached = 0 ] && [ -t 0 ] && [ -t 1 ]; then
+        attach "$name" hint
+    fi
+    printf 'Started %s. Attach with: %s %s\n' "$name" "$PROG" "$name"
+}
+
+# takes_argument SHELL-TEXT: an argument added at the end of the text goes
+# to its last command, not to a separator, a redirection or a comment.
+takes_argument() {
+    local t=$1
+    while :; do
+        case $t in *' ' | *'	') t=${t%?} ;; *) break ;; esac
+    done
+    case $t in
+        '' | *[\;\&\|\(\)\{\}\<\>\\] | '#'* | *[' 	']'#'*) return 1 ;;
+    esac
+    return 0
+}
+
+# shown TEXT: a recorded command or directory as printed on a terminal:
+# cleaned as clean_line does, and cut after 200 bytes.
+shown() { printf '%s' "$1" | clean_line 200 cut; }
+
+# keep_running NAME [COMMAND...]: NAME runs. Attach to it or, with
+# --detached, leave it as it is: exit 0 without COMMAND or --prompt, and 3
+# with either, as nothing was started.
+keep_running() {
+    local n=$1 given=
+    shift
+    if [ $have_cmd = 1 ] && read_record "$n"; then
+        for a; do given="$given${given:+ }$(q "$a")"; done
+        [ "$given" = "$r_cmd" ] || [ $detached = 1 ] ||
+            warn "$n is already running $(shown "$r_cmd"); attaching (stop it first to change the command)"
+    fi
+    mark_seen "$n"
+    if [ $detached = 1 ]; then
+        if [ $have_cmd = 1 ] || [ $have_prompt = 1 ]; then
+            warn "$n is already running; nothing was started (to type a line into it: $PROG send $n)"
+            exit 3
+        fi
+        warn "$n is already running; nothing was started"
+        exit 0
+    fi
+    [ $have_prompt = 0 ] || warn "$n is already running; the --prompt text was not passed to it; attaching"
+    attach "$n"
+}
+
+# clean_line [MAX [cut]]: standard input as one line to type: control
+# characters (C0, DEL, C1, so ESC too) removed, each run of newlines and
+# tabs one space (none at the start or end), every byte that is not part of
+# valid UTF-8 as '?'. Exits 3, printing nothing, when the line is longer
+# than MAX (default SEND_MAX) bytes; with cut, prints the characters that
+# fit and '...' instead.
+SEND_MAX=8000
+# The longest command or resume command that is recorded.
+CMD_MAX=4096
+clean_line() {
+    tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -v max="${1:-$SEND_MAX}" -v cut="${2:-}" '
+BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i; out = ""; gap = 0; long = 0; more = "" }
+{
+    if (NR > 1) gap = 1
+    n = length($0); i = 1
+    while (i <= n) {
+        ch = substr($0, i, 1); c = ord[ch]
+        if (ch == "\t") { gap = 1; i++; continue }
+        if (c < 128) { piece = ch; i++ }
+        else {
+            need = 0; lo = 128; hi = 191
+            if (c >= 194 && c <= 223) need = 1
+            else if (c >= 224 && c <= 239) { need = 2; if (c == 224) lo = 160; if (c == 237) hi = 159 }
+            else if (c >= 240 && c <= 244) { need = 3; if (c == 240) lo = 144; if (c == 244) hi = 143 }
+            ok = need > 0 && i + need <= n
+            for (k = 1; ok && k <= need; k++) {
+                b = ord[substr($0, i + k, 1)]
+                if (b < (k == 1 ? lo : 128) || b > (k == 1 ? hi : 191)) ok = 0
+            }
+            if (!ok) { piece = "?"; i++ }
+            else {
+                # U+0080 to U+009F, the C1 controls, are dropped.
+                piece = (c == 194 && ord[substr($0, i + 1, 1)] < 160) ? "" : substr($0, i, need + 1)
+                i += need + 1
+            }
+        }
+        if (piece == "") continue
+        if (gap && out != "") piece = " " piece
+        gap = 0
+        if (length(out) + length(piece) > max) { if (cut != "") more = "..."; else long = 1; exit }
+        out = out piece
+    }
+}
+END { if (long) exit 3; printf "%s%s", out, more }'
+}
+
+# need_running NAME [WHAT]: exit 1 when NAME has a record but is not
+# running, 2 when nothing is kept as NAME; WHAT ends the message.
+need_running() {
+    command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1" && return 0
+    if [ -e "$STATE/$1.conf" ]; then
+        [ ! -e "$STATE/$1.exit" ] || die "$1 has ended${2:-} (start it again with: $PROG $1)"
+        die "$1 is not running${2:-} (start it with: $PROG $1)"
+    fi
+    warn "nothing is kept as $1"
+    exit 2
+}
+
+# pane_text PANE [LINES]: the text on the pane's screen, or its last LINES
+# lines (from the scrollback too when LINES is more than the screen holds),
+# without control characters and without the empty lines at the bottom.
+pane_text() {
+    local out
+    if [ -n "${2:-}" ]; then
+        out=$(t capture-pane -p -t "$1" -S "-$2" 2>/dev/null) || return 1
+        out=$(printf '%s\n' "$out" | tail -n "$2")
+    else
+        out=$(t capture-pane -p -t "$1" 2>/dev/null) || return 1
+    fi
+    [ -z "$out" ] || printf '%s\n' "$out" | tr -d '\000-\010\013-\037\177'
+}
+
+# screen NAME [--lines N]: print what the kept program shows, read from its
+# own pane. Changes nothing.
+cmd_screen() {
+    local name='' lines='' have_lines=0 pane text
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --lines) [ $# -ge 2 ] || usage_error "--lines needs a number"; lines=$2; have_lines=1; shift ;;
+            --lines=*) lines=${1#--lines=}; have_lines=1 ;;
+            -*) usage_error "unknown option: $1" ;;
+            *) [ -z "$name" ] || usage_error "screen takes one name"; name=$1 ;;
+        esac
+        shift
+    done
+    need_name "$name"
+    [ $have_lines = 0 ] || case $lines in
+        '' | 0* | *[!0-9]* | ??????*) usage_error "--lines takes a number from 1 to 99999" ;;
+    esac
+    need_running "$name"
+    pane=$(program_pane "$name") || die "the program of $name no longer runs in its session"
+    text=$(pane_text "$pane" "$lines") || send_failed "could not read the screen of $name (tmux failed)"
+    [ -z "$text" ] || printf '%s\n' "$text"
+}
+
+# leave_mode PANE: take the pane out of copy mode (left there after
+# scrolling back) or any other tmux mode, which would otherwise read the
+# keys instead of the program. Fails when the pane stays in a mode.
+leave_mode() {
+    [ "$(t display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" = 1 ] || return 0
+    t copy-mode -q -t "$1" 2>/dev/null || t send-keys -t "$1" -X cancel 2>/dev/null
+    [ "$(t display-message -p -t "$1" '#{pane_in_mode}' 2>/dev/null)" != 1 ]
+}
+
+# settle PANE MS: wait until the pane's text has stayed the same for MS
+# milliseconds, read every 0.2 seconds, for at most SETTLE_MAX seconds
+# (TERMIOS_KEEP_SETTLE_MAX, when set). Returns 1 when it never did, 2 when
+# the text cannot be read.
+SETTLE_MAX=20
+settle() {
+    local last now same=0 need=$((($2 + 199) / 200)) end
+    end=$(($(date +%s) + ${TERMIOS_KEEP_SETTLE_MAX:-$SETTLE_MAX}))
+    last=$(pane_text "$1") || return 2
+    while [ $same -lt $need ]; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2 2>/dev/null || sleep 1
+        now=$(pane_text "$1") || return 2
+        if [ "$now" = "$last" ]; then same=$((same + 1)); else same=0 last=$now; fi
+    done
+    return 0
+}
+
+# grep_trouble TEXT: the lines of grep's standard error that say it could not
+# use the pattern. GNU grep's warnings ("grep: warning: stray \ before /")
+# come with a pattern it still uses, so they do not count.
+grep_trouble() {
+    printf '%s\n' "$1" | sed -e '/^[^ :]*grep: warning: /d' -e '/^$/d'
+}
+
+# screen_check PANE WHEN: with --unless-screen, exit 3 when the pane's
+# screen matches the pattern, or cannot be read (the pane may be gone): a
+# screen that cannot be checked counts as a match. WHEN ends the message.
+screen_check() {
+    local shown
+    [ -n "$ere" ] || return 0
+    if ! shown=$(pane_text "$1"); then
+        warn "the screen of $name could not be read, which counts as a match for --unless-screen$2"
+        exit 3
+    fi
+    local st=0 err
+    # grep exits 2 (or, BusyBox grep, 1 with a message) when it cannot use
+    # the pattern: that is no answer, and counts as a match, as above.
+    err=$({ printf '%s\n' "$shown" | grep -Eq -e "$ere"; } 2>&1) || st=$?
+    err=$(grep_trouble "$err")
+    if [ $st -ge 2 ] || [ -n "$err" ]; then
+        warn "the screen of $name could not be checked against the --unless-screen pattern, which counts as a match$2"
+        exit 3
+    fi
+    [ $st = 0 ] || return 0
+    warn "the screen of $name matches the --unless-screen pattern$2"
+    exit 3
+}
+
+# send NAME [--no-enter] [--unless-screen ERE] [--] TEXT... | -: type a line
+# into the running program, in its own pane, as a paste through a tmux
+# buffer of this command's own, then press Enter separately. Starts
+# nothing, attaches nothing, and leaves last seen.
+cmd_send() {
+    local name='' enter=1 stdin=0 have_text=0 text buf st pane ere='' have_ere=0 wait_ms='' err
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --no-enter) enter=0 ;;
+            --settle) [ $# -ge 2 ] || usage_error "--settle needs milliseconds"; wait_ms=$2; shift
+                [ -n "$wait_ms" ] || usage_error "--settle needs milliseconds" ;;
+            --settle=*) wait_ms=${1#--settle=}; [ -n "$wait_ms" ] || usage_error "--settle needs milliseconds" ;;
+            --unless-screen) [ $# -ge 2 ] || usage_error "--unless-screen needs a pattern"
+                ere=$2; have_ere=1; shift ;;
+            --unless-screen=*) ere=${1#--unless-screen=}; have_ere=1 ;;
+            --) shift; have_text=1; break ;;
+            -) [ -n "$name" ] || usage_error "a name is needed"
+               [ $# = 1 ] || usage_error "'-' reads the text from standard input and comes last"
+               stdin=1 ;;
+            -*) usage_error "unknown option: $1" ;;
+            *) if [ -n "$name" ]; then have_text=1; break; fi; name=$1 ;;
+        esac
+        shift
+    done
+    need_name "$name"
+    case $wait_ms in
+        '') ;;
+        0* | *[!0-9]* | ??????*) usage_error "--settle takes milliseconds from 100 to 10000" ;;
+        *) [ "$wait_ms" -ge 100 ] && [ "$wait_ms" -le 10000 ] ||
+               usage_error "--settle takes milliseconds from 100 to 10000" ;;
+    esac
+    if [ $have_ere = 1 ]; then
+        [ -n "$ere" ] || usage_error "--unless-screen needs a pattern"
+        # A line to read: BusyBox grep compiles the pattern only then, and
+        # says so on standard error (exit 1 or 2) when it cannot.
+        st=0
+        err=$({ printf 'x\n' | grep -Eq -e "$ere"; } 2>&1) || st=$?
+        err=$(grep_trouble "$err")
+        [ $st -le 1 ] && [ -z "$err" ] ||
+            usage_error "--unless-screen: grep cannot use the pattern: $ere${err:+ (it printed: $(printf '%s\n' "$err" | head -n 1 | clean_line 200 cut))}"
+    fi
+    if [ $stdin = 0 ] && { [ $have_text = 0 ] || [ $# = 0 ]; }; then
+        [ $have_text = 1 ] && usage_error "no text after --"
+        [ -t 0 ] && usage_error "no text: give TEXT, or '-' and the text on standard input"
+        stdin=1
+    fi
+    if [ $stdin = 1 ]; then
+        text=$(clean_line)
+    else
+        text=$(printf '%s' "$*" | clean_line)
+    fi
+    st=$?
+    [ $st = 3 ] && usage_error "the text is longer than $SEND_MAX bytes"
+    [ $st = 0 ] || send_failed "could not read the text; nothing was sent"
+    # Enter alone only for an empty argument given on purpose: never for
+    # text that was only control characters and spaces, nor for empty
+    # standard input.
+    case $text in *[!' ']*) ;; *) text= ;; esac
+    if [ -z "$text" ]; then
+        [ $stdin = 0 ] || usage_error "no text on standard input once control characters and spaces are removed; nothing was sent"
+        [ -z "$*" ] || usage_error "no text once control characters and spaces are removed; nothing was sent (an empty argument '' presses Enter alone)"
+        [ $enter = 1 ] || usage_error "nothing to send: no text, and --no-enter"
+    fi
+    need_running "$name" '; nothing was sent'
+    # One send to NAME at a time, from the paste to its Enter, so that two
+    # texts never merge into one line.
+    name_lock "$name" send 30
+    [ $? != 3 ] || send_failed "another send to $name is still in progress; nothing was sent"
+    pane=$(program_pane "$name") ||
+        die "the program of $name no longer runs in its session; nothing was sent"
+    if [ -n "$wait_ms" ]; then
+        st=0
+        settle "$pane" "$wait_ms" || st=$?
+        if [ $st = 1 ]; then
+            warn "$name is not ready: its screen did not stay the same for $wait_ms ms within ${TERMIOS_KEEP_SETTLE_MAX:-$SETTLE_MAX} s; nothing was sent"
+            exit 5
+        fi
+        if [ $st = 2 ]; then
+            program_pane "$name" >/dev/null || die "the program of $name no longer runs in its session; nothing was sent"
+            send_failed "could not read the screen of $name (tmux failed); nothing was sent"
+        fi
+    fi
+    leave_mode "$pane" || send_failed "$name is in a tmux mode that could not be left; nothing was sent"
+    # Just before the text, and again just before Enter.
+    screen_check "$pane" '; nothing was sent'
+    if [ -n "$text" ]; then
+        buf="termios-keep-send-$$"
+        printf '%s' "$text" | t load-buffer -b "$buf" - 2>/dev/null ||
+            send_failed "could not send to $name (tmux failed); nothing was sent"
+        # -p: a bracketed paste when the program asked for them; -d: the
+        # buffer goes with the paste.
+        if ! t paste-buffer -d -p -b "$buf" -t "$pane" 2>/dev/null; then
+            t delete-buffer -b "$buf" 2>/dev/null
+            alive "$name" || die "$name is not running; nothing was sent"
+            send_failed "could not send to $name (tmux failed); nothing was sent"
+        fi
+        # It has its input: no longer waiting for you.
+        clear_waiting "$name"
+    fi
+    [ $enter = 1 ] || return 0
+    # A program that has just read a paste can take a key that follows at
+    # once as part of it.
+    if [ -n "$text" ]; then
+        sleep 0.3 2>/dev/null || sleep 1
+        leave_mode "$pane" ||
+            send_failed "the text was typed into $name, but Enter could not be pressed (a tmux mode could not be left)"
+        screen_check "$pane" ' once the text was typed: the text is in its input, and Enter was not pressed'
+    fi
+    t send-keys -t "$pane" Enter 2>/dev/null && { clear_waiting "$name"; return 0; }
+    [ -z "$text" ] || send_failed "the text was typed into $name, but Enter could not be pressed (tmux failed)"
+    send_failed "could not press Enter in $name (tmux failed)"
+}
+
+# --- Waiting for you ---
+# NAME.waiting holds the time the mark was set (seconds since 1970) on its
+# first line and the cleaned question on its second.
+WAIT_MAX=200
+
+clear_waiting() { rm -f "$STATE/$1.waiting" 2>/dev/null; }
+
+# session_activity NAME: tmux's last activity in the session NAME (typed
+# keys, mouse, an attach), in seconds since 1970, or nothing.
+session_activity() {
+    local a
+    a=$(t display-message -p -t "=$1:" '#{session_activity}' 2>/dev/null)
+    case $a in ''|*[!0-9]*) ;; *) printf '%s' "$a" ;; esac
+}
+
+# waiting_now NAME [ACTIVITY]: true while NAME's mark stands, with w_since
+# and w_text set. It no longer stands once the program ended, or once
+# something was typed into the session after the mark: ACTIVITY (from
+# session_activity) later than the mark and not explained by an attach
+# (NAME.attached, touched by the attach hook in the same second or the next).
+waiting_now() {
+    w_since='' w_text=''
+    [ -f "$STATE/$1.waiting" ] && [ ! -e "$STATE/$1.exit" ] || return 1
+    # The file may have been written by any program: read a bounded start
+    # of it, and clean the text as cmd_waiting does.
+    local raw_since='' raw_text=''
+    { IFS= read -r raw_since; IFS= read -r raw_text; } <<EOF
+$(head -c 2048 "$STATE/$1.waiting" 2>/dev/null | tr -d '\000')
+EOF
+    w_text=$(printf '%s' "$raw_text" | clean_line "$WAIT_MAX" cut)
+    # Only a plain decimal time (no sign, no leading zero, at most 10
+    # digits); otherwise the mark has no time, and only send, the program's
+    # end, stop and --clear take it away.
+    case $raw_since in
+        [1-9]|[1-9]*[0-9]) case $raw_since in *[!0-9]*|???????????*) ;; *) w_since=$raw_since ;; esac ;;
+    esac
+    [ -n "$w_since" ] || return 0
+    case ${2:-} in ''|*[!0-9]*) return 0 ;; esac
+    [ "$2" -gt "$w_since" ] || return 0
+    local att
+    att=$(date -r "$STATE/$1.attached" +%s 2>/dev/null)
+    case $att in ''|*[!0-9]*) return 1 ;; esac
+    [ "$2" -le $((att + 1)) ] && [ "$att" -ge "$w_since" ]
+}
+
+cmd_waiting() {
+    local name='' clear=0 have_text=0 text st tmp
+    [ $# -ge 1 ] || usage_error "a name is needed"
+    name=$1
+    shift
+    case ${1:-} in
+        --clear) [ $# = 1 ] || usage_error "--clear takes nothing more"; clear=1 ;;
+        --) shift; have_text=1 ;;
+        -*) usage_error "unknown option: $1" ;;
+        *) [ $# = 0 ] || have_text=1 ;;
+    esac
+    need_name "$name"
+    if [ $clear = 1 ]; then
+        [ -e "$STATE/$name.conf" ] || { warn "nothing is kept as $name"; exit 2; }
+        clear_waiting "$name"
+        return 0
+    fi
+    text=
+    if [ $have_text = 1 ]; then
+        text=$(printf '%s' "$*" | clean_line "$WAIT_MAX")
+        st=$?
+        [ $st != 3 ] || usage_error "the text is longer than $WAIT_MAX bytes"
+        [ $st = 0 ] || die "could not read the text"
+    fi
+    need_running "$name" '; it was not marked'
+    ensure_state || die "cannot create $STATE"
+    tmp="$STATE/.$name.waiting.$$"
+    if (umask 077 && printf '%s\n%s\n' "$(date +%s)" "$text" > "$tmp") 2>/dev/null &&
+       mv -f "$tmp" "$STATE/$name.waiting" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    die "could not mark $name (disk full?)"
+}
+
+# _run NAME SHELL-COMMAND: inside the session. Runs the program and records
+# how it ended, so that a later start knows it was not cut off; only while
+# NAME.pane still names this run's pane, since a later start of NAME
+# replaces it.
+cmd_run() {
+    local name=$1 pane=${TMUX_PANE:-} p=''
+    TERMIOS_KEEP=$name
+    export TERMIOS_KEEP
+    case $pane in %[0-9]*) { printf '%s\n' "$pane" > "$STATE/$name.pane"; } 2>/dev/null ;; *) pane= ;; esac
+    sh -c "$2"
+    local st=$?
+    [ -e "$STATE/$name.stopping" ] && exit "$st"
+    clear_waiting "$name"
+    if [ -n "$pane" ]; then
+        { read -r p < "$STATE/$name.pane"; } 2>/dev/null
+        [ -z "$p" ] || [ "$p" = "$pane" ] || exit "$st"
+    fi
+    { printf '%s %s\n' "$st" "$(date +%s)" > "$STATE/$name.exit"; } 2>/dev/null
+    mark_seen "$name"
+    if [ "$st" != 0 ]; then
+        printf '\n[%s ended with status %s. Press Enter to close.]\n' "$name" "$st"
+        read -r _ || :
+    fi
+    exit "$st"
+}
+
+# json_lines TEXT...: each argument as a JSON string on a line of its own,
+# without control characters, and with every byte that is not part of valid
+# UTF-8 as '?', so that a reader that decodes strictly still gets the array.
+# One awk for all of them, byte by byte (LC_ALL=C).
+json_lines() {
+    printf '%s\n' "$@" | tr -d '\000-\011\013-\037\177' | LC_ALL=C awk '
+BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i }
+{
+    out = "\""; n = length($0); i = 1
+    while (i <= n) {
+        ch = substr($0, i, 1); c = ord[ch]
+        if (c < 128) {
+            if (ch == "\\") out = out "\\\\"
+            else if (ch == "\"") out = out "\\\""
+            else out = out ch
+            i++; continue
+        }
+        need = 0; lo = 128; hi = 191
+        if (c >= 194 && c <= 223) need = 1
+        else if (c >= 224 && c <= 239) { need = 2; if (c == 224) lo = 160; if (c == 237) hi = 159 }
+        else if (c >= 240 && c <= 244) { need = 3; if (c == 240) lo = 144; if (c == 244) hi = 143 }
+        ok = need > 0 && i + need <= n
+        for (k = 1; ok && k <= need; k++) {
+            b = ord[substr($0, i + k, 1)]
+            if (b < (k == 1 ? lo : 128) || b > (k == 1 ? hi : 191)) ok = 0
+        }
+        # U+0080 to U+009F, the C1 controls, are dropped as clean_line does.
+        if (ok && c == 194 && ord[substr($0, i + 1, 1)] < 160) { i += 2; continue }
+        if (ok) { out = out substr($0, i, need + 1); i += need + 1 }
+        else { out = out "?"; i++ }
+    }
+    print out "\""
+}'
+}
+
+# list --json: the same records for programs (termios sessions, the app's
+# sessions screen), as a JSON array. Read-only: last seen is not updated.
+cmd_list_json() {
+    local info='' f n state attached activity running seen line name count readable dir cmd resume
+    local waiting since wtext
+    if command -v "$TMUX_BIN" >/dev/null 2>&1; then
+        info=$(t list-sessions -F '#{session_name} #{session_attached} #{window_activity}' 2>/dev/null)
+    fi
+    printf '['
+    local first=1
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" || continue
+        running=0 attached=null activity=null
+        while read -r name count line; do
+            [ "$name" = "$n" ] || continue
+            running=1
+            case $count in ''|*[!0-9]*) ;; 0) attached=false ;; *) attached=true ;; esac
+            case $line in ''|*[!0-9]*) ;; *) activity=$line ;; esac
+        done <<EOF
+$info
+EOF
+        if [ -e "$STATE/$n.exit" ]; then state=ended
+        elif [ $running = 1 ]; then state=alive
+        else state=stopped; fi
+        [ $running = 1 ] || attached=null
+        seen=null
+        if [ -e "$STATE/$n.seen" ]; then
+            seen=$(date -r "$STATE/$n.seen" +%s 2>/dev/null)
+            case $seen in ''|*[!0-9]*) seen=null ;; esac
+        fi
+        if read_record "$n"; then readable=true; else readable=false r_warm=0; fi
+        waiting=false since=null
+        if [ $state = alive ] && [ -f "$STATE/$n.waiting" ] && waiting_now "$n" "$(session_activity "$n")"; then
+            waiting=true since=${w_since:-null}
+        fi
+        { read -r dir; read -r cmd; read -r resume; read -r wtext; } <<EOF
+$(json_lines "$r_dir" "$r_cmd" "$r_resume" "$([ $waiting = true ] && printf '%s' "$w_text")")
+EOF
+        [ $first = 1 ] || printf ','
+        first=0
+        printf '\n{"name":"%s","state":"%s","warm":%s,"attached":%s,"readable":%s,"last_seen":%s,"last_output":%s,"directory":%s,"command":%s,"resume":%s,"waiting":%s,"waiting_text":%s,"waiting_since":%s}' \
+            "$n" "$state" "$([ "$r_warm" = 1 ] && echo true || echo false)" "$attached" "$readable" "$seen" \
+            "$activity" "${dir:-\"\"}" "${cmd:-\"\"}" "${resume:-\"\"}" "$waiting" "${wtext:-\"\"}" "$since"
+    done
+    printf '\n]\n'
+}
+
+cmd_list() {
+    if [ "${1:-}" = --json ] && [ $# = 1 ]; then
+        cmd_list_json
+        return
+    fi
+    [ $# = 0 ] || usage_error "list takes no arguments (or --json)"
+    local running=' ' f n state any=0
+    if command -v "$TMUX_BIN" >/dev/null 2>&1; then
+        running=" $(t list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')"
+    fi
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        if reserved_name "$n"; then
+            # Kept before the subcommand of that name existed.
+            warn "the record $f cannot be used: '$n' is a subcommand now; rename the file (and its .seen) to keep it"
+            continue
+        fi
+        valid_name "$n" || continue
+        if [ $any = 0 ]; then
+            printf '%-16s %-8s %-16s %-28s %s\n' NAME STATE 'LAST SEEN' DIRECTORY COMMAND
+            any=1
+        fi
+        case $running in
+            *" $n "*) if [ -e "$STATE/$n.exit" ]; then state=ended; else state=alive; mark_seen "$n"; fi ;;
+            *) if [ -e "$STATE/$n.exit" ]; then state=ended; else state=stopped; fi ;;
+        esac
+        if read_record "$n"; then
+            [ "$r_warm" = 1 ] && state="$state,warm"
+        else
+            r_dir='?' r_cmd='(unreadable record)'
+        fi
+        printf '%-16s %-8s %-16s %-28s %s\n' "$n" "$state" "$(seen "$n")" "$(shown "$r_dir")" "$(shown "$r_cmd")"
+        case $state in
+            alive*) [ ! -f "$STATE/$n.waiting" ] || ! waiting_now "$n" "$(session_activity "$n")" ||
+                printf '%-16s waiting for you%s\n' '' "${w_text:+: $w_text}" ;;
+        esac
+    done
+    [ $any = 1 ] || echo "Nothing is kept."
+}
+
+# brief: "kept: NAME was stopped (DIR). Resume with: termios keep NAME" for
+# each record whose program is not running and did not end by itself. Starts
+# no tmux server; runs tmux only when there is a record.
+brief() {
+    local f n running=' ' asked=0
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" && [ ! -e "$STATE/$n.exit" ] && read_record "$n" || continue
+        if [ $asked = 0 ] && command -v "$TMUX_BIN" >/dev/null 2>&1; then
+            running=" $(t list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')"
+        fi
+        asked=1
+        case $running in *" $n "*) continue ;; esac
+        # The directory is printed at login: no control characters.
+        printf 'kept: %s was stopped (%s). Resume with: %s %s\n' "$n" \
+            "$(printf '%s' "$r_dir" | tr -d '\000-\037\177')" "$PROG" "$n"
+    done
+}
+
+cmd_status() {
+    if [ "${1:-}" = --brief ]; then
+        [ $# = 1 ] || usage_error "status --brief takes no name"
+        brief
+        exit 0
+    fi
+    [ $# = 1 ] || usage_error "status takes one name"
+    need_name "$1"
+    read_record "$1" && [ -n "$r_snapshot" ] &&
+        printf '%s: snapshot %s was taken before its first start\n' "$1" "$r_snapshot"
+    if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
+        mark_seen "$1"
+        [ ! -f "$STATE/$1.waiting" ] || ! waiting_now "$1" "$(session_activity "$1")" || printf '%s is waiting for you%s\n' "$1" "${w_text:+: $w_text}"
+        exit 0
+    fi
+    [ -f "$STATE/$1.conf" ] && exit 1
+    exit 2
+}
+
+cmd_stop() {
+    [ $# = 1 ] || usage_error "stop takes one name"
+    need_name "$1"
+    have_tmux
+    has_session "$1" || die "$1 is not running"
+    touch_file "$STATE/$1.stopping"
+    mark_seen "$1"
+    clear_waiting "$1"
+    t kill-session -t "=$1" || die "could not stop $1"
+    printf 'Stopped %s. Start it again with: %s %s\n' "$1" "$PROG" "$1"
+}
+
+cmd_forget() {
+    [ $# = 1 ] || usage_error "forget takes one name"
+    need_name "$1"
+    if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
+        die "$1 is running; stop it first: $PROG stop $1"
+    fi
+    [ -e "$STATE/$1.conf" ] || [ -e "$STATE/$1.seen" ] || die "nothing is kept as $1"
+    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/$1.pane" \
+            "$STATE/$1.waiting" "$STATE/$1.attached" ||
+        die "could not remove the record of $1"
+    any_warm || boot_line off
+    printf 'Forgot %s.\n' "$1"
+}
+
+any_warm() {
+    local f n
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        read_record "$n" && [ "$r_warm" = 1 ] && return 0
+    done
+    return 1
+}
+
+# A lock directory around every rewrite of /etc/inittab, shared with termios
+# service, so that two edits at once cannot lose a line. Its pid file names
+# the editor and the app launch it ran in. The lock is broken only when that
+# editor is gone (without a pid file: when the lock is more than 30 s old, or
+# dated ahead of a clock set back), and only while holding a second lock
+# directory, so two waiters cannot both break it, nor break the lock that one
+# of them has just taken. Returns 1 when the lock cannot be made (the
+# directory is not writable) and 3 when another editor holds it for 20 s.
+lock_age() {
+    local m
+    m=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    case $m in '' | *[!0-9]*) return 1 ;; esac
+    echo $(($(date +%s) - m))
+}
+
+lock_stale() {
+    local l=$1 holder='' holder_launch='' launch='' a
+    if [ -f "$l/pid" ]; then
+        { read -r holder holder_launch < "$l/pid"; } 2>/dev/null
+        case $holder in '' | *[!0-9]* | 0) return 0 ;; esac
+        { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+        [ -n "$launch" ] && [ "$holder_launch" != "$launch" ] && return 0
+        kill -0 "$holder" 2>/dev/null || [ -d "/proc/$holder" ] || return 0
+        # Process IDs are reused after the app restarts.
+        [ -r "/proc/$holder/cmdline" ] || return 1
+        case $(tr '\000' ' ' < "/proc/$holder/cmdline" 2>/dev/null) in
+            *termios-service* | *termios-keep*) return 1 ;;
+        esac
+        return 0
+    fi
+    a=$(lock_age "$l") || return 1
+    [ "$a" -gt 30 ] || [ "$a" -lt -30 ]
+}
+
+inittab_lock() {
+    local l="$INITTAB.termios-lock" i=0 a launch=''
+    until mkdir "$l" 2>/dev/null; do
+        [ -d "$l" ] && [ -w "${INITTAB%/*}/." ] || return 1
+        if lock_stale "$l"; then
+            if mkdir "$l.break" 2>/dev/null; then
+                lock_stale "$l" && rm -rf "$l" 2>/dev/null
+                rmdir "$l.break"
+                # At once again only when the stale lock is gone: one that
+                # cannot be removed counts as a wait like any other.
+                [ -e "$l" ] || continue
+            else
+                # A breaker that died between its two mkdirs leaves l.break.
+                # A breaker holds it for an instant, so only one a minute
+                # old is abandoned; a breaker suspended longer than that
+                # between its check and its rm can still remove a lock taken
+                # meanwhile, which no shell command can rule out.
+                a=$(lock_age "$l.break") && { [ "$a" -gt 60 ] || [ "$a" -lt -60 ]; } && rmdir "$l.break" 2>/dev/null
+            fi
+        fi
+        i=$((i + 1))
+        [ "$i" -ge 20 ] && return 3
+        sleep 1
+    done
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    printf '%s %s\n' "$$" "$launch" > "$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"
+}
+
+# name_lock NAME KIND SECONDS: the lock KIND (start or send) of NAME, a
+# directory in the records folder, broken as the inittab lock is. It is
+# polled every 0.2 seconds for up to SECONDS (TERMIOS_KEEP_LOCK_WAIT, when
+# set), and held until release_lock or the end of this process. Returns 1
+# when it cannot be made (no writable records folder) and 3 when another
+# holder kept it all that time.
+HELD_LOCK=
+name_lock() {
+    local l="$STATE/.$1.$2" end a launch=''
+    ensure_state || return 1
+    end=$(($(date +%s) + ${TERMIOS_KEEP_LOCK_WAIT:-$3}))
+    until mkdir "$l" 2>/dev/null; do
+        [ -d "$l" ] && [ -w "$STATE/." ] || return 1
+        if lock_stale "$l"; then
+            if mkdir "$l.break" 2>/dev/null; then
+                lock_stale "$l" && rm -rf "$l" 2>/dev/null
+                rmdir "$l.break"
+                [ -e "$l" ] || continue
+            else
+                a=$(lock_age "$l.break") && { [ "$a" -gt 60 ] || [ "$a" -lt -60 ]; } && rmdir "$l.break" 2>/dev/null
+            fi
+        fi
+        [ "$(date +%s)" -lt "$end" ] || return 3
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+    HELD_LOCK=$l
+    trap release_lock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    { printf '%s %s\n' "$$" "$launch" > "$l/pid.tmp" && mv -f "$l/pid.tmp" "$l/pid"; } 2>/dev/null
+    return 0
+}
+
+# release_lock: remove the lock this process holds, unless another process
+# broke it and took it meanwhile.
+release_lock() {
+    local p=''
+    [ -n "$HELD_LOCK" ] || return 0
+    { read -r p _ < "$HELD_LOCK/pid"; } 2>/dev/null
+    if [ -z "$p" ] || [ "$p" = "$$" ]; then rm -rf "$HELD_LOCK" 2>/dev/null; fi
+    HELD_LOCK=
+}
+
+# boot_line on|off: the one line in /etc/inittab that starts warm programs
+# when the guest boots. Present only while some program is warm.
+boot_line() {
+    local line="::once:$SELF _boot $STATE" have=0 rc
+    [ -f "$INITTAB" ] && grep -Fqx -- "$line" "$INITTAB" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    inittab_lock || return
+    boot_edit "$1" "$line"
+    rc=$?
+    rm -rf "$INITTAB.termios-lock"
+    return $rc
+}
+
+boot_edit() {
+    local have=0 tmp
+    local comment='# termios keep: start the programs set to warm (termios keep warm NAME off removes it)'
+    [ -f "$INITTAB" ] && grep -Fqx -- "$2" "$INITTAB" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    # A new file of its own beside the inittab, never a name made before.
+    tmp=$(mktemp "$INITTAB.termios-keep.XXXXXX" 2>/dev/null) || return 1
+    if [ "$1" = on ]; then
+        # A copy that fails must not replace the file.
+        if [ -f "$INITTAB" ]; then cat "$INITTAB" > "$tmp"; else : > "$tmp"; fi 2>/dev/null &&
+            { [ ! -s "$tmp" ] || [ -z "$(tail -c 1 "$tmp")" ] || echo >> "$tmp"; } 2>/dev/null &&
+            printf '%s\n%s\n' "$comment" "$2" >> "$tmp" 2>/dev/null
+    else
+        grep -Fvx -e "$2" -e "$comment" "$INITTAB" > "$tmp" 2>/dev/null
+        [ $? -le 1 ]
+    fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$INITTAB" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+cmd_warm() {
+    [ $# -ge 1 ] || usage_error "warm needs a name"
+    need_name "$1"
+    read_record "$1" || die "nothing is kept as $1 (or its record cannot be read)"
+    if [ $# = 1 ]; then
+        [ "$r_warm" = 1 ] && echo "$1: warm" || echo "$1: not warm"
+        return 0
+    fi
+    [ $# = 2 ] || usage_error "warm takes a name and on or off"
+    case $SELF$STATE in
+        *[!A-Za-z0-9/._-]*) die "warm start needs plain paths (letters, digits, '/', '.', '_', '-')" ;;
+    esac
+    case $2 in
+        on) r_warm=1
+            write_record "$1" || exit 1
+            boot_line on
+            case $? in
+                0) ;;
+                3) r_warm=0; write_record "$1"; die "another edit of $INITTAB is in progress; try again" ;;
+                *) r_warm=0; write_record "$1"; die "cannot change $INITTAB (warm start needs root)" ;;
+            esac
+            printf '%s will start, detached, whenever the guest starts.\n' "$1" ;;
+        off) r_warm=0
+            write_record "$1" || exit 1
+            if ! any_warm; then
+                boot_line off
+                case $? in
+                    0) ;;
+                    3) die "another edit of $INITTAB is in progress; try again" ;;
+                    *) die "cannot change $INITTAB" ;;
+                esac
+            fi
+            printf '%s will no longer start with the guest.\n' "$1" ;;
+        *) usage_error "warm takes on or off" ;;
+    esac
+}
+
+auto_on() { [ -e "$STATE/auto-resume" ]; }
+
+cmd_auto() {
+    case ${1:-status} in
+        on) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            ensure_state && touch_file "$STATE/auto-resume" && [ -e "$STATE/auto-resume" ] ||
+                die "cannot write to $STATE"
+            echo "Auto resume is on: the first terminal after a stop resumes the only stopped program." ;;
+        off) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            rm -f "$STATE/auto-resume" 2>/dev/null
+            ! auto_on || die "cannot remove $STATE/auto-resume"
+            echo "Auto resume is off." ;;
+        status) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            auto_on && echo "auto resume: on" || echo "auto resume: off" ;;
+        *) usage_error "auto takes on, off or status" ;;
+    esac
+}
+
+# _login: from the shell profile, in interactive login shells only. Prints
+# the brief status at most once per app launch: a kept program stops without
+# ending only when the app does. .hinted holds the launch it was worked out
+# for, and the profile skips this while it matches. Without a launch id (an
+# older app), once after kept programs stopped, until one starts again.
+# With auto resume on and exactly one program stopped, resumes it, but only on
+# a terminal and not over SSH.
+cmd_login() {
+    local lines n launch='' hinted=''
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    if [ -n "$launch" ]; then
+        { read -r hinted < "$STATE/.hinted"; } 2>/dev/null
+        [ "$hinted" = "$launch" ] && exit 0
+        lines=$(brief)
+        { printf '%s\n' "$launch" > "$STATE/.hinted"; } 2>/dev/null
+        [ -n "$lines" ] || exit 0
+    else
+        [ -e "$STATE/.hinted" ] && exit 0
+        lines=$(brief)
+        [ -n "$lines" ] || exit 0
+        touch_file "$STATE/.hinted"
+    fi
+    printf '%s\n' "$lines"
+    auto_on || exit 0
+    case $lines in *"$NL"*) exit 0 ;; esac
+    [ -t 0 ] && [ -t 1 ] && [ -z "${SSH_CONNECTION:-}" ] || exit 0
+    n=${lines#kept: }
+    n=${n%% *}
+    printf '%s: auto resume is on, so resuming %s (turn it off with: %s auto off)\n' "$PROG" "$n" "$PROG"
+    cmd_keep "$n"
+}
+
+# boot_as_owner DIR ARG...: init runs _boot as root. The programs kept in
+# DIR run as the user who owns it (the command runs again as that user:
+# $SELF ARG...), never as root for a folder of a user; a folder that is a
+# link, or one others may write to, starts nothing.
+boot_as_owner() {
+    local dir=$1 uid mode who
+    shift
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 0
+    uid=$(stat -c %u "$dir" 2>/dev/null) && mode=$(stat -c %a "$dir" 2>/dev/null) || exit 0
+    case $uid$mode in '' | *[!0-9]*) exit 0 ;; esac
+    [ $((0$mode & 022)) = 0 ] || exit 0
+    [ "$uid" = "$(id -u)" ] && return 0
+    [ "$(id -u)" = 0 ] || exit 0
+    who=$(awk -F: -v u="$uid" '$3 == u { print $1; exit }' /etc/passwd)
+    [ -n "$who" ] || exit 0
+    exec su -s /bin/sh -c 'exec "$0" "$@"' -- "$who" "$SELF" "$@"
+}
+
+# _boot: from /etc/inittab at guest start. Starts each warm program that is
+# not running, detached, as termios keep NAME would, as the user whose
+# records they are.
+cmd_boot() {
+    [ -n "${1:-}" ] && STATE=$1
+    boot_as_owner "$STATE" _boot "$STATE"
+    command -v "$TMUX_BIN" >/dev/null 2>&1 || exit 0
+    local f n me
+    me=$(id -u)
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        # Only records of this user (the folder's owner).
+        [ "$(stat -c %u "$f" 2>/dev/null)" = "$me" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" && read_record "$n" && [ "$r_warm" = 1 ] || continue
+        alive "$n" && continue
+        name_lock "$n" start 10
+        [ $? != 3 ] || continue
+        if alive "$n" || has_session "$n"; then release_lock; continue; fi
+        (
+            [ -z "$r_home" ] || { HOME=$r_home; export HOME; }
+            [ -z "$r_path" ] || { PATH=$r_path; export PATH; }
+            cd "$r_dir" 2>/dev/null || exit 1
+            if [ ! -f "$STATE/$n.exit" ] && [ -n "$r_resume" ]; then
+                start "$n" "$r_resume"
+            else
+                start "$n" "$r_cmd"
+            fi
+        ) </dev/null >/dev/null 2>&1
+        release_lock
+    done
+    exit 0
+}
+
+if [ $# = 0 ]; then
+    usage >&2
+    exit 2
+fi
+case $1 in
+    list|ls) shift; cmd_list "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    send) shift; cmd_send "$@" ;;
+    screen) shift; cmd_screen "$@" ;;
+    waiting) shift; cmd_waiting "$@" ;;
+    stop) shift; cmd_stop "$@" ;;
+    forget) shift; cmd_forget "$@" ;;
+    warm) shift; cmd_warm "$@" ;;
+    auto) shift; cmd_auto "$@" ;;
+    help|-h|--help) usage ;;
+    _run) shift; [ $# = 2 ] || exit 2; cmd_run "$@" ;;
+    _boot) shift; cmd_boot "$@" ;;
+    _login) shift; [ $# = 0 ] || exit 2; cmd_login ;;
+    *) cmd_keep "$@" ;;
+esac

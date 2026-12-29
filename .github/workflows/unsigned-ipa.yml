@@ -1,0 +1,331 @@
+name: IPA build
+
+on:
+  workflow_dispatch:
+    inputs:
+      native_rg:
+        description: Build ripgrep as Rg.framework (tools/native/rg) and embed it in both IPAs (always on for pushes)
+        type: boolean
+        default: true
+  push:
+    branches:
+      - integration
+      - master
+    # Everything the iSH-ARM64 scheme and the two IPAs are built from.
+    paths:
+      - app/**
+      - iSH.xcodeproj/**
+      - asbestos/**
+      - deps/**
+      - emu/**
+      - fs/**
+      - kernel/**
+      - platform/**
+      - util/**
+      - vdso/**
+      - '*.h'
+      - meson.build
+      - tools/ci/**
+      - meson_options.txt
+      - tools/meson.build
+      - tools/fakefs*
+      - tools/staticdefine*
+      - tools/native/**
+      - tools/native-probe/**
+      - tools/widgets/**
+      - .gitmodules
+      - .github/workflows/unsigned-ipa.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build IPA (iSH-ARM64)
+    # Intel Mac runners can do this job; set the repository variable MACOS_RUNNER (for example to
+    # macos-26-intel) when Apple-silicon runners are scarce, and delete it to go back.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 90
+    env:
+      SCHEME: iSH-ARM64
+      CONFIGURATION: Release
+      BUNDLE_ID: io.github.xalrk.termios
+      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sh tools/ci/install-meson.sh
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -list -project iSH.xcodeproj
+
+      - name: Build app (unsigned, device)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild \
+            -project iSH.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED_DATA" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            DEVELOPMENT_TEAM= \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Report warnings in Termios sources
+        run: |
+          grep -E '/(app/(Native(Program|Rebind)|Guest[A-Za-z]*|LocationDevice|LocationKeepAlive|PasteboardDevice)|kernel/native_offload)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
+
+      - name: Locate app
+        run: |
+          xcodebuild \
+            -project iSH.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED_DATA" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            -showBuildSettings -json > build/settings.json
+          python3 - build/settings.json >> "$GITHUB_ENV" <<'EOF'
+          import json, sys
+          settings = json.load(open(sys.argv[1]))
+          s = next(x["buildSettings"] for x in settings if x["target"] == "iSH-ARM64")
+          print(f'APP_PATH={s["TARGET_BUILD_DIR"]}/{s["FULL_PRODUCT_NAME"]}')
+          print(f'APP_NAME={s["FULL_PRODUCT_NAME"]}')
+          print(f'APP_EXECUTABLE={s["EXECUTABLE_NAME"]}')
+          print(f'APP_GROUP={s["PRODUCT_APP_GROUP_IDENTIFIER"]}')
+          EOF
+
+      - name: Prepare entitlements
+        run: |
+          xcent=$(find "$DERIVED_DATA/Build/Intermediates.noindex" -name "$APP_NAME.xcent" -print -quit)
+          # The two kernel entitlements raise the memory limit and the address
+          # space where the re-signing tool and account allow them; the app
+          # works without them.
+          python3 - build/app.entitlements "$xcent" <<'EOF'
+          import os, plistlib, sys
+          ents = {}
+          if sys.argv[2]:
+              with open(sys.argv[2], "rb") as f:
+                  ents = plistlib.load(f)
+          ents.setdefault("com.apple.security.application-groups", [os.environ["APP_GROUP"]])
+          ents["com.apple.developer.kernel.increased-memory-limit"] = True
+          ents["com.apple.developer.kernel.extended-virtual-addressing"] = True
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(ents, f)
+          EOF
+          cat build/app.entitlements
+          # The widget extension (docs/WIDGETS.md): the app group only.
+          python3 - build/widgets.entitlements <<'EOF'
+          import os, plistlib, sys
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump({"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}, f)
+          EOF
+
+      - name: Build probe framework
+        run: |
+          fw=build/probe/NativeProbe.framework
+          rm -rf build/probe
+          mkdir -p "$fw"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
+            -dynamiclib -O1 -Wall -Wextra \
+            -framework CoreFoundation -lobjc \
+            -install_name @rpath/NativeProbe.framework/NativeProbe \
+            -o "$fw/NativeProbe" tools/native-probe/probe.c
+          python3 - "$fw/Info.plist" <<'EOF'
+          import os, plistlib, sys
+          info = {
+              "CFBundleDevelopmentRegion": "en",
+              "CFBundleExecutable": "NativeProbe",
+              "CFBundleIdentifier": os.environ["BUNDLE_ID"] + ".nativeprobe",
+              "CFBundleInfoDictionaryVersion": "6.0",
+              "CFBundleName": "NativeProbe",
+              "CFBundlePackageType": "FMWK",
+              "CFBundleShortVersionString": "1.0",
+              "CFBundleSupportedPlatforms": ["iPhoneOS"],
+              "CFBundleVersion": "1",
+              "MinimumOSVersion": "15.0",
+              "LKNativeCommands": ["native-probe"],
+              "LKNativeEnvironment": {"LK_PROBE": "1"},
+              "LKNativeRepeatable": True,
+              "LKNativeVerbose": True,
+          }
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(info, f)
+          EOF
+          file "$fw/NativeProbe"
+          echo "--- load commands"
+          otool -l "$fw/NativeProbe" | grep -E '^ *(cmd|segname|sectname|name|minos|sdk) '
+          echo "--- linked libraries"
+          otool -L "$fw/NativeProbe"
+          echo "--- exported main"
+          nm -gU "$fw/NativeProbe" | grep ' _main$'
+
+      # ripgrep's .crate archives are kept between runs; build.sh checks each
+      # one against the release's Cargo.lock, kept or downloaded. The key is
+      # this workflow's own: the simulator tests run code from any ref.
+      - name: Restore ripgrep crates
+        id: rg-crates
+        if: github.event_name != 'workflow_dispatch' || inputs.native_rg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: rg-crates-ipa-${{ hashFiles('tools/native/rg/pin.sh') }}
+
+      - name: Build Rg framework
+        if: github.event_name != 'workflow_dispatch' || inputs.native_rg
+        env:
+          RG_CRATES: ${{ runner.temp }}/termios-rg-crates
+        run: bash tools/native/rg/build.sh ios build/rg "$BUNDLE_ID"
+
+      - name: Save ripgrep crates
+        if: steps.rg-crates.outcome == 'success' && steps.rg-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: ${{ steps.rg-crates.outputs.cache-primary-key }}
+
+      # What Xcode's own tools made, for builds without Xcode (tools/local-build).
+      - name: Collect Apple tool outputs
+        run: python3 tools/local-build/apple_outputs.py collect "$APP_PATH" "$DERIVED_DATA" build/rg build/apple-outputs.tar
+
+      - name: Upload Apple tool outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apple-outputs
+          path: build/apple-outputs.tar
+          if-no-files-found: error
+
+      # The tools this build used. meson and ninja come unpinned from
+      # Homebrew: their formula versions, revisions and homebrew-core commit.
+      - name: Record tool versions
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version | head -n 1
+          echo "meson $(meson --version), ninja $(ninja --version)"
+          brew --version | sed -n 1p
+          brew info --json=v2 meson ninja | python3 -I -c 'import json, sys
+          for f in json.load(sys.stdin)["formulae"]:
+              print("formula", f["name"], f["versions"]["stable"], "revision", f["revision"],
+                    "installed", " ".join(i["version"] for i in f["installed"]) or "none",
+                    "homebrew-core", f.get("tap_git_head") or "?")'
+          . tools/native/rg/pin.sh
+          rustup run "$RUST_TOOLCHAIN" rustc --version || echo "rustc $RUST_TOOLCHAIN not installed"
+          rustup run "$RUST_TOOLCHAIN" cargo --version || echo "cargo $RUST_TOOLCHAIN not installed"
+
+      # Termios.ipa and Termios-probe.ipa leave the widget extension out (each
+      # extension costs a sideloading account one App ID); Termios-widgets.ipa
+      # keeps it (docs/WIDGETS.md).
+      - name: Package IPAs
+        run: |
+          package() {
+            variant=$1 ipa=$2
+            stage="build/stage/$variant"
+            app="$stage/Payload/$APP_NAME"
+            rm -rf "$stage"
+            mkdir -p "$stage/Payload"
+            cp -R "$APP_PATH" "$stage/Payload/"
+            if [ "$variant" != widgets ]; then
+              rm -rf "$app/PlugIns"
+            fi
+            if [ -d build/rg/Rg.framework ]; then
+              mkdir -p "$app/Frameworks"
+              cp -R build/rg/Rg.framework "$app/Frameworks/"
+            fi
+            if [ "$variant" = probe ]; then
+              mkdir -p "$app/Frameworks"
+              cp -R build/probe/NativeProbe.framework "$app/Frameworks/"
+            fi
+            find "$app" -depth -mindepth 1 \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) \
+              -exec codesign --force --sign - --timestamp=none {} \;
+            if [ "$variant" = widgets ]; then
+              codesign --force --sign - --timestamp=none --entitlements build/widgets.entitlements \
+                "$app/PlugIns/TermiosWidgets.appex"
+              codesign -d --entitlements - --xml "$app/PlugIns/TermiosWidgets.appex"
+              echo
+            fi
+            codesign --force --sign - --timestamp=none --entitlements build/app.entitlements "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -d --entitlements - --xml "$app"
+            echo
+            (cd "$stage" && zip -qry "../../$ipa" Payload)
+            ls -la "build/$ipa"
+            shasum -a 256 "build/$ipa"
+          }
+          package plain Termios.ipa
+          package probe Termios-probe.ipa
+          package widgets Termios-widgets.ipa
+
+      - name: Check widget extension
+        run: |
+          python3 tools/widgets/check_appex.py "build/stage/widgets/Payload/$APP_NAME" "build/stage/plain/Payload/$APP_NAME" "build/stage/probe/Payload/$APP_NAME"
+          for bin in "build/stage/widgets/Payload/$APP_NAME/$APP_EXECUTABLE" "build/stage/widgets/Payload/$APP_NAME/PlugIns/TermiosWidgets.appex/TermiosWidgets"; do
+            echo "--- $bin"
+            otool -L "$bin" | grep -E 'WidgetKit|ActivityKit|AppIntents|SwiftUI' || true
+            # On iOS 15 ActivityKit and AppIntents do not exist: they must be weak.
+            if otool -l "$bin" | grep -A2 -E 'cmd LC_LOAD_DYLIB$' | grep -E 'ActivityKit|AppIntents'; then
+              echo "::error::$bin links ActivityKit or AppIntents strongly"
+              exit 1
+            fi
+          done
+
+      - name: Inspect app
+        run: |
+          app="build/stage/probe/Payload/$APP_NAME"
+          du -sh "build/stage/plain/Payload/$APP_NAME" "$app"
+          echo "--- top-level files"
+          ls -la "$app"
+          echo "--- main executable"
+          file "$app/$APP_EXECUTABLE"
+          otool -l "$app/$APP_EXECUTABLE" | grep -A5 LC_BUILD_VERSION
+          echo "--- frameworks"
+          ls -la "$app/Frameworks"
+          codesign -dv "$app/Frameworks/NativeProbe.framework" 2>&1
+          echo "--- rootfs"
+          ls -la "$app/root.tar.gz"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Termios.ipa
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload probe IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Termios-probe.ipa
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload widgets IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Termios-widgets.ipa
+          archive: false
+          if-no-files-found: error

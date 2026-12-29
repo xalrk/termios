@@ -1,0 +1,1797 @@
+#define DEFAULT_CHANNEL instr
+#include "debug.h"
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <time.h>
+#include <string.h>
+#include <stdlib.h>
+#include "asbestos/asbestos.h"
+#include "asbestos/gen.h"
+#include "asbestos/frame.h"
+#ifdef ISH_JIT
+#include "asbestos/guest-arm64/jit.h"
+__thread struct fiber_frame *jit_active_frame;
+#endif
+#include "emu/cpu.h"
+#include "emu/interrupt.h"
+#include "emu/tlb.h"
+#include "kernel/memory.h"
+#include "kernel/fs.h"
+#include "util/list.h"
+
+// Thread-local recovery state for JIT crash handling.
+// When a host SIGSEGV occurs inside JIT code (due to a stale TLB pointer
+// from a concurrent CoW), the signal handler redirects PC to
+// jit_crash_trampoline via ucontext, which returns INT_GPF to the
+// dispatch loop. handle_interrupt resolves via mem_ptr (CoW/GROWSDOWN).
+//
+// This avoids the overhead of _setjmp on every block entry (~1.5% of
+// total execution time). The signal handler writes crash info directly
+// to cpu_state via the _cpu pointer (x1) from ucontext.
+__thread volatile sig_atomic_t in_jit;
+__thread volatile addr_t jit_saved_pc;  // block start PC, read by signal handler
+// Marker set to 1 on iSH execution threads so the signal handler can distinguish
+// iSH threads from app threads (Swift async, networking, UI).
+__thread int ish_thread_marker;
+
+// Architecture-specific instruction pointer access
+#if defined(GUEST_ARM64)
+#define CPU_IP(cpu) ((cpu)->pc)
+#define CPU_HAS_SINGLE_STEP 0
+#else
+#define CPU_IP(cpu) ((cpu)->eip)
+#define CPU_HAS_SINGLE_STEP ((cpu)->tf)
+#endif
+
+extern int current_pid(void);
+
+#ifdef GUEST_ARM64
+__attribute__((weak)) void *mem_ptr(struct mem *mem, addr_t addr, int type) {
+    (void) mem;
+    (void) addr;
+    (void) type;
+    return NULL;
+}
+#endif
+
+#ifdef GUEST_ARM64
+bool arm64_block_stats_enabled;
+static bool arm64_block_stats_dumped;
+static bool arm64_eager_prechain_enabled;
+static bool arm64_eager_prechain_incoming_enabled;
+static _Atomic uint64_t arm64_block_stats_entries;
+static _Atomic uint64_t arm64_block_stats_cache_hits;
+static _Atomic uint64_t arm64_block_stats_cache_misses;
+static _Atomic uint64_t arm64_block_stats_compiled;
+static _Atomic uint64_t arm64_block_stats_code_words;
+static _Atomic uint64_t arm64_block_stats_guest_bytes;
+static _Atomic uint64_t arm64_block_stats_jump0;
+static _Atomic uint64_t arm64_block_stats_jump1;
+static _Atomic uint64_t arm64_block_stats_chain_attempts;
+static _Atomic uint64_t arm64_block_stats_chain_patches;
+static _Atomic uint64_t arm64_block_stats_chain_patch_slot0;
+static _Atomic uint64_t arm64_block_stats_chain_patch_slot1;
+static _Atomic uint64_t arm64_block_stats_chain_patch_same_page;
+static _Atomic uint64_t arm64_block_stats_chain_patch_cross_page;
+static _Atomic uint64_t arm64_block_stats_chain_entries;
+static _Atomic uint64_t arm64_block_stats_chain_entry_slot0;
+static _Atomic uint64_t arm64_block_stats_chain_entry_slot1;
+static _Atomic uint64_t arm64_block_stats_chain_entry_unknown_slot;
+static _Atomic uint64_t arm64_block_stats_chain_entry_same_page;
+static _Atomic uint64_t arm64_block_stats_chain_entry_cross_page;
+static _Atomic uint64_t arm64_block_stats_prechain_attempts;
+static _Atomic uint64_t arm64_block_stats_prechain_patches;
+static _Atomic uint64_t arm64_block_stats_prechain_outgoing_attempts;
+static _Atomic uint64_t arm64_block_stats_prechain_outgoing_patches;
+static _Atomic uint64_t arm64_block_stats_prechain_incoming_attempts;
+static _Atomic uint64_t arm64_block_stats_prechain_incoming_patches;
+
+static bool env_enabled(const char *env) {
+    return env != NULL && env[0] != '\0' && strcmp(env, "0") != 0;
+}
+
+static bool env_enabled_default(const char *env, bool default_enabled) {
+    if (env == NULL)
+        return default_enabled;
+    return env[0] != '\0' && strcmp(env, "0") != 0;
+}
+void arm64_block_stats_set_enabled_from_env(const char *env) {
+    arm64_block_stats_enabled = env_enabled(env);
+}
+
+void arm64_eager_prechain_set_enabled_from_env(const char *env) {
+    arm64_eager_prechain_enabled = env_enabled_default(env, true);
+}
+
+void arm64_eager_prechain_incoming_set_enabled_from_env(const char *env) {
+    // Incoming prechain is default-on again after hardening: only still-fake
+    // slots are patched, and older-block incoming patching is skipped while
+    // multiple guest threads are active. Keep ISH_ARM64_EAGER_PRECHAIN_INCOMING=0
+    // as an explicit diagnostic/safety opt-out.
+    arm64_eager_prechain_incoming_enabled = env_enabled_default(env, true);
+}
+
+void arm64_block_stats_dump_if_enabled(void) {
+    if (!arm64_block_stats_enabled || arm64_block_stats_dumped)
+        return;
+    arm64_block_stats_dumped = true;
+    fprintf(stderr,
+            "ARM64_BLOCK_STATS entries=%llu cache_hits=%llu cache_misses=%llu compiled=%llu code_words=%llu guest_bytes=%llu jump0=%llu jump1=%llu chain_attempts=%llu chain_patches=%llu chain_patch_slot0=%llu chain_patch_slot1=%llu chain_patch_same_page=%llu chain_patch_cross_page=%llu chain_entries=%llu chain_entry_slot0=%llu chain_entry_slot1=%llu chain_entry_unknown_slot=%llu chain_entry_same_page=%llu chain_entry_cross_page=%llu prechain_attempts=%llu prechain_patches=%llu prechain_outgoing_attempts=%llu prechain_outgoing_patches=%llu prechain_incoming_attempts=%llu prechain_incoming_patches=%llu\n",
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_entries, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_cache_hits, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_cache_misses, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_compiled, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_code_words, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_guest_bytes, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_jump0, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_jump1, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_attempts, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_patches, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_patch_slot0, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_patch_slot1, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_patch_same_page, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_patch_cross_page, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entries, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entry_slot0, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entry_slot1, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entry_unknown_slot, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entry_same_page, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_chain_entry_cross_page, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_attempts, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_patches, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_outgoing_attempts, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_outgoing_patches, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_incoming_attempts, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&arm64_block_stats_prechain_incoming_patches, memory_order_relaxed));
+    fflush(stderr);
+}
+
+#define ARM64_BLOCK_STAT_INC(counter) do { \
+    if (arm64_block_stats_enabled) \
+        atomic_fetch_add_explicit(&(counter), 1, memory_order_relaxed); \
+} while (0)
+#define ARM64_BLOCK_STAT_ADD(counter, value) do { \
+    if (arm64_block_stats_enabled) \
+        atomic_fetch_add_explicit(&(counter), (uint64_t)(value), memory_order_relaxed); \
+} while (0)
+
+void arm64_block_stats_count_chained_entry(struct fiber_block *from, unsigned long to_code) {
+    if (!arm64_block_stats_enabled || from == NULL)
+        return;
+
+    struct fiber_block *to = (struct fiber_block *)((char *)to_code - offsetof(struct fiber_block, code));
+    atomic_fetch_add_explicit(&arm64_block_stats_chain_entries, 1, memory_order_relaxed);
+    if (PAGE(from->addr) == PAGE(to->addr))
+        atomic_fetch_add_explicit(&arm64_block_stats_chain_entry_same_page, 1, memory_order_relaxed);
+    else
+        atomic_fetch_add_explicit(&arm64_block_stats_chain_entry_cross_page, 1, memory_order_relaxed);
+
+    bool matched_slot = false;
+    for (int i = 0; i <= 1; i++) {
+        if (from->jump_ip[i] != NULL && *from->jump_ip[i] == to_code) {
+            if (i == 0)
+                atomic_fetch_add_explicit(&arm64_block_stats_chain_entry_slot0, 1, memory_order_relaxed);
+            else
+                atomic_fetch_add_explicit(&arm64_block_stats_chain_entry_slot1, 1, memory_order_relaxed);
+            matched_slot = true;
+        }
+    }
+    if (!matched_slot)
+        atomic_fetch_add_explicit(&arm64_block_stats_chain_entry_unknown_slot, 1, memory_order_relaxed);
+}
+#else
+#define ARM64_BLOCK_STAT_INC(counter) do {} while (0)
+#define ARM64_BLOCK_STAT_ADD(counter, value) do {} while (0)
+#endif
+
+#ifdef GUEST_ARM64
+// Optional dispatch profile. Exact counts require ISH_JIT=0 and a gadget
+// build with DISABLE_BLOCK_CHAINING + DISABLE_RET_CACHE (ordinary builds
+// bypass dispatch on chained edges). Never pretend unsupported env switches
+// such as ISH_NO_CHAIN make this checkout's gadget engine exact.
+#define BLK_PROF_SZ (1u << 18)
+#define BLK_PROF_MOD (1ull << 63)
+static struct { uint64_t key, insns, count; } *blk_prof;
+static pthread_once_t blk_prof_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t blk_prof_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t blk_prof_dropped;
+static const char *blk_prof_file;
+// Private path registry: never touch data->jit_mod or initialize the JIT.
+#define BLK_PROF_MAX_MODS 1024
+static char *blk_prof_paths[BLK_PROF_MAX_MODS];
+static unsigned blk_prof_npaths;
+static __thread bool blk_prof_ready;
+// Cache only within a guest quantum (mem read-locked), not across mm teardown.
+static __thread struct {
+    bool valid;
+    struct mmu *mmu;
+    uint64_t changes, page, off;
+    int mod;
+} blk_prof_mapping;
+static void blk_prof_init(void);
+void dump_block_prof(void) {
+    pthread_once(&blk_prof_once, blk_prof_init);
+    if (!blk_prof) return;
+    pthread_mutex_lock(&blk_prof_lock);
+    FILE *f = fopen(blk_prof_file, "w");
+    if (!f) { perror("block profile"); pthread_mutex_unlock(&blk_prof_lock); return; }
+    fprintf(f, "# dispatch profile; dropped=%llu; exact requires gadget no-chain/no-ret-cache build\n",
+            (unsigned long long) blk_prof_dropped);
+    for (unsigned i = 0; i < BLK_PROF_SZ; i++) {
+        uint64_t k = blk_prof[i].key;
+        if (!k) continue;
+        if (k & BLK_PROF_MOD) {
+            unsigned mod = (unsigned) ((k >> 40) & ((1u << 22) - 1));
+            fprintf(f, "%s %llx %llu %llu\n", blk_prof_paths[mod],
+                    (unsigned long long) (k & ((1ull << 40) - 1)),
+                    (unsigned long long) blk_prof[i].insns, (unsigned long long) blk_prof[i].count);
+            continue;
+        }
+        fprintf(f, "%llx %llu %llu\n", (unsigned long long) k,
+                (unsigned long long) blk_prof[i].insns, (unsigned long long) blk_prof[i].count);
+    }
+    fclose(f);
+    pthread_mutex_unlock(&blk_prof_lock);
+}
+static void blk_prof_init(void) {
+    blk_prof_file = getenv("ISH_BLOCK_PROF_FILE");
+    if (!blk_prof_file || !*blk_prof_file) return;
+    blk_prof = calloc(BLK_PROF_SZ, sizeof(*blk_prof));
+    if (!blk_prof) return;
+    atexit(dump_block_prof);
+    fprintf(stderr, "[block_prof] dispatch sampling enabled; exact counts need ISH_JIT=0, "
+            "DISABLE_BLOCK_CHAINING and DISABLE_RET_CACHE; "
+            "ISH_NO_CHAIN/ISH_NO_RETCACHE are unsupported\n");
+}
+// Caller holds blk_prof_lock and the guest address space read lock. Match
+// cm_locate's file-offset convention, including host-page rounding in realfs.
+// Anonymous/unresolved mappings stay raw addresses, never invented offsets.
+static int blk_prof_locate(struct tlb *tlb, addr_t pc, uint64_t *off) {
+    if (!tlb || !tlb->mmu) return -1;
+    uint64_t changes = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE);
+    if (blk_prof_mapping.valid && blk_prof_mapping.mmu == tlb->mmu &&
+            blk_prof_mapping.changes == changes && blk_prof_mapping.page == PAGE(pc)) {
+        *off = blk_prof_mapping.off + PGOFFSET(pc);
+        return blk_prof_mapping.mod;
+    }
+    struct mem *mem = container_of(tlb->mmu, struct mem, mmu);
+    struct pt_entry *pt = mem_pt(mem, PAGE(pc));
+    int mod = -1;
+    uint64_t base_off = 0;
+    if (pt && pt->data && pt->data->fd) {
+        struct data *data = pt->data;
+        char path[MAX_PATH];
+        if (data->name) {
+            snprintf(path, sizeof(path), "%s", data->name);
+        } else if (generic_getpath(data->fd, path) < 0) {
+            path[0] = '\0';
+        }
+        if (path[0]) {
+            for (unsigned i = 0; i < blk_prof_npaths; i++) {
+                if (!strcmp(blk_prof_paths[i], path)) { mod = (int) i; break; }
+            }
+            if (mod < 0 && blk_prof_npaths < BLK_PROF_MAX_MODS) {
+                char *copy = strdup(path);
+                if (copy) {
+                    mod = (int) blk_prof_npaths;
+                    blk_prof_paths[blk_prof_npaths++] = copy;
+                }
+            }
+        }
+        base_off = data->file_offset - data->file_offset % real_page_size + pt->offset;
+    }
+    blk_prof_mapping.valid = true;
+    blk_prof_mapping.mmu = tlb->mmu;
+    blk_prof_mapping.changes = changes;
+    blk_prof_mapping.page = PAGE(pc);
+    blk_prof_mapping.off = base_off;
+    blk_prof_mapping.mod = mod;
+    *off = base_off + PGOFFSET(pc);
+    return mod;
+}
+static void blk_prof_record(struct tlb *tlb, struct fiber_block *block) {
+    // Initialized once per execution thread before dispatch; disabled mode
+    // does not call pthread_once, resolve mappings, or acquire any mutex here.
+    if (!blk_prof) return;
+    uint64_t key = block->addr;
+    if (!key) return;
+    pthread_mutex_lock(&blk_prof_lock);
+    uint64_t off;
+    int mod = blk_prof_locate(tlb, block->addr, &off);
+    if (mod >= 0 && off < (1ull << 40))
+        key = BLK_PROF_MOD | (uint64_t) mod << 40 | off;
+    // gen.c stores the last byte, not the exclusive instruction end.
+    uint64_t insns = ((block->end_addr - block->addr) >> 2) + 1;
+    unsigned h = (unsigned) ((key * 0x9e3779b97f4a7c15ull) >> 46);
+    for (unsigned probe = 0; probe < 64; probe++) {
+        unsigned i = (h + probe) & (BLK_PROF_SZ - 1);
+        if (!blk_prof[i].key || (blk_prof[i].key == key && blk_prof[i].insns == insns)) {
+            blk_prof[i].key = key;
+            blk_prof[i].insns = insns;
+            blk_prof[i].count++;
+            pthread_mutex_unlock(&blk_prof_lock);
+            return;
+        }
+    }
+    blk_prof_dropped++;
+    pthread_mutex_unlock(&blk_prof_lock);
+}
+#endif
+
+// Stubs / debug hooks referenced from assembly/gen.c/tlb.c
+// High-bit tracing is an opt-in diagnostic. It is useful when chasing W/X
+// register-extension bugs, but it is not a valid invariant for normal AArch64
+// execution: the dynamic linker and language runtimes legitimately keep tagged
+// and maskable 64-bit values in general-purpose registers.
+volatile bool g_trace_highbits = false;
+volatile addr_t g_watch_page_val = 0;
+
+#define TRACE_PC_MAX 16
+volatile bool g_trace_guest_pc = false;
+static addr_t g_trace_pc_vals[TRACE_PC_MAX];
+static addr_t g_trace_pc_masks[TRACE_PC_MAX];
+static int g_trace_pc_count = 0;
+
+static bool g_trace_gate_enabled = false;
+static addr_t g_trace_gate_pc = 0;
+static addr_t g_trace_gate_mask = ~(addr_t) 0;
+static bool g_trace_gate_x4_enabled = false;
+static uint64_t g_trace_gate_x4 = 0;
+static int g_trace_gate_budget = 0; // 0 = unlimited after first gate hit
+
+static __thread bool t_trace_gate_open = false;
+static __thread int t_trace_gate_left = 0;
+
+bool asbestos_should_trace_guest_pc(addr_t pc) {
+    if (!g_trace_guest_pc)
+        return false;
+    for (int i = 0; i < g_trace_pc_count; i++) {
+        if ((pc & g_trace_pc_masks[i]) == (g_trace_pc_vals[i] & g_trace_pc_masks[i]))
+            return true;
+    }
+    return false;
+}
+
+void asbestos_set_trace_pcs(const char *spec) {
+    g_trace_guest_pc = false;
+    g_trace_pc_count = 0;
+    if (spec == NULL || spec[0] == '\0')
+        return;
+
+    char *copy = strdup(spec);
+    if (copy == NULL)
+        return;
+
+    for (char *tok = strtok(copy, ", "); tok != NULL; tok = strtok(NULL, ", ")) {
+        if (*tok == '\0' || g_trace_pc_count >= TRACE_PC_MAX)
+            continue;
+
+        char *slash = strchr(tok, '/');
+        addr_t value = 0;
+        addr_t mask = ~(addr_t) 0;
+
+        if (slash != NULL) {
+            *slash = '\0';
+            value = (addr_t) strtoull(tok, NULL, 0);
+            mask = (addr_t) strtoull(slash + 1, NULL, 0);
+        } else {
+            value = (addr_t) strtoull(tok, NULL, 0);
+            // Convenience: small values are treated as guest-offset matchers
+            // (e.g., 0x170aec matches pc&0xffffff).
+            if (value <= 0xffffff)
+                mask = 0xffffff;
+        }
+
+        g_trace_pc_vals[g_trace_pc_count] = value;
+        g_trace_pc_masks[g_trace_pc_count] = mask;
+        g_trace_pc_count++;
+    }
+
+    free(copy);
+    g_trace_guest_pc = g_trace_pc_count > 0;
+    if (g_trace_guest_pc) {
+        fprintf(stderr, "TRACEPC enabled (%d matchers) via ISH_TRACE_PCS\n", g_trace_pc_count);
+    }
+}
+
+void asbestos_set_trace_gate(const char *pc_spec, const char *x4_spec, const char *budget_spec) {
+    g_trace_gate_enabled = false;
+    g_trace_gate_pc = 0;
+    g_trace_gate_mask = ~(addr_t) 0;
+    g_trace_gate_x4_enabled = false;
+    g_trace_gate_x4 = 0;
+    g_trace_gate_budget = 0;
+    t_trace_gate_open = false;
+    t_trace_gate_left = 0;
+
+    if (pc_spec == NULL || pc_spec[0] == '\0')
+        return;
+
+    char *copy = strdup(pc_spec);
+    if (copy == NULL)
+        return;
+
+    char *slash = strchr(copy, '/');
+    if (slash != NULL) {
+        *slash = '\0';
+        g_trace_gate_pc = (addr_t) strtoull(copy, NULL, 0);
+        g_trace_gate_mask = (addr_t) strtoull(slash + 1, NULL, 0);
+    } else {
+        g_trace_gate_pc = (addr_t) strtoull(copy, NULL, 0);
+        if (g_trace_gate_pc <= 0xffffff)
+            g_trace_gate_mask = 0xffffff;
+    }
+    free(copy);
+
+    if (x4_spec != NULL && x4_spec[0] != '\0') {
+        g_trace_gate_x4 = strtoull(x4_spec, NULL, 0);
+        g_trace_gate_x4_enabled = true;
+    }
+
+    if (budget_spec != NULL && budget_spec[0] != '\0') {
+        long budget = strtol(budget_spec, NULL, 0);
+        if (budget > 0)
+            g_trace_gate_budget = (int) budget;
+    }
+
+    g_trace_gate_enabled = true;
+    fprintf(stderr, "TRACEGATE enabled pc=%#llx/%#llx",
+            (unsigned long long) g_trace_gate_pc,
+            (unsigned long long) g_trace_gate_mask);
+    if (g_trace_gate_x4_enabled)
+        fprintf(stderr, " x4=%#llx", (unsigned long long) g_trace_gate_x4);
+    if (g_trace_gate_budget > 0)
+        fprintf(stderr, " budget=%d", g_trace_gate_budget);
+    fputc('\n', stderr);
+}
+
+static bool trace_gate_allow(struct cpu_state *cpu) {
+    if (!g_trace_gate_enabled)
+        return true;
+
+    if (t_trace_gate_open && g_trace_gate_budget > 0 && t_trace_gate_left == 0)
+        t_trace_gate_open = false;
+
+    if (!t_trace_gate_open) {
+        if ((cpu->pc & g_trace_gate_mask) != (g_trace_gate_pc & g_trace_gate_mask))
+            return false;
+        if (g_trace_gate_x4_enabled && cpu->x4 != g_trace_gate_x4)
+            return false;
+
+        t_trace_gate_open = true;
+        t_trace_gate_left = g_trace_gate_budget;
+        fprintf(stderr, "TRACEGATE open pc=%#llx x4=%#llx\n",
+                (unsigned long long) cpu->pc,
+                (unsigned long long) cpu->x4);
+    }
+
+    if (g_trace_gate_budget > 0 && t_trace_gate_left > 0)
+        t_trace_gate_left--;
+
+    return true;
+}
+
+// Trace reads go through ish_fetch_u32: a page the host cannot back reads
+// as unreadable instead of ending the process.
+static bool trace_read_u32(struct cpu_state *cpu, addr_t addr, uint32_t *out) {
+    struct mem *mem = container_of(cpu->mmu, struct mem, mmu);
+    if (addr & 3)
+        return false;
+    void *ptr = mem_ptr(mem, addr, MEM_READ);
+    return ptr != NULL && ish_fetch_u32(ptr, out);
+}
+
+static bool trace_read_u64(struct cpu_state *cpu, addr_t addr, uint64_t *out) {
+    uint32_t lo, hi;
+    if (!trace_read_u32(cpu, addr, &lo) || !trace_read_u32(cpu, addr + 4, &hi))
+        return false;
+    *out = (uint64_t) hi << 32 | lo;
+    return true;
+}
+
+static void trace_dump_obj(struct cpu_state *cpu, const char *name, addr_t addr) {
+    uint64_t q0 = 0, q1 = 0, q2 = 0, q3 = 0;
+    bool ok0 = trace_read_u64(cpu, addr + 0, &q0);
+    bool ok1 = trace_read_u64(cpu, addr + 8, &q1);
+    bool ok2 = trace_read_u64(cpu, addr + 16, &q2);
+    bool ok3 = trace_read_u64(cpu, addr + 24, &q3);
+    fprintf(stderr, "TRACEOBJ %s=%#llx +0=%s%#llx +8=%s%#llx +16=%s%#llx +24=%s%#llx\n",
+            name,
+            (unsigned long long) addr,
+            ok0 ? "" : "!", (unsigned long long) q0,
+            ok1 ? "" : "!", (unsigned long long) q1,
+            ok2 ? "" : "!", (unsigned long long) q2,
+            ok3 ? "" : "!", (unsigned long long) q3);
+}
+
+void jit_trace_regs(struct cpu_state *cpu) {
+    if (!trace_gate_allow(cpu))
+        return;
+
+    fprintf(stderr,
+            "TRACEPC pc=%#llx x0=%#llx x1=%#llx x2=%#llx x3=%#llx x4=%#llx x5=%#llx x19=%#llx x20=%#llx x21=%#llx x22=%#llx x23=%#llx x24=%#llx x25=%#llx x26=%#llx x27=%#llx x30=%#llx\n",
+            (unsigned long long) cpu->pc,
+            (unsigned long long) cpu->x0,
+            (unsigned long long) cpu->x1,
+            (unsigned long long) cpu->x2,
+            (unsigned long long) cpu->x3,
+            (unsigned long long) cpu->x4,
+            (unsigned long long) cpu->x5,
+            (unsigned long long) cpu->x19,
+            (unsigned long long) cpu->x20,
+            (unsigned long long) cpu->x21,
+            (unsigned long long) cpu->x22,
+            (unsigned long long) cpu->x23,
+            (unsigned long long) cpu->x24,
+            (unsigned long long) cpu->x25,
+            (unsigned long long) cpu->x26,
+            (unsigned long long) cpu->x27,
+            (unsigned long long) cpu->x30);
+
+    // HotSpot replay triage around libjvm+0x170aec path: dump key objects.
+    addr_t off = cpu->pc & 0xffffff;
+    if (off == 0x170aec || off == 0x170b50 || off == 0x170b58 ||
+            off == 0x170b64 || off == 0x170b70 || off == 0x170b74 ||
+            off == 0xe5aaec || off == 0xe5ab50 || off == 0xe5ab58 ||
+            off == 0xe5ab64 || off == 0xe5ab70 || off == 0xe5ab74) {
+        trace_dump_obj(cpu, "x19", cpu->x19);
+        trace_dump_obj(cpu, "x20", cpu->x20);
+        trace_dump_obj(cpu, "x1", cpu->x1);
+        trace_dump_obj(cpu, "x0", cpu->x0);
+    }
+
+    // Replay triage around the libjvm+0x80334c crash sequence (absolute low24
+    // around 0x4ed2xx/0x4ed3xx for this mmap layout): inspect the x26 object
+    // and the just-loaded x0 pointer chain.
+    if (off == 0x24f580 || off == 0x250400 || off == 0x250464 ||
+            off == 0x2504b0 || off == 0x2504fc || off == 0x250550 ||
+            off == 0x250564 || off == 0x25057c || off == 0x4ebad4 ||
+            off == 0x4ed15c || off == 0x4ed220 || off == 0x4ed230 ||
+            off == 0x4ed250 || off == 0x4ed344 || off == 0x4ed348) {
+        trace_dump_obj(cpu, "x24", cpu->x24);
+        trace_dump_obj(cpu, "x26", cpu->x26);
+        trace_dump_obj(cpu, "x0", cpu->x0);
+        if (off == 0x250400 || off == 0x250464 || off == 0x2504b0 ||
+                off == 0x2504fc || off == 0x250550 || off == 0x250564 ||
+                off == 0x25057c) {
+            uint32_t idx1 = 0, idx19 = 0, idx20 = 0, idx22 = 0;
+            bool ok_idx1 = trace_read_u32(cpu, cpu->x1 + 40, &idx1);
+            bool ok_idx19 = trace_read_u32(cpu, cpu->x19 + 40, &idx19);
+            bool ok_idx20 = trace_read_u32(cpu, cpu->x20 + 40, &idx20);
+            bool ok_idx22 = trace_read_u32(cpu, cpu->x22 + 40, &idx22);
+            fprintf(stderr,
+                    "TRACE566400 pc=%#llx x0=%#llx x1=%#llx(+40=%s%u) x19=%#llx(+40=%s%u) x20=%#llx(+40=%s%u) x22=%#llx(+40=%s%u) x2=%#llx x3=%#llx x4=%#llx\n",
+                    (unsigned long long) cpu->pc,
+                    (unsigned long long) cpu->x0,
+                    (unsigned long long) cpu->x1, ok_idx1 ? "" : "!", ok_idx1 ? idx1 : 0,
+                    (unsigned long long) cpu->x19, ok_idx19 ? "" : "!", ok_idx19 ? idx19 : 0,
+                    (unsigned long long) cpu->x20, ok_idx20 ? "" : "!", ok_idx20 ? idx20 : 0,
+                    (unsigned long long) cpu->x22, ok_idx22 ? "" : "!", ok_idx22 ? idx22 : 0,
+                    (unsigned long long) cpu->x2,
+                    (unsigned long long) cpu->x3,
+                    (unsigned long long) cpu->x4);
+            trace_dump_obj(cpu, "f566400_x1", cpu->x1);
+            trace_dump_obj(cpu, "f566400_x19", cpu->x19);
+            trace_dump_obj(cpu, "f566400_x20", cpu->x20);
+            trace_dump_obj(cpu, "f566400_x22", cpu->x22);
+        }
+
+        if (off == 0x24f580) {
+            uint32_t idx1 = 0, idx3 = 0;
+            bool ok_idx1 = trace_read_u32(cpu, cpu->x1 + 40, &idx1);
+            bool ok_idx3 = trace_read_u32(cpu, cpu->x3 + 40, &idx3);
+            fprintf(stderr,
+                    "TRACE565580 x1=%#llx +40=%s%u x3=%#llx +40=%s%u x4=%#llx\n",
+                    (unsigned long long) cpu->x1,
+                    ok_idx1 ? "" : "!", ok_idx1 ? idx1 : 0,
+                    (unsigned long long) cpu->x3,
+                    ok_idx3 ? "" : "!", ok_idx3 ? idx3 : 0,
+                    (unsigned long long) cpu->x4);
+            trace_dump_obj(cpu, "f565580_x1", cpu->x1);
+            trace_dump_obj(cpu, "f565580_x3", cpu->x3);
+        }
+
+        if (off == 0x4ebad4) {
+            uint32_t in_idx40 = 0;
+            bool ok_in_idx40 = trace_read_u32(cpu, cpu->x1 + 40, &in_idx40);
+            fprintf(stderr, "TRACECALL x1=%#llx +40=%s%u\n",
+                    (unsigned long long) cpu->x1,
+                    ok_in_idx40 ? "" : "!",
+                    ok_in_idx40 ? in_idx40 : 0);
+            trace_dump_obj(cpu, "call_x1", cpu->x1);
+        }
+
+        if (off == 0x4ed15c) {
+            uint32_t idx40 = 0;
+            bool ok_idx40 = trace_read_u32(cpu, cpu->x0 + 40, &idx40);
+            fprintf(stderr, "TRACERET x0=%#llx +40=%s%u\n",
+                    (unsigned long long) cpu->x0,
+                    ok_idx40 ? "" : "!",
+                    ok_idx40 ? idx40 : 0);
+        }
+
+        if (off == 0x4ed220) {
+            uint64_t t0 = 0, t1 = 0, t2 = 0;
+            bool ok0 = trace_read_u64(cpu, cpu->x0 + 0, &t0);
+            bool ok1 = trace_read_u64(cpu, cpu->x0 + 8, &t1);
+            bool ok2 = trace_read_u64(cpu, cpu->x0 + 16, &t2);
+            fprintf(stderr,
+                    "TRACEARR x0=%#llx [0]=%s%#llx [1]=%s%#llx [2]=%s%#llx\n",
+                    (unsigned long long) cpu->x0,
+                    ok0 ? "" : "!", (unsigned long long) t0,
+                    ok1 ? "" : "!", (unsigned long long) t1,
+                    ok2 ? "" : "!", (unsigned long long) t2);
+            if (ok0 && t0 != 0)
+                trace_dump_obj(cpu, "arr0", (addr_t) t0);
+            if (ok1 && t1 != 0)
+                trace_dump_obj(cpu, "arr1", (addr_t) t1);
+            if (ok2 && t2 != 0)
+                trace_dump_obj(cpu, "arr2", (addr_t) t2);
+        }
+    }
+
+    // Hash-slot replay triage around libjvm+0x34710c..+0x3471ec.
+    if (off == 0x3110c || off == 0x311e4 || off == 0x311e8 || off == 0x311ec) {
+        uint64_t slot_key = 0, table_ptr = 0;
+        uint32_t slot_index = 0;
+        bool ok_key = trace_read_u64(cpu, cpu->x5 + 928, &slot_key);
+        bool ok_idx = trace_read_u32(cpu, cpu->x5 + 936, &slot_index);
+        bool ok_tab = trace_read_u64(cpu, cpu->x0 + 912, &table_ptr);
+        fprintf(stderr,
+                "TRACESLOT pc=%#llx x0=%#llx x1=%#llx x5=%#llx slot_key=%s%#llx slot_idx=%s%u table=%s%#llx\n",
+                (unsigned long long) cpu->pc,
+                (unsigned long long) cpu->x0,
+                (unsigned long long) cpu->x1,
+                (unsigned long long) cpu->x5,
+                ok_key ? "" : "!", (unsigned long long) slot_key,
+                ok_idx ? "" : "!", ok_idx ? slot_index : 0,
+                ok_tab ? "" : "!", (unsigned long long) table_ptr);
+        if (ok_tab && table_ptr != 0) {
+            uint64_t e0 = 0, e1 = 0, e2 = 0;
+            bool ok_e0 = trace_read_u64(cpu, table_ptr + 0, &e0);
+            bool ok_e1 = trace_read_u64(cpu, table_ptr + 8, &e1);
+            bool ok_e2 = trace_read_u64(cpu, table_ptr + 16, &e2);
+            fprintf(stderr,
+                    "TRACESLOT entries base=%#llx [0]=%s%#llx [1]=%s%#llx [2]=%s%#llx\n",
+                    (unsigned long long) table_ptr,
+                    ok_e0 ? "" : "!", (unsigned long long) e0,
+                    ok_e1 ? "" : "!", (unsigned long long) e1,
+                    ok_e2 ? "" : "!", (unsigned long long) e2);
+            if (ok_e0 && e0 != 0)
+                trace_dump_obj(cpu, "slot_e0", (addr_t) e0);
+            if (ok_e1 && e1 != 0)
+                trace_dump_obj(cpu, "slot_e1", (addr_t) e1);
+            if (ok_e2 && e2 != 0)
+                trace_dump_obj(cpu, "slot_e2", (addr_t) e2);
+        }
+    }
+}
+void c_watch_write_hit(addr_t addr, const char *caller) { (void)addr; (void)caller; }
+void jit_watch_write_hit(struct cpu_state *cpu, addr_t store_addr, unsigned long *code_ptr) {
+    (void)cpu; (void)store_addr; (void)code_ptr;
+}
+void jit_highbit_alert(struct cpu_state *cpu) {
+    static int reported = 0;
+    if (reported++)
+        return;
+    fprintf(stderr, "HIGHBITS pc=%#llx sp=%#llx\n",
+            (unsigned long long)cpu->pc,
+            (unsigned long long)cpu->sp);
+    for (int i = 0; i < 31; i++) {
+        if ((cpu->regs[i] >> 32) != 0) {
+            fprintf(stderr, "  x%d=%#llx\n", i, (unsigned long long)cpu->regs[i]);
+        }
+    }
+}
+
+static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block *block);
+static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *block);
+static void fiber_free_jetsam(struct asbestos *asbestos);
+static void fiber_resize_hash(struct asbestos *asbestos, size_t new_size);
+
+static inline bool fiber_block_retired(struct fiber_block *block) {
+    return __atomic_load_n(&block->is_jetsam, __ATOMIC_RELAXED);
+}
+
+struct asbestos *asbestos_new(struct mmu *mmu) {
+    struct asbestos *asbestos = calloc(1, sizeof(struct asbestos));
+    asbestos->mmu = mmu;
+    fiber_resize_hash(asbestos, FIBER_INITIAL_HASH_SIZE);
+    asbestos->page_hash_bits = FIBER_PAGE_HASH_MIN_BITS;
+    asbestos->page_hash = calloc(1u << asbestos->page_hash_bits, sizeof(*asbestos->page_hash));
+    asbestos->page_filter = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
+    static _Atomic uint64_t next_serial;
+    asbestos->serial = atomic_fetch_add_explicit(&next_serial, 1, memory_order_relaxed) + 1;
+    list_init(&asbestos->jetsam);
+    lock_init(&asbestos->lock);
+    wrlock_init(&asbestos->jetsam_lock);
+    atomic_init(&asbestos->invalidate_gen, 0);
+    return asbestos;
+}
+
+void asbestos_free(struct asbestos *asbestos) {
+    struct fiber_hash *hash = asbestos->hash;
+    for (size_t i = 0; i < hash->size; i++) {
+        struct fiber_block *block = hash->buckets[i];
+        while (block != NULL) {
+            struct fiber_block *next = block->hash_next;
+            fiber_block_free(asbestos, block);
+            block = next;
+        }
+    }
+    fiber_free_jetsam(asbestos);
+#ifdef ISH_JIT
+    jit_asbestos_free(asbestos);
+#endif
+    free(asbestos->page_hash);
+    free(asbestos->page_filter);
+    free((void *) asbestos->page_inserts);
+    free(asbestos->hash);
+    free(asbestos);
+}
+
+static inline struct list *blocks_list(struct asbestos *asbestos, page_t page, int i) {
+    return &asbestos->page_hash[FIBER_PAGE_BUCKET(page, asbestos->page_hash_bits)].blocks[i];
+}
+
+// Rehash every block's page links into 1 << bits buckets. Under lock.
+static void fiber_resize_page_hash(struct asbestos *asbestos, unsigned bits) {
+    size_t old_size = (size_t) 1 << asbestos->page_hash_bits;
+    __typeof__(asbestos->page_hash) old = asbestos->page_hash;
+    __typeof__(asbestos->page_hash) new_hash = calloc((size_t) 1 << bits, sizeof(*new_hash));
+    if (new_hash == NULL)
+        return;
+    asbestos->page_hash = new_hash;
+    asbestos->page_hash_bits = bits;
+    for (size_t bucket = 0; bucket < old_size; bucket++) {
+        for (int i = 0; i <= 1; i++) {
+            struct list *blocks = &old[bucket].blocks[i];
+            if (list_null(blocks))
+                continue;
+            struct fiber_block *block, *tmp;
+            list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                list_remove(&block->page[i]);
+                list_init_add(blocks_list(asbestos, PAGE(i == 0 ? block->addr : block->end_addr), i),
+                              &block->page[i]);
+            }
+        }
+    }
+    free(old);
+}
+
+// Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
+// An insert also raises the page's group in page_inserts (rule 6).
+static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta, memory_order order) {
+    if (asbestos->page_filter == NULL)
+        return;
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta, order);
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta, order);
+    _Atomic uint32_t *inserts = __atomic_load_n(&asbestos->page_inserts, __ATOMIC_RELAXED);
+    if (delta > 0 && inserts != NULL)
+        atomic_fetch_add_explicit(&inserts[FIBER_PAGE_INSERT_GROUP(page)], 1, order);
+}
+
+// Rule 6 in asbestos.h: the last page this thread found without blocks.
+static __thread struct {
+    uint64_t serial; // asbestos->serial; 0: none
+    uint64_t page;   // FIBER_PAGE()
+    uint32_t inserts;
+} empty_page_memo;
+
+// Retire a disconnected block (rule 1 in asbestos.h). Under lock. Nothing is
+// wiped: the threads that still cache it see is_jetsam before entering it,
+// and it stays allocated until fiber_free_jetsam.
+static void fiber_retire(struct asbestos *asbestos, struct fiber_block *block) {
+    __atomic_store_n(&block->is_jetsam, true, __ATOMIC_RELAXED);
+    list_add(&asbestos->jetsam, &block->jetsam);
+    size_t code = block->used * sizeof(block->code[0]);
+    size_t total = atomic_fetch_add_explicit(&asbestos->jetsam_bytes, sizeof(*block) + code,
+                                             memory_order_relaxed) + sizeof(*block) + code;
+    (void) total;
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes += code;
+    prof_max(PROF_JETSAM_PEAK_BYTES, total);
+    prof_max(PROF_JETSAM_PEAK_CODE_BYTES, asbestos->prof_jetsam_code_bytes);
+#endif
+}
+
+// Finish an invalidation that dropped the `dropped` newest blocks on the
+// jetsam list (already disconnected and retired). Under lock. The filter
+// counts go down last, with release ordering: a thread that then reads a zero
+// count in asbestos_invalidate_page (acquire) and skips the lock also sees
+// is_jetsam and the reset chains, so it cannot enter a dropped block through
+// its block cache, the in-gadget lookup, its return cache or a chain after
+// its own patch and flush.
+static void fiber_finish_invalidate(struct asbestos *asbestos, size_t dropped) {
+    if (dropped == 0)
+        return;
+    struct fiber_block *block;
+    list_for_each_entry(&asbestos->jetsam, block, jetsam) {
+        if (dropped-- == 0)
+            break;
+        page_filter_add(asbestos, PAGE(block->addr), -1, memory_order_release);
+        if (PAGE(block->addr) != PAGE(block->end_addr))
+            page_filter_add(asbestos, PAGE(block->end_addr), -1, memory_order_release);
+    }
+}
+
+#ifdef ISH_PROFILE_COUNTERS
+// Profile builds: what asked for the invalidation (see PROF_INV_*).
+__thread int asbestos_invalidate_cause; // 0 other, 1 written page, 2 ic ivau
+__thread addr_t asbestos_invalidate_line;
+#endif
+
+// Disconnect and retire every block that starts or ends on a page in
+// [start, end). Under lock; the caller finishes with fiber_finish_invalidate.
+static size_t invalidate_range_locked(struct asbestos *absestos, page_t start, page_t end) {
+    PROF_ADD(PROF_INVALIDATE_RANGE_CALLS, 1);
+    size_t dropped = 0;
+    struct fiber_block *block, *tmp;
+    for (page_t page = start; page < end; page++) {
+        for (int i = 0; i <= 1; i++) {
+            struct list *blocks = blocks_list(absestos, page, i);
+            if (list_null(blocks))
+                continue;
+            list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                // A bucket holds every page with the same hash bits. Keep
+                // blocks of other pages: dropping
+                // them only forces recompilation.
+                if (FIBER_PAGE(PAGE(i == 0 ? block->addr : block->end_addr)) != FIBER_PAGE(page)) {
+                    PROF_ADD(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
+                    continue;
+                }
+                PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+                if (asbestos_invalidate_cause == 2 && block->addr < asbestos_invalidate_line + 64 &&
+                        block->end_addr >= asbestos_invalidate_line)
+                    prof_add(PROF_INV_ICACHE_OVERLAP, 1);
+#endif
+                fiber_block_disconnect(absestos, block);
+                fiber_retire(absestos, block);
+                dropped++;
+            }
+        }
+    }
+#ifdef ISH_PROFILE_COUNTERS
+    {
+        int cause = asbestos_invalidate_cause;
+        prof_add(cause == 1 ? PROF_INV_DIRTY_CALLS : cause == 2 ? PROF_INV_ICACHE_CALLS : PROF_INV_OTHER_CALLS, 1);
+        prof_add(cause == 1 ? PROF_INV_DIRTY_BLOCKS : cause == 2 ? PROF_INV_ICACHE_BLOCKS : PROF_INV_OTHER_BLOCKS,
+                 dropped);
+        if (dropped == 0 && cause != 0)
+            prof_add(cause == 1 ? PROF_INV_DIRTY_ZERO : PROF_INV_ICACHE_ZERO, 1);
+    }
+#endif
+    return dropped;
+}
+
+void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
+    // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
+    // second cleanup path may run pt_unmap_always after asbestos has already
+    // been freed and nulled (see mem_destroy). Treat as no-op — the freed
+    // asbestos had already been invalidated by the winning cleanup.
+    if (absestos == NULL) return;
+    lock(&absestos->lock);
+    size_t dropped = invalidate_range_locked(absestos, start, end);
+    fiber_finish_invalidate(absestos, dropped);
+    unlock(&absestos->lock);
+}
+
+void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
+    // [T-ish-mm-double-destroy-crash] See asbestos_invalidate_range —
+    // a racing exit_group cleanup can reach this after asbestos was freed.
+    if (asbestos == NULL) return;
+    // Fast path: skip the lock when no block starts or ends on a page with
+    // either filter index. The counts change only under asbestos->lock and
+    // are read here without it. Data pages written by the guest almost never
+    // have blocks.
+    // A block being compiled has read its bytes but is not counted yet: then
+    // take the lock, which waits for the insert. The fence orders the guest
+    // store before these loads; the compiler raises `compiling` before reading
+    // code and lowers it after fiber_insert raised the count.
+    // compiling_page is published before compiling is raised, so a non-zero
+    // compiling read here comes with the page of that compile (or with a
+    // later one, whose bytes are read after this guest store).
+    // This fence pairs with the one after compiling is raised in
+    // cpu_step_to_interrupt; both are required.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0) {
+        uint64_t cp = atomic_load_explicit(&asbestos->compiling_page, memory_order_seq_cst);
+        if (cp == 0 || FIBER_PAGE(page) + 1 == cp || FIBER_PAGE(page) == cp) {
+            PROF_ADD(PROF_DIRTY_PAGE_SLOW_COMPILING, 1);
+            goto slow_path;
+        }
+    }
+    if (asbestos->page_filter != NULL) {
+        uint32_t s1 = FIBER_PAGE_FILTER(page), s2 = FIBER_PAGE_FILTER2(page);
+        if (atomic_load_explicit(&asbestos->page_filter[s1], memory_order_seq_cst) == 0 ||
+                atomic_load_explicit(&asbestos->page_filter[s2], memory_order_seq_cst) == 0)
+            return;
+        // Both counts non-zero, possibly from other pages only: rule 6. The
+        // insert counts are raised next to the filter counts, before
+        // compiling is lowered, so the handshake above covers them too.
+        // A memo of this address space implies the table exists (this thread
+        // took the memo after allocating it or seeing it under the lock).
+        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page) &&
+                atomic_load_explicit(&__atomic_load_n(&asbestos->page_inserts, __ATOMIC_RELAXED)
+                                         [FIBER_PAGE_INSERT_GROUP(page)],
+                                     memory_order_seq_cst) == empty_page_memo.inserts) {
+            PROF_ADD(PROF_DIRTY_PAGE_MEMO, 1);
+            return;
+        }
+    }
+    // Without a filter, or with both counts non-zero, look under the lock
+    // (page_hash may be resized, so it is not read here).
+slow_path:
+    PROF_ADD(PROF_DIRTY_PAGE_SLOW, 1);
+    lock(&asbestos->lock);
+    size_t dropped = invalidate_range_locked(asbestos, page, page + 1);
+    if (dropped == 0 && asbestos->page_filter != NULL) {
+        // Read under the lock, where every insert happens (rule 6). The
+        // counts start here, for the first memo of this address space.
+        _Atomic uint32_t *inserts = asbestos->page_inserts;
+        if (inserts == NULL) {
+            inserts = calloc(1u << FIBER_PAGE_INSERT_BITS, sizeof(*inserts));
+            __atomic_store_n(&asbestos->page_inserts, inserts, __ATOMIC_RELAXED);
+        }
+        if (inserts != NULL) {
+            empty_page_memo.serial = asbestos->serial;
+            empty_page_memo.page = FIBER_PAGE(page);
+            empty_page_memo.inserts = atomic_load_explicit(&inserts[FIBER_PAGE_INSERT_GROUP(page)],
+                                                           memory_order_relaxed);
+        }
+    }
+    fiber_finish_invalidate(asbestos, dropped);
+    unlock(&asbestos->lock);
+}
+void asbestos_invalidate_all(struct asbestos *asbestos) {
+    // [T-ish-mm-double-destroy-crash] Safe no-op after cleanup race.
+    if (asbestos == NULL) return;
+    lock(&asbestos->lock);
+    size_t dropped = 0;
+    struct fiber_block *block, *tmp;
+    for (size_t bucket = 0; bucket < ((size_t) 1 << asbestos->page_hash_bits); bucket++) {
+        for (int i = 0; i <= 1; i++) {
+            struct list *blocks = &asbestos->page_hash[bucket].blocks[i];
+            if (list_null(blocks))
+                continue;
+            list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                fiber_block_disconnect(asbestos, block);
+                fiber_retire(asbestos, block);
+                dropped++;
+            }
+        }
+    }
+    fiber_finish_invalidate(asbestos, dropped);
+    unlock(&asbestos->lock);
+}
+
+static struct fiber_block *fiber_lookup(struct asbestos *asbestos, addr_t addr);
+#if defined(GUEST_ARM64) && !defined(DISABLE_BLOCK_CHAINING)
+static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_block *block);
+#endif
+
+// Move every block into a new table of new_size buckets. Under lock. Readers
+// without the lock may be walking the old table meanwhile: rewriting
+// hash_next can send one of them into a bucket of the new table, where it
+// fails to find its block and falls back to the lock, and the old table
+// stays allocated until fiber_free_jetsam (rule 5 in asbestos.h).
+static void fiber_resize_hash(struct asbestos *asbestos, size_t new_size) {
+    TRACE_(verbose, "%d resizing hash to %lu, using %lu bytes for gadgets\n", current_pid(), new_size, asbestos->mem_used);
+    struct fiber_hash *new_hash = calloc(1, sizeof(*new_hash) + new_size * sizeof(new_hash->buckets[0]));
+    if (new_hash == NULL)
+        return;
+    new_hash->size = new_size;
+    struct fiber_hash *old = asbestos->hash;
+    if (old != NULL) {
+        for (size_t i = 0; i < old->size; i++) {
+            struct fiber_block *block = old->buckets[i];
+            while (block != NULL) {
+                struct fiber_block *next = block->hash_next;
+                struct fiber_block **bucket = &new_hash->buckets[fiber_block_hash(block->addr, new_size)];
+                __atomic_store_n(&block->hash_next, *bucket, __ATOMIC_RELEASE);
+                *bucket = block;
+                block = next;
+            }
+        }
+        old->retired_next = asbestos->hash_retired;
+        asbestos->hash_retired = old;
+    }
+    __atomic_store_n(&asbestos->hash, new_hash, __ATOMIC_RELEASE);
+}
+
+// Unlink a block from its hash bucket. Under lock. The block keeps its
+// hash_next, so a reader standing on it still reaches the rest of the bucket.
+static void fiber_hash_remove(struct asbestos *asbestos, struct fiber_block *block) {
+    struct fiber_hash *hash = asbestos->hash;
+    struct fiber_block **link = &hash->buckets[fiber_block_hash(block->addr, hash->size)];
+    while (*link != NULL && *link != block)
+        link = &(*link)->hash_next;
+    if (*link == block)
+        __atomic_store_n(link, block->hash_next, __ATOMIC_RELEASE);
+}
+
+static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
+    asbestos->mem_used += block->used;
+    asbestos->num_blocks++;
+    // target an average hash chain length of 1-2
+    if (asbestos->num_blocks >= asbestos->hash->size * 2)
+        fiber_resize_hash(asbestos, asbestos->hash->size * 2);
+    // Grow the page hash too, to about eight blocks per bucket at most.
+    if (asbestos->page_hash_bits < FIBER_PAGE_FILTER_BITS &&
+            asbestos->num_blocks > ((size_t) 8 << asbestos->page_hash_bits))
+        fiber_resize_page_hash(asbestos, asbestos->page_hash_bits + 2 > FIBER_PAGE_FILTER_BITS ?
+                                   FIBER_PAGE_FILTER_BITS : asbestos->page_hash_bits + 2);
+
+    // Publish last: the release store makes the whole block visible to
+    // fiber_lookup_unlocked, which reads the bucket with acquire.
+    struct fiber_block **bucket = &asbestos->hash->buckets[fiber_block_hash(block->addr, asbestos->hash->size)];
+    block->hash_next = *bucket;
+    __atomic_store_n(bucket, block, __ATOMIC_RELEASE);
+    list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);
+    page_filter_add(asbestos, PAGE(block->addr), 1, memory_order_relaxed);
+    if (PAGE(block->addr) != PAGE(block->end_addr)) {
+        list_init_add(blocks_list(asbestos, PAGE(block->end_addr), 1), &block->page[1]);
+        page_filter_add(asbestos, PAGE(block->end_addr), 1, memory_order_relaxed);
+    }
+#if defined(GUEST_ARM64) && !defined(DISABLE_BLOCK_CHAINING)
+    // No-chain gadgets decode jump operands as guest PCs, never host pointers.
+    // The build-time prohibition wins over both default and explicit env opt-ins.
+    if (arm64_eager_prechain_enabled)
+        fiber_prechain_same_page(asbestos, block);
+#endif
+}
+
+// Under lock: the hash holds only live blocks, at most one per address.
+static struct fiber_block *fiber_lookup(struct asbestos *asbestos, addr_t addr) {
+    struct fiber_hash *hash = asbestos->hash;
+    for (struct fiber_block *block = hash->buckets[fiber_block_hash(addr, hash->size)];
+            block != NULL; block = block->hash_next) {
+        if (block->addr == addr)
+            return block;
+    }
+    return NULL;
+}
+
+// Without lock, by a thread holding jetsam_lock for reading, so nothing it
+// can reach is freed meanwhile (rule 5 in asbestos.h). Concurrent removals
+// and resizes can make it miss a block that exists (the caller then looks
+// again under lock) or pass a retired one, which it skips; the step bound
+// ends a walk that a resize diverted. A block it returns was live when its
+// is_jetsam was read, the same guarantee a block-cache hit gives.
+#define FIBER_LOOKUP_MAX_STEPS 32
+static struct fiber_block *fiber_lookup_unlocked(struct asbestos *asbestos, addr_t addr) {
+    struct fiber_hash *hash = __atomic_load_n(&asbestos->hash, __ATOMIC_ACQUIRE);
+    struct fiber_block *block = __atomic_load_n(&hash->buckets[fiber_block_hash(addr, hash->size)],
+                                                __ATOMIC_ACQUIRE);
+    for (unsigned steps = 0; block != NULL && steps < FIBER_LOOKUP_MAX_STEPS; steps++) {
+        if (block->addr == addr && !fiber_block_retired(block))
+            return block;
+        block = __atomic_load_n(&block->hash_next, __ATOMIC_ACQUIRE);
+    }
+    return NULL;
+}
+
+#ifdef GUEST_ARM64
+#define ARM64_FAKE_IP_MASK UINT64_C(0x0000ffffffffffff)
+#define ARM64_FAKE_IP_TAG (UINT64_C(1) << 63)
+#define ARM64_EAGER_PRECHAIN_INCOMING_SCAN_LIMIT 2
+
+static bool arm64_fake_jump_target(unsigned long jump_ip, addr_t *target_addr) {
+    if ((jump_ip & ARM64_FAKE_IP_TAG) == 0)
+        return false;
+    *target_addr = (addr_t)(jump_ip & ARM64_FAKE_IP_MASK);
+    return true;
+}
+
+#ifndef DISABLE_BLOCK_CHAINING
+static bool fiber_prechain_patch_slot(struct fiber_block *source, int i, struct fiber_block *target) {
+    if (source->jump_ip[i] == NULL || !source->jump_ip_is_fake[i] ||
+            fiber_block_retired(source) || fiber_block_retired(target))
+        return false;
+    addr_t target_addr;
+    if (!arm64_fake_jump_target(*source->jump_ip[i], &target_addr))
+        return false;
+    if (target_addr != target->addr || PAGE(source->addr) != PAGE(target->addr))
+        return false;
+#ifdef ISH_JIT
+    if (!jit_chain_ok(source, i, target)) {
+        if (jit_chain_refused(source, i, target)) {
+            // The slot remains fake, but the native alternate is a real
+            // pointer and needs the same invalidation ownership as a chain.
+            list_remove_safe(&source->jumps_from_links[i]);
+            list_add(&target->jumps_from[i], &source->jumps_from_links[i]);
+        }
+        return false;
+    }
+    list_remove_safe(&source->jumps_from_links[i]);
+#endif
+    *source->jump_ip[i] = (unsigned long) target->code;
+#ifdef ISH_JIT
+    jit_link(source, i, target);
+#endif
+    __atomic_store_n(&source->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
+    list_add(&target->jumps_from[i], &source->jumps_from_links[i]);
+    return true;
+}
+
+static void fiber_prechain_outgoing_same_page(struct asbestos *asbestos, struct fiber_block *block) {
+    // Patch newly inserted same-page outgoing edges to already-compiled
+    // whole-block starts. This deliberately writes only block->code pointers
+    // into existing jump_ip slots; it does not create interior targets.
+    for (int i = 0; i <= 1; i++) {
+        if (block->jump_ip[i] == NULL)
+            continue;
+        addr_t target_addr;
+        if (!arm64_fake_jump_target(*block->jump_ip[i], &target_addr))
+            continue;
+        if (PAGE(block->addr) != PAGE(target_addr))
+            continue;
+        ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_attempts);
+        ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_outgoing_attempts);
+        struct fiber_block *target = fiber_lookup(asbestos, target_addr);
+        if (target == NULL)
+            continue;
+        if (fiber_prechain_patch_slot(block, i, target)) {
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_patches);
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_outgoing_patches);
+        }
+    }
+}
+
+static void fiber_prechain_incoming_same_page(struct asbestos *asbestos, struct fiber_block *block) {
+    // Patch existing same-page source blocks that were compiled before this
+    // target. Keep the scan bounded to avoid O(blocks-per-page^2) compile-time
+    // behavior on dense code pages; the newest blocks are at the list head and
+    // are the most likely direct predecessors. Only still-fake slots are
+    // considered, so each source link is owned by at most one target list.
+    // Unlike outgoing prechain, this mutates older blocks that another guest
+    // thread may already be executing. Keep the opt-in path single-threaded.
+    if (__atomic_load_n(&asbestos->active_threads, __ATOMIC_RELAXED) > 1)
+        return;
+    struct list *sources = blocks_list(asbestos, PAGE(block->addr), 0);
+    if (list_null(sources))
+        return;
+    struct fiber_block *source;
+    unsigned scanned = 0;
+    list_for_each_entry(sources, source, page[0]) {
+        if (source == block)
+            continue;
+        if (scanned++ >= ARM64_EAGER_PRECHAIN_INCOMING_SCAN_LIMIT)
+            break;
+        for (int i = 0; i <= 1; i++) {
+            if (source->jump_ip[i] == NULL)
+                continue;
+            addr_t target_addr;
+            if (!arm64_fake_jump_target(*source->jump_ip[i], &target_addr))
+                continue;
+            if (target_addr != block->addr)
+                continue;
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_attempts);
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_incoming_attempts);
+            if (fiber_prechain_patch_slot(source, i, block)) {
+                ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_patches);
+                ARM64_BLOCK_STAT_INC(arm64_block_stats_prechain_incoming_patches);
+            }
+        }
+    }
+}
+
+static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_block *block) {
+    fiber_prechain_outgoing_same_page(asbestos, block);
+    if (arm64_eager_prechain_incoming_enabled)
+        fiber_prechain_incoming_same_page(asbestos, block);
+}
+#endif // !DISABLE_BLOCK_CHAINING
+#endif // GUEST_ARM64
+
+#ifdef ISH_PROFILE_COUNTERS
+extern void gadget_ret(void);
+extern void gadget_branch_reg(void);
+extern void gadget_branch_link_reg(void);
+// Classify a finished block by its terminator. Indirect terminators are found
+// by scanning the stream backwards for their gadget address; blocks with a
+// patchable jump slot end in a direct branch.
+static unsigned char prof_block_exit_kind(struct fiber_block *block, unsigned size) {
+    for (unsigned i = size; i-- > 0 && size - i <= 8;) {
+        unsigned long word = block->code[i];
+        if (word == (unsigned long) gadget_ret)
+            return PROF_EXIT_RET;
+        if (word == (unsigned long) gadget_branch_reg)
+            return PROF_EXIT_BR;
+        if (word == (unsigned long) gadget_branch_link_reg)
+            return PROF_EXIT_BLR;
+    }
+    return block->jump_ip[0] != NULL ? PROF_EXIT_DIRECT : PROF_EXIT_OTHER;
+}
+#endif
+
+static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
+    struct gen_state state;
+    TRACE("%d %08x --- compiling:\n", current_pid(), ip);
+    gen_start(ip, &state);
+#ifdef ISH_JIT
+    struct jit_units *units = jit_units_begin();
+#endif
+    while (!state.oom) {
+#ifdef ISH_JIT
+        struct jit_step step = jit_step_begin(&state);
+        bool more = gen_step(&state, tlb);
+        jit_step_end(units, &step, &state, more, tlb);
+        if (!more) break;
+#else
+        if (!gen_step(&state, tlb))
+            break;
+#endif
+        // no block should span more than 2 pages
+        // guarantee this by limiting total block size to 1 page
+        // TODO refuse to decode implausibly long gadget streams
+#ifdef GUEST_ARM64
+        if (state.internal_continue_segment_budget != 0 &&
+                state.ip - state.internal_continue_segment_start >=
+                    state.internal_continue_segment_budget * 4) {
+            gen_exit(&state);
+            break;
+        }
+#endif
+        if (state.ip - ip >= PAGE_SIZE - 15) {
+            gen_exit(&state);
+            break;
+        }
+    }
+    if (state.oom) {
+        free(state.block);
+        return NULL;
+    }
+    gen_end(&state);
+    assert(state.ip - ip <= PAGE_SIZE);
+#ifdef GUEST_ARM64
+    ARM64_BLOCK_STAT_INC(arm64_block_stats_compiled);
+    ARM64_BLOCK_STAT_ADD(arm64_block_stats_code_words, state.size);
+    ARM64_BLOCK_STAT_ADD(arm64_block_stats_guest_bytes, state.ip - ip);
+    if (state.jump_ip[0] != 0)
+        ARM64_BLOCK_STAT_INC(arm64_block_stats_jump0);
+    if (state.jump_ip[1] != 0)
+        ARM64_BLOCK_STAT_INC(arm64_block_stats_jump1);
+#endif
+    state.block->used = state.capacity;
+#ifdef ISH_PROFILE_COUNTERS
+    state.block->exit_kind = prof_block_exit_kind(state.block, state.size);
+#endif
+#ifdef ISH_JIT
+    // A translation whose code fetch was refused is thrown away by the
+    // caller: it must not reach the native backend, where it could take over
+    // a retired block's slot and then release it to NULL while that block's
+    // code still runs (slot_claim() in jit.c).
+    if (!mem_upgrade_refused)
+        jit_block(state.block, units);
+#endif
+    return state.block;
+}
+
+// Remove all pointers to the block. It can't be freed yet because another
+// thread may be executing it.
+static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block *block) {
+    if (asbestos != NULL) {
+        asbestos->mem_used -= block->used;
+        asbestos->num_blocks--;
+        fiber_hash_remove(asbestos, block);
+    }
+    for (int i = 0; i <= 1; i++) {
+        // The filter counts are lowered by fiber_finish_invalidate, after the
+        // generation bump; asbestos_free discards the filter as a whole.
+        list_remove_safe(&block->page[i]);
+        if (!list_null(&block->jumps_from_links[i])) {
+            if (block->jump_ip[i] != NULL) {
+                *block->jump_ip[i] = block->old_jump_ip[i];
+#ifdef ISH_JIT
+                jit_unlink(block, i);
+#endif
+#ifdef GUEST_ARM64
+                __atomic_store_n(&block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
+#endif
+            }
+            list_remove(&block->jumps_from_links[i]);
+        }
+
+        struct fiber_block *prev_block, *tmp;
+        list_for_each_entry_safe(&block->jumps_from[i], prev_block, tmp, jumps_from_links[i]) {
+            if (prev_block->jump_ip[i] != NULL) {
+                *prev_block->jump_ip[i] = prev_block->old_jump_ip[i];
+#ifdef ISH_JIT
+                jit_unlink(prev_block, i);
+#endif
+#ifdef GUEST_ARM64
+                __atomic_store_n(&prev_block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
+#endif
+            }
+            list_remove(&prev_block->jumps_from_links[i]);
+        }
+    }
+}
+
+static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *block) {
+    fiber_block_disconnect(asbestos, block);
+#ifdef ISH_JIT
+    jit_block_free(block);
+#endif
+    free(block);
+}
+
+// Free every retired block and replaced hash table (rule 3 in asbestos.h).
+// Called with jetsam_lock held for writing and asbestos->lock held, or from
+// asbestos_free when no thread is left. The generation goes up first: each
+// thread compares it on its next entry to cpu_step_to_interrupt (after
+// taking jetsam_lock for reading, which orders it after this) and drops every
+// cached pointer before using one.
+static void fiber_free_jetsam(struct asbestos *asbestos) {
+    if (list_empty(&asbestos->jetsam) && asbestos->hash_retired == NULL)
+        return;
+    PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
+    atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
+    while (asbestos->hash_retired != NULL) {
+        struct fiber_hash *old = asbestos->hash_retired;
+        asbestos->hash_retired = old->retired_next;
+        free(old);
+    }
+    atomic_store_explicit(&asbestos->jetsam_bytes, 0, memory_order_relaxed);
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes = 0;
+    PROF_ADD(PROF_JETSAM_BATCHES, 1);
+#endif
+    struct fiber_block *block, *tmp;
+    list_for_each_entry_safe(&asbestos->jetsam, block, tmp, jetsam) {
+        PROF_ADD(PROF_JETSAM_FREED, 1);
+        list_remove(&block->jetsam);
+#ifdef ISH_JIT
+        jit_block_free(block);
+#endif
+        free(block);
+    }
+}
+
+int fiber_enter(struct fiber_block *block, struct fiber_frame *frame, struct tlb *tlb);
+static int cpu_single_step(struct cpu_state *cpu, struct tlb *tlb);
+
+static inline size_t fiber_cache_hash(addr_t ip) {
+    return (ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1);
+}
+
+static inline unsigned asbestos_invalidate_gen_load(struct asbestos *asbestos) {
+    return atomic_load_explicit(&asbestos->invalidate_gen, memory_order_acquire);
+}
+
+// The two ways jetsam_lock is taken, kept out of line so that the thread
+// sanitizer suppression for the mem->lock / jetsam_lock order
+// (tests/arm64/tsan-jetsam.supp) names exactly them. The orders are taken
+// both ways, safely only because jetsam_lock is never write-locked blocking
+// (see jetsam_lock in asbestos.h).
+static __attribute__((noinline)) void jetsam_read_lock(struct asbestos *asbestos) {
+    read_wrlock(&asbestos->jetsam_lock);
+}
+
+static __attribute__((noinline)) bool jetsam_try_write_lock(struct asbestos *asbestos) {
+    return write_wrtrylock(&asbestos->jetsam_lock);
+}
+
+static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+    struct asbestos *asbestos = cpu->mmu->asbestos;
+
+    // Hold jetsam_lock for reading while running guest code: no block this
+    // thread can reach is freed meanwhile (rules 3-5 in asbestos.h).
+    jetsam_read_lock(asbestos);
+
+    // Persistent block cache and frame from the TLB. They may hold blocks
+    // retired since they were filled; those are skipped on use. A changed
+    // generation means blocks were freed: drop everything first.
+    unsigned invalidate_gen = asbestos_invalidate_gen_load(asbestos);
+    bool caches_stale = (tlb->block_cache_gen != invalidate_gen);
+    struct fiber_block **cache = tlb->block_cache;
+    if (caches_stale) {
+        PROF_ADD(PROF_CACHE_RESET_GEN, 1);
+        memset(cache, 0, sizeof(tlb->block_cache));
+        tlb->block_cache_gen = invalidate_gen;
+    }
+
+    // Use persistent frame from TLB (avoids malloc/free + ret_cache zeroing)
+    struct fiber_frame *frame = tlb->frame;
+    if (frame == NULL) {
+        PROF_ADD(PROF_DISPATCH_THREADS, 1);
+        frame = calloc(1, sizeof(struct fiber_frame));
+        if (frame == NULL) {
+            read_wrunlock(&asbestos->jetsam_lock);
+            return INT_OOM;
+        }
+        tlb->frame = frame;
+    } else if (caches_stale) {
+        // ret_cache holds pointers into block->code; must clear on invalidation
+        memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
+    }
+    frame->last_block = NULL;
+    frame->cpu = *cpu;
+    assert(asbestos->mmu == cpu->mmu);
+
+    int interrupt = INT_NONE;
+    int crash_retry_count = 0;
+    unsigned upgrade_retries = 0;
+    page_t unavailable_page = 0; // PAGE() + 1 of a page that could not be made available
+    while (interrupt == INT_NONE) {
+        // No generation check here: the generation moves only while no
+        // thread is in this function (fiber_free_jetsam holds jetsam_lock for
+        // writing), so the check at entry covers the whole quantum.
+        addr_t ip = CPU_IP(&frame->cpu);
+        // Guard: null guest PC means corrupted state (e.g., branch to unmapped
+        // address 0). Return INT_GPF instead of trying to compile/execute.
+        if (ip == 0) {
+            frame->cpu.segfault_addr = 0;
+            interrupt = INT_GPF;
+            break;
+        }
+
+        // Optional tracepoint at block entry. This complements per-instruction
+        // trace gadgets and helps when a targeted PC only appears as a block
+        // entry (or when the matching instruction exits the block).
+        if (asbestos_should_trace_guest_pc(ip))
+            jit_trace_regs(&frame->cpu);
+        size_t cache_index = fiber_cache_hash(ip);
+        struct fiber_block *block = cache[cache_index];
+        ARM64_BLOCK_STAT_INC(arm64_block_stats_entries);
+        // A cached block retired since it was cached is a miss (rule 2 in
+        // asbestos.h); it is still allocated, so reading it is safe.
+        if (block == NULL || block->addr != ip || fiber_block_retired(block)) {
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_misses);
+            PROF_ADD(PROF_CACHE_MISS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            uint64_t miss_start = prof_now_ns();
+#endif
+            block = fiber_lookup_unlocked(asbestos, ip);
+            if (block != NULL) {
+                PROF_ADD(PROF_CACHE_MISS_UNLOCKED, 1);
+                goto have_block;
+            }
+            lock(&asbestos->lock);
+            block = fiber_lookup(asbestos, ip);
+#ifdef ISH_PROFILE_COUNTERS
+            if (block != NULL)
+                prof_add(PROF_CACHE_MISS_FOUND, 1);
+#endif
+            if (block == NULL) {
+                atomic_store_explicit(&asbestos->compiling_page, FIBER_PAGE(PAGE(ip)) + 1, memory_order_seq_cst);
+                atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                // Store-buffering handshake with asbestos_invalidate_page: a
+                // patching thread stores code, fences, then loads compiling;
+                // this thread raises compiling, fences, then loads the code.
+                // Both fences are needed: the seq_cst read-modify-write above
+                // does not order the plain loads of guest code after it, so
+                // without this one both sides could read the old values (the
+                // writer sees compiling == 0, this thread the old bytes) and
+                // the stale block would stay inserted.
+                atomic_thread_fence(memory_order_seq_cst);
+                // The fetch of code from a page that needs a lazy commit or
+                // stack growth must not wait for mem->lock writing here:
+                // other threads may wait for asbestos->lock while holding
+                // mem->lock for reading (kernel/memory.c, mem_upgrade_no_wait).
+                mem_upgrade_refused = false;
+                mem_upgrade_no_wait = true;
+#ifdef ISH_PROFILE_COUNTERS
+                uint64_t compile_start = prof_now_ns();
+                block = fiber_block_compile(ip, tlb);
+                prof_add(PROF_BLOCK_COMPILE, 1);
+                prof_add(PROF_BLOCK_COMPILE_NS, prof_now_ns() - compile_start);
+#else
+                block = fiber_block_compile(ip, tlb);
+#endif
+                mem_upgrade_no_wait = false;
+                // A page that the blocking attempt below could not make
+                // available keeps its fault step, so the guest gets its signal.
+                if (block != NULL && mem_upgrade_refused &&
+                        (page_t) PAGE(tlb->segfault_addr) + 1 != unavailable_page) {
+                    // A fetch was refused instead of waiting: drop this
+                    // translation (it ends in a fault that did not happen),
+                    // leave the lock, make the page available with an
+                    // ordinary blocking upgrade, and translate again.
+                    PROF_ADD(PROF_COMPILE_UPGRADE_RETRY, 1);
+                    addr_t refused = tlb->segfault_addr;
+                    fiber_block_free(NULL, block);
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                    unlock(&asbestos->lock);
+                    if (mem_ptr(container_of(tlb->mmu, struct mem, mmu), refused, MEM_READ) == NULL)
+                        unavailable_page = (page_t) PAGE(refused) + 1;
+                    // Bounded, in case the page cannot be made available:
+                    // end the quantum and try again in the next one.
+                    if (++upgrade_retries >= 16) {
+                        interrupt = INT_TIMER;
+                        break;
+                    }
+                    continue;
+                }
+                if (block == NULL) {
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                    unlock(&asbestos->lock);
+                    interrupt = INT_OOM;
+                    break;
+                }
+                fiber_insert(asbestos, block);
+                atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+            } else {
+                TRACE("%d %08x --- missed cache\n", current_pid(), ip);
+            }
+            unlock(&asbestos->lock);
+        have_block:
+#ifdef ISH_PROFILE_COUNTERS
+            prof_add(PROF_CACHE_MISS_LOOKUP_NS, prof_now_ns() - miss_start);
+#endif
+            cache[cache_index] = block;
+        } else {
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_hits);
+        }
+        struct fiber_block *last_block = frame->last_block;
+#ifdef ISH_PROFILE_COUNTERS
+        if (last_block != NULL)
+            prof_add(last_block->exit_kind, 1);
+#endif
+        if (last_block != NULL &&
+                !fiber_block_retired(last_block) && !fiber_block_retired(block) &&
+#ifdef GUEST_ARM64
+                // Read without the lock only to decide whether to try it;
+                // the flags are checked again under the lock below.
+                (__atomic_load_n(&last_block->jump_ip_is_fake[0], __ATOMIC_RELAXED) ||
+                 __atomic_load_n(&last_block->jump_ip_is_fake[1], __ATOMIC_RELAXED))
+#else
+                (last_block->jump_ip[0] != NULL ||
+                 last_block->jump_ip[1] != NULL)
+#endif
+                ) {
+            ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_attempts);
+            if (trylock(&asbestos->lock) == 0) {
+                // can't mint new pointers to a block that has been marked jetsam
+                // and is thus assumed to have no pointers left
+                if (!fiber_block_retired(last_block) && !fiber_block_retired(block)) {
+                    for (int i = 0; i <= 1; i++) {
+                        if (last_block->jump_ip[i] == NULL)
+                            continue;
+#ifdef GUEST_ARM64
+                        if (!last_block->jump_ip_is_fake[i])
+                            continue;
+                        addr_t target_addr;
+                        if (!arm64_fake_jump_target(*last_block->jump_ip[i], &target_addr) ||
+                                target_addr != block->addr)
+                            continue;
+#else
+                        if ((*last_block->jump_ip[i] & 0xffffffff) != block->addr)
+                            continue;
+#endif
+#ifdef ISH_JIT
+                        if (!jit_chain_ok(last_block, i, block)) {
+                            if (jit_chain_refused(last_block, i, block)) {
+                                // A refused edge still owns an alternate
+                                // code pointer. Disconnect it before its
+                                // target is reclaimed; repeated retries must
+                                // not insert the same list node twice.
+                                list_remove_safe(&last_block->jumps_from_links[i]);
+                                list_add(&block->jumps_from[i], &last_block->jumps_from_links[i]);
+                            }
+                            continue;
+                        }
+                        list_remove_safe(&last_block->jumps_from_links[i]);
+                        jit_link(last_block, i, block);
+#endif
+                        *last_block->jump_ip[i] = (unsigned long) block->code;
+#ifdef GUEST_ARM64
+                        __atomic_store_n(&last_block->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
+#endif
+                        ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patches);
+                        if (i == 0)
+                            ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patch_slot0);
+                        else
+                            ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patch_slot1);
+                        if (PAGE(last_block->addr) == PAGE(block->addr))
+                            ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patch_same_page);
+                        else
+                            ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patch_cross_page);
+                        list_add(&block->jumps_from[i], &last_block->jumps_from_links[i]);
+                    }
+                }
+                unlock(&asbestos->lock);
+            }
+        }
+        frame->last_block = block;
+
+        // block may be retired by now, but it cannot be freed while this
+        // thread holds jetsam_lock for reading
+
+        TRACE("%d %08x --- cycle %ld\n", current_pid(), ip, frame->cpu.cycle);
+
+        // Save a fallback block-start PC for crash recovery. Memory gadgets
+        // update frame->jit_saved_pc to the precise faultable instruction so
+        // host SIGSEGV/SIGBUS recovery does not re-run earlier side effects.
+        jit_saved_pc = frame->cpu.pc;
+        frame->jit_saved_pc = frame->cpu.pc;
+
+#ifdef GUEST_ARM64
+        blk_prof_record(tlb, block);
+#endif
+#ifdef ISH_JIT
+        frame->native_fault_host_pc = 0;
+        jit_active_frame = frame;
+        jit_exec_ready();
+#endif
+        unsigned cycle_before = (unsigned) frame->cpu.cycle;
+        in_jit = 1;
+        interrupt = fiber_enter(block, frame, tlb);
+        in_jit = 0;
+#ifdef ISH_JIT
+        frame->native_fault_host_pc = 0;
+        jit_active_frame = NULL;
+#endif
+
+        // Check if fiber_enter returned due to a JIT crash (signal handler
+        // redirected PC to jit_crash_trampoline which returns INT_JIT_CRASH).
+        // The signal handler already set cpu->segfault_addr, cpu->pc, etc.
+        if (interrupt == INT_JIT_CRASH) {
+            PROF_ADD(PROF_INT_JIT_CRASH, 1);
+            PROF_ADD(PROF_CACHE_RESET_CRASH, 1);
+            // Flush all caches to get fresh host pointers.
+            tlb_flush(tlb);
+            memset(cache, 0, sizeof(tlb->block_cache));
+            tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
+            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
+            frame->last_block = NULL;
+
+            crash_retry_count++;
+            if (crash_retry_count >= 16) {
+                // Too many consecutive crashes — escalate to INT_GPF for handle_interrupt
+                interrupt = INT_GPF;
+                crash_retry_count = 0;
+            } else {
+                // Retry: convert to INT_NONE so the loop continues
+                interrupt = INT_NONE;
+            }
+        } else {
+            crash_retry_count = 0;
+        }
+
+        // Guest writes may modify code (HotSpot inline-cache/nmethod patching,
+        // JITs, trampolines). Drop compiled blocks for the last written page at
+        // block boundaries so later execution sees freshly translated bytes.
+        // tlb->dirty_page is page-aligned (not PAGE()-shifted).
+        if (tlb->dirty_page != TLB_PAGE_EMPTY) {
+            PROF_ADD(PROF_DIRTY_PAGE_CHECKS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            asbestos_invalidate_cause = 1;
+#endif
+            asbestos_invalidate_page(asbestos, PAGE(tlb->dirty_page));
+#ifdef ISH_PROFILE_COUNTERS
+            asbestos_invalidate_cause = 0;
+#endif
+            tlb->dirty_page = TLB_PAGE_EMPTY;
+        }
+
+        // (debug trace removed)
+
+        // Check if page table changed (mmap/munmap by another thread) EVERY BLOCK.
+        if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
+            PROF_ADD(PROF_CACHE_RESET_MEM_CHANGES, 1);
+            tlb_flush(tlb);
+            memset(cache, 0, sizeof(tlb->block_cache));
+            tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
+            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
+            frame->last_block = NULL;
+        }
+
+        // Most block boundaries have no pending poke. Avoid an exclusive
+        // read/modify/write in that case; the exchange still consumes a real
+        // poke with acquire ordering. A poke arriving after a false load stays
+        // set for the next boundary, just as one arriving after the exchange.
+        if (interrupt == INT_NONE &&
+                __atomic_load_n(frame->cpu.poked_ptr, __ATOMIC_RELAXED) &&
+                __atomic_exchange_n(frame->cpu.poked_ptr, false, __ATOMIC_ACQUIRE))
+            interrupt = INT_TIMER;
+        // Chained and inline-looked-up transitions count cycles in the
+        // gadgets and leave exactly when the count reaches a multiple of
+        // 1024 (inline_chain, indirect_lookup); end the quantum then too, so
+        // that code running mostly inside the gadgets still releases
+        // mem->lock every 1024 transitions for a waiting writer.
+        if (interrupt == INT_NONE) {
+            unsigned cycle_now = (unsigned) frame->cpu.cycle;
+            if (cycle_now != cycle_before && (cycle_now & ((1 << 10) - 1)) == 0)
+                interrupt = INT_TIMER;
+            else if ((++frame->cpu.cycle & ((1 << 10) - 1)) == 0)
+                interrupt = INT_TIMER;
+        }
+    }
+    // _poked is owned by the live poked_ptr channel. Do not restore the stale
+    // snapshot captured when this fiber frame was entered.
+    bool live_poked = cpu->_poked;
+    *cpu = frame->cpu;
+    cpu->_poked = live_poked;
+
+    // Release jetsam_lock read. Jetsam cleanup can now proceed.
+    read_wrunlock(&asbestos->jetsam_lock);
+
+    return interrupt;
+}
+
+static int cpu_single_step(struct cpu_state *cpu, struct tlb *tlb) {
+    struct gen_state state;
+    gen_start(CPU_IP(cpu), &state);
+    if (!state.oom) {
+        gen_step(&state, tlb);
+        gen_exit(&state);
+    }
+    if (state.oom) {
+        free(state.block);
+        return INT_OOM;
+    }
+    gen_end(&state);
+
+    struct fiber_block *block = state.block;
+    struct fiber_frame frame = {.cpu = *cpu};
+    int interrupt = fiber_enter(block, &frame, tlb);
+    bool live_poked = cpu->_poked;
+    *cpu = frame.cpu;
+    cpu->_poked = live_poked;
+    fiber_block_free(NULL, block);
+    if (interrupt == INT_NONE)
+        interrupt = INT_DEBUG;
+    return interrupt;
+}
+
+int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+    PROF_ADD(PROF_RUN_TO_INTERRUPT, 1);
+    ish_thread_marker = 1;
+    if (cpu->poked_ptr == NULL)
+        cpu->poked_ptr = &cpu->_poked;
+#ifdef GUEST_ARM64
+    if (!blk_prof_ready) {
+        pthread_once(&blk_prof_once, blk_prof_init);
+        blk_prof_ready = true;
+    }
+    blk_prof_mapping.valid = false;
+    // NOTE: Do NOT invalidate exclusive monitor here.
+    // This function is called once, but the inner loop (cpu_step_to_interrupt)
+    // calls fiber_enter repeatedly. The LDXR/STXR pair may span multiple
+    // fiber_enter calls (unchained blocks). Invalidating here would break
+    // LDXR/STXR atomicity across block boundaries.
+    // The exclusive monitor is invalidated by STXR itself (success or fail)
+    // and by context switches / signal delivery.
+#endif
+    struct asbestos *asbestos = cpu->mmu->asbestos;
+    __atomic_add_fetch(&asbestos->active_threads, 1, __ATOMIC_RELAXED);
+    tlb_refresh(tlb, cpu->mmu);
+    int interrupt = (CPU_HAS_SINGLE_STEP ? cpu_single_step : cpu_step_to_interrupt)(cpu, tlb);
+    cpu->trapno = interrupt;
+    __atomic_sub_fetch(&asbestos->active_threads, 1, __ATOMIC_RELAXED);
+
+    // Free retired blocks in batches (rule 3 in asbestos.h): each batch
+    // makes every thread wipe its caches once, so wait until enough are
+    // waiting. jetsam_bytes is read without lock; a stale value only moves
+    // the batch to a later quantum end.
+    size_t waiting = atomic_load_explicit(&asbestos->jetsam_bytes, memory_order_relaxed);
+    if (waiting >= FIBER_JETSAM_BATCH_BYTES) {
+        // This runs while task_run_current still holds mem->lock for reading.
+        // Do not block here: a concurrent page-fault handler may be queued for
+        // mem->lock write, which makes new/read re-entry block on glibc's
+        // writer-preferred rwlock and can deadlock with JIT fault retry.
+        if (jetsam_try_write_lock(asbestos)) {
+            lock(&asbestos->lock);
+            fiber_free_jetsam(asbestos);
+            unlock(&asbestos->lock);
+            write_wrunlock(&asbestos->jetsam_lock);
+        } else {
+            PROF_ADD(PROF_JETSAM_TRYLOCK_FAILED, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_max(PROF_JETSAM_PEAK_BACKLOG_BYTES, waiting);
+#endif
+        }
+    }
+
+    return interrupt;
+}
+
+void cpu_poke(struct cpu_state *cpu) {
+    __atomic_store_n(cpu->poked_ptr, true, __ATOMIC_SEQ_CST);
+}

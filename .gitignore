@@ -1,0 +1,24 @@
+build/
+build-*/
+.DS_Store
+xcuserdata/
+.floo
+
+cross-*.txt
+root.tar.gz
+alpine-*-fakefs/
+debian-*-fakefs/
+
+node_modules
+__pycache__/
+*.pyc
+app/xtermjs/xterm-dist
+app/xtermjs/.cache
+
+subprojects/
+!subprojects/*.wrap
+
+e2e_out/
+
+# Legacy bench scripts (replaced by benchmark/)
+bench/

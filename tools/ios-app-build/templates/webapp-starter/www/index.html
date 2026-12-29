@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Web app</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px -apple-system, system-ui, sans-serif; margin: 0;
+         padding: calc(env(safe-area-inset-top) + 16px) 16px 16px; }
+</style>
+</head>
+<body>
+<h1>Web app</h1>
+<p>Edit <code>www/index.html</code>, then build again.</p>
+<button id="tap">Tap</button>
+<script type="module">
+  document.getElementById('tap').addEventListener('click', () => window.Termios?.haptic('medium'));
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Fixture projects carry their own node_modules trees.
+!node_modules

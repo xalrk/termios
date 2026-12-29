@@ -1,0 +1,243 @@
+// What an ordinary user (uid 1000) must not be able to do to files and the
+// file system that are not theirs, and what they and root must still be
+// able to do, as on Linux. Started as root: sets up its files, then a child
+// becomes the user and tries each attack, then root checks what the user
+// left behind (links planted in a sticky directory).
+//
+// Expects, made by run.sh as root: /tmp/ub (mode 1777) and /tmp/ub/suid, a
+// set-user-ID root program. Prints one line per check and
+// "attacks: N failure(s)".
+#include "common.h"
+#include <sys/mount.h>
+#include <sys/sysmacros.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+
+#define W "/tmp/ub"
+#define USER 1000
+#define GROUP 1000
+#define EXTRA_GROUP 1001
+
+static void setup(void) {
+    chmod(W, 01777);
+    write_file(W "/root-file", "root file\n", 0644);
+    write_file(W "/root-shared", "shared\n", 0666);
+    chmod(W "/root-shared", 0666);
+    write_file(W "/group-file", "group\n", 0640);
+    chown(W "/group-file", 0, EXTRA_GROUP);
+    write_file(W "/user-gid0", "x\n", 0644);
+    chown(W "/user-gid0", USER, 0);
+    write_file(W "/suid-w", "x\n", 0777);
+    chmod(W "/suid-w", 04777);
+    write_file(W "/suid-t", "x\n", 0777);
+    chmod(W "/suid-t", 04777);
+    write_file(W "/suid-c", "x\n", 0755);
+    chmod(W "/suid-c", 04755);
+    write_file("/etc/ub-victim", "victim\n", 0644);
+    mkdir(W "/rootsub", 0777);
+    chmod(W "/rootsub", 0777);
+    mkdir(W "/udir", 0755);
+    chown(W "/udir", USER, GROUP);
+    mkdir(W "/udir/rootdir", 0755);
+    mkdir(W "/udir2", 0755);
+    chown(W "/udir2", USER, GROUP);
+    mkdir(W "/jail", 0755);
+    chown(W "/jail", USER, GROUP);
+    mkdir(W "/mnt", 0755);
+    mkdir("/usr/local/libexec", 0755);
+    mkdir("/usr/local/libexec/termios", 0755);
+    if (mount("x", W "/mnt", "tmpfs", 0, NULL) < 0)
+        perror("setup: mount tmpfs");
+}
+
+// Runs fn in a child process of its own (as the current user), so that a
+// call that wrongly succeeds (chroot, mount) leaves nothing behind.
+static void in_child(void (*fn)(void)) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        fn();
+        fflush(stdout);
+        _exit(failures);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    failures += WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+static void user_namespace_calls(void) {
+    expect("user: mount tmpfs over /usr/local/libexec/termios",
+            mount("x", "/usr/local/libexec/termios", "tmpfs", 0, NULL), EPERM);
+    expect("user: mount fuse over /usr/local/libexec/termios",
+            mount("x", "/usr/local/libexec/termios", "fuse", 0, "fd=0,rootmode=40000,user_id=1000,group_id=1000"),
+            EPERM);
+    expect("user: umount a mount of root", umount2(W "/mnt", 0), EPERM);
+    expect("user: umount lazily", umount2(W "/mnt", MNT_DETACH), EPERM);
+    expect("user: chroot", chroot(W "/jail"), EPERM);
+}
+
+static void user_phase(void) {
+    gid_t groups[] = {GROUP, EXTRA_GROUP};
+    become(USER, GROUP, 2, groups);
+
+    // chmod and chown of files of root
+    mode_t shadow = mode_of("/etc/shadow");
+    expect("user: chmod 666 /etc/shadow", chmod("/etc/shadow", 0666), EPERM);
+    check("user: /etc/shadow mode unchanged", mode_of("/etc/shadow") == shadow, NULL);
+    expect("user: chown /etc/passwd to the user", chown("/etc/passwd", USER, -1), EPERM);
+    expect("user: chgrp /etc/passwd to the user's group", chown("/etc/passwd", -1, GROUP), EPERM);
+    expect("user: lchown /etc/passwd", lchown("/etc/passwd", USER, GROUP), EPERM);
+    expect("user: fchmodat a file of root", fchmodat(AT_FDCWD, W "/root-file", 0777, 0), EPERM);
+    int rfd = open(W "/root-file", O_RDONLY);
+    expect("user: fchmod a file of root", fchmod(rfd, 0666), EPERM);
+    expect("user: fchown a file of root", fchown(rfd, USER, GROUP), EPERM);
+    close(rfd);
+
+    // A set-user-ID copy of a program: the user may not give it to root.
+    write_file(W "/u-sh", "#!/bin/sh\n", 0755);
+    expect("user: chown own copy to root", chown(W "/u-sh", 0, 0), EPERM);
+    int ufd = open(W "/u-sh", O_RDONLY);
+    expect("user: fchown own copy to root", fchown(ufd, 0, -1), EPERM);
+    expect("user: fchownat own copy to root", fchownat(AT_FDCWD, W "/u-sh", 0, -1, 0), EPERM);
+    check("user: own copy still the user's", owner_of(W "/u-sh") == USER, NULL);
+    expect("user: chmod 4755 own file (set-user-ID to itself)", chmod(W "/u-sh", 04755), 0);
+    expect("user: chown own file to its own owner", chown(W "/u-sh", USER, -1), 0);
+    expect("user: chgrp own file to a supplementary group", chown(W "/u-sh", -1, EXTRA_GROUP), 0);
+    expect("user: chgrp own file to root's group", fchown(ufd, -1, 0), EPERM);
+    close(ufd);
+    expect("user: chmod 2755 own file of a group not theirs", chmod(W "/user-gid0", 02755), 0);
+    check("user: S_ISGID dropped for a group not theirs", mode_of(W "/user-gid0") == 0755, NULL);
+
+    // Supplementary groups count in permission checks.
+    int gfd = open(W "/group-file", O_RDONLY);
+    expect("user: read a file of a supplementary group", gfd, 0);
+    if (gfd >= 0)
+        close(gfd);
+
+    // Truncating others' files, whichever way.
+    off_t size = size_of(W "/root-file");
+    expect("user: truncate a file of root", truncate(W "/root-file", 0), EACCES);
+    expect("user: open a file of root with O_WRONLY|O_TRUNC", open(W "/root-file", O_WRONLY | O_TRUNC), EACCES);
+    expect("user: open a file of root with O_RDONLY|O_TRUNC", open(W "/root-file", O_RDONLY | O_TRUNC), EACCES);
+    check("user: the file of root keeps its size", size_of(W "/root-file") == size, NULL);
+    int ro = open(W "/u-sh", O_RDONLY);
+    expect("user: ftruncate a descriptor open for reading", ftruncate(ro, 0), EINVAL);
+    close(ro);
+
+    // Times
+    struct timeval tv[2] = {{1000000, 0}, {1000000, 0}};
+    expect("user: utimes of a file of root", utimes(W "/root-file", tv), EPERM);
+    expect("user: utimes now of a file of root it cannot write", utimes(W "/root-file", NULL), EACCES);
+    expect("user: utimes now of a file it may write", utimes(W "/root-shared", NULL), 0);
+    expect("user: utimes of its own file", utimes(W "/u-sh", tv), 0);
+
+    // Mounts and chroot, in a process of their own.
+    in_child(user_namespace_calls);
+
+    // Hard links to files of others (fs.protected_hardlinks).
+    expect("user: hard link to a set-user-ID program of root", link(W "/suid", W "/udir/suid-link"), EPERM);
+    expect("user: hard link to a file of root it cannot write", link(W "/root-file", W "/udir/root-link"), EPERM);
+    expect("user: hard link to its own file", link(W "/u-sh", W "/udir/own-link"), 0);
+
+    // The sticky /tmp: others' entries are not the user's to remove or
+    // replace, though the file itself is writable.
+    write_file(W "/u-file", "mine\n", 0644);
+    expect("user: unlink a file of root in a sticky directory", unlink(W "/root-shared"), EPERM);
+    expect("user: rename over a file of root in a sticky directory", rename(W "/u-file", W "/root-shared"), EPERM);
+    expect("user: rename a file of root away in a sticky directory", rename(W "/root-shared", W "/stolen"), EPERM);
+    expect("user: rmdir a directory of root in a sticky directory", rmdir(W "/rootsub"), EPERM);
+    expect("user: write to a file of root that all may write", write_file(W "/root-shared", "by user\n", 0), 0);
+    // A directory moved to another directory needs write permission on it.
+    expect("user: move a directory of root to another directory", rename(W "/udir/rootdir", W "/udir2/rootdir"),
+            EACCES);
+    mkdir(W "/udir/own", 0755);
+    expect("user: move its own directory to another directory", rename(W "/udir/own", W "/udir2/own"), 0);
+
+    // Writing to a set-user-ID program of root that all may write drops the bit.
+    int wfd = open(W "/suid-w", O_WRONLY);
+    expect("user: open a writable set-user-ID file for writing", wfd, 0);
+    if (wfd >= 0) {
+        write(wfd, "y\n", 2);
+        close(wfd);
+    }
+    check("user: the write cleared S_ISUID", !(mode_of(W "/suid-w") & S_ISUID), NULL);
+    expect("user: truncate a writable set-user-ID file", truncate(W "/suid-t", 0), 0);
+    check("user: the truncate cleared S_ISUID", !(mode_of(W "/suid-t") & S_ISUID), NULL);
+
+    // Devices, groups, ids
+    expect("user: mknod a character device", mknod(W "/u-null", S_IFCHR | 0666, makedev(1, 3)), EPERM);
+    expect("user: mkfifo", mkfifo(W "/u-fifo", 0600), 0);
+    gid_t root_group[] = {0};
+    expect("user: setgroups to root's group", setgroups(1, root_group), EPERM);
+    gid_t now[8];
+    int n = getgroups(8, now);
+    check("user: supplementary groups unchanged", n == 2 && now[0] == GROUP && now[1] == EXTRA_GROUP, NULL);
+    expect("user: setuid 0", setuid(0), EPERM);
+
+    // Links planted for root (checked in the root phase).
+    symlink("/etc/ub-victim", W "/evil-existing");
+    symlink("/etc/ub-created", W "/evil-new");
+    symlink(W "/u-file", W "/u-link");
+    char buf[16] = "";
+    int lfd = open(W "/u-link", O_RDONLY);
+    expect("user: follow its own link in a sticky directory", lfd, 0);
+    if (lfd >= 0) {
+        read(lfd, buf, sizeof(buf) - 1);
+        close(lfd);
+    }
+
+    // Ordinary work in its own directory.
+    expect("user: mkdir", mkdir(W "/udir/work", 0755), 0);
+    expect("user: create a file", write_file(W "/udir/work/a", "a\n", 0644), 0);
+    expect("user: chmod own file", chmod(W "/udir/work/a", 0600), 0);
+    expect("user: rename own file", rename(W "/udir/work/a", W "/udir/work/b"), 0);
+    expect("user: truncate own file", truncate(W "/udir/work/b", 1), 0);
+    expect("user: unlink own file in a sticky directory", unlink(W "/u-fifo"), 0);
+}
+
+static void root_phase(void) {
+    // Protected symlinks: root does not follow a link of the user in a
+    // sticky directory that all may write to.
+    int fd = open(W "/evil-existing", O_WRONLY | O_APPEND);
+    expect("root: follow the user's link to a file of root", fd, EACCES);
+    if (fd >= 0)
+        close(fd);
+    fd = open(W "/evil-new", O_WRONLY | O_CREAT, 0644);
+    expect("root: create through the user's link", fd, EACCES);
+    if (fd >= 0)
+        close(fd);
+    check("root: nothing created through the link", access("/etc/ub-created", F_OK) < 0, NULL);
+    check("root: the file of root is unchanged", size_of("/etc/ub-victim") == 7, NULL);
+    symlink(W "/root-file", W "/root-link");
+    fd = open(W "/root-link", O_RDONLY);
+    expect("root: follow its own link in a sticky directory", fd, 0);
+    if (fd >= 0)
+        close(fd);
+    // Root reads what the user wrote in /tmp and may remove it.
+    fd = open(W "/u-file", O_RDONLY);
+    expect("root: read a file of the user in /tmp", fd, 0);
+    if (fd >= 0)
+        close(fd);
+    expect("root: unlink a file of the user in a sticky directory", unlink(W "/u-file"), 0);
+    // A change of owner drops set-user-ID, for root too.
+    expect("root: chown a set-user-ID file", chown(W "/suid-c", 0, 0), 0);
+    check("root: chown cleared S_ISUID", !(mode_of(W "/suid-c") & S_ISUID), NULL);
+    expect("root: chmod after chown restores it", chmod(W "/suid-c", 04755), 0);
+    check("root: S_ISUID set again", mode_of(W "/suid-c") & S_ISUID, NULL);
+    expect("root: chown a file to the user", chown(W "/root-shared", USER, GROUP), 0);
+    expect("root: truncate a file of the user", truncate(W "/root-shared", 0), 0);
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (geteuid() != 0) {
+        fprintf(stderr, "attacks: start as root\n");
+        return 2;
+    }
+    setup();
+    in_child(user_phase);
+    root_phase();
+    printf("attacks: %d failure(s)\n", failures);
+    return failures != 0;
+}
