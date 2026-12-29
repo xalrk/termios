@@ -15,9 +15,14 @@
 // Writes are opened through the checked directory without following a final
 // link, so nothing outside is created or truncated.
 //
+// A folder the user mounted read-only stays as it is: whatever would change it
+// or a file in it fails with EROFS. That is asked of the path the system gives
+// for the directory or the open file, before anything is changed.
+//
 // Header-only and portable (Darwin and Linux), so that the Linux and macOS
 // policy tests (tests/policy/native-contain.c) run the same code as the app.
-// The caller sets native_contain_allowed before the first call.
+// The caller sets native_contain_allowed and native_contain_writable before the
+// first call.
 
 #ifndef NATIVE_CONTAIN_H
 #define NATIVE_CONTAIN_H
@@ -40,6 +45,8 @@
 
 // Whether a resolved absolute host path lies in an allowed tree.
 static bool (*native_contain_allowed)(const char *resolved_host_path);
+// Whether what is at such a path may be changed.
+static bool (*native_contain_writable)(const char *resolved_host_path);
 
 #ifdef __APPLE__
 #define NATIVE_CONTAIN_PATH_MAX MAXPATHLEN
@@ -78,6 +85,29 @@ static bool native_contain_fd_path(int fd, char out[NATIVE_CONTAIN_PATH_MAX]) {
 static bool native_contain_fd_allowed(int fd) {
     char path[NATIVE_CONTAIN_PATH_MAX];
     return fd >= 0 && native_contain_fd_path(fd, path) && native_contain_path_allowed(path);
+}
+
+static bool native_contain_path_writable(const char *resolved) {
+    return native_contain_writable != NULL && native_contain_writable(resolved);
+}
+
+// Whether the open file or directory is one that may not be changed. What has
+// no path (a pipe, a socket) is not.
+static bool native_contain_fd_read_only(int fd) {
+    char path[NATIVE_CONTAIN_PATH_MAX];
+    return fd >= 0 && native_contain_fd_path(fd, path) && !native_contain_path_writable(path);
+}
+
+// The same for the name leaf in the open directory parent ("." for the
+// directory itself), whether or not it exists.
+static bool native_contain_leaf_read_only(int parent, const char *leaf) {
+    char path[NATIVE_CONTAIN_PATH_MAX + NAME_MAX + 2];
+    if (!native_contain_fd_path(parent, path))
+        return true;
+    size_t n = strlen(path);
+    if (strcmp(leaf, ".") != 0)
+        snprintf(path + n, sizeof(path) - n, "%s%s", n > 0 && path[n - 1] == '/' ? "" : "/", leaf);
+    return !native_contain_path_writable(path);
 }
 
 // Errors of the process or the system, not of the name: passed through at
@@ -181,6 +211,39 @@ static bool native_contain_writes(int flags) {
     return (flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0;
 }
 
+// The directory of a name that is to be made or removed, as
+// native_contain_parent gives it, or -1 with errno EROFS when it is read-only.
+static int native_contain_change(int dirfd, const char *path, char *leaf, size_t leaf_size) {
+    int parent = native_contain_parent(dirfd, path, leaf, leaf_size);
+    if (parent >= 0 && native_contain_leaf_read_only(parent, leaf)) {
+        close(parent);
+        errno = EROFS;
+        return -1;
+    }
+    return parent;
+}
+
+// An open that could change something, of a name in a read-only folder: the
+// flags left for one that changes nothing after all (O_CREAT of a file that is
+// there), or -1 with errno set as Linux sets it.
+static int native_contain_read_only_flags(int parent, const char *leaf, int flags) {
+    struct stat st;
+    if (fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+        if (errno == ENOENT && (flags & O_CREAT))
+            errno = EROFS;
+        return -1;
+    }
+    if ((flags & O_CREAT) && (flags & O_EXCL))
+        errno = EEXIST;
+    else if (S_ISLNK(st.st_mode))
+        errno = ELOOP;
+    else if ((flags & O_ACCMODE) == O_RDONLY && !(flags & O_TRUNC))
+        return flags & ~O_CREAT;
+    else
+        errno = S_ISDIR(st.st_mode) ? EISDIR : EROFS;
+    return -1;
+}
+
 static int native_contain_openat(int dirfd, const char *path, int flags, mode_t mode) {
     if (path == NULL) {
         errno = EFAULT;
@@ -191,11 +254,27 @@ static int native_contain_openat(int dirfd, const char *path, int flags, mode_t 
         int parent = native_contain_parent(dirfd, path, leaf, sizeof(leaf));
         if (parent < 0)
             return -1;
-        int fd = openat(parent, leaf, flags | O_NOFOLLOW | O_NOCTTY, mode);
+        if (native_contain_leaf_read_only(parent, leaf)) {
+            flags = native_contain_read_only_flags(parent, leaf, flags);
+            if (flags < 0) {
+                native_contain_close(parent);
+                return -1;
+            }
+        }
+        // Truncated once the file itself is checked: its name may be spelled
+        // in another way than the folder table has it.
+        bool writes = (flags & O_ACCMODE) != O_RDONLY, truncates = writes && (flags & O_TRUNC);
+        int fd = openat(parent, leaf, (truncates ? flags & ~O_TRUNC : flags) | O_NOFOLLOW | O_NOCTTY, mode);
         native_contain_close(parent);
-        if (fd >= 0 && !native_contain_fd_allowed(fd)) {
+        if (fd < 0)
+            return -1;
+        struct stat st;
+        int error = !native_contain_fd_allowed(fd) ? ENOENT : writes && native_contain_fd_read_only(fd) ? EROFS : 0;
+        if (error == 0 && truncates && (fstat(fd, &st) < 0 || (S_ISREG(st.st_mode) && ftruncate(fd, 0) < 0)))
+            error = errno;
+        if (error != 0) {
             close(fd);
-            errno = ENOENT;
+            errno = error;
             return -1;
         }
         return fd;
@@ -289,11 +368,33 @@ static ssize_t native_contain_readlinkat(int dirfd, const char *path, char *buff
     return n;
 }
 
+// Whether the name leads to a file, a folder or a link that may not be changed.
+// The caller has found it allowed.
+static bool native_contain_name_read_only(int dirfd, const char *path, bool nofollow) {
+    int fd = openat(dirfd, path, NATIVE_CONTAIN_O_LOOK | (nofollow ? NATIVE_CONTAIN_O_LINK : 0));
+    bool read_only;
+    if (fd >= 0) {
+        read_only = native_contain_fd_read_only(fd);
+    } else {
+        char leaf[NAME_MAX + 1];
+        fd = native_contain_parent(dirfd, path, leaf, sizeof(leaf));
+        read_only = fd < 0 || native_contain_leaf_read_only(fd, leaf);
+    }
+    if (fd >= 0)
+        close(fd);
+    return read_only;
+}
+
 // Access checks answer only for names the program could stat.
 static int native_contain_faccessat(int dirfd, const char *path, int mode, int flag) {
     struct stat st;
     if (native_contain_fstatat(dirfd, path, &st, flag & AT_SYMLINK_NOFOLLOW) < 0)
         return -1;
+    if ((mode & W_OK) && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) &&
+            native_contain_name_read_only(dirfd, path, flag & AT_SYMLINK_NOFOLLOW)) {
+        errno = EROFS;
+        return -1;
+    }
     return faccessat(dirfd, path, mode, flag);
 }
 
@@ -303,7 +404,7 @@ static int native_contain_unlinkat(int dirfd, const char *path, int flag) {
         return -1;
     }
     char leaf[NAME_MAX + 1];
-    int parent = native_contain_parent(dirfd, path, leaf, sizeof(leaf));
+    int parent = native_contain_change(dirfd, path, leaf, sizeof(leaf));
     if (parent < 0)
         return -1;
     int result = unlinkat(parent, leaf, flag);

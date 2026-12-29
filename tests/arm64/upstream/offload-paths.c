@@ -434,6 +434,12 @@ static int mounts_case(const char *data, const char *folder) {
     // A folder the app mounted read-only can be read natively.
     snprintf(host, sizeof(host), "%s/sub/x", folder);
     EXPECT("a run that reads a read-only folder", run_in("/", "/mnt/r/x", "/h/copy") && strcmp(seen[0], host) == 0);
+    // Its host path tells the program's own calls that it is.
+    EXPECT("a file in it may not be changed", !native_offload_host_writable(host) && !native_offload_host_writable(inner));
+    snprintf(host, sizeof(host), "%s/file", folder);
+    EXPECT("one beside it may", native_offload_host_writable(host));
+    snprintf(host, sizeof(host), "%s/a/item", data);
+    EXPECT("and one in the root", native_offload_host_writable(host));
 #undef EXPECT
     if (failed)
         return 1;
