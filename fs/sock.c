@@ -1119,10 +1119,15 @@ static const struct {
     {IPPROTO_IPV6, IPV6_V6ONLY}, {IPPROTO_IPV6, IPV6_TCLASS}, {IPPROTO_IPV6, IPV6_UNICAST_HOPS},
 };
 
-static bool sock_host_listening(int real_fd) {
+static bool sock_listening(struct fd *sock) {
+#ifdef __APPLE__
+    // Darwin has the option's name, but its getsockopt refuses it.
+    return sockrestart_is_listening(sock);
+#else
     int value = 0;
     socklen_t len = sizeof(value);
-    return getsockopt(real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
+    return getsockopt(sock->real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
+#endif
 }
 
 // A TCP socket whose wildcard bind was narrowed to loopback and that now
@@ -1241,7 +1246,7 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             !sock_dest_loopback(&sockaddr, sockaddr_len)) {
         // A listener does not connect: Linux answers EISCONN (Darwin
         // EOPNOTSUPP), and the listener and its queue stay.
-        if (sock_host_listening(sock->real_fd))
+        if (sock_listening(sock))
             return _EISCONN;
         err = sock_listen_restore(sock);
         if (err < 0)
@@ -1347,7 +1352,7 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
         // Darwin may end the wait with an error of its own; Linux reports
         // EINVAL.
         int saved = errno;
-        if (saved != EINTR && saved != EAGAIN && saved != EWOULDBLOCK && !sock_host_listening(sock->real_fd))
+        if (saved != EINTR && saved != EAGAIN && saved != EWOULDBLOCK && !sock_listening(sock))
             return _EINVAL;
         errno = saved;
         return errno_map();
@@ -2099,7 +2104,7 @@ static void sock_revoke(struct fd *sock) {
     bool udp;
     if (!sock_listen_covered(sock, &udp))
         return;
-    if (!udp && sock_host_listening(sock->real_fd)) {
+    if (!udp && sock_listening(sock)) {
         sock_shutdown_listener(sock, 2);
         printk("NETPOLICY closed a listener (net.listen switched off)\n");
         return;
@@ -2166,7 +2171,7 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
         return sock_missing(sock_fd);
     if (how > 2)
         return _EINVAL;
-    if (sock_host_listening(sock->real_fd)) {
+    if (sock_listening(sock)) {
         // SHUT_WR alone leaves a listener as it is on Linux.
         if (how == 1)
             return 0;
@@ -2357,7 +2362,7 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         else if (option == SO_PROTOCOL_)
             *value_p = sock->socket.protocol;
         else
-            *value_p = sock_host_listening(sock->real_fd);
+            *value_p = sock_listening(sock);
         value_len = buffer_len < sizeof(*value_p) ? buffer_len : sizeof(*value_p);
     } else if (level == SOL_SOCKET_ && option == SO_PEERCRED_) {
         struct ucred_ *cred = (struct ucred_ *) value;
