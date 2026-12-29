@@ -21,6 +21,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestPolicy.h"
 #import "InboundFiles.h"
+#import "LinuxUserSetup.h"
 #import "Theme.h"
 #include "kernel/task.h"
 #endif
@@ -29,6 +30,7 @@
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
 int fakefs_bind_unmount(const char *linux_path);
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid);
 
 const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFileCoordinatorWritingForMerging;
 
@@ -775,11 +777,93 @@ static void park_all_mount_points_for_safe_mode(void) {
     }
 }
 
+// --- The user mounted folders are for ---
+//
+// Files of a mounted folder that Linux has not seen before, and the folder
+// itself, belong to the user the terminal logs in as, so that this user can
+// change them. Without such a user they are root's.
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#define MOUNT_OWNER_LOGIN @"/usr/local/libexec/termios/login-as"
+#define MOUNT_OWNER_POLL 0.25 // seconds
+#define MOUNT_OWNER_TRIES 480 // two minutes
+
+static BOOL mount_owner_known;
+static BOOL mount_owner_waiting;
+
+static BOOL set_mount_owner(int uid, int gid) {
+    // Ids that do not fit their type read as negative or as INT_MAX.
+    if (uid <= 0 || gid < 0 || uid == INT_MAX || gid == INT_MAX)
+        return NO;
+    mount_owner_known = fakefs_bind_set_owner((uid_t_) uid, (uid_t_) gid) == 0;
+    return mount_owner_known;
+}
+
+// The user of the setup screen, once login-as has made it: from the host's
+// side, as the main thread is no guest program then.
+static BOOL find_made_user(void) {
+    NSArray<NSString *> *command = linux_setup_launch_command();
+    if (g_fakefs_mount == NULL || command.count != 2 || ![command[0] isEqualToString:MOUNT_OWNER_LOGIN])
+        return NO;
+    int fd = openat(g_fakefs_mount->root_fd, "etc/passwd", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return NO;
+    NSMutableData *data = [NSMutableData data];
+    struct stat info;
+    char buffer[4096];
+    ssize_t n;
+    while (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && data.length < 1 << 20 &&
+            (n = read(fd, buffer, sizeof(buffer))) > 0)
+        [data appendBytes:buffer length:(NSUInteger) n];
+    close(fd);
+    NSString *passwd = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *fields = [line componentsSeparatedByString:@":"];
+        if (fields.count >= 7 && [fields[0] isEqualToString:command[1]])
+            return set_mount_owner(fields[2].intValue, fields[3].intValue);
+    }
+    return NO;
+}
+
+static void wait_for_made_user(int tries) {
+    if (mount_owner_known || find_made_user() || tries == 0) {
+        mount_owner_waiting = NO;
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (MOUNT_OWNER_POLL * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        wait_for_made_user(tries - 1);
+    });
+}
+
+// At boot, with init as the current task and before anything is mounted. On
+// a new system the user comes later: Set Up notes it in the defaults, and
+// the first session makes it before it starts the user's shell.
+static void find_mount_owner(void) {
+    int uid, gid;
+    NSString *home;
+    inbound_default_user(&uid, &gid, &home, NULL);
+    if (set_mount_owner(uid, gid))
+        return;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (mount_owner_known || mount_owner_waiting ||
+                ![linux_setup_launch_command().firstObject isEqualToString:MOUNT_OWNER_LOGIN])
+            return;
+        mount_owner_waiting = YES;
+        wait_for_made_user(MOUNT_OWNER_TRIES);
+    }];
+}
+#endif
+
 void iosfs_init(void) {
     if (safe_mode_on()) {
         park_all_mount_points_for_safe_mode();
         return;
     }
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    find_mount_owner();
+#endif
     ensure_ios_mount_bookmarks_loaded();
 
     mount_from_bookmarks = true;

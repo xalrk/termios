@@ -137,6 +137,9 @@ static pthread_rwlock_t g_bind_lock = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_bind_change_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fakefs_bind_mount g_bind_mounts[FAKEFS_MAX_BIND_MOUNTS];
 struct mount *g_fakefs_mount = NULL;
+/* The user mounted folders are for (fakefs_bind_set_owner), root without one.
+ * Protected by g_bind_lock. */
+static uid_t_ g_bind_owner_uid, g_bind_owner_gid;
 /* Active entries of the table, changed with g_bind_lock held for writing.
  * With no folder mounted, the usual case outside the app, the lookups below
  * skip the lock and the walk of the table that every fakefs operation made
@@ -415,6 +418,33 @@ static uint32_t bind_default_mode(const char *path, const struct stat *host_stat
     return mode;
 }
 
+/* The guest owner of a host file that has no metadata yet: the login user
+ * under a bind mount, root anywhere else. */
+static void bind_default_owner(const char *path, struct ish_stat *ishstat) {
+    ishstat->uid = ishstat->gid = 0;
+    if (bind_none())
+        return;
+    char normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    if (bind_find_locked(cmp_path, false) >= 0) {
+        ishstat->uid = g_bind_owner_uid;
+        ishstat->gid = g_bind_owner_gid;
+    }
+    pthread_rwlock_unlock(&g_bind_lock);
+}
+
+/* Whether the host file at path is the one id describes. Guest programs change
+ * names with the database locked, so with it locked, as it is here, an entry
+ * read for path is that file's own. Without this check a user could swap two
+ * names in a mounted folder of theirs at the right moment and have root's file
+ * recorded as another, and so given to them as one without metadata. */
+static bool bind_host_is(struct mount *mount, const char *path, const struct host_identity *id) {
+    struct stat host;
+    return realfs_host_lstat(mount, path, &host) == 0 && (sqlite3_int64) host.st_dev == id->dev &&
+            (sqlite3_int64) host.st_ino == id->ino && (sqlite3_int64) (host.st_mode & S_IFMT) == id->type;
+}
+
 static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount,
                                        const char *path) {
     db_begin_read(fs);
@@ -435,6 +465,8 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
 
     struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
     bool recorded = mount == g_fakefs_mount && is_under_bind_mount(path);
+    if (recorded)
+        bind_default_owner(path, &ishstat);
     struct host_identity id;
     if (recorded) {
         host_identity(&host_stat, -1, host_abs, &id);
@@ -442,6 +474,12 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     }
     char old_path[MAX_PATH];
     db_begin_write(fs);
+    /* Someone may have moved another file here since, whose entry stays. */
+    ino = path_get_inode(fs, path);
+    if (ino != 0 || (recorded && !bind_host_is(mount, path, &id))) {
+        db_commit(fs);
+        return ino;
+    }
     /* A host file another app renamed keeps the entry of its old name. */
     inode_t moved = recorded ? bind_meta_moved_from_locked(fs, 0, &id, old_path, sizeof(old_path)) : 0;
     if (moved != 0) {
@@ -668,6 +706,10 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
 
     inode_t old_inode = *inode, new_inode = *inode;
     db_begin_write(fs);
+    if (path_get_inode(fs, path) != old_inode || !bind_host_is(mount, path, id)) {
+        db_commit(fs);
+        return;
+    }
     /* Decide again: another thread may have corrected the entry. */
     if (!type_changed)
         verdict = bind_meta_verdict_locked(fs, *inode, id);
@@ -685,6 +727,7 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
             if (bind_mount_translate_path(path, host_abs, sizeof(host_abs)))
                 realfs_host_lstat(mount, path, &host);
             struct ish_stat fresh = {.mode = bind_default_mode(path, &host), .uid = 0, .gid = 0, .rdev = 0};
+            bind_default_owner(path, &fresh);
             new_inode = path_create(fs, path, &fresh);
         }
     }
@@ -715,8 +758,14 @@ static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
     struct ish_stat ishstat;
     ino_t inode;
     db_begin_write(fs);
+    // Again, now that no guest program can move another file here.
+    if (realfs_host_lstat(g_fakefs_mount, path, &host_stat) < 0 || !S_ISLNK(host_stat.st_mode)) {
+        db_commit(fs);
+        return false;
+    }
     if (!path_read_stat(fs, path, &ishstat, &inode)) {
         struct ish_stat link = {.mode = S_IFLNK | 0777, .uid = 0, .gid = 0, .rdev = 0};
+        bind_default_owner(path, &link);
         path_create(fs, path, &link);
     } else if (!S_ISLNK(ishstat.mode)) {
         ishstat.mode = S_IFLNK | 0777;
@@ -749,17 +798,33 @@ static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *i
     }
 }
 
+// What is at path. In a mounted folder other apps make and remove files too:
+// the host tells whether there is one, and one without an entry has what it
+// would get.
+static bool name_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *ishstat) {
+    ino_t inode;
+    if (g_fakefs_mount == NULL || fs != &g_fakefs_mount->fakefs || !is_under_bind_mount(path))
+        return path_read_stat(fs, path, ishstat, &inode);
+    struct stat host;
+    if (realfs_host_lstat(g_fakefs_mount, path, &host) < 0)
+        return false;
+    if (!path_read_stat(fs, path, ishstat, &inode)) {
+        ishstat->mode = bind_default_mode(path, &host);
+        bind_default_owner(path, ishstat);
+    }
+    return true;
+}
+
 // Whether the caller may make or remove the name path, as path_normalize has
 // checked already: again in the section that does it, as someone else may
 // have put another file or folder there since. In a sticky directory (/tmp)
 // that file may be root's. Leaves a name that is there already, or not there
 // to remove, to the call itself, which has its own error for it.
 static int name_change_check(struct fakefs_db *fs, const char *path, bool makes, bool removes) {
-    if (current == NULL || fs_superuser() || is_under_bind_mount(path))
+    if (current == NULL || fs_superuser())
         return 0;
     struct ish_stat entry, dir;
-    ino_t inode;
-    bool exists = path_read_stat(fs, path, &entry, &inode);
+    bool exists = name_read_stat(fs, path, &entry);
     if (exists ? !removes : !makes)
         return 0;
     char dir_path[MAX_PATH];
@@ -767,7 +832,7 @@ static int name_change_check(struct fakefs_db *fs, const char *path, bool makes,
     size_t len = slash != NULL ? slash - path : 0;
     memcpy(dir_path, path, len);
     dir_path[len] = '\0';
-    if (!path_read_stat(fs, dir_path, &dir, &inode))
+    if (!name_read_stat(fs, dir_path, &dir))
         return _ENOENT;
     struct statbuf stat = {.mode = dir.mode, .uid = dir.uid, .gid = dir.gid};
     int err = access_check(&stat, AC_W | AC_X);
@@ -785,7 +850,8 @@ static bool opened_is_at(struct mount *mount, const char *path, struct fd *fd) {
         return false;
     // The host takes a path of up to PATH_MAX bytes at once, which are 1024 on
     // Darwin and 4096 on Linux. A longer one goes the slower way, in pieces.
-    int err = strlen(path) < PATH_MAX ? fstatat(mount->root_fd, fix_path(path), &named, AT_SYMLINK_NOFOLLOW) :
+    // The path of a mounted folder is walked without following host links.
+    int err = strlen(path) < PATH_MAX && !is_under_bind_mount(path) ? fstatat(mount->root_fd, fix_path(path), &named, AT_SYMLINK_NOFOLLOW) :
         realfs_host_lstat(mount, path, &named);
     return err == 0 &&
         opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
@@ -931,8 +997,8 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
         if (flags & O_RDONLY_) real_flags |= O_RDONLY;
         if (flags & O_WRONLY_) real_flags |= O_WRONLY;
         if (flags & O_RDWR_) real_flags |= O_RDWR;
-        if (flags & O_CREAT_) real_flags |= O_CREAT;
-        if (flags & O_EXCL_) real_flags |= O_EXCL;
+        // Only an open that has checked the folder makes a file.
+        if (creates) real_flags |= O_CREAT | O_EXCL;
         if (flags & O_TRUNC_) real_flags |= O_TRUNC;
         if (flags & O_APPEND_) real_flags |= O_APPEND;
         if (flags & O_NONBLOCK_) real_flags |= O_NONBLOCK;
@@ -974,13 +1040,13 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
         db_begin_read(fs);
     else if (!creates)
         db_begin_write(fs);
-    if (!creates && !is_under_bind_mount(path) && !opened_is_at(mount, path, fd)) {
+    if (!creates && !opened_is_at(mount, path, fd)) {
         db_rollback(fs);
         fd_close(fd);
         return NULL;
     }
     // The host had no such file: an entry left behind is not this one's.
-    fd->fake_inode = creates && !is_under_bind_mount(path) ? 0 : path_get_inode(fs, path);
+    fd->fake_inode = creates ? 0 : path_get_inode(fs, path);
     if (flags & O_CREAT_) {
         struct ish_stat ishstat;
         ishstat.mode = mode | S_IFREG;
@@ -991,7 +1057,8 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
             fd_close(fd);
             return ERR_PTR(_EEXIST);
         }
-        if (fd->fake_inode == 0) {
+        // Another app's file is not this program's for having opened it.
+        if (fd->fake_inode == 0 && (creates || !is_under_bind_mount(path))) {
             new_owner(fs, path, &ishstat);
             fd->fake_inode = path_create(fs, path, &ishstat);
         }
@@ -1911,6 +1978,48 @@ static int clear_mount_point(int dir_fd, const char *path) {
     return 0;
 }
 
+/* Whether the owner of the mount point at path is decided, and with settle,
+ * records that it is. The record is what lets a later chown to root stay: the
+ * login user is given a mount point once. Without the table (no space to
+ * upgrade the database) every point counts as decided. In a database
+ * transaction. */
+static bool bind_point_settled(struct fakefs_db *fs, const char *path, bool settle) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = settle ? "insert or ignore into bind_points (path) values (?)" :
+            "select 1 from bind_points where path = ?";
+    bool settled = true;
+    if (sqlite3_prepare_v2(fs->db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+        settled = sqlite3_step(stmt) == (settle ? SQLITE_DONE : SQLITE_ROW);
+    } else if (settle) {
+        settled = false;
+    }
+    sqlite3_finalize(stmt);
+    return settled;
+}
+
+/* Gives the mount point at linux_path, whose entry is *point, to the login
+ * user, unless that was done before or the entry is no longer what mounting
+ * itself wrote: root's, with one of its four modes. Returns whether *point
+ * changed. In a database transaction. */
+static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, struct ish_stat *point) {
+    if (bind_point_settled(fs, linux_path, false))
+        return false;
+    bool untouched = point->uid == 0 && point->gid == 0 &&
+            (point->mode == (S_IFDIR | 0755) || point->mode == (S_IFDIR | 0555) ||
+             point->mode == (S_IFREG | 0644) || point->mode == (S_IFREG | 0444));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    uid_t_ uid = g_bind_owner_uid, gid = g_bind_owner_gid;
+    pthread_rwlock_unlock(&g_bind_lock);
+    if (untouched && uid == 0)
+        return false; // no login user yet
+    if (!bind_point_settled(fs, linux_path, true) || !untouched)
+        return false;
+    point->uid = uid;
+    point->gid = gid;
+    return true;
+}
+
 /* Sets the meta.db mode of the mount point, creating the entry if needed. */
 static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
     struct fakefs_db *fs = &g_fakefs_mount->fakefs;
@@ -1920,15 +2029,42 @@ static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
     inode_t ino = path_get_inode(fs, linux_path);
     if (ino == 0) {
         struct ish_stat ishstat = {.mode = top_mode, .uid = 0, .gid = 0, .rdev = 0};
+        bind_point_own(fs, linux_path, &ishstat);
         path_create(fs, linux_path, &ishstat);
     } else {
         struct ish_stat prev;
         if (inode_read_stat_if_exist(fs, ino, &prev)) {
+            bind_point_own(fs, linux_path, &prev);
             prev.mode = top_mode;
             inode_write_stat(fs, ino, &prev);
         }
     }
     db_commit(fs);
+}
+
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid) {
+    if (uid == (uid_t_) -1 || gid == (uid_t_) -1)
+        return _EINVAL;
+    pthread_mutex_lock(&g_bind_change_lock);
+    pthread_rwlock_wrlock(&g_bind_lock);
+    g_bind_owner_uid = uid;
+    g_bind_owner_gid = uid != 0 ? gid : 0;
+    pthread_rwlock_unlock(&g_bind_lock);
+    // The table changes only with g_bind_change_lock held.
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
+        if (g_fakefs_mount == NULL || !g_bind_mounts[i].active)
+            continue;
+        struct fakefs_db *fs = &g_fakefs_mount->fakefs;
+        struct ish_stat point;
+        db_begin_write(fs);
+        inode_t ino = path_get_inode(fs, g_bind_mounts[i].path);
+        if (ino != 0 && inode_read_stat_if_exist(fs, ino, &point) &&
+                bind_point_own(fs, g_bind_mounts[i].path, &point))
+            inode_write_stat(fs, ino, &point);
+        db_commit(fs);
+    }
+    pthread_mutex_unlock(&g_bind_change_lock);
+    return 0;
 }
 
 static int bind_mount_locked(const char *requested_path, const char *host_path, bool read_only) {
@@ -2049,6 +2185,12 @@ static void bind_mount_forget_metadata(const char *linux_path) {
         }
         sqlite3_finalize(stmt);
     }
+    sqlite3_stmt *points = NULL;
+    if (sqlite3_prepare_v2(fs->db, "delete from bind_points where path = ?", -1, &points, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(points, 1, linux_path, -1, SQLITE_TRANSIENT);
+        sqlite3_step(points);
+    }
+    sqlite3_finalize(points);
     // The delete above bypasses the primitives: no cached path may survive it.
     fake_db_cache_forget_paths(fs);
     db_commit(fs);

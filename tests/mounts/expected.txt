@@ -135,3 +135,4 @@ owner_chown_wins ok A chown by root and files that root makes stay root's
 owner_point_chown ok Root can take the mount point back
 owner_point_chown_kept ok A mount point that root took back stays root's in the next session
 owner_chown_kept ok So do the files, while a new file from another app is the login user's
+owner_swap_race ok A user who swaps names in their folder meanwhile gains neither root's files nor its directories

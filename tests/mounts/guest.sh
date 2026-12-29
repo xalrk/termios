@@ -394,6 +394,20 @@ t_owner_chown_wins() {
     chown 0:0 $O/theirs.txt && owned $O/theirs.txt 0:0 644 && refused 1000 "echo x >> $O/theirs.txt" &&
         echo x > $O/by-root && owned $O/by-root 0:0 644
 }
+# A user who swaps names in their folder meanwhile gains nothing: not the
+# content of root's file, not its entry, no file in root's directory.
+t_owner_swap_race() {
+    mkdir -p $O/race/theirs && echo secret > $O/race/secret && chmod 600 $O/race/secret && chmod 755 $O/race/theirs &&
+        chown 1000:1000 $O/race || return 1
+    as 1000 "echo mine > $O/race/mine && mkdir $O/race/dir && $P swap-race $O/race 6" || return 1
+    for f in $O/race/mine $O/race/secret; do
+        case $(cat $f) in secret) owned $f 0:0 600 || return 1 ;; *) owned $f 1000:1000 644 || return 1 ;; esac
+    done
+    for d in $O/race/dir $O/race/theirs; do
+        test "$(stat -c %u $d)" = 1000 || test -z "$(ls $d)" || { echo "$d holds $(ls $d | head -n 1)"; return 1; }
+    done
+    echo "nothing gained"
+}
 t_owner_point_chown() { chown 0:0 $O && owned $O 0:0 755 && refused 1000 "echo x > $O/after"; }
 t_owner_point_chown_kept() { owned $O 0:0 755 && refused 1000 "echo x > $O/after" && owned $O-ro 1000:1000 555; }
 t_owner_chown_kept() { owned $O/theirs.txt 0:0 644 && owned $O/by-root 0:0 644 && owned $O/late.txt 1000:1000 644; }
@@ -402,7 +416,7 @@ if [ "$PHASE" = owner1 ]; then
     adduser -D -u 1000 walker && adduser -D -u 1001 visitor || exit 1
     check owner_none t_owner_none
 elif [ "$PHASE" = owner2 ]; then
-    for t in point files create edit rename_delete others_refused read_only root_fs seen_kept chown_wins point_chown; do
+    for t in point files create edit rename_delete others_refused read_only root_fs seen_kept chown_wins swap_race point_chown; do
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = owner3 ]; then
