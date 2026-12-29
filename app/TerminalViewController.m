@@ -1231,12 +1231,13 @@ static BOOL previousRunEndedUncleanly(void) {
         NSURL *url = [self snapshotURLForSession:session];
         NSUInteger outputCount = session.terminal.outputCount;
         [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
-            // No screen from a page that is still loading: try again next time.
-            if (snapshot != nil)
-                session.savedOutputCount = outputCount;
+            // Saved only once it is written: a page that is still loading has
+            // no screen, and one over the limit or a failed write leaves an
+            // older screen in the file. Next time tries again.
             NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
-            if (data.length > 0 && data.length <= kSnapshotLimit)
-                [data writeToURL:url options:options error:nil];
+            if ((snapshot != nil && data.length == 0) || (data.length > 0 && data.length <= kSnapshotLimit &&
+                    [data writeToURL:url options:options error:nil]))
+                session.savedOutputCount = outputCount;
             if (--remaining == 0 && task != UIBackgroundTaskInvalid) {
                 [application endBackgroundTask:task];
                 task = UIBackgroundTaskInvalid;
