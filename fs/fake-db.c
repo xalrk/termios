@@ -533,10 +533,15 @@ bool path_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *sta
 }
 inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *stat) {
     struct fakefs_cache *c = cache_for_write(fs);
-    // insert into stats (stat) values (?)
-    sqlite3_bind_blob(fs->stmt.path_create_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
+    // A number past every one there is and every one given out since the
+    // mount. SQLite's own choice would give the number of a file just deleted
+    // to the next one, while an open that has found the old file still means
+    // that one by it.
+    sqlite3_bind_int64(fs->stmt.path_create_stat, 1, (sqlite3_int64) fs->last_inode);
+    sqlite3_bind_blob(fs->stmt.path_create_stat, 2, stat, sizeof(*stat), SQLITE_TRANSIENT);
     db_exec_reset(fs, fs->stmt.path_create_stat);
     inode_t inode = sqlite3_last_insert_rowid(fs->db);
+    fs->last_inode = inode;
     // insert or replace into paths values (?, last_insert_rowid())
     bind_path(fs->stmt.path_create_path, 1, path);
     db_exec_reset(fs, fs->stmt.path_create_path);
@@ -628,29 +633,7 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     if (c != NULL)
         cache_forget_paths(c);
 }
-void db_pin_inode(struct fakefs_db *fs, struct inode_pin *pin, inode_t inode) {
-    *pin = (struct inode_pin) {.inode = inode, .next = fs->pins};
-    fs->pins = pin;
-}
-
-bool db_unpin_inode(struct fakefs_db *fs, struct inode_pin *pin) {
-    sqlite3_mutex_enter(fs->lock);
-    struct inode_pin **link = &fs->pins;
-    while (*link != pin)
-        link = &(*link)->next;
-    *link = pin->next;
-    sqlite3_mutex_leave(fs->lock);
-    return pin->orphaned;
-}
-
 void inode_try_cleanup(struct fakefs_db *fs, inode_t inode) {
-    bool pinned = false;
-    for (struct inode_pin *pin = fs->pins; pin != NULL; pin = pin->next) {
-        if (pin->inode == inode)
-            pinned = pin->orphaned = true;
-    }
-    if (pinned)
-        return;
     struct fakefs_cache *c = cache_for_write(fs);
     // delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)
     sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, inode);
@@ -846,6 +829,7 @@ extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->cache = NULL;
+    fs->last_inode = 0;
     fs->txn_open = false;
     fs->txn_dirty = false;
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
@@ -945,7 +929,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(rollback, "rollback");
     PREPARE_OR_FAIL(path_get_inode, "select inode from paths where path = ?");
     PREPARE_OR_FAIL(path_read_stat, "select inode, stat from stats natural join paths where path = ?");
-    PREPARE_OR_FAIL(path_create_stat, "insert into stats (stat) values (?)");
+    PREPARE_OR_FAIL(path_create_stat, "insert into stats (inode, stat) values (max(?, ifnull((select max(inode) from stats), 0)) + 1, ?)");
     PREPARE_OR_FAIL(path_create_path, "insert or replace into paths values (?, last_insert_rowid())");
     PREPARE_OR_FAIL(inode_read_stat, "select stat from stats where inode = ?");
     PREPARE_OR_FAIL(inode_write_stat, "update stats set stat = ? where inode = ?");

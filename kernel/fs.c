@@ -182,6 +182,11 @@ static struct fd *reopen_host_stdio(struct fd *old, int flags) {
         return NULL;
     int access = (flags & O_ACCMODE_) == O_WRONLY_ ? O_WRONLY : (flags & O_ACCMODE_) == O_RDWR_ ? O_RDWR : O_RDONLY;
     bool regular = S_ISREG(host.st_mode);
+    // The guest has no owner or mode to check the host's file by: never more
+    // access than the descriptor has.
+    int had = have & O_ACCMODE;
+    if (!S_ISFIFO(host.st_mode) && had != O_RDWR && had != access)
+        return ERR_PTR(_EACCES);
     int extra = (flags & O_NONBLOCK_ ? O_NONBLOCK : 0) | (flags & O_APPEND_ ? O_APPEND : 0) |
         (regular && (flags & O_TRUNC_) && access != O_RDONLY ? O_TRUNC : 0);
     int host_fd = -1;

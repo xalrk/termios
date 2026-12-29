@@ -54,11 +54,15 @@ found:
 
 extern const struct fd_ops procfs_fdops;
 
-static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int UNUSED(flags), int UNUSED(mode)) {
+static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int flags, int UNUSED(mode)) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);
     if (err < 0)
         return ERR_PTR(err);
+    if ((flags & O_CREAT_) && (flags & O_EXCL_)) {
+        proc_entry_cleanup(&entry);
+        return ERR_PTR(_EEXIST);
+    }
     if (entry.meta->open != NULL && (err = entry.meta->open(&entry)) < 0) {
         proc_entry_cleanup(&entry);
         return ERR_PTR(err);

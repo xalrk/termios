@@ -32,7 +32,9 @@
 
 _Atomic int pipe_size_max = PIPE_SIZE_MAX_;
 _Atomic int pipe_pages_soft = 16384;
-static _Atomic int slots_total;
+static int slots_total;
+static int pipes_total; // each may keep a spare page besides its slots
+static lock_t slots_lock = LOCK_INITIALIZER; // for both; a leaf
 static _Atomic unsigned pipe_inode_last = 1u << 20;
 
 // Shared by the pipes a tee put the same bytes in.
@@ -141,24 +143,46 @@ static bool ring_resize(struct pipe *pipe, unsigned size) {
     return true;
 }
 
+// Counts more slots. With soft, not past pipe-user-pages-soft.
+static int slots_take(int more, int pipes, bool soft) {
+    int err = 0;
+    lock(&slots_lock);
+    if (soft && more > 0 && pipe_pages_soft != 0 && slots_total + more > pipe_pages_soft)
+        err = _EPERM;
+    else if (more > 0 && slots_total + pipes_total + more + pipes > PIPE_SLOTS_ALL)
+        err = _ENOMEM;
+    if (err == 0) {
+        slots_total += more;
+        pipes_total += pipes;
+    }
+    unlock(&slots_lock);
+    return err;
+}
+
 static struct pipe *pipe_new(void) {
     unsigned slots = PIPE_SLOTS_DEFAULT;
     unsigned most = slots_for((unsigned) pipe_size_max);
     if (slots > most && !may_exceed_limits())
         slots = most;
     // Linux spares root this; here everyone's pipes are memory of the app.
-    if (pipe_pages_soft != 0 && slots > PIPE_SLOTS_FEW && slots_total + (int) slots > pipe_pages_soft)
-        slots = PIPE_SLOTS_FEW;
+    if (slots <= PIPE_SLOTS_FEW || slots_take((int) slots, 1, true) < 0) {
+        if (slots > PIPE_SLOTS_FEW)
+            slots = PIPE_SLOTS_FEW;
+        if (slots_take((int) slots, 1, false) < 0)
+            return ERR_PTR(_ENFILE);
+    }
     struct pipe *pipe = calloc(1, sizeof(*pipe));
-    if (pipe == NULL)
-        return NULL;
+    if (pipe == NULL) {
+        slots_take(-(int) slots, -1, false);
+        return ERR_PTR(_ENOMEM);
+    }
     pipe->ring = calloc(slots, sizeof(*pipe->ring));
     if (pipe->ring == NULL) {
         free(pipe);
-        return NULL;
+        slots_take(-(int) slots, -1, false);
+        return ERR_PTR(_ENOMEM);
     }
     pipe->ring_size = pipe->limit = slots;
-    slots_total += (int) slots;
     lock_init(&pipe->lock);
     lock_init(&pipe->fds_lock);
     cond_init(&pipe->readable);
@@ -185,7 +209,7 @@ static void pipe_free(struct pipe *pipe) {
         slot_drop_first(pipe);
     free(pipe->spare);
     free(pipe->ring);
-    slots_total -= (int) pipe->limit;
+    slots_take(-(int) pipe->limit, -1, false);
     cond_destroy(&pipe->readable);
     cond_destroy(&pipe->writable);
     pthread_mutex_destroy(&pipe->lock.m);
@@ -504,22 +528,24 @@ int pipe_set_capacity(struct pipe *pipe, dword_t size) {
     int err = 0;
     int more = (int) slots - (int) pipe->limit;
     if (more > 0) {
-        if (!exempt && (slots > slots_for((unsigned) pipe_size_max) ||
-                (pipe_pages_soft != 0 && slots_total + more > pipe_pages_soft)))
+        if (!exempt && slots > slots_for((unsigned) pipe_size_max))
             err = _EPERM;
-        else if (slots > PIPE_SLOTS_ALL || slots_total + more > PIPE_SLOTS_ALL)
+        else if (slots > PIPE_SLOTS_ALL)
             err = _ENOMEM;
     }
     if (err == 0 && pipe->used + pipe->reserved > slots)
         err = _EBUSY;
-    if (err == 0 && !ring_resize(pipe, slots))
+    if (err == 0)
+        err = slots_take(more, 0, !exempt);
+    if (err == 0 && !ring_resize(pipe, slots)) {
+        slots_take(-more, 0, false);
         err = _ENOMEM;
+    }
     if (err < 0) {
         unlock(&pipe->lock);
         return err;
     }
     pipe->limit = slots;
-    slots_total += more;
     if (more > 0)
         notify(&pipe->writable);
     unlock(&pipe->lock);
@@ -812,8 +838,18 @@ static void feed_drain(struct pipe_feed *feed, char **data, size_t *size) {
 // Puts data at the front, over the limit if need be.
 static void pipe_put_back(struct pipe *pipe, const char *data, size_t size) {
     lock(&pipe->lock);
-    while (pipe->taking)
-        wait_for_ignore_signals(&pipe->readable, &pipe->lock, NULL);
+    while (pipe->taking) {
+        // Whoever takes may wait for long: a program that is killed leaves
+        // its data behind.
+        struct timespec slice = {.tv_nsec = 100000000};
+        wait_for_ignore_signals(&pipe->readable, &pipe->lock, &slice);
+        if (!pipe->taking)
+            break;
+        unlock(&pipe->lock);
+        if (signal_fatal_pending())
+            return;
+        lock(&pipe->lock);
+    }
     unsigned slots = (size + PIPE_PAGE_ - 1) / PIPE_PAGE_;
     unsigned ring = pipe->ring_size;
     while (ring < pipe->used + pipe->reserved + slots)
@@ -865,8 +901,8 @@ int_t sys_pipe2(addr_t pipe_addr, int_t flags) {
         return _EINVAL;
 
     struct pipe *pipe = pipe_new();
-    if (pipe == NULL)
-        return _ENOMEM;
+    if (IS_ERR(pipe))
+        return PTR_ERR(pipe);
     int keep = flags & (O_NONBLOCK_ | O_DIRECT_);
     struct fd *ends[2];
     ends[0] = pipe_fd_new(pipe, O_RDONLY_ | keep);

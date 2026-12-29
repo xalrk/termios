@@ -241,6 +241,7 @@ restart:;
             struct mount *mount = mount_lookup_step(possible_symlink, &mount_flags, &mount_point);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
+            // A mount point is a directory; its file system is not asked.
             if (mount->fs->readlink && !keep_link && !mount_point)
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
             if (res >= 0) {
