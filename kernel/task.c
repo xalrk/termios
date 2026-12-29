@@ -248,6 +248,14 @@ static void task_run_tlb_cleanup(void *arg) {
 }
 
 void task_run_current() {
+    // Only now is task->thread surely this thread's own id: until
+    // pthread_create has stored it (it may return after this thread runs),
+    // it may be the id copied from the parent (init's, the app's thread),
+    // which a halt must never signal. The same value either way.
+    // The command-line build runs its first process on the main thread, whose
+    // CPU time others read by this id as well.
+    current->thread = pthread_self();
+    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     native_offload_freeze_registry();
     struct cpu_state *cpu = &current->cpu;
     struct tlb *tlb = calloc(1, sizeof(struct tlb));
@@ -308,12 +316,6 @@ void task_run_current() {
 
 static void *task_thread(void *vtask) {
     current = vtask;
-    // Only now is task->thread surely this thread's own id: until
-    // pthread_create has stored it (it may return after this thread runs),
-    // it may be the id copied from the parent (init's, the app's thread),
-    // which a halt must never signal. The same value either way.
-    current->thread = pthread_self();
-    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     // A new thread inherits the signal mask of the thread that created it.
     // An app that starts guest processes from a GCD worker hands every guest
     // thread a mask with SIGUSR1 blocked (Darwin workqueue threads block all
