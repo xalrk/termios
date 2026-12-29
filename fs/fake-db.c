@@ -1,4 +1,5 @@
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -194,17 +195,18 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
  * in one critical section: once the section that changed a row ends, no
  * thread can see the old value.
  *
- * What the cache holds: only values this connection read from the database.
- * Every primitive that writes drops the entries of the rows it touches before
- * its section ends, and the next lookup reads the database again:
- *   path_create     the path, and the inode of the new stats row (row ids can
- *                   be reused after a delete)
- *   inode_write_stat the inode (chmod, chown, mknod over an entry, and the
- *                   type corrections of bind mounts)
- *   path_link       the new name
- *   path_unlink     the name (unlink, rmdir, rename-over in bind mounts)
- *   path_rename     every path: a directory rename moves every row beneath
- *                   it and replaces rows at the destination
+ * What the cache holds: only what this connection read from the database or
+ * wrote to it. Every primitive that writes enters what its rows hold now, or
+ * drops the entries of the rows it touches, before its section ends:
+ *   path_create     enters the path and the new stats row
+ *   inode_write_stat enters the inode when the row was there, else drops it
+ *                   (chmod, chown, mknod over an entry, and the type
+ *                   corrections of bind mounts)
+ *   path_link       enters the new name
+ *   path_unlink     enters that there is no such name (unlink, rmdir,
+ *                   rename-over in bind mounts)
+ *   path_rename     drops both names when one row moved; else every path: a
+ *                   directory rename moves every row beneath it
  *   inode_try_cleanup the inode (the stats row of an orphan is deleted)
  *   fake_db_cache_forget_paths every path, for SQL outside the primitives
  *                   (the bind unmount in fs/fake.c deletes a subtree)
@@ -219,10 +221,16 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
  *
  * Other connections (the iOS file provider extension, a second runtime or a
  * second mount of the same database) change the database without this
- * process seeing the statements. Every locked section first reads
- * PRAGMA data_version, which changes when another connection has committed;
- * a change forgets everything. A commit by another connection that ends
- * before a section starts is therefore always seen.
+ * process seeing the statements. PRAGMA data_version changes when another
+ * connection has committed, and a change forgets everything. It starts a read
+ * transaction, though, which locks and unlocks the database file: several
+ * host calls. So every locked section first looks at the header of the
+ * write-ahead log's index, which SQLite maps in shared memory. Every commit
+ * of any connection counts up in it (iChange) before it ends, and SQLite
+ * itself tells by comparing it whether its page cache is still good. Only
+ * when the header is not the one of the last look is the pragma read. A
+ * commit by another connection that ends before a section starts is
+ * therefore always seen.
  *
  * ISH_FAKEFS_CACHE=0 turns the cache off for the process: sections then run
  * exactly the SQL they ran before the cache existed. */
@@ -245,9 +253,26 @@ struct cache_inode {
     struct ish_stat stat;
 };
 
+// The header of the log's index (sqlite.org/walformat.html): 48 bytes, twice.
+// A commit writes the second copy, then the first.
+#define WAL_HEADER_WORDS 24
+#define WAL_HEADER_CHANGE 2 // iChange, in each copy
+struct wal_header {
+    uint32_t words[WAL_HEADER_WORDS];
+};
+
 struct fakefs_cache {
     uint32_t path_gen, inode_gen;
     int64_t data_version;
+    const volatile uint32_t *wal; // where SQLite maps the header, or NULL
+    bool wal_sought;
+    bool wal_seen_ok; // no other connection has changed what wal_seen describes
+    struct wal_header wal_seen;
+    bool locked; // this section holds the database's write lock
+    int changes; // sqlite3_total_changes at its start
+    // Changes whenever a directory may have been moved or removed
+    // (fake_db_places). Never 0.
+    uint64_t places;
     struct fakefs_cache_stats stats;
     uint8_t mru[CACHE_PATH_SETS];
     struct cache_path paths[CACHE_PATH_SETS][2];
@@ -279,6 +304,7 @@ static uint64_t cache_hash(const char *path, size_t len) {
 
 static void cache_forget_paths(struct fakefs_cache *c) {
     c->stats.flushes++;
+    c->places++;
     if (++c->path_gen == 0) {
         for (size_t s = 0; s < CACHE_PATH_SETS; s++)
             c->paths[s][0].gen = c->paths[s][1].gen = 0;
@@ -372,6 +398,7 @@ static struct fakefs_cache *cache_new(void) {
     if (c == NULL)
         return NULL;
     c->path_gen = c->inode_gen = 1;
+    c->places = 1;
     c->data_version = -1;
     return c;
 }
@@ -386,10 +413,70 @@ static void cache_free(struct fakefs_cache *c) {
     free(c);
 }
 
+// Asks SQLite for the memory it maps the log's index in, by the method of its
+// file that it uses itself. The mapping stays until the connection closes.
+// Call once a statement has read the database: the index is open then.
+static void wal_find(struct fakefs_db *fs) {
+    struct fakefs_cache *c = fs->cache;
+    c->wal_sought = true;
+    sqlite3_file *file = NULL;
+    if (sqlite3_file_control(fs->db, "main", SQLITE_FCNTL_FILE_POINTER, &file) != SQLITE_OK || file == NULL ||
+            file->pMethods == NULL || file->pMethods->iVersion < 2 || file->pMethods->xShmMap == NULL)
+        return;
+    volatile void *index = NULL;
+    if (file->pMethods->xShmMap(file, 0, 32768, 0, &index) == SQLITE_OK)
+        c->wal = index;
+}
+
+// Reads the header; false while a commit is changing it, or when it is not
+// one this code knows (version 3007000, initialised).
+static bool wal_read(struct fakefs_cache *c, struct wal_header *header) {
+    if (c->wal == NULL)
+        return false;
+    // The first copy first: a commit writes them in the other order.
+    atomic_thread_fence(memory_order_seq_cst);
+    for (int i = 0; i < WAL_HEADER_WORDS; i++) {
+        if (i == WAL_HEADER_WORDS / 2)
+            atomic_thread_fence(memory_order_seq_cst);
+        header->words[i] = c->wal[i];
+    }
+    atomic_thread_fence(memory_order_seq_cst);
+    return header->words[0] == 3007000 && ((const unsigned char *) &header->words[3])[0] == 1 &&
+        memcmp(header->words, header->words + WAL_HEADER_WORDS / 2, sizeof(*header) / 2) == 0;
+}
+
+// Whether nothing has been committed since the last look.
+static bool wal_unchanged(struct fakefs_cache *c) {
+    struct wal_header now;
+    return c->wal_seen_ok && wal_read(c, &now) && memcmp(&now, &c->wal_seen, sizeof(now)) == 0;
+}
+
+// After this connection's commit: when the header has counted one commit since
+// the section began, that was this one. For that the section must have held
+// the database's write lock, so that no other came before it, and have
+// changed something, or its own commit did not count. Else the next section
+// asks SQLite.
+static void wal_note_commit(struct fakefs_db *fs) {
+    struct fakefs_cache *c = fs->cache;
+    struct wal_header now;
+    if (!c->wal_seen_ok || !c->locked || sqlite3_total_changes(fs->db) == c->changes)
+        return;
+    if (!wal_read(c, &now) || now.words[WAL_HEADER_CHANGE] != c->wal_seen.words[WAL_HEADER_CHANGE] + 1)
+        c->wal_seen_ok = false;
+    else
+        c->wal_seen = now;
+}
+
 // Forgets everything when another connection has committed since the last
 // section. Runs first in every section, with the lock held.
 static void cache_check_version(struct fakefs_db *fs) {
     struct fakefs_cache *c = fs->cache;
+    // The header is read before the pragma: a commit between the two is one
+    // the pragma sees, and looks new to the next section, which asks again.
+    struct wal_header before;
+    if (!c->wal_sought && c->data_version >= 0)
+        wal_find(fs);
+    bool readable = wal_read(c, &before);
     sqlite3_stmt *stmt = fs->stmt.data_version;
     int64_t version = -1;
     if (db_step_retry(fs, stmt) == SQLITE_ROW)
@@ -398,6 +485,9 @@ static void cache_check_version(struct fakefs_db *fs) {
     if (version < 0 || version != c->data_version)
         cache_forget_all(c);
     c->data_version = version;
+    c->wal_seen_ok = readable && version >= 0;
+    if (c->wal_seen_ok)
+        c->wal_seen = before;
 }
 
 // Marks the section as one that changed the database.
@@ -410,6 +500,15 @@ void fake_db_cache_forget_paths(struct fakefs_db *fs) {
     struct fakefs_cache *c = cache_for_write(fs);
     if (c != NULL)
         cache_forget_paths(c);
+}
+
+uint64_t fake_db_places(struct fakefs_db *fs) {
+    return fs->cache != NULL ? fs->cache->places : 0;
+}
+
+void fake_db_places_changed(struct fakefs_db *fs) {
+    if (fs->cache != NULL)
+        fs->cache->places++;
 }
 
 void fake_db_cache_stats(struct fakefs_db *fs, struct fakefs_cache_stats *out) {
@@ -428,8 +527,9 @@ void db_ensure_txn(struct fakefs_db *fs) {
         // The section's version check ran before this transaction began.
         // Another connection (a second process on the same database) may
         // have committed in between: checked again inside the transaction,
-        // so the rest of the section reads one snapshot. Entries the section
-        // took from the cache before its first miss may still be older.
+        // so the rest of the section reads one snapshot, which the pragma
+        // begins. Entries the section took from the cache before its first
+        // miss may still be older.
         if (fs->cache != NULL)
             cache_check_version(fs);
     }
@@ -441,16 +541,24 @@ void db_begin_read(struct fakefs_db *fs) {
     fs->txn_open = false;
     if (fs->cache == NULL)
         db_ensure_txn(fs);
-    else
+    else if (!wal_unchanged(fs->cache))
         cache_check_version(fs);
+    if (fs->cache != NULL)
+        fs->cache->locked = false;
 }
 void db_begin_write(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
     fs->txn_dirty = false;
     db_exec_reset(fs, fs->stmt.begin_immediate);
     fs->txn_open = true;
-    if (fs->cache != NULL)
+    // The transaction has the write lock: what the header says now holds
+    // until the section ends.
+    if (fs->cache != NULL && !wal_unchanged(fs->cache))
         cache_check_version(fs);
+    if (fs->cache != NULL) {
+        fs->cache->locked = !sqlite3_get_autocommit(fs->db);
+        fs->cache->changes = sqlite3_total_changes(fs->db);
+    }
 }
 void db_commit(struct fakefs_db *fs) {
     if (fs->txn_open)
@@ -459,6 +567,8 @@ void db_commit(struct fakefs_db *fs) {
     // read and wrote may never reach the database.
     if (fs->cache != NULL && !sqlite3_get_autocommit(fs->db))
         cache_forget_all(fs->cache);
+    else if (fs->cache != NULL && fs->txn_dirty)
+        wal_note_commit(fs);
     fs->txn_open = false;
     sqlite3_mutex_leave(fs->lock);
 }
@@ -473,6 +583,14 @@ void db_rollback(struct fakefs_db *fs) {
 
 static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
     sqlite3_bind_blob(stmt, i, path, strlen(path), SQLITE_TRANSIENT);
+}
+
+// Runs a statement that changes rows. Whether it did all of it, so that the
+// cache may keep what it wrote.
+static bool sql_change(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+    int rc = db_step_retry(fs, stmt);
+    db_reset(fs, stmt);
+    return rc == SQLITE_DONE;
 }
 
 // The SQL lookups. *rc is SQLITE_ROW, SQLITE_DONE or an error; only ROW and
@@ -554,13 +672,16 @@ inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *sta
     // that one by it.
     sqlite3_bind_int64(fs->stmt.path_create_stat, 1, (sqlite3_int64) fs->last_inode);
     sqlite3_bind_blob(fs->stmt.path_create_stat, 2, stat, sizeof(*stat), SQLITE_TRANSIENT);
-    db_exec_reset(fs, fs->stmt.path_create_stat);
+    bool done = sql_change(fs, fs->stmt.path_create_stat);
     inode_t inode = sqlite3_last_insert_rowid(fs->db);
     fs->last_inode = inode;
     // insert or replace into paths values (?, last_insert_rowid())
     bind_path(fs->stmt.path_create_path, 1, path);
-    db_exec_reset(fs, fs->stmt.path_create_path);
-    if (c != NULL) {
+    done &= sql_change(fs, fs->stmt.path_create_path);
+    if (c != NULL && done) {
+        cache_path_put(c, path, inode);
+        cache_inode_put(c, inode, stat);
+    } else if (c != NULL) {
         cache_path_drop(c, path);
         cache_inode_drop(c, inode);
     }
@@ -594,8 +715,10 @@ void inode_write_stat(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat
     // update stats set stat = ? where inode = ?
     sqlite3_bind_blob(fs->stmt.inode_write_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
     sqlite3_bind_int64(fs->stmt.inode_write_stat, 2, inode);
-    db_exec_reset(fs, fs->stmt.inode_write_stat);
-    if (c != NULL)
+    bool written = sql_change(fs, fs->stmt.inode_write_stat) && sqlite3_changes(fs->db) == 1;
+    if (c != NULL && written)
+        cache_inode_put(c, inode, stat);
+    else if (c != NULL)
         cache_inode_drop(c, inode);
 }
 
@@ -607,8 +730,10 @@ void path_link(struct fakefs_db *fs, const char *src, const char *dst) {
     // insert or replace into paths (path, inode) values (?, ?)
     bind_path(fs->stmt.path_link, 1, dst);
     sqlite3_bind_int64(fs->stmt.path_link, 2, inode);
-    db_exec_reset(fs, fs->stmt.path_link);
-    if (c != NULL)
+    bool done = sql_change(fs, fs->stmt.path_link);
+    if (c != NULL && done)
+        cache_path_put(c, dst, inode);
+    else if (c != NULL)
         cache_path_drop(c, dst);
 }
 inode_t path_unlink(struct fakefs_db *fs, const char *path) {
@@ -618,12 +743,17 @@ inode_t path_unlink(struct fakefs_db *fs, const char *path) {
     struct fakefs_cache *c = cache_for_write(fs);
     // delete from paths where path = ?
     bind_path(fs->stmt.path_unlink, 1, path);
-    db_exec_reset(fs, fs->stmt.path_unlink);
-    if (c != NULL)
+    bool done = sql_change(fs, fs->stmt.path_unlink);
+    if (c != NULL && done)
+        cache_path_put(c, path, 0);
+    else if (c != NULL)
         cache_path_drop(c, path);
     return inode;
 }
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
+    // Whether it is a directory, which other descriptors may be open on.
+    struct ish_stat moved;
+    bool known = path_read_stat(fs, src, &moved, NULL);
     struct fakefs_cache *c = cache_for_write(fs);
     // update or replace paths set path = change_prefix(path, ? [len(src)], ? [dst])
     //  where (path >= ? [src plus /] and path < [src plus 0]) or path = ? [src]
@@ -643,10 +773,20 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     src_extra[src_len] = '0';
     sqlite3_bind_blob(fs->stmt.path_rename, 4, src_extra, src_len + 1, SQLITE_TRANSIENT);
     sqlite3_bind_blob(fs->stmt.path_rename, 5, src_extra, src_len, SQLITE_TRANSIENT);
-    db_exec_reset(fs, fs->stmt.path_rename);
-    // Every row beneath src moved, and rows at dst may have been replaced.
-    if (c != NULL)
+    bool alone = sql_change(fs, fs->stmt.path_rename) && known && sqlite3_changes(fs->db) == 1;
+    if (c == NULL)
+        return;
+    if (alone) {
+        // Only the row of one name moved, and may have replaced another's:
+        // nothing was beneath src, and nothing changed beneath dst.
+        cache_path_drop(c, src);
+        cache_path_drop(c, dst);
+        if (S_ISDIR(moved.mode))
+            c->places++;
+    } else {
+        // Every row beneath src moved, and rows at dst may have been replaced.
         cache_forget_paths(c);
+    }
 }
 void inode_try_cleanup(struct fakefs_db *fs, inode_t inode) {
     struct fakefs_cache *c = cache_for_write(fs);
