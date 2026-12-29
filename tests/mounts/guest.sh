@@ -411,6 +411,16 @@ t_owner_swap_race() {
 t_owner_point_chown() { chown 0:0 $O && owned $O 0:0 755 && refused 1000 "echo x > $O/after"; }
 t_owner_point_chown_kept() { owned $O 0:0 755 && refused 1000 "echo x > $O/after" && owned $O-ro 1000:1000 555; }
 t_owner_chown_kept() { owned $O/theirs.txt 0:0 644 && owned $O/by-root 0:0 644 && owned $O/late.txt 1000:1000 644; }
+# Files listed before there was a login user are handed over by root. With -h
+# a link changes hands itself, not what it leads to.
+t_owner_hand_over() {
+    echo root > /root/target && chmod 600 /root/target && ln -s /root/target $O/leads-out || return 1
+    (i=0; while [ $i -lt 200 ]; do echo $i > $O/busy.new && mv $O/busy.new $O/busy; rm -f $O/busy; i=$((i + 1)); done) &
+    chown -hR walker: $O 2> /tmp/hand.err
+    wait
+    owned $O 1000:1000 755 && owned $O/seen 1000:1000 644 && owned $O/theirs.txt 1000:1000 644 &&
+        owned /root/target 0:0 600 && test "$(stat -c %u $O/leads-out)" = 1000 && as 1000 "echo x >> $O/seen"
+}
 
 if [ "$PHASE" = owner1 ]; then
     adduser -D -u 1000 walker && adduser -D -u 1001 visitor || exit 1
@@ -420,7 +430,7 @@ elif [ "$PHASE" = owner2 ]; then
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = owner3 ]; then
-    for t in point_chown_kept chown_kept; do
+    for t in point_chown_kept chown_kept hand_over; do
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = paths ]; then

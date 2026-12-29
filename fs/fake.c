@@ -434,12 +434,12 @@ static void bind_default_owner(const char *path, struct ish_stat *ishstat) {
         return;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     if (bind_find_locked(cmp_path, false) >= 0) {
         ishstat->uid = g_bind_owner_uid;
         ishstat->gid = g_bind_owner_gid;
     }
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
 }
 
 /* Whether the host file at path is the one id describes. Guest programs change
@@ -2016,9 +2016,9 @@ static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, struct 
     bool untouched = point->uid == 0 && point->gid == 0 &&
             (point->mode == (S_IFDIR | 0755) || point->mode == (S_IFDIR | 0555) ||
              point->mode == (S_IFREG | 0644) || point->mode == (S_IFREG | 0444));
-    pthread_rwlock_rdlock(&g_bind_lock);
+    host_rwlock_rdlock(&g_bind_lock);
     uid_t_ uid = g_bind_owner_uid, gid = g_bind_owner_gid;
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     if (untouched && uid == 0)
         return false; // no login user yet
     if (!bind_point_settled(fs, linux_path, true) || !untouched)
@@ -2054,10 +2054,10 @@ int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid) {
     if (uid == (uid_t_) -1 || gid == (uid_t_) -1)
         return _EINVAL;
     pthread_mutex_lock(&g_bind_change_lock);
-    pthread_rwlock_wrlock(&g_bind_lock);
+    bind_write_lock();
     g_bind_owner_uid = uid;
     g_bind_owner_gid = uid != 0 ? gid : 0;
-    pthread_rwlock_unlock(&g_bind_lock);
+    host_rwlock_unlock(&g_bind_lock);
     // The table changes only with g_bind_change_lock held.
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (g_fakefs_mount == NULL || !g_bind_mounts[i].active)
