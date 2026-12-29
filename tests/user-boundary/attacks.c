@@ -8,6 +8,8 @@
 // set-user-ID root program. Prints one line per check and
 // "attacks: N failure(s)".
 #include "common.h"
+#include <sched.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -16,6 +18,7 @@
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <time.h>
 
 #define W "/tmp/ub"
 #define USER 1000
@@ -349,6 +352,75 @@ static void fuse_mount_of_user(void) {
     close(fd);
 }
 
+// A file that root makes while the user opens the same name with O_CREAT or
+// O_TRUNC: the user's open finds it missing, then there, and must be refused
+// as for any other file of root.
+static void race_of_user(const char *name, int flags) {
+    long opened = 0;
+    for (;;) {
+        int fd = open(name, flags, 0600);
+        if (fd < 0)
+            continue;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_uid == 0) {
+            printf("the user has root's file open (flags %#x) after %ld opens of its own\n", flags, opened);
+            fflush(stdout);
+            _exit(1);
+        }
+        close(fd);
+        unlink(name);
+        opened++;
+    }
+}
+
+static void creation_race(const char *name) {
+    static const int flags[] = {O_CREAT | O_RDWR, O_CREAT | O_RDWR | O_TRUNC, O_WRONLY | O_TRUNC, O_RDONLY | O_TRUNC};
+    enum { USERS = sizeof(flags) / sizeof(flags[0]) };
+    pid_t users[USERS];
+    fflush(stdout);
+    for (int i = 0; i < USERS; i++) {
+        users[i] = fork();
+        if (users[i] == 0) {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (setgroups(0, NULL) < 0 || setgid(GROUP) < 0 || setuid(USER) < 0)
+                _exit(2);
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            race_of_user(name, flags[i]);
+        }
+    }
+    int made = 0, emptied = 0, owner = 0, removed = 0;
+    time_t end = time(NULL) + 6;
+    while (time(NULL) < end) {
+        int fd = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd < 0)
+            continue;
+        struct stat st;
+        made++;
+        if (write(fd, "secret", 6) != 6 || fstat(fd, &st) < 0)
+            break;
+        owner += st.st_uid != 0;
+        sched_yield();
+        emptied += fstat(fd, &st) < 0 || st.st_size != 6;
+        removed += st.st_nlink == 0;
+        close(fd);
+        unlink(name);
+    }
+    int taken = 0;
+    for (int i = 0; i < USERS; i++) {
+        int status;
+        kill(users[i], SIGKILL);
+        waitpid(users[i], &status, 0);
+        taken += !WIFSIGNALED(status);
+    }
+    unlink(name);
+    printf("creation race of %s: root made %d files\n", name, made);
+    check("race: root made files", made > 0, NULL);
+    check("race: the user never has a new file of root's open", taken == 0, NULL);
+    check("race: a new file of root's is root's", owner == 0, NULL);
+    check("race: the user never empties a new file of root's", emptied == 0, NULL);
+    check("race: the user never removes a new file of root's", removed == 0, NULL);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (geteuid() != 0) {
@@ -358,6 +430,9 @@ int main(void) {
     setup();
     in_child(user_phase);
     root_phase();
+    creation_race(W "/made-by-root");
+    chmod(W "/mnt", 01777);
+    creation_race(W "/mnt/made-by-root");
     kept_descriptor();
     fuse_mount_of_user();
     printf("attacks: %d failure(s)\n", failures);
