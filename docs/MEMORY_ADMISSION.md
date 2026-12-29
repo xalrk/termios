@@ -167,6 +167,11 @@ read-write, and the guest page flags and TLB enforce the guest protection. A
 16 KiB host page (iOS) backs four guest pages, so making one of them readable
 must not take write access from a written neighbour.
 
+A `PROT_NONE` mapping of 2 MiB or more is backed by host address space only if
+the host has 32 MiB more to spare beside it (`RESERVATION_SPARE`). Otherwise it
+becomes a lazy reservation, so that reservations alone never take the address
+space that pages in use need.
+
 When guest pages are unmapped but their backing survives (the rest of a
 window or mapping is still mapped), the host pages that no guest page uses any
 more are released (`MADV_DONTNEED`, `MADV_FREE_REUSABLE` on Darwin). A host
