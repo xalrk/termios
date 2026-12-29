@@ -920,19 +920,29 @@ static UIWindow *foreground_window(void) {
 @interface TermiosNoticeView : UIView
 @property UILabel *label;
 @property NSString *pathToCopy;
-@property BOOL kept; // stays until it is tapped
+@property UIButton *pathButton, *closeButton; // nil for a line about the screen
+@property NSTimeInterval shownAt;
 @property (weak) UIView *above;
 @property CGFloat windowWidth; // it was laid out for
 @end
 
-static void notice_tapped_away(TermiosNoticeView *notice);
+static void notice_closed(TermiosNoticeView *notice);
 
 @implementation TermiosNoticeView
 
-- (instancetype)initWithText:(NSString *)text pathToCopy:(NSString *)pathToCopy kept:(BOOL)kept {
+- (UIButton *)addButton:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:button];
+    return button;
+}
+
+- (instancetype)initWithText:(NSString *)text pathToCopy:(NSString *)pathToCopy closes:(BOOL)closes {
     if (self = [super initWithFrame:CGRectZero]) {
         self.pathToCopy = pathToCopy;
-        self.kept = kept;
+        self.shownAt = NSProcessInfo.processInfo.systemUptime;
         self.backgroundColor = UIColor.secondarySystemBackgroundColor;
         self.layer.cornerRadius = 12;
         self.layer.borderWidth = 1;
@@ -943,34 +953,35 @@ static void notice_tapped_away(TermiosNoticeView *notice);
         self.label.textColor = UIColor.labelColor;
         self.label.text = text;
         [self addSubview:self.label];
-        self.isAccessibilityElement = YES;
-        self.accessibilityLabel = text;
         // Any change of the window's size changes this view's, and with it
         // its layout (layoutSubviews).
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin |
                 UIViewAutoresizingFlexibleRightMargin;
-        if (pathToCopy != nil || kept) {
-            self.accessibilityTraits = UIAccessibilityTraitButton;
-            self.accessibilityHint = pathToCopy == nil ? @"Closes the notice." :
-                    kept ? @"Copies the path and closes the notice." : @"Copies the path.";
-            [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
-        }
+        if (pathToCopy != nil)
+            self.pathButton = [self addButton:@"Copy Path" action:@selector(copyPath)];
+        if (closes)
+            self.closeButton = [self addButton:@"Close" action:@selector(close)];
     }
     return self;
 }
 
-- (void)tapped {
-    if (self.pathToCopy != nil)
-        [self copyPath];
-    if (self.kept)
-        notice_tapped_away(self);
+- (BOOL)takesTaps {
+    return notice_takes_taps(self.shownAt, NSProcessInfo.processInfo.systemUptime);
 }
 
 - (void)copyPath {
+    if (!self.takesTaps)
+        return;
     UIPasteboard.generalPasteboard.string = self.pathToCopy;
-    self.label.text = [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)];
-    self.accessibilityLabel = self.label.text;
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.label.text);
+    // What the notice says stays readable.
+    [self.pathButton setTitle:@"Copied" forState:UIControlStateNormal];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+            [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)]);
+}
+
+- (void)close {
+    if (self.takesTaps)
+        notice_closed(self);
 }
 
 // The window was turned or resized: a notice that stays may live through it.
@@ -991,8 +1002,16 @@ static void notice_tapped_away(TermiosNoticeView *notice);
     CGFloat y = guest_banner_bottom(window, window.safeAreaInsets.top + 8);
     if (above.window == window)
         y = MAX(y, CGRectGetMaxY(above.frame) + 8);
-    self.frame = CGRectMake((window.bounds.size.width - width) / 2, y, width, size.height + 20);
+    // The buttons in a row of their own at the right, 44 points high.
+    CGFloat row = self.closeButton != nil ? 44 : 0, right = width - 4;
+    self.frame = CGRectMake((window.bounds.size.width - width) / 2, y, width, size.height + (row > 0 ? 10 + row : 20));
     self.label.frame = CGRectMake(12, 10, width - 24, size.height);
+    for (UIButton *button in [self.closeButton != nil ? @[self.closeButton] : @[]
+            arrayByAddingObjectsFromArray:self.pathButton != nil ? @[self.pathButton] : @[]]) {
+        CGFloat wide = MAX([button sizeThatFits:CGSizeMake(width / 2, row)].width + 16, 60);
+        button.frame = CGRectMake(right - wide, size.height + 10, wide, row);
+        right -= wide;
+    }
 }
 
 @end
@@ -1001,7 +1020,7 @@ static void notice_tapped_away(TermiosNoticeView *notice);
 // here.
 static NSArray<NSString *> *waiting_landed;
 static NSMutableArray<NSString *> *waiting_failures, *waiting_warnings, *waiting_notes;
-// The notices on screen: one that stays until it is tapped, and below it one
+// The notices on screen: one that stays until it is closed, and below it one
 // that leaves by itself, whose place a new one takes.
 static __weak TermiosNoticeView *kept_notice, *brief_notice;
 
@@ -1016,9 +1035,9 @@ static void take_notice_away(TermiosNoticeView *notice, double seconds) {
     });
 }
 
-static void put_notice(UIWindow *window, NSString *text, NSString *pathToCopy, BOOL kept) {
+static void put_notice(UIWindow *window, NSString *text, NSString *pathToCopy, BOOL kept, BOOL closes) {
     [(kept ? kept_notice : brief_notice) removeFromSuperview];
-    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy kept:kept];
+    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy closes:closes];
     if (kept)
         kept_notice = notice;
     else
@@ -1059,31 +1078,30 @@ static void show_waiting_notice(void) {
     NSString *pathToCopy = nil;
     if (waiting_landed.count == 1) {
         pathToCopy = waiting_landed[0];
-        [lines addObject:[NSString stringWithFormat:@"Saved in Linux as %@ (tap to copy the path)",
+        [lines addObject:[NSString stringWithFormat:@"Saved in Linux as %@",
                 guest_clean_line(pathToCopy, 300)]];
     } else if (waiting_landed.count > 1) {
         pathToCopy = waiting_landed[0].stringByDeletingLastPathComponent;
-        [lines addObject:[NSString stringWithFormat:@"Saved %lu files in Linux in %@ (tap to copy the path)",
+        [lines addObject:[NSString stringWithFormat:@"Saved %lu files in Linux in %@",
                 (unsigned long) waiting_landed.count, guest_clean_line(pathToCopy, 300)]];
     }
     add_notice_lines(lines, waiting_failures, @"Not imported: %@");
     add_notice_lines(lines, waiting_warnings, @"%@");
     add_notice_lines(lines, waiting_notes, @"%@");
-    if (keep && pathToCopy == nil)
-        [lines addObject:@"Tap to close."];
     waiting_landed = nil;
     waiting_failures = waiting_warnings = waiting_notes = nil;
-    put_notice(window, [lines componentsJoinedByString:@"\n"], pathToCopy, step == NOTICE_SHOW_KEPT);
+    put_notice(window, [lines componentsJoinedByString:@"\n"], pathToCopy, step == NOTICE_SHOW_KEPT,
+            keep || pathToCopy != nil);
 }
 
-static void notice_tapped_away(TermiosNoticeView *notice) {
-    if (kept_notice != notice)
+static void notice_closed(TermiosNoticeView *notice) {
+    BOOL kept = kept_notice == notice;
+    if (kept)
+        kept_notice = nil;
+    take_notice_away(notice, 0);
+    if (!kept)
         return;
-    kept_notice = nil;
-    // Long enough to read that the path was copied.
-    take_notice_away(notice, notice.pathToCopy != nil ? 1 : 0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((notice.pathToCopy != nil ? 1.25 : 0.25) * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         show_waiting_notice();
     });
 }
@@ -1103,7 +1121,7 @@ void inbound_files_show_notice(NSString *text) {
     UIWindow *window = foreground_window();
     if (window != nil && text.length > 0) {
         NSLog(@"inbound files: %@", text);
-        put_notice(window, guest_clean_line(text, 300), nil, NO);
+        put_notice(window, guest_clean_line(text, 300), nil, NO, NO);
         return;
     }
     show_notice(@[], @[], @[], text.length > 0 ? @[text] : @[]);
@@ -1119,6 +1137,9 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     // A few of them: the log also holds what programs were refused.
     for (NSString *failure in [failures subarrayWithRange:NSMakeRange(0, MIN(failures.count, (NSUInteger) 10))])
         guest_activity_record(@"File not received", guest_activity_escape(failure), @"failed: not imported", @"iOS", NO);
+    for (NSString *warning in [warnings subarrayWithRange:NSMakeRange(0, MIN(warnings.count, (NSUInteger) 10))])
+        guest_activity_record(@"Files received", guest_activity_escape(warning),
+                @"allowed: received with any location it holds", @"iOS", YES);
     waiting_landed = [(waiting_landed ?: @[]) arrayByAddingObjectsFromArray:landed];
     waiting_failures = with_waiting(waiting_failures, failures);
     waiting_warnings = with_waiting(waiting_warnings, warnings);
@@ -1204,8 +1225,12 @@ static void paste_dropped_text(UIView *web_view, NSString *text) {
     }
     NSURL *staging = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
             [@"termios-drop-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:nil])
+    NSError *stagingError = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:&stagingError]) {
+        show_notice(@[], @[[NSString stringWithFormat:@"what was dropped: %@",
+                stagingError.localizedDescription ?: @"no temporary folder"]], @[], @[]);
         return;
+    }
     // Until the items are staged and the import has its own.
     TermiosImportTime *time = [TermiosImportTime new];
     dispatch_group_t group = dispatch_group_create();
