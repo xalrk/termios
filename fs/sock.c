@@ -1866,8 +1866,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _EAGAIN;
 #endif
 
-    // A stream throws away what MSG_TRUNC reads: nothing is put here.
-    char *buffer = flags & MSG_TRUNC_ ? calloc(1, len) : malloc(len);
+    char *buffer = malloc(len);
     if (len != 0 && buffer == NULL)
         return _ENOMEM;
     struct sockaddr_max_ sockaddr;
@@ -1945,8 +1944,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _ENETDOWN;
     }
 
-    // With MSG_TRUNC the length may be more than there was room for.
-    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res < len ? (size_t) res : len)) {
+    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res)) {
         free(buffer);
         return _EFAULT;
     }
@@ -2988,7 +2986,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
         msg_iov_bases[i] = (addr_t)msg_iov_fake64[i].base;
         msg_iov[i].iov_len = (size_t)msg_iov_fake64[i].len;
-        msg_iov[i].iov_base = flags & MSG_TRUNC_ ? calloc(1, msg_iov[i].iov_len) : malloc(msg_iov[i].iov_len);
+        msg_iov[i].iov_base = malloc(msg_iov[i].iov_len);
         if (msg_iov[i].iov_len != 0 && msg_iov[i].iov_base == NULL) {
             for (size_t j = 0; j < i; j++)
                 free(msg_iov[j].iov_base);
@@ -3004,7 +3002,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     msg.msg_iovlen = sizeof(msg_iov) / sizeof(msg_iov[0]);
     for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
         msg_iov[i].iov_len = msg_iov_fake[i].len;
-        msg_iov[i].iov_base = flags & MSG_TRUNC_ ? calloc(1, msg_iov_fake[i].len) : malloc(msg_iov_fake[i].len);
+        msg_iov[i].iov_base = malloc(msg_iov_fake[i].len);
         if (msg_iov[i].iov_len != 0 && msg_iov[i].iov_base == NULL) {
             for (size_t j = 0; j < i; j++)
                 free(msg_iov[j].iov_base);
