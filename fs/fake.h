@@ -29,13 +29,6 @@ int fakefs_bind_unmount(const char *linux_path);
  * Returns true and writes to out_path if a match was found. */
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size);
 
-/* Whether a resolved host path lies in a folder mounted read-only, whichever
- * mount point it was reached by, and whether a guest path does. A host folder
- * can be mounted twice, or within another, with only one of them read-only:
- * the host path alone cannot tell, and counts as read-only then. */
-bool fakefs_host_path_read_only(const char *resolved);
-bool fakefs_path_read_only(const char *path);
-
 /* Translate a Linux (guest) path to its resolved host path via bind mount
  * table. Returns true and writes to out_path on a match. Used by native
  * offload handlers that execute on the host but receive guest paths. */

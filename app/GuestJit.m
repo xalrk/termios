@@ -556,7 +556,7 @@ static bool guest_jit_cached_hash(void *context, const char *path, const struct 
     (void) context;
     // A remembered hash stands in for reading the file, so the caller must
     // still be allowed to read it.
-    if (generic_accessat(AT_PWD, path, AC_R, true) < 0)
+    if (generic_accessat(AT_PWD, path, AC_R) < 0)
         return false;
     NSArray *item;
     @synchronized (NSMutableDictionary.class) {

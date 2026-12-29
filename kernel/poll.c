@@ -1,6 +1,5 @@
 #include <string.h>
 #include "debug.h"
-#include "kernel/personality.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/poll.h"
@@ -300,8 +299,6 @@ out_poll:
 // zero goes back to the caller's timespec, whatever the result, so that a
 // wait restarted after a signal goes on with what is left.
 static void poll_timeout_left(addr_t timeout_addr, const struct timespec *timeout, struct timespec start) {
-    if (current->group->personality & STICKY_TIMEOUTS_)
-        return;
     if (timeout_addr == 0 || timeout == NULL || timespec_is_zero(*timeout) || timespec_is_forever(*timeout))
         return;
     struct timespec now;

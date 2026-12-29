@@ -14,7 +14,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,8 +41,6 @@ static struct task *task;
 
 static addr_t put_sin(addr_t at, in_addr_t addr, uint16_t port) {
     struct sockaddr_in sin = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = addr};
-    // The guest's family is two bytes; a Mac has a length in the first.
-    *(uint16_t *) &sin = AF_INET_;
     assert(!user_write(at, &sin, sizeof(sin)));
     return at;
 }
@@ -73,8 +70,7 @@ static bool revoked(fd_t s) {
 
 // A TCP connection from the host to addr:port within a second, or -1.
 static int host_connect(in_addr_t addr, uint16_t port) {
-    int c = socket(AF_INET, SOCK_STREAM, 0);
-    fcntl(c, F_SETFL, O_NONBLOCK);
+    int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     struct sockaddr_in sin = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = addr};
     if (connect(c, (struct sockaddr *) &sin, sizeof(sin)) < 0 && errno != EINPROGRESS) {
         close(c);
@@ -125,7 +121,6 @@ struct waiter {
     bool accept;
     int result;
     pthread_t thread;
-    atomic_bool done;
 };
 
 static void *waiter_main(void *arg) {
@@ -137,17 +132,14 @@ static void *waiter_main(void *arg) {
     } else {
         w->result = sys_recvfrom(w->fd, mem + 256, 16, 0, 0, 0);
     }
-    atomic_store(&w->done, true);
     return NULL;
 }
 
 static bool join_within(struct waiter *w, int seconds) {
-    for (int ms = 0; !atomic_load(&w->done); ms++) {
-        if (ms == seconds * 1000)
-            return false;
-        usleep(1000);
-    }
-    return pthread_join(w->thread, NULL) == 0;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += seconds;
+    return pthread_timedjoin_np(w->thread, NULL, &deadline) == 0;
 }
 
 int main(void) {

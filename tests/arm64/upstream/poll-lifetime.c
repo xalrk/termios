@@ -405,6 +405,7 @@ static int orphan_callback(void *ctx, int events, union poll_fd_info info) {
 }
 static void readiness_orphan(void) {
     struct tgroup *group = task->group;
+    uint64_t progress = atomic_load(&group->last_progress_ns);
     dead_group = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(dead_group != MAP_FAILED);
     contended = poll_create(); assert(!IS_ERR(contended)); ready_fd = new_fd();
@@ -414,6 +415,7 @@ static void readiness_orphan(void) {
     orphan_ready = false; forbid_wait = false;
     assert(task->exiting && task->group == dead_group && status_checks == 1 && orphan_callbacks == 1);
     lock(&pids_lock); task->group = group; task->exiting = false; unlock(&pids_lock);
+    assert(atomic_load(&group->last_progress_ns) == progress);
     assert(!task->blocking && !task->sockrestart.count && list_empty(&task->sockrestart.listen));
     assert(!contended->waiters && contended->notify_pipe[0] == -1 && contended->notify_pipe[1] == -1);
     assert(!trylock(&contended->lock)); unlock(&contended->lock);

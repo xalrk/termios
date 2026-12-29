@@ -1,4 +1,4 @@
-// Host-linked guest syscalls, REAL kernel epoll/socketpair readiness and guest pipes.
+// Host-linked guest syscalls, REAL kernel epoll/pipe/socketpair readiness.
 // The wrapper counts/delegates and gates the blocking boundary; it never
 // injects events or changes the kernel timeout.
 #include <assert.h>
@@ -66,9 +66,8 @@ static void pair(bool socket, int fds[2]) {
     assert(!(socket ? sys_socketpair(AF_LOCAL_, SOCK_STREAM_, 0, input) : sys_pipe(input)));
     assert(!user_get(input, *(int (*)[2])fds));
 }
-// Through the descriptor's own operations: a guest pipe has no host one.
-static void fill(int fd) { struct fd *f = f_get(fd); assert(f->ops->write(f, "x", 1) == 1); }
-static void drain(int fd) { char c; struct fd *f = f_get(fd); assert(f->ops->read(f, &c, 1) == 1 && c == 'x'); }
+static void fill(int fd) { assert(write(f_get(fd)->real_fd, "x", 1) == 1); }
+static void drain(int fd) { char c; assert(read(f_get(fd)->real_fd, &c, 1) == 1 && c == 'x'); }
 static void edges(bool socket, bool initially_ready) {
     int fds[2]; pair(socket, fds);
     int ep = sys_epoll_create(0); assert(ep >= 0);
@@ -182,7 +181,7 @@ static void sleeping_mod(bool socket, bool oneshot) {
     assert(!f_close(ep) && !f_close(fds[0]) && !f_close(fds[1]));
 }
 static void rejected_ready(void) {
-    int fds[2]; pair(true, fds);
+    int fds[2]; pair(false, fds);
     int ep = sys_epoll_create(0); assert(ep >= 0);
     ctl(ep, EPOLL_CTL_ADD, fds[0], POLL_PRI | POLL_EDGETRIGGERED, 1);
     struct poll *p = f_get(ep)->epollfd.poll;

@@ -12,7 +12,6 @@
 #define FUTEX_WAKE_OP_ 5
 #define FUTEX_WAIT_BITSET_ 9
 #define FUTEX_WAKE_BITSET_ 10
-#define FUTEX_BITSET_MATCH_ANY_ 0xffffffff
 #define FUTEX_PRIVATE_FLAG_ 128
 #define FUTEX_CLOCK_REALTIME_ 256
 #define FUTEX_CMD_MASK_ ~(FUTEX_PRIVATE_FLAG_ | FUTEX_CLOCK_REALTIME_)
@@ -32,18 +31,10 @@
 #define FUTEX_OP_CMP_GT 4
 #define FUTEX_OP_CMP_GE 5
 
-// What a futex word is known by. A word in memory only one process has is
-// its address in that address space. A word in a shared mapping is the place
-// in the shared object, so that processes that mapped it at different
-// addresses, or mapped the same file separately, meet on it.
-struct futex_key {
-    const void *object;
-    uint64_t offset;
-};
-
 struct futex {
     atomic_uint refcount;
-    struct futex_key key;
+    struct mem *mem;
+    addr_t addr;
     struct list queue;
     struct list chain; // locked by futex_hash_lock
 };
@@ -51,7 +42,6 @@ struct futex {
 struct futex_wait {
     cond_t cond;
     struct futex *futex; // will be changed by a requeue
-    dword_t bitset;
     struct list queue;
     struct task *task;   // owning task (for per-thread futex_pipe wakeup)
 };
@@ -66,65 +56,35 @@ static void __attribute__((constructor)) init_futex_hash() {
         list_init(&futex_hash[i]);
 }
 
-// Finds the key of the futex word at addr. With is_private the caller promised that
-// no other process uses the word, and nothing is looked up.
-static int futex_get_key(addr_t addr, bool is_private, struct futex_key *key) {
-    if (addr % sizeof(dword_t) != 0)
-        return _EINVAL;
-    struct mem *mem = current->mem;
-    *key = (struct futex_key) {.object = mem, .offset = addr};
-    if (is_private)
-        return 0;
-    dword_t word;
-    if (user_read(addr, &word, sizeof(word)))
-        return _EFAULT;
-    read_wrlock(&mem->lock);
-    struct pt_entry *entry = mem_pt(mem, PAGE(addr));
-    if (entry != NULL && (pt_entry_flags(entry) & P_SHARED)) {
-        struct data *data = entry->data;
-        if (data->fd != NULL) {
-            // The backing starts at the host page below the mapping's offset.
-            key->object = data->fd->inode != NULL ? (void *) data->fd->inode : (void *) data->fd;
-            key->offset = data->file_offset / real_page_size * real_page_size + entry->offset + PGOFFSET(addr);
-        } else if (data->shm_serial != 0) {
-            // Odd, so not a pointer to one of the others.
-            key->object = (void *) (uintptr_t) (data->shm_serial << 1 | 1);
-            key->offset = entry->offset + PGOFFSET(addr);
-        } else {
-            key->object = data;
-            key->offset = entry->offset + PGOFFSET(addr);
-        }
-    }
-    read_wrunlock(&mem->lock);
-    return 0;
-}
-
-static struct futex *futex_get_unlocked(struct futex_key key) {
-    size_t hash = (((uintptr_t) key.object >> 4) ^ (key.offset >> 2)) % FUTEX_HASH_SIZE;
+static struct futex *futex_get_unlocked(addr_t addr) {
+    int hash = (addr ^ (unsigned long) current->mem) % FUTEX_HASH_SIZE;
     struct list *bucket = &futex_hash[hash];
     struct futex *futex;
     list_for_each_entry(bucket, futex, chain) {
-        if (futex->key.object == key.object && futex->key.offset == key.offset) {
+        if (futex->addr == addr && futex->mem == current->mem) {
             futex->refcount++;
             return futex;
         }
     }
 
     futex = malloc(sizeof(struct futex));
-    if (futex == NULL)
+    if (futex == NULL) {
+        unlock(&futex_lock);
         return NULL;
+    }
     futex->refcount = 1;
-    futex->key = key;
+    futex->mem = current->mem;
+    futex->addr = addr;
     list_init(&futex->queue);
     list_add(bucket, &futex->chain);
     return futex;
 }
 
-// Returns the futex with the given key, and locks it
+// Returns the futex for the current process at the given addr, and locks it
 // Unlocked variant is available for times when you need to get two futexes at once
-static struct futex *futex_get(struct futex_key key) {
+static struct futex *futex_get(addr_t addr) {
     lock(&futex_lock);
-    struct futex *futex = futex_get_unlocked(key);
+    struct futex *futex = futex_get_unlocked(addr);
     if (futex == NULL)
         unlock(&futex_lock);
     return futex;
@@ -147,8 +107,9 @@ static void futex_put(struct futex *futex) {
 
 // Through user_read: under the memory lock, and with the recovery point
 // that turns a fault on a file mapping past its end into EFAULT.
-static int futex_load(addr_t addr, dword_t *out) {
-    return user_read(addr, out, sizeof(*out));
+static int futex_load(struct futex *futex, dword_t *out) {
+    assert(futex->mem == current->mem);
+    return user_read(futex->addr, out, sizeof(*out));
 }
 
 // The atomic operation of FUTEX_WAKE_OP on a host pointer to a guest word,
@@ -173,33 +134,11 @@ static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uin
     return true;
 }
 
-// The same for a compare and exchange. Returns false if the access faulted;
-// *stored tells whether *expected was there, and *expected what was.
-static bool __attribute__((noinline)) futex_atomic_cas(uint32_t *ptr, uint32_t *expected, uint32_t value, bool *stored) {
-    sigjmp_buf env;
-    sigjmp_buf *volatile saved = ish_copy_recovery_get();
-    if (sigsetjmp(env, 0) != 0) {
-        ish_copy_recovery_set(saved);
-        return false;
-    }
-    ish_copy_recovery_set(&env);
-    *stored = __atomic_compare_exchange_n(ptr, expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    ish_copy_recovery_set(saved);
-    return true;
-}
-
-static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset, struct timespec *timeout) {
-    if (bitset == 0)
-        return _EINVAL;
-    struct futex_key key;
-    int err = futex_get_key(uaddr, is_private, &key);
-    if (err < 0)
-        return err;
-    struct futex *futex = futex_get(key);
-    if (futex == NULL)
-        return _ENOMEM;
+static int futex_wait(addr_t uaddr, dword_t val, struct timespec *timeout) {
+    struct futex *futex = futex_get(uaddr);
+    int err = 0;
     dword_t tmp;
-    if (futex_load(uaddr, &tmp))
+    if (futex_load(futex, &tmp))
         err = _EFAULT;
     else if (tmp != val)
         err = _EAGAIN;
@@ -219,7 +158,6 @@ static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset
         struct futex_wait wait;
         wait.cond = COND_INITIALIZER;
         wait.futex = futex;
-        wait.bitset = bitset;
         wait.task = current;
 
         // Stay in queue so futex_wakelike can find us and write to our pipe
@@ -295,25 +233,15 @@ static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset
                 unlock(&current->sighand->lock);
                 if (sig_pending) { err = _EINTR; break; }
             }
-            // Check value periodically (every ~100ms instead of every 10ms),
-            // unless moved to another futex, whose word this is not.
-            lock(&futex_lock);
-            bool moved = wait.futex != futex;
-            unlock(&futex_lock);
-            if (!moved) {
-                dword_t now;
-                if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
-                if (now != val) { err = 0; break; }
-            }
+            // Check value periodically (every ~100ms instead of every 10ms)
+            dword_t now;
+            if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
+            if (now != val) { err = 0; break; }
         }
         current->blocking = false;
 
         // Remove from queue (pipe stays open for reuse)
         lock(&futex_lock);
-        // Woken after all, as the wait ended for another reason: the waker
-        // counted this thread, so the wake may not be lost.
-        if (list_null(&wait.queue))
-            err = 0;
         list_remove_safe(&wait.queue);
         futex_put_unlocked(wait.futex);
         unlock(&futex_lock);
@@ -325,16 +253,13 @@ futex_wait_done:
     return err;
 }
 
-// Wake up to `max` waiters on the given futex that wait for one of the bits.
-// Caller must hold futex_lock.
-static unsigned futex_wake_queue(struct futex *futex, dword_t max, dword_t bitset) {
+// Wake up to `max` waiters on the given futex. Caller must hold futex_lock.
+static unsigned futex_wake_queue(struct futex *futex, dword_t max) {
     struct futex_wait *wait, *tmp;
     unsigned woken = 0;
     list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
         if (woken >= max)
             break;
-        if (!(wait->bitset & bitset))
-            continue;
         // Wake via per-thread pipe write — waiter is blocked on poll(futex_pipe[0])
         if (wait->task->futex_pipe[1] != -1) {
             char c = 1;
@@ -346,87 +271,83 @@ static unsigned futex_wake_queue(struct futex *futex, dword_t max, dword_t bitse
     return woken;
 }
 
-static int futex_do_wake(addr_t uaddr, bool is_private, dword_t wake_max, dword_t bitset) {
-    if (bitset == 0)
-        return _EINVAL;
-    struct futex_key key;
-    int err = futex_get_key(uaddr, is_private, &key);
-    if (err < 0)
-        return err;
-    struct futex *futex = futex_get(key);
-    if (futex == NULL)
-        return _ENOMEM;
-    // As Linux: a count below one wakes one waiter.
-    if ((int_t) wake_max < 1)
-        wake_max = 1;
-    unsigned woken = futex_wake_queue(futex, wake_max, bitset);
+static int futex_wakelike(int op, addr_t uaddr, dword_t wake_max, dword_t requeue_max, addr_t requeue_addr) {
+    struct futex *futex = futex_get(uaddr);
+
+    unsigned woken = futex_wake_queue(futex, wake_max);
+
+    if (op == FUTEX_REQUEUE_) {
+        struct futex *futex2 = futex_get_unlocked(requeue_addr);
+        struct futex_wait *wait, *tmp;
+        unsigned requeued = 0;
+        list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
+            if (requeued >= requeue_max)
+                break;
+            // sketchy as hell
+            list_remove(&wait->queue);
+            list_add_tail(&futex2->queue, &wait->queue);
+            assert(futex->refcount > 1); // should be true because this function keeps a reference
+            futex->refcount--;
+            futex2->refcount++;
+            wait->futex = futex2;
+            requeued++;
+        }
+        futex_put_unlocked(futex2);
+        woken += requeued;
+    }
+
     futex_put(futex);
     return woken;
 }
 
 int futex_wake(addr_t uaddr, dword_t wake_max) {
-    return futex_do_wake(uaddr, false, wake_max, FUTEX_BITSET_MATCH_ANY_);
+    return futex_wakelike(FUTEX_WAKE_, uaddr, wake_max, 0, 0);
 }
 
-// FUTEX_REQUEUE, and FUTEX_CMP_REQUEUE when expected is not NULL: that one
-// first checks *uaddr == *expected and gives _EAGAIN on a mismatch.
-// Returns the number woken, and for FUTEX_CMP_REQUEUE also those moved.
-static int futex_requeue(addr_t uaddr, bool is_private, dword_t wake_max, dword_t requeue_max,
-                         addr_t requeue_addr, const dword_t *expected) {
-    if ((int_t) wake_max < 0 || (int_t) requeue_max < 0)
-        return _EINVAL;
-    struct futex_key key, key2;
-    int err = futex_get_key(uaddr, is_private, &key);
-    if (err == 0)
-        err = futex_get_key(requeue_addr, is_private, &key2);
-    if (err < 0)
-        return err;
-    struct futex *futex = futex_get(key);
+// FUTEX_CMP_REQUEUE: like FUTEX_REQUEUE, but first atomically check *uaddr == expected.
+// Returns total woken+requeued, or _EAGAIN on mismatch, or _EFAULT on bad addr.
+static int futex_cmp_requeue(addr_t uaddr, dword_t wake_max, dword_t requeue_max,
+                             addr_t requeue_addr, dword_t expected) {
+    struct futex *futex = futex_get(uaddr);
     if (futex == NULL)
         return _ENOMEM;
 
-    if (expected != NULL) {
-        dword_t cur;
-        if (futex_load(uaddr, &cur)) {
-            futex_put(futex);
-            return _EFAULT;
-        }
-        if (cur != *expected) {
-            futex_put(futex);
-            return _EAGAIN;
-        }
+    dword_t cur;
+    if (futex_load(futex, &cur)) {
+        futex_put(futex);
+        return _EFAULT;
+    }
+    if (cur != expected) {
+        futex_put(futex);
+        return _EAGAIN;
     }
 
-    struct futex *futex2 = futex_get_unlocked(key2);
-    if (futex2 == NULL) {
-        futex_put(futex);
-        return _ENOMEM;
-    }
-    unsigned woken = futex_wake_queue(futex, wake_max, FUTEX_BITSET_MATCH_ANY_);
-    unsigned requeued = 0;
+    unsigned woken = futex_wake_queue(futex, wake_max);
+
+    struct futex *futex2 = futex_get_unlocked(requeue_addr);
     struct futex_wait *wait, *tmp;
+    unsigned requeued = 0;
     list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
         if (requeued >= requeue_max)
             break;
-        requeued++;
-        if (futex2 == futex)
-            continue;
         list_remove(&wait->queue);
         list_add_tail(&futex2->queue, &wait->queue);
-        assert(futex->refcount > 1); // this function keeps a reference
+        assert(futex->refcount > 1);
         futex->refcount--;
         futex2->refcount++;
         wait->futex = futex2;
+        requeued++;
     }
     futex_put_unlocked(futex2);
+
     futex_put(futex);
-    return expected != NULL ? woken + requeued : woken;
+    return woken + requeued;
 }
 
 // FUTEX_WAKE_OP: atomic RMW on *uaddr2, then wake up to val waiters on uaddr,
 // and — if the old value of *uaddr2 satisfies the comparison — wake up to val2
 // waiters on uaddr2. val3 encodes the op, oparg, cmp, and cmparg (see Linux).
-static int futex_wake_op(addr_t uaddr, bool is_private, dword_t wake_max1, addr_t uaddr2,
+static int futex_wake_op(addr_t uaddr, dword_t wake_max1, addr_t uaddr2,
                          dword_t wake_max2, dword_t val3) {
     int op_code = (val3 >> 28) & 0xf;
     int cmp_code = (val3 >> 24) & 0xf;
@@ -441,13 +362,6 @@ static int futex_wake_op(addr_t uaddr, bool is_private, dword_t wake_max1, addr_
             return _EINVAL;
         oparg = 1 << oparg;
     }
-
-    struct futex_key key1, key2;
-    int err = futex_get_key(uaddr, is_private, &key1);
-    if (err == 0)
-        err = futex_get_key(uaddr2, is_private, &key2);
-    if (err < 0)
-        return err;
 
     // Atomic RMW on *uaddr2.
     // We must hold mem->lock across mem_ptr+atomic op so the mapping can't vanish.
@@ -482,13 +396,13 @@ static int futex_wake_op(addr_t uaddr, bool is_private, dword_t wake_max1, addr_
 
     // Wake waiters on both queues. Acquire both futexes under futex_lock.
     lock(&futex_lock);
-    struct futex *f1 = futex_get_unlocked(key1);
+    struct futex *f1 = futex_get_unlocked(uaddr);
     if (f1 == NULL) { unlock(&futex_lock); return _ENOMEM; }
-    unsigned total = futex_wake_queue(f1, wake_max1, FUTEX_BITSET_MATCH_ANY_);
+    unsigned total = futex_wake_queue(f1, wake_max1);
     if (cmp_true) {
-        struct futex *f2 = futex_get_unlocked(key2);
+        struct futex *f2 = futex_get_unlocked(uaddr2);
         if (f2 != NULL) {
-            total += futex_wake_queue(f2, wake_max2, FUTEX_BITSET_MATCH_ANY_);
+            total += futex_wake_queue(f2, wake_max2);
             futex_put_unlocked(f2);
         }
     }
@@ -498,7 +412,9 @@ static int futex_wake_op(addr_t uaddr, bool is_private, dword_t wake_max1, addr_
 }
 
 dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2, addr_t uaddr2, dword_t val3) {
-    bool is_private = (op & FUTEX_PRIVATE_FLAG_) != 0;
+    if (!(op & FUTEX_PRIVATE_FLAG_)) {
+        STRACE("!FUTEX_PRIVATE ");
+    }
     int cmd = op & FUTEX_CMD_MASK_;
     struct timespec timeout = {0};
     if ((cmd == FUTEX_WAIT_ || cmd == FUTEX_WAIT_BITSET_) && timeout_or_val2) {
@@ -537,25 +453,28 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
     switch (cmd) {
         case FUTEX_WAIT_:
             STRACE("futex(FUTEX_WAIT, %#x, %d, 0x%x {%ds %dns}) = ...\n", uaddr, val, timeout_or_val2, timeout.tv_sec, timeout.tv_nsec);
-            return futex_wait(uaddr, is_private, val, FUTEX_BITSET_MATCH_ANY_, timeout_or_val2 ? &timeout : NULL);
+            return futex_wait(uaddr, val, timeout_or_val2 ? &timeout : NULL);
         case FUTEX_WAIT_BITSET_:
+            // FUTEX_WAIT_BITSET with MATCH_ANY (0xffffffff) is equivalent to FUTEX_WAIT.
+            // We ignore the bitset mask (val3) and treat all bits as matching.
             STRACE("futex(FUTEX_WAIT_BITSET, %#x, %d, mask=%#x) = ...\n", uaddr, val, val3);
-            return futex_wait(uaddr, is_private, val, val3, timeout_or_val2 ? &timeout : NULL);
+            return futex_wait(uaddr, val, timeout_or_val2 ? &timeout : NULL);
         case FUTEX_WAKE_:
             STRACE("futex(FUTEX_WAKE, %#x, %d)", uaddr, val);
-            return futex_do_wake(uaddr, is_private, val, FUTEX_BITSET_MATCH_ANY_);
+            return futex_wakelike(FUTEX_WAKE_, uaddr, val, 0, 0);
         case FUTEX_WAKE_BITSET_:
+            // FUTEX_WAKE_BITSET with MATCH_ANY is equivalent to FUTEX_WAKE.
             STRACE("futex(FUTEX_WAKE_BITSET, %#x, %d, mask=%#x)", uaddr, val, val3);
-            return futex_do_wake(uaddr, is_private, val, val3);
+            return futex_wakelike(FUTEX_WAKE_, uaddr, val, 0, 0);
         case FUTEX_REQUEUE_:
             STRACE("futex(FUTEX_REQUEUE, %#x, %d, %#x)", uaddr, val, uaddr2);
-            return futex_requeue(uaddr, is_private, val, timeout_or_val2, uaddr2, NULL);
+            return futex_wakelike(FUTEX_REQUEUE_, uaddr, val, timeout_or_val2, uaddr2);
         case FUTEX_CMP_REQUEUE_:
             STRACE("futex(FUTEX_CMP_REQUEUE, %#x, %d, %#x, expected=%d)", uaddr, val, uaddr2, val3);
-            return futex_requeue(uaddr, is_private, val, timeout_or_val2, uaddr2, &val3);
+            return futex_cmp_requeue(uaddr, val, timeout_or_val2, uaddr2, val3);
         case FUTEX_WAKE_OP_:
             STRACE("futex(FUTEX_WAKE_OP, %#x, %d, %#x, %d, %#x)", uaddr, val, uaddr2, timeout_or_val2, val3);
-            return futex_wake_op(uaddr, is_private, val, uaddr2, timeout_or_val2, val3);
+            return futex_wake_op(uaddr, val, uaddr2, timeout_or_val2, val3);
     }
     STRACE("futex(%#x, %d, %d, timeout=%#x, %#x, %d) ", uaddr, op, val, timeout_or_val2, uaddr2, val3);
     // Loud diagnostic — these should be rare now that CMP_REQUEUE and WAKE_OP are implemented.
@@ -568,73 +487,9 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
 
 struct robust_list_head_ {
     addr_t list;
-    int64_t offset;
+    dword_t offset;
     addr_t list_op_pending;
 };
-
-#define FUTEX_WAITERS_ 0x80000000
-#define FUTEX_OWNER_DIED_ 0x40000000
-#define FUTEX_TID_MASK_ 0x3fffffff
-#define ROBUST_LIST_LIMIT 2048
-
-// Marks a lock the ending thread still holds as its owner having died, and
-// wakes one waiter, who then finds the mark.
-static bool robust_lock_release(addr_t uaddr, bool pending) {
-    if (uaddr % sizeof(dword_t) != 0)
-        return false;
-    dword_t word;
-    if (user_get(uaddr, word))
-        return false;
-    // Ended between giving the lock up and waking the next waiter.
-    if (pending && word == 0) {
-        futex_wake(uaddr, 1);
-        return true;
-    }
-    if ((word & FUTEX_TID_MASK_) != (dword_t) current->pid)
-        return true;
-    for (;;) {
-        bool stored = false;
-        read_wrlock(&current->mem->lock);
-        uint32_t *ptr = mem_ptr(current->mem, uaddr, MEM_WRITE);
-        bool ok = ptr != NULL &&
-            futex_atomic_cas(ptr, &word, (word & FUTEX_WAITERS_) | FUTEX_OWNER_DIED_, &stored);
-        read_wrunlock(&current->mem->lock);
-        if (!ok)
-            return false;
-        if (stored)
-            break;
-        if ((word & FUTEX_TID_MASK_) != (dword_t) current->pid)
-            return true;
-    }
-    if (word & FUTEX_WAITERS_)
-        futex_wake(uaddr, 1);
-    return true;
-}
-
-// Walks the thread's list of held robust locks when it ends.
-void futex_exit_robust_list(void) {
-    addr_t head_addr = current->robust_list;
-    if (head_addr == 0)
-        return;
-    current->robust_list = 0;
-    struct robust_list_head_ head;
-    if (user_get(head_addr, head))
-        return;
-    // The low bit marks a priority-inheritance lock.
-    addr_t pending = head.list_op_pending & ~(addr_t) 1;
-    addr_t entry = head.list & ~(addr_t) 1;
-    for (int limit = ROBUST_LIST_LIMIT; entry != head_addr && limit > 0; limit--) {
-        addr_t next;
-        bool have_next = !user_get(entry, next);
-        if (entry != pending && !robust_lock_release(entry + head.offset, false))
-            return;
-        if (!have_next)
-            return;
-        entry = next & ~(addr_t) 1;
-    }
-    if (pending != 0)
-        robust_lock_release(pending + head.offset, true);
-}
 
 int_t sys_set_robust_list(addr_t robust_list, dword_t len) {
     STRACE("set_robust_list(%#x, %d)", robust_list, len);
@@ -648,21 +503,14 @@ int_t sys_get_robust_list(pid_t_ pid, addr_t robust_list_ptr, addr_t len_ptr) {
     STRACE("get_robust_list(%d, %#x, %#x)", pid, robust_list_ptr, len_ptr);
 
     lock(&pids_lock);
-    struct task *task = pid == 0 ? current : pid_get_task(pid);
-    addr_t robust_list = 0;
-    int err = 0;
-    if (task == NULL)
-        err = _ESRCH;
-    else if (task != current && !superuser() && current->euid != task->uid)
-        err = _EPERM;
-    else
-        robust_list = task->robust_list;
+    struct task *task = pid_get_task(pid);
     unlock(&pids_lock);
-    if (err < 0)
-        return err;
+    if (task != current)
+        return _EPERM;
 
-    qword_t len = sizeof(struct robust_list_head_);
-    if (user_put(len_ptr, len) || user_put(robust_list_ptr, robust_list))
+    if (user_put(robust_list_ptr, current->robust_list))
+        return _EFAULT;
+    if (user_put(len_ptr, (int[]) {sizeof(struct robust_list_head_)}))
         return _EFAULT;
     return 0;
 }

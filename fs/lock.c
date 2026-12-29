@@ -3,7 +3,6 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/inode.h"
-#include "fs/pipe.h"
 
 static bool file_locks_overlap(struct file_lock *a, struct file_lock *b) {
     return a->end >= b->start && b->end >= a->start;
@@ -200,24 +199,7 @@ static int file_lock_acquire(struct inode_data *inode, struct file_lock *request
 
     if (request->type != F_UNLCK_) {
         struct file_lock *new_lock = file_lock_copy(request);
-        // Among the locks of its owner, by start: F_GETLK reports the first
-        // lock in the way.
-        struct list *before = &inode->posix_locks;
-        bool ours = false;
-        list_for_each_entry(&inode->posix_locks, lock, locks) {
-            if (lock->owner != request->owner) {
-                if (!ours)
-                    continue;
-                before = &lock->locks;
-                break;
-            }
-            ours = true;
-            if (lock->start > request->start) {
-                before = &lock->locks;
-                break;
-            }
-        }
-        list_add_before(before, &new_lock->locks);
+        list_add_before(&lock->locks, &new_lock->locks);
     }
     return 0;
 }
@@ -253,17 +235,12 @@ static int file_lock_from_flock(struct fd *fd, struct flock_ *flock, struct file
             return _EINVAL;
     }
 
-    if (__builtin_add_overflow(flock->start, offset, &lock->start))
-        return _EOVERFLOW;
-    if (lock->start < 0)
-        return _EINVAL;
+    lock->start = flock->start + offset;
     if (flock->len > 0) {
-        if (__builtin_add_overflow(lock->start, flock->len - 1, &lock->end))
-            return _EOVERFLOW;
+        lock->end = lock->start + flock->len - 1;
     } else if (flock->len < 0) {
         lock->end = lock->start - 1;
-        if (__builtin_add_overflow(lock->start, flock->len, &lock->start) || lock->start < 0)
-            return _EINVAL;
+        lock->start = lock->end + flock->len + 1;
     } else {
         lock->end = OFF_T_MAX;
     }
@@ -300,8 +277,6 @@ static int flock_from_file_lock(struct file_lock *lock, struct flock_ *flock) {
 int fcntl_getlk(struct fd *fd, struct flock_ *flock, bool ofd) {
     if (flock->type != F_RDLCK_ && flock->type != F_WRLCK_)
         return _EINVAL;
-    if (flock->whence != LSEEK_SET && flock->whence != LSEEK_CUR && flock->whence != LSEEK_END)
-        return _EINVAL;
     struct inode_data *inode = fd->inode;
     if (inode == NULL) {
         flock->type = F_UNLCK_;
@@ -332,8 +307,6 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd, st
         return _EBADF;
     if (flock->type == F_WRLCK_ && fd_mode == O_RDONLY_)
         return _EBADF;
-    if (flock->whence != LSEEK_SET && flock->whence != LSEEK_CUR && flock->whence != LSEEK_END)
-        return _EINVAL;
 
     struct inode_data *inode = fd->inode;
     if (inode == NULL)
@@ -366,17 +339,6 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd, st
 out:
     unlock(&inode->lock);
     return err;
-}
-
-void file_lock_move_owned_by(struct fd *fd, void *owner, void *new_owner) {
-    struct inode_data *inode = fd->inode;
-    lock(&inode->lock);
-    struct file_lock *lock;
-    list_for_each_entry(&inode->posix_locks, lock, locks) {
-        if (lock->owner == owner)
-            lock->owner = new_owner;
-    }
-    unlock(&inode->lock);
 }
 
 void file_lock_remove_owned_by(struct fd *fd, void *owner) {
@@ -431,8 +393,6 @@ static struct emul_flock_key emul_flock_key(struct fd *fd) {
     struct stat host;
     if (fd->inode != NULL)
         key.object = fd->inode;
-    else if (fd_pipe(fd) != NULL)
-        key.object = fd_pipe(fd);
     else if (S_ISFIFO(fd->stat.mode) && fd->real_fd >= 0 && fstat(fd->real_fd, &host) == 0)
         key.dev = host.st_dev, key.ino = host.st_ino;
     else

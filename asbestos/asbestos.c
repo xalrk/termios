@@ -868,45 +868,16 @@ static size_t invalidate_range_locked(struct asbestos *absestos, page_t start, p
     return dropped;
 }
 
-static inline bool page_filter_may_have(struct asbestos *asbestos, page_t page) {
-    return atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) != 0 &&
-        atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], memory_order_seq_cst) != 0;
-}
-
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
     // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
     // second cleanup path may run pt_unmap_always after asbestos has already
     // been freed and nulled (see mem_destroy). Treat as no-op — the freed
     // asbestos had already been invalidated by the winning cleanup.
     if (absestos == NULL) return;
-    // Unmapping goes through here with a whole table of pages at a time, and
-    // hardly any of them has blocks: only those the filter does not rule out
-    // are looked at under the lock. The order of the fence and the loads is
-    // that of asbestos_invalidate_page.
-    atomic_thread_fence(memory_order_seq_cst);
-    bool all = absestos->page_filter == NULL;
-    if (!all && atomic_load_explicit(&absestos->compiling, memory_order_seq_cst) != 0) {
-        // A block of page cp - 1 may reach into page cp.
-        uint64_t cp = atomic_load_explicit(&absestos->compiling_page, memory_order_seq_cst);
-        all = cp == 0 || (cp >= FIBER_PAGE(start) && cp <= FIBER_PAGE(end - 1) + 1);
-    }
-    for (page_t page = start; page < end; ) {
-        page_t to = end;
-        if (!all) {
-            while (page < end && !page_filter_may_have(absestos, page))
-                page++;
-            to = page;
-            while (to < end && page_filter_may_have(absestos, to))
-                to++;
-            if (page == to)
-                break;
-        }
-        lock(&absestos->lock);
-        size_t dropped = invalidate_range_locked(absestos, page, to);
-        fiber_finish_invalidate(absestos, dropped);
-        unlock(&absestos->lock);
-        page = to;
-    }
+    lock(&absestos->lock);
+    size_t dropped = invalidate_range_locked(absestos, start, end);
+    fiber_finish_invalidate(absestos, dropped);
+    unlock(&absestos->lock);
 }
 
 void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
@@ -1699,28 +1670,16 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             tlb->dirty_page = TLB_PAGE_EMPTY;
         }
 
-        // Code that could not be fetched was translated as a fault. Mapping a
-        // page where there was none drops no blocks, so that translation goes
-        // now, with the one that may run into the page. The same fault twice
-        // in a row may be one whose page has come since it was translated.
-        if (interrupt == INT_GPF) {
-            static __thread addr_t last_fault_pc;
-            addr_t pc = frame->cpu.pc;
-            uint32_t insn;
-            if (pc == last_fault_pc || !tlb_read_insn(tlb, pc, &insn)) {
-                asbestos_invalidate_page(asbestos, PAGE(pc));
-                if (PGOFFSET(pc) == 0 && pc != 0)
-                    asbestos_invalidate_page(asbestos, PAGE(pc - 4));
-            }
-            last_fault_pc = pc;
-        }
+        // (debug trace removed)
 
         // Check if page table changed (mmap/munmap by another thread) EVERY BLOCK.
         if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
             PROF_ADD(PROF_CACHE_RESET_MEM_CHANGES, 1);
-            // Blocks that went with a mapping are retired, which every use
-            // of the caches checks (rule 2 in asbestos.h).
-            tlb_catch_up(tlb);
+            tlb_flush(tlb);
+            memset(cache, 0, sizeof(tlb->block_cache));
+            tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
+            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
+            frame->last_block = NULL;
         }
 
         // Most block boundaries have no pending poke. Avoid an exclusive

@@ -64,7 +64,6 @@ static void run_case(unsigned mode,uint32_t op,bool store,unsigned bytes,bool wb
     char *target=mmap(NULL,4096,3,MAP_PRIVATE|MAP_ANONYMOUS,-1,0),*side=mmap(NULL,4096,3,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(target!=MAP_FAILED && side!=MAP_FAILED);memset(target,0x5a,4096);memset(side,0,4096);
     struct mmu mmu={0};struct tlb *tlb=calloc(1,sizeof(*tlb));tlb->mmu=&mmu;
-    memset(tlb->used,0xff,sizeof(tlb->used)); // entries are written by hand here: tlb_flush has to wipe them all
     for(int i=0;i<2;i++){unsigned va=0x4000+i*0x1000,ix=((va>>12)^(va>>25))&8191;
         tlb->entries[ix].page=tlb->entries[ix].page_if_writable=va;tlb->entries[ix].gen=0;
         tlb->entries[ix].data_minus_addr=(uintptr_t)(i?side:target)-va;}
