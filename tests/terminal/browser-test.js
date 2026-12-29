@@ -922,6 +922,12 @@ async function main() {
             const all = `${ESC}[?2004h${ESC}[?1003;1006h${ESC}[?1004h${ESC}[>1u${ESC}[>4;2m`;
             const on = JSON.stringify([true, 'any', true]), off = JSON.stringify([false, 'none', false]);
             await devtools.evaluate(`exports.setWriterToken('secret')`);
+            // Modes from before the first word are the running program's: a
+            // group it started and that ended takes nothing from it.
+            await write(`${all}${writer(300)}x${writer(400)}y${writer(300)}z`);
+            expectEqual(await modes(), on, 'the running program keeps its own');
+            await write(`${writer(100)}$ `);
+            expectEqual(await modes(), off, 'until the shell writes');
             // A program sets them all and is gone: the shell starts without.
             await write(`${writer(100)}${ESC}c$ ${writer(200)}${all}`);
             expectEqual(await modes(), on, 'set by the program');

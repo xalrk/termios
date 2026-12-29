@@ -1330,6 +1330,18 @@ if (typeof module === 'object' && module.exports)
     });
 
     function writerChanged(group, session) {
+        if (foregroundGroups.length === 0 && group !== session) {
+            // The first word after the page was loaded again: the modes that
+            // were restored are those of the program that runs now.
+            const adopt = (owner) => owner || group;
+            for (const mode of OWNED_MODES)
+                modeOwners.set(mode, adopt(modeOwners.get(mode)));
+            keyboardOwners = {
+                normal: keyboardOwners.normal.map(adopt),
+                alternate: keyboardOwners.alternate.map(adopt),
+                modifyOtherKeys: adopt(keyboardOwners.modifyOtherKeys),
+            };
+        }
         const next = TerminalBridgeHelpers.writerGroups(foregroundGroups, group, session);
         writerGroup = group;
         foregroundGroups = next.groups;
