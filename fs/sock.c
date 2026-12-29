@@ -414,6 +414,9 @@ static void sock_send_unconnected(struct fd *sock) {
 static long sock_get_timeout_ms(int real_fd, int optname);
 static long monotonic_ms(void);
 static int sock_wait_for(struct fd *sock, short events, int timeout_opt);
+#ifdef __APPLE__
+static bool sock_is_tcp(struct fd *sock);
+#endif
 
 // Whether a wait of the current thread must end: for a signal, or as its
 // process ends or has given it up.
@@ -1177,8 +1180,8 @@ static int sock_listen_unbound(struct fd *sock) {
 }
 
 // Options a program may have set on a TCP socket before connecting, carried
-// over to the socket that replaces it (sock_listen_restore). Buffer sizes are
-// left alone on Linux, which reports twice the size set.
+// over to the socket that replaces it (sock_renew_host). Buffer sizes are left
+// alone on Linux, which reports twice the size set.
 static const struct {
     int level, option;
 } sock_carried_options[] = {
@@ -1226,22 +1229,15 @@ static bool sock_listening(struct fd *sock) {
 #endif
 }
 
-// A TCP socket whose wildcard bind was narrowed to loopback and that now
-// connects to another host: an outgoing connection, which net.listen leaves
-// alone. A socket bound to loopback cannot reach other hosts, so a new host
-// socket takes its place, with the options set so far, bound to the address
-// first asked for and the same port.
-static int sock_listen_restore(struct fd *sock) {
-    struct sockaddr_storage name;
-    socklen_t len = sizeof(name);
-    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
-        return errno_map();
-    int fresh = socket(name.ss_family, SOCK_STREAM, 0);
+// Puts a new TCP socket in the place of the host socket, with the options set
+// so far. It is bound to nothing.
+static int sock_renew_host(struct fd *sock, int family) {
+    int fresh = socket(family, SOCK_STREAM, 0);
     if (fresh < 0)
         return errno_map();
     for (size_t i = 0; i < sizeof(sock_carried_options) / sizeof(sock_carried_options[0]); i++) {
         int level = sock_carried_options[i].level, option = sock_carried_options[i].option;
-        if ((level == IPPROTO_IP && name.ss_family != AF_INET) || (level == IPPROTO_IPV6 && name.ss_family != AF_INET6))
+        if ((level == IPPROTO_IP && family != AF_INET) || (level == IPPROTO_IPV6 && family != AF_INET6))
             continue;
         char value[64], fresh_value[64];
         socklen_t value_len = sizeof(value), fresh_len = sizeof(fresh_value);
@@ -1268,6 +1264,22 @@ static int sock_listen_restore(struct fd *sock) {
     if (fd_flags >= 0)
         fcntl(sock->real_fd, F_SETFD, fd_flags);
     poll_real_reattach(sock);
+    return 0;
+}
+
+// A TCP socket whose wildcard bind was narrowed to loopback and that now
+// connects to another host: an outgoing connection, which net.listen leaves
+// alone. A socket bound to loopback cannot reach other hosts, so a new host
+// socket takes its place, with the options set so far, bound to the address
+// first asked for and the same port.
+static int sock_listen_restore(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
+        return errno_map();
+    int err = sock_renew_host(sock, name.ss_family);
+    if (err < 0)
+        return err;
     if (name.ss_family == AF_INET) {
         ((struct sockaddr_in *) &name)->sin_addr.s_addr = htonl(INADDR_ANY);
     } else {
@@ -1331,6 +1343,7 @@ static int sock_connect_again(struct fd *sock, int error) {
             return errno_map();
         if (failed != 0) {
             sock->socket.connecting = false;
+            sock->socket.connect_failed = true;
             errno = failed;
             return errno_map();
         }
@@ -1384,12 +1397,37 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // now: poll reports the connection's own state from here on.
     sock->socket.listen_shut = 0;
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+#ifdef __APPLE__
+    // Darwin has no more use for a TCP socket after a connection that failed.
+    // On Linux it is ready for the next attempt, once the program has been
+    // told of the failure.
+    if (err < 0 && errno == EINVAL && sock_is_tcp(sock)) {
+        if (sock->socket.connecting) {
+            int failed = 0;
+            socklen_t len = sizeof(failed);
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len);
+            sock->socket.connecting = false;
+            sock->socket.connect_failed = true;
+            errno = failed != 0 ? failed : ECONNABORTED;
+            return errno_map();
+        }
+        if (sock->socket.connect_failed) {
+            err = sock_renew_host(sock, ((struct sockaddr *) &sockaddr)->sa_family);
+            if (err < 0)
+                return err;
+            err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+        } else {
+            errno = EINVAL;
+        }
+    }
+#endif
     if (err < 0) {
         int ce = errno;
 #ifdef __APPLE__
         if (sock->socket.connecting && (ce == EALREADY || ce == EISCONN))
             return sock_connect_again(sock, ce);
         sock->socket.connecting = ce == EINTR || ce == EINPROGRESS;
+        sock->socket.connect_failed = !sock->socket.connecting && ce != EISCONN && ce != EALREADY;
 #endif
         // Log connect failures except the routine nonblock in-progress case,
         // so VPN / routing issues are visible in user-shared logs.
@@ -1406,6 +1444,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         errno = ce;
         return errno_map();
     }
+
+#ifdef __APPLE__
+    sock->socket.connecting = sock->socket.connect_failed = false;
+#endif
 
     // Only connection-oriented sockets have an accept() to pair with;
     // a datagram socket must not see a token ahead of its first datagram.
@@ -1497,6 +1539,16 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
             ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
             sockaddr_len = offsetof(struct sockaddr_un, sun_path);
         }
+#ifdef __APPLE__
+        // Nor for a client that is gone again. Linux still has its address;
+        // without any, a server took the answer for a fault of the listener.
+        if (sockaddr_len == 0 && (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_)) {
+            bool six = sock->socket.domain == AF_INET6_;
+            memset(&sockaddr, 0, sizeof(sockaddr));
+            ((struct sockaddr *) &sockaddr)->sa_family = six ? AF_INET6 : AF_INET;
+            sockaddr_len = six ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+        }
+#endif
         int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
         if (err < 0) {
             close(client);
@@ -1676,8 +1728,8 @@ int_t sys_getpeername(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
 
     struct sockaddr_max_ sockaddr;
     int res = getpeername(sock->real_fd, (void *) &sockaddr, &sockaddr_len);
-    if (res < 0)
-        return errno_map();
+    if (res < 0) // Darwin says EINVAL once the connection is over
+        return errno == EINVAL ? _ENOTCONN : errno_map();
     if (sockaddr_len == 0 && sock->socket.domain == AF_LOCAL_) {
         ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
         sockaddr_len = offsetof(struct sockaddr_un, sun_path);
@@ -2490,9 +2542,28 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     if (real_opt == 0)
         goto out;
 
+#ifdef __APPLE__
+    // Darwin keeps this time as hundredths of a second in 16 bits.
+    struct linger linger;
+    if (level == SOL_SOCKET_ && option == SO_LINGER_ && value_len >= sizeof(linger)) {
+        memcpy(&linger, value, sizeof(linger));
+        if (linger.l_linger < 0 || linger.l_linger > INT16_MAX / 100)
+            linger.l_linger = INT16_MAX / 100;
+        memcpy(value, &linger, sizeof(linger));
+    }
+#endif
     int err = setsockopt(sock->real_fd, real_level, real_opt, value, value_len);
     if (err < 0)
         ret = errno_map();
+#ifdef __APPLE__
+    // Darwin takes no option for a connection that is over, which a server
+    // sees when its client was faster: Linux does, and programs count on it.
+    if (ret == _EINVAL && sock_is_tcp(sock)) {
+        struct pollfd over = {.fd = sock->real_fd, .events = POLLIN};
+        if (poll(&over, 1, 0) > 0 && over.revents & (POLLHUP | POLLERR))
+            ret = 0;
+    }
+#endif
 
 out:
     free(value);

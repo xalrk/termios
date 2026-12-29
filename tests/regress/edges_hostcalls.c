@@ -348,6 +348,21 @@ static void connected_once(void) {
     CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "connect after a refusal");
     close(client);
     client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int on = 1, kept = 0;
+    socklen_t len = sizeof(kept);
+    setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    if (connect(client, (struct sockaddr *) &nobody, sizeof(nobody)) == -1 && errno == EINPROGRESS) {
+        struct pollfd over = {.fd = client, .events = POLLOUT};
+        CHECK(poll(&over, 1, 2000) == 1 && over.revents & POLLERR, "a refusal without waiting");
+        CHECK(connect(client, (struct sockaddr *) &nobody, sizeof(nobody)) == -1 && errno == ECONNREFUSED,
+                "connect tells of it");
+    }
+    fcntl(client, F_SETFL, 0);
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "connect after it");
+    CHECK(getsockopt(client, IPPROTO_TCP, TCP_NODELAY, &kept, &len) == 0 && kept != 0, "an option set before");
+    CHECK(write(client, "x", 1) == 1, "the new connection");
+    close(client);
+    client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     int started = connect(client, (struct sockaddr *) &name, sizeof(name));
     CHECK(started == 0 || errno == EINPROGRESS, "connect without waiting");
     struct pollfd ready = {.fd = client, .events = POLLOUT};

@@ -97,8 +97,9 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
-            // A connect was interrupted or did not wait (sys_connect).
-            bool connecting;
+            // A connect was interrupted or did not wait; one failed. For a
+            // Darwin host (sys_connect).
+            bool connecting, connect_failed;
             // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
             // is not given the option (fs/sock.c).
             uint8_t corked;
