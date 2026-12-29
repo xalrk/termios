@@ -4383,8 +4383,8 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         n -= chunk_size;
         free(msg_iov[i].iov_base);
     }
-    if (err < 0 && res >= 0)
-        return err;
+    // After a fault the descriptors that came are still to be released, or
+    // each such call would cost the app one of its own for good.
 
     // msg_control (changed): the guest descriptors named by the host
     // descriptors received, as many as fit; the rest are released and
@@ -4497,7 +4497,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     }
 
     // by now the iovecs and scm have been freed so we can return
-    if (res < 0)
+    if (err < 0)
         return err;
 
     // msg_name (changed)
