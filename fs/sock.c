@@ -546,6 +546,59 @@ static bool sock_send_again(struct fd *sock, dword_t flags, long *since) {
 #endif
 }
 
+// Tells the host not to wait for this send. Darwin has MSG_DONTWAIT for
+// receives only; its MSG_NBIO, which its headers do not show, is for both.
+#ifdef __APPLE__
+#define HOST_MSG_NOW 0x20000
+#else
+#define HOST_MSG_NOW MSG_DONTWAIT
+#endif
+
+// The host's sendmsg, with the wait for room made here, where no signal is
+// lost. What is sent of a stream before a signal or an error comes is the
+// result, as on Linux.
+static ssize_t host_sendmsg(struct fd *sock, const struct msghdr *message, int real_flags, dword_t flags) {
+    struct msghdr msg = *message;
+    struct iovec rest = msg.msg_iovlen != 0 ? msg.msg_iov[0] : (struct iovec) {0};
+    assert(msg.msg_iovlen <= 1);
+    msg.msg_iov = &rest;
+    ssize_t done = 0;
+    long since = 0;
+    for (;;) {
+        ssize_t res = sendmsg(sock->real_fd, &msg, (real_flags & ~MSG_DONTWAIT) | HOST_MSG_NOW);
+        if (res >= 0) {
+            done += res;
+            if ((size_t) res >= rest.iov_len)
+                return done;
+            rest.iov_base = (char *) rest.iov_base + res;
+            rest.iov_len -= (size_t) res;
+            // The control data went with the first part.
+            msg.msg_control = NULL;
+            msg.msg_controllen = 0;
+            continue;
+        }
+        if (errno == EINTR && !sock_wait_over())
+            continue;
+        if (sock_send_again(sock, flags, &since))
+            continue;
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && !(flags & MSG_DONTWAIT_) && sock_host_waits(sock)) {
+            errno = sock_host_wait(sock, true, false, SO_SNDTIMEO);
+            if (errno == 0 && sock_revoked(sock))
+                errno = ENETDOWN;
+            if (errno == 0)
+                continue;
+        }
+        return done > 0 ? done : -1;
+    }
+}
+
+static ssize_t host_send(struct fd *sock, const void *buf, size_t size, int real_flags, dword_t flags,
+        void *addr, socklen_t addr_len) {
+    struct iovec data = {(void *) buf, size};
+    struct msghdr msg = {.msg_name = addr, .msg_namelen = addr_len, .msg_iov = &data, .msg_iovlen = 1};
+    return host_sendmsg(sock, &msg, real_flags, flags);
+}
+
 // A call that sent data failed: errno_map, but the signal a broken pipe
 // brings goes only to the sender on a stream that did not turn it off.
 static int sock_send_errno(struct fd *sock, dword_t flags) {
@@ -2102,12 +2155,8 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
             err = _EFAULT;
             break;
         }
-        ssize_t res;
-        long since = 0;
-        do {
-            res = sendto(sock->real_fd, buffer, got, real_flags,
-                    sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
-        } while (res < 0 && sock_send_again(sock, flags, &since));
+        ssize_t res = host_send(sock, buffer, got, real_flags, flags,
+                sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
         if (res < 0) {
             if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
                 errno = ECONNREFUSED;
@@ -3281,11 +3330,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (real_flags < 0)
         goto out_free_scm;
 
-    ssize_t sent;
-    long since = 0;
-    do {
-        sent = sendmsg(sock->real_fd, &msg, real_flags);
-    } while (sent < 0 && sock_send_again(sock, flags, &since));
+    ssize_t sent = host_sendmsg(sock, &msg, real_flags, flags);
     if (sent < 0) {
         if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
             errno = ECONNREFUSED;
@@ -3318,7 +3363,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         size_t next = send_gather(vec, msg_fake.msg_iovlen, &vec_i, &vec_in, send_buf, chunk, &faulted);
         if (next == 0)
             break;
-        ssize_t res = send(sock->real_fd, send_buf, next, real_flags);
+        ssize_t res = host_send(sock, send_buf, next, real_flags, flags, NULL, 0);
         if (res < 0)
             break;
         done += (size_t) res;
@@ -3838,11 +3883,9 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
         return _EPERM;
     int err;
     int eintr_count = 0;
-    long since = 0;
     for (;;) {
-        ssize_t res = write(fd->real_fd, buf, size);
+        ssize_t res = host_send(fd, buf, size, 0, 0, NULL, 0);
         if (res >= 0) { err = (int)res; break; }
-        if (sock_send_again(fd, 0, &since)) continue;
         if (errno == EAGAIN) fd->async_full = true;
         sock_send_unconnected(fd);
         if (errno != EINTR) { err = errno_map(); break; }
@@ -3991,6 +4034,13 @@ static int sock_ioctl(struct fd *fd, int cmd, void *arg) {
         *(int_t *) arg = mark;
         return 0;
     }
+#ifdef __APPLE__
+    // The next datagram, as on Linux. Darwin counts all that are waiting.
+    if (cmd == FIONREAD_ && sock_is_message_socket(fd)) {
+        *(int_t *) arg = (int_t) datagram_length(fd, MSG_TRUNC);
+        return 0;
+    }
+#endif
     if (cmd == SIOCOUTQ_) {
         int queued = 0;
 #if defined(__APPLE__)

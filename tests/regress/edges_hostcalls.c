@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -207,6 +208,8 @@ static void datagrams(void) {
     memset(small, '.', sizeof(small));
     CHECK(sendto(from, out, 1000, 0, (struct sockaddr *) &name, len) == 1000 &&
             sendto(from, out, 700, 0, (struct sockaddr *) &name, len) == 700, "two datagrams");
+    int next = 0;
+    CHECK(ioctl(to, FIONREAD, &next) == 0 && next == 1000, "FIONREAD tells of the next one");
     CHECK(recv(to, small, 4, MSG_PEEK | MSG_TRUNC) == 1000, "the length of the next one");
     CHECK(memcmp(small, "dddd........", 12) == 0, "its first bytes");
     CHECK(recv(to, small, 4, MSG_TRUNC) == 1000, "its length as it is taken");
@@ -397,6 +400,55 @@ static void connected_once(void) {
     close(listener);
 }
 
+static void *slow_reader(void *arg) {
+    static char data[65536];
+    long total = 0;
+    for (ssize_t n; (n = read(*(int *) arg, data, sizeof(data))) > 0; usleep(500))
+        total += n;
+    return (void *) total;
+}
+
+// A send that waits gives all it has; one that must not wait does not, on a
+// socket that otherwise does.
+static void sends(void) {
+    static char data[3000000];
+    struct sockaddr_in name;
+    int listener = tcp_listener(&name, 5);
+    for (int tcp = 0; tcp < 2; tcp++) {
+        int pair[2];
+        if (tcp) {
+            pair[0] = socket(AF_INET, SOCK_STREAM, 0);
+            CHECK(connect(pair[0], (struct sockaddr *) &name, sizeof(name)) == 0, "a connection");
+            pair[1] = accept(listener, NULL, NULL);
+        } else {
+            CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "a pair");
+        }
+        pthread_t thread;
+        void *total = NULL;
+        pthread_create(&thread, NULL, slow_reader, &pair[1]);
+        CHECK(write(pair[0], data, sizeof(data)) == sizeof(data), "write waits until all is sent");
+        CHECK(send(pair[0], data, sizeof(data), 0) == sizeof(data), "and send");
+        shutdown(pair[0], SHUT_WR);
+        pthread_join(thread, &total);
+        CHECK((long) total == 2 * (long) sizeof(data), "all arrives");
+        close(pair[0]);
+        close(pair[1]);
+    }
+    close(listener);
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "a pair");
+    long start = now_ms(), sent = 0;
+    ssize_t n;
+    while ((n = send(pair[0], data, 100000, MSG_DONTWAIT)) > 0)
+        sent += n;
+    CHECK(n == -1 && errno == EAGAIN && sent > 0 && now_ms() - start < 1000, "MSG_DONTWAIT does not wait");
+    struct timeval limit = {.tv_usec = 100000};
+    setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+    CHECK(write(pair[0], data, 100000) == -1 && errno == EAGAIN, "SO_SNDTIMEO");
+    close(pair[0]);
+    close(pair[1]);
+}
+
 static void *late_accept(void *arg) {
     usleep(300000);
     close(accept(*(int *) arg, NULL, NULL));
@@ -526,11 +578,14 @@ static void signal_at_the_door(void) {
     int locked = open("lock", O_CREAT | O_RDWR, 0644);
     CHECK(flock(locked, LOCK_EX) == 0, "a lock");
     atomic_int *here = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    static const char *const calls[] = {"accept", "flock", "read"};
+    static const char *const calls[] = {"accept", "flock", "read", "write"};
+    static char filler[4096];
     int pair[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "a pair");
-    for (int call = 0; call < 3; call++) {
+    for (int call = 0; call < 4; call++) {
         int stuck = 0;
+        while (call == 3 && send(pair[0], filler, sizeof(filler), MSG_DONTWAIT) > 0)
+            ;
         for (int i = 0; i < 400 && stuck < 3; i++) {
             *here = 0;
             pid_t pid = fork();
@@ -541,8 +596,10 @@ static void signal_at_the_door(void) {
                     accept(listener, NULL, NULL);
                 else if (call == 1)
                     flock(again, LOCK_EX);
-                else
+                else if (call == 2)
                     call = (int) read(pair[0], &again, 1);
+                else
+                    call = (int) write(pair[0], filler, sizeof(filler));
                 _exit(1);
             }
             while (*here == 0)
@@ -592,6 +649,7 @@ int main(void) {
     interrupted_connect(true);
     interrupted_connect(false);
     connected_once();
+    sends();
     full_unix_queue();
     many_timers();
     signal_at_the_door();
