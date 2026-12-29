@@ -705,8 +705,8 @@ int pipe_set_capacity(struct pipe *pipe, dword_t size) {
     if (more > 0)
         notify(&pipe->writable);
     unlock(&pipe->lock);
-    if (more > 0)
-        pipe_tell(pipe, POLL_WRITE);
+    // Any change of size is news to an edge-triggered epoll, as on Linux.
+    pipe_tell(pipe, POLL_WRITE);
     return (int) (slots * PIPE_PAGE_);
 }
 
@@ -1073,7 +1073,7 @@ int_t sys_pipe2(addr_t pipe_addr, int_t flags) {
         return PTR_ERR(pipe);
     int keep = flags & (O_NONBLOCK_ | O_DIRECT_);
     struct fd *ends[2];
-    ends[0] = pipe_fd_new(pipe, O_RDONLY_ | keep);
+    ends[0] = pipe_fd_new(pipe, O_RDONLY_ | (flags & O_NONBLOCK_)); // packets are the writer's
     if (ends[0] == NULL) {
         pipe_free(pipe);
         return _ENOMEM;
