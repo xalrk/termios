@@ -55,6 +55,12 @@ class Runner:
         end = time.time() + limit
         while process.poll() is None and stacks is None:
             time.sleep(0.01)
+            if self.memory(process.pid) > 1500 << 20:
+                # Stopped first: it would be gone before the debugger is there.
+                os.killpg(process.pid, 19)
+                stacks = b'\n=== MUCH MEMORY ===\n' + self.stacks(process.pid)
+                os.killpg(process.pid, 9)
+                break
             if b'LEFT' in said[process.stdout] or time.time() > end:
                 time.sleep(1)
                 stacks = self.stacks(process.pid) + self.stacks(process.pid)
@@ -64,6 +70,14 @@ class Runner:
             reader.join()
         out, err = said[process.stdout], said[process.stderr] + (stacks or b'')
         return out.decode(errors='replace'), err.decode(errors='replace'), code
+
+    @staticmethod
+    def memory(pid):
+        try:
+            with open(f'/proc/{pid}/statm') as counts:
+                return int(counts.read().split()[1]) * os.sysconf('SC_PAGESIZE')
+        except (OSError, IndexError):
+            return 0
 
     def stacks(self, pid):
         """Where the threads of an emulator that hangs are."""
