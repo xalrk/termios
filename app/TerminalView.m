@@ -496,7 +496,10 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     // moves there; without this both windows would stay blank.
     for (UIView *view = superview; view != nil; view = view.superview) {
         if ([view isKindOfClass:TerminalView.class]) {
-            ((TerminalView *) view).terminal = nil;
+            TerminalView *other = (TerminalView *) view;
+            other.terminal = nil;
+            if (other.terminalTaken != nil)
+                other.terminalTaken();
             break;
         }
     }

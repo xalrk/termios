@@ -6,6 +6,7 @@
 #import "TerminalBarLayout.h"
 #import "SessionsDashboard.h"
 #import "AppDelegate.h"
+#import "TerminalViewController.h"
 
 @interface TerminalSession ()
 @property (readwrite) BOOL ended;
@@ -69,8 +70,16 @@
 @implementation TerminalSessionRegistry
 
 static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
+// The same groups by window. The terminal a window last reported is not
+// enough to find its group: that session can end in the background, and a
+// console terminal belongs to no group.
+static NSMutableDictionary<NSString *, NSMutableArray<TerminalSession *> *> *groupsByWindow;
 
-+ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group {
++ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group window:(NSString *)window {
+    if (groupsByWindow == nil)
+        groupsByWindow = [NSMutableDictionary new];
+    if (window != nil)
+        groupsByWindow[window] = group;
     if (groups == nil) {
         groups = [NSMutableArray new];
 #if !ISH_LINUX
@@ -98,6 +107,14 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     NSUInteger index = [groups indexOfObjectIdenticalTo:group];
     if (index != NSNotFound)
         [groups removeObjectAtIndex:index];
+    for (NSString *window in groupsByWindow.allKeys) {
+        if (groupsByWindow[window] == group)
+            [groupsByWindow removeObjectForKey:window];
+    }
+}
+
++ (NSMutableArray<TerminalSession *> *)groupForWindow:(NSString *)window {
+    return window != nil ? groupsByWindow[window] : nil;
 }
 
 + (NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid {
@@ -110,17 +127,25 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     return nil;
 }
 
-+ (void)endWindowWithTerminalUUID:(NSUUID *)uuid {
-    if (uuid == nil)
-        return;
-    NSMutableArray<TerminalSession *> *group = [self groupContainingTerminalUUID:uuid];
++ (void)endWindow:(NSString *)window terminalUUID:(NSUUID *)uuid {
+    NSMutableArray<TerminalSession *> *group = [self groupForWindow:window];
+    if (group == nil && uuid != nil)
+        group = [self groupContainingTerminalUUID:uuid];
     if (group == nil) {
-        [[Terminal terminalWithUUID:uuid] destroy];
+        if (uuid != nil)
+            [[Terminal terminalWithUUID:uuid] destroy];
         return;
     }
-    for (TerminalSession *session in [group copy])
-        [session.terminal destroy];
+    // Only here, for a window closed while the app runs: a discard told at a
+    // launch can come while its screens are being restored.
+    [TerminalViewController removeSavedScreensForWindow:window];
+    NSArray<TerminalSession *> *sessions = [group copy];
+    // Emptied first: a view controller not yet released must not open a new
+    // session when it hears that its last one exited.
+    [group removeAllObjects];
     [self unregisterGroup:group];
+    for (TerminalSession *session in sessions)
+        [session.terminal destroy];
 }
 
 + (NSArray<TerminalSession *> *)allSessions {
