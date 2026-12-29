@@ -768,51 +768,13 @@ extern void gadget_rbit(void);
 // Memory gadgets
 extern void gadget_load64(void);
 extern void gadget_load32(void);
-extern void gadget_load16(void);
-extern void gadget_load8(void);
 extern void gadget_load32_sx(void);
-extern void gadget_load16_sx32(void);
-extern void gadget_load16_sx64(void);
-extern void gadget_load8_sx32(void);
-extern void gadget_load8_sx64(void);
-extern void gadget_store64(void);
-extern void gadget_store32(void);
-extern void gadget_store16(void);
-extern void gadget_store8(void);
 extern void gadget_calc_addr_imm(void);
 extern void gadget_calc_addr_reg(void);
 extern void gadget_calc_addr_base(void);
 extern void gadget_calc_addr_pc_rel(void);
 // Fused load/store gadgets (calc_addr_imm + load/store + reg transfer in one dispatch)
-extern void gadget_load64_imm(void);
-extern void gadget_load32_imm(void);
-extern void gadget_load16_imm(void);
-extern void gadget_load8_imm(void);
-extern void gadget_load32_sx_imm(void);
-extern void gadget_load64_imm_fast(void);
-extern void gadget_stp64_sp_pre(void);
-extern void gadget_ldp64_sp_post(void);
-extern void gadget_load32_imm_fast(void);
-extern void gadget_load16_imm_fast(void);
-extern void gadget_load8_imm_fast(void);
-extern void gadget_store64_imm(void);
-extern void gadget_store32_imm(void);
-extern void gadget_store64_imm_fast(void);
-extern void gadget_store32_imm_fast(void);
-extern void gadget_store16_imm_fast(void);
-extern void gadget_store8_imm_fast(void);
-extern void gadget_store16_imm(void);
-extern void gadget_store8_imm(void);
 // Fused register-offset load/store gadgets (option=3/UXTX only)
-extern void gadget_load64_reg(void);
-extern void gadget_load32_reg(void);
-extern void gadget_load16_reg(void);
-extern void gadget_load8_reg(void);
-extern void gadget_load32_sx_reg(void);
-extern void gadget_store64_reg(void);
-extern void gadget_store32_reg(void);
-extern void gadget_store16_reg(void);
-extern void gadget_store8_reg(void);
 // LDXR/STXR exclusive gadgets
 extern void gadget_ldxr(void);     // Load exclusive + save to monitor
 extern void gadget_stxr(void);     // Store exclusive via atomic CAS
@@ -831,29 +793,10 @@ extern void gadget_clrex(void);
 extern void gadget_ic_ivau(void); // invalidate translated code for a page (SMC)
 
 // Load/store pair gadgets
-extern void gadget_ldp64(void);
-extern void gadget_ldp32(void);
-extern void gadget_ldpsw(void);
 extern void gadget_ldxp_c(void);
 extern void gadget_stxp_c(void);
-extern void gadget_stp64(void);
-extern void gadget_stp32(void);
 // Fused load/store pair with signed-offset addressing
-extern void gadget_ldp64_imm(void);
-extern void gadget_ldp32_imm(void);
-extern void gadget_ldpsw_imm(void);
-extern void gadget_stp64_imm(void);
-extern void gadget_stp32_imm(void);
-extern void gadget_ldp64_imm_fast(void);
-extern void gadget_stp64_imm_fast(void);
-extern void gadget_ldp32_imm_fast(void);
-extern void gadget_ldpsw_imm_fast(void);
-extern void gadget_stp32_imm_fast(void);
 // SP-relative fused load/store gadgets (rn==31, rd/rt!=31)
-extern void gadget_load64_sp_imm(void);
-extern void gadget_load32_sp_imm(void);
-extern void gadget_store64_sp_imm(void);
-extern void gadget_store32_sp_imm(void);
 // Fused ADRP+ADD gadget
 extern void gadget_fused_adrp_add(void);
 // Fused CMP_reg + B.cond gadgets (64-bit, rd=31)
@@ -896,6 +839,12 @@ EACH_COND(G, csinv_x) EACH_COND(G, csinv_w) EACH_COND(G, csneg_x) EACH_COND(G, c
 EACH_COND(G, ccmp_x) EACH_COND(G, ccmp_w) EACH_COND(G, ccmpi_x) EACH_COND(G, ccmpi_w)
 EACH_B(G, cmp_x_b) EACH_B(G, cmp_w_b) EACH_B(G, cmpi_x_b) EACH_B(G, cmpi_w_b)
 EACH_B(G, subs_x_b) EACH_B(G, subs_w_b) EACH_B(G, subsi_x_b) EACH_B(G, subsi_w_b)
+#define EACH_FORM(M, op) M(op##_imm) M(op##_pre) M(op##_post) M(op##_r) M(op##_u) M(op##_s)
+#define EACH_PAIR_FORM(M, op) M(op##_imm) M(op##_pre) M(op##_post)
+EACH_FORM(G, strb) EACH_FORM(G, ldrb) EACH_FORM(G, ldrsbx) EACH_FORM(G, ldrsbw)
+EACH_FORM(G, strh) EACH_FORM(G, ldrh) EACH_FORM(G, ldrshx) EACH_FORM(G, ldrshw)
+EACH_FORM(G, strw) EACH_FORM(G, ldrw) EACH_FORM(G, ldrswx) EACH_FORM(G, strx) EACH_FORM(G, ldrx)
+EACH_PAIR_FORM(G, stpw) EACH_PAIR_FORM(G, ldpw) EACH_PAIR_FORM(G, ldpswx) EACH_PAIR_FORM(G, stpx) EACH_PAIR_FORM(G, ldpx)
 G(tst_x_beq) G(tst_x_bne) G(tst_w_beq) G(tst_w_bne) G(tsti_x_beq) G(tsti_x_bne) G(tsti_w_beq) G(tsti_w_bne)
 G(cbz_x) G(cbz_w) G(cbnz_x) G(cbnz_w) G(tbz) G(tbnz)
 #undef G
@@ -916,6 +865,16 @@ static void (*const slot_ccmp[2][2][14])(void) = {
 static void (*const slot_subs_bcond[2][2][2][14])(void) = {
     {{{EACH_B(P, cmp_w_b)}, {EACH_B(P, cmp_x_b)}}, {{EACH_B(P, subs_w_b)}, {EACH_B(P, subs_x_b)}}},
     {{{EACH_B(P, cmpi_w_b)}, {EACH_B(P, cmpi_x_b)}}, {{EACH_B(P, subsi_w_b)}, {EACH_B(P, subsi_x_b)}}}};
+enum { FORM_IMM, FORM_PRE, FORM_POST, FORM_INDEX, FORM_INDEX_U, FORM_INDEX_S };
+#define FORMS(op) {EACH_FORM(P, op)}
+// Loads and stores: [size][opc][form], as in the instructions
+static void (*const slot_access[4][4][6])(void) = {
+    {FORMS(strb), FORMS(ldrb), FORMS(ldrsbx), FORMS(ldrsbw)}, {FORMS(strh), FORMS(ldrh), FORMS(ldrshx), FORMS(ldrshw)},
+    {FORMS(strw), FORMS(ldrw), FORMS(ldrswx)}, {FORMS(strx), FORMS(ldrx)}};
+// Pairs: [opc][load][form]
+static void (*const slot_pair[3][2][3])(void) = {
+    {{EACH_PAIR_FORM(P, stpw)}, {EACH_PAIR_FORM(P, ldpw)}}, {{NULL}, {EACH_PAIR_FORM(P, ldpswx)}},
+    {{EACH_PAIR_FORM(P, stpx)}, {EACH_PAIR_FORM(P, ldpx)}}};
 // Test and branch: [immediate][64 bits][EQ or NE]
 static void (*const slot_tst_bcond[2][2][2])(void) = {
     {{P(tst_w_beq) P(tst_w_bne)}, {P(tst_x_beq) P(tst_x_bne)}},
@@ -950,7 +909,7 @@ static void gen(struct gen_state *state, unsigned long thing) {
 // the standalone save of the retry PC is the last thing in the stream, the
 // gadget's other entry, which saves it itself, takes its place.
 #define GADGET_PC_ENTRY 8
-static void gen_mem(struct gen_state *state, void *gadget) {
+static void gen_mem(struct gen_state *state, void (*gadget)(void)) {
     if (!state->oom && state->saved_pc_end != 0 && state->size == state->saved_pc_end) {
         state->size -= 2;
         gen(state, (unsigned long) gadget - GADGET_PC_ENTRY);
@@ -1634,6 +1593,9 @@ static int try_fuse_ldr64_cbz64(struct gen_state *state, uint32_t rn, uint32_t r
     unsigned long fake_fallthrough = (unsigned long)state->ip | (1UL << 63);
 
     ARM64_FUSION_STAT_INC(arm64_fusion_ldr64_cbz64_count);
+    // This one takes the retry PC after its operands.
+    if (!state->oom && state->saved_pc_end != 0 && state->size == state->saved_pc_end)
+        state->size -= 2;
     gen(state, (unsigned long)(is_cbnz ? gadget_fused_ldr64_cbnz_imm : gadget_fused_ldr64_cbz_imm));
     gen(state, rt | (rn << 8) | ((uint64_t)imm12 << 16));
     gen(state, state->orig_ip);
@@ -2788,63 +2750,18 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
  * Loads and Stores
  */
 
-// A load or store of a general register at a signed offset from rn, in one
-// gadget: [gadget addr][rt | rn<<8 | offset<<16]. Everything but sign-extending
-// loads of 8 and 16 bits.
-static void gen_ldst_imm(struct gen_state *state, uint32_t rn, uint32_t rt, uint32_t size,
-        bool is_load, bool sign_extend, int64_t offset) {
-    bool fast = rn != 31 && rt != 31;
-    bool sp_fast = rn == 31 && rt != 31;
-    void *gadget;
-    if (is_load) {
-        switch (size) {
-            case 0: gadget = fast ? gadget_load8_imm_fast : gadget_load8_imm; break;
-            case 1: gadget = fast ? gadget_load16_imm_fast : gadget_load16_imm; break;
-            case 2: gadget = sign_extend ? gadget_load32_sx_imm :
-                             fast ? gadget_load32_imm_fast :
-                             sp_fast ? gadget_load32_sp_imm : gadget_load32_imm; break;
-            default: gadget = fast ? gadget_load64_imm_fast :
-                              sp_fast ? gadget_load64_sp_imm : gadget_load64_imm; break;
-        }
-    } else {
-        switch (size) {
-            case 0: gadget = fast ? gadget_store8_imm_fast : gadget_store8_imm; break;
-            case 1: gadget = fast ? gadget_store16_imm_fast : gadget_store16_imm; break;
-            case 2: gadget = fast ? gadget_store32_imm_fast :
-                             sp_fast ? gadget_store32_sp_imm : gadget_store32_imm; break;
-            default: gadget = fast ? gadget_store64_imm_fast :
-                              sp_fast ? gadget_store64_sp_imm : gadget_store64_imm; break;
-        }
-    }
-    uint64_t param = rt | ((uint64_t) rn << 8) | ((uint64_t) offset << 16);
-    if (gadget == gadget_load64_imm_fast) {
-        // This one takes the retry PC after its operands.
-        if (!state->oom && state->saved_pc_end != 0 && state->size == state->saved_pc_end)
-            state->size -= 2;
-        state->saved_pc_end = 0;
-        gen(state, (unsigned long) gadget);
-        gen(state, param);
-        gen(state, state->orig_ip);
-        return;
-    }
-    gen_mem(state, gadget);
-    gen(state, param);
+// A load or store of a general register at a signed offset from rn.
+static void gen_access(struct gen_state *state, uint32_t size, uint32_t opc, int form,
+        uint32_t rt, uint32_t rn, int64_t offset) {
+    gen_mem(state, slot_access[size][opc][form]);
+    gen(state, (opc != 0 ? slot_dst(rt) : slot_src(rt)) | SLOT(rn) << 8 | (uint64_t) offset << 16);
 }
 
 static int gen_ldst(struct gen_state *state, uint32_t insn) {
-    // Normal-register LDR X unsigned-immediate saves its retry PC in the load
-    // gadget itself (as does its LDR+CBZ/CBNZ fusion). Avoid a separate gadget
-    // dispatch and code-stream pointer for this common case. All other memory
-    // instructions start with the standalone save, which gen_mem folds into the
-    // gadget that follows it.
-    state->saved_pc_end = 0;
-    bool inline_load64_pc = (insn & 0xffc00000) == 0xf9400000 &&
-                           ((insn >> 5) & 0x1f) != 31 && (insn & 0x1f) != 31;
-    if (!inline_load64_pc) {
-        gen(state, (unsigned long) gadget_set_jit_saved_pc);
-        gen(state, state->orig_ip);
-        state->saved_pc_end = state->size;
-    }
+    // The PC to retry comes first; gen_mem folds it into the gadget after it.
+    gen(state, (unsigned long) gadget_set_jit_saved_pc);
+    gen(state, state->orig_ip);
+    state->saved_pc_end = state->size;
     uint32_t op0 = (insn >> 28) & 0xf;
 
     // Atomic memory operations (LSE): LDADD/LDCLR/LDEOR/LDSET/LDUMAX/LDUMIN/LDSMAX/LDSMIN/SWP
@@ -3082,37 +2999,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                 return 0;
         }
 
-        // Use fused gadgets for non-sign-extending loads and all stores
-        // Sign-extending 8/16-bit loads are less common, keep as 3-gadget
-        bool use_fused = true;
-        if (is_load && sign_extend && size < 2)
-            use_fused = false;
-
-        if (use_fused) {
-            gen_ldst_imm(state, rn, rt, size, is_load, sign_extend, (int64_t) offset);
-        } else {
-            // Fallback 3-gadget path for sign-extending 8/16-bit loads
-            gen_mem(state, gadget_calc_addr_imm);
-            uint64_t param = rn | ((uint64_t)offset << 8);
-            gen(state, param);
-
-            bool extend_to_64 = (opc == 2);
-            void *gadget;
-            switch (size) {
-                case 0:
-                    gadget = extend_to_64 ? gadget_load8_sx64 : gadget_load8_sx32;
-                    break;
-                case 1:
-                    gadget = extend_to_64 ? gadget_load16_sx64 : gadget_load16_sx32;
-                    break;
-                default:
-                    gen_interrupt(state, INT_UNDEFINED);
-                    return 0;
-            }
-            gen(state, (unsigned long) gadget);
-            gen(state, (unsigned long) gadget_store_reg);
-            gen(state, rt);
+        if (slot_access[size][opc][FORM_IMM] == NULL) {
+            gen_interrupt(state, INT_UNDEFINED);
+            return 0;
         }
+        gen_access(state, size, opc, FORM_IMM, rt, rn, (int64_t) offset);
         return 1;
     }
 
@@ -3173,90 +3064,17 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         if (size == 3 && opc == 2 && V == 0)
             return 1;
 
-        // Calculate shift amount based on size and S bit
-        uint32_t shift = S ? size : 0;
-
-        bool is_load = (opc == 1) || (opc == 2) || (opc == 3);
-        bool sign_extend = (opc >= 2);
-        bool extend_to_64 = (opc == 2);
-
-        // Use fused reg-offset gadgets for option==3 (UXTX/LSL, no extend)
-        // Sign-extending 8/16-bit loads are rare with register offset, keep as 3-gadget
-        bool use_fused_reg = (option == 3);
-        if (is_load && sign_extend && size < 2)
-            use_fused_reg = false;
-
-        if (use_fused_reg) {
-            uint64_t fused_param = rt | ((uint64_t)rn << 8) | ((uint64_t)rm << 16) | ((uint64_t)shift << 24);
-
-            if (is_load) {
-                void *gadget;
-                switch (size) {
-                    case 0: gadget = gadget_load8_reg; break;
-                    case 1: gadget = gadget_load16_reg; break;
-                    case 2: gadget = sign_extend ? gadget_load32_sx_reg : gadget_load32_reg; break;
-                    case 3: gadget = gadget_load64_reg; break;
-                    default: gen_interrupt(state, INT_UNDEFINED); return 0;
-                }
-                gen_mem(state, gadget);
-                gen(state, fused_param);
-            } else {
-                void *gadget;
-                switch (size) {
-                    case 0: gadget = gadget_store8_reg; break;
-                    case 1: gadget = gadget_store16_reg; break;
-                    case 2: gadget = gadget_store32_reg; break;
-                    case 3: gadget = gadget_store64_reg; break;
-                    default: gen_interrupt(state, INT_UNDEFINED); return 0;
-                }
-                gen_mem(state, gadget);
-                gen(state, fused_param);
-            }
-        } else {
-            // Fallback 3-gadget path for extend types other than UXTX,
-            // and for sign-extending 8/16-bit loads
-            gen_mem(state, gadget_calc_addr_reg);
-            gen(state, rn | (rm << 8) | (option << 16) | (shift << 24));
-
-            if (is_load) {
-                void *gadget;
-                switch (size) {
-                    case 0:
-                        gadget = sign_extend ? (extend_to_64 ? gadget_load8_sx64 : gadget_load8_sx32) : gadget_load8;
-                        break;
-                    case 1:
-                        gadget = sign_extend ? (extend_to_64 ? gadget_load16_sx64 : gadget_load16_sx32) : gadget_load16;
-                        break;
-                    case 2:
-                        gadget = sign_extend ? gadget_load32_sx : gadget_load32;
-                        break;
-                    case 3:
-                        gadget = gadget_load64;
-                        break;
-                    default:
-                        gen_interrupt(state, INT_UNDEFINED);
-                        return 0;
-                }
-                gen(state, (unsigned long) gadget);
-                gen(state, (unsigned long) gadget_store_reg);
-                gen(state, rt);
-            } else {
-                gen(state, (unsigned long) gadget_load_reg);
-                gen(state, rt);
-
-                void *gadget;
-                switch (size) {
-                    case 0: gadget = gadget_store8; break;
-                    case 1: gadget = gadget_store16; break;
-                    case 2: gadget = gadget_store32; break;
-                    case 3: gadget = gadget_store64; break;
-                    default:
-                        gen_interrupt(state, INT_UNDEFINED);
-                        return 0;
-                }
-                gen(state, (unsigned long) gadget);
-            }
+        if (slot_access[size][opc][FORM_INDEX] == NULL || !(option & 2)) {
+            gen_interrupt(state, INT_UNDEFINED);
+            return 0;
         }
+
+        // A 32-bit index goes to the top and comes back down, less the shift.
+        uint32_t shift = S ? size : 0;
+        bool whole = option & 1;
+        gen_mem(state, slot_access[size][opc][whole ? FORM_INDEX : option >> 2 ? FORM_INDEX_S : FORM_INDEX_U]);
+        gen(state, (opc != 0 ? slot_dst(rt) : slot_src(rt)) | SLOT(rn) << 8 | slot_src(rm) << 16 |
+                   (uint64_t) (whole ? shift : 32) << 24 | (uint64_t) (32 - shift) << 32);
         return 1;
     }
 
@@ -3277,7 +3095,6 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         // opc=00 is W LDP/STP, opc=10 is X LDP/STP, and opc=01 with L=1
         // is LDPSW (two sign-extending 32-bit loads into X registers).
         // opc=01 stores and opc=11 GPR pairs are unallocated.
-        bool is_ldpsw = (!V && L && opc == 1);
         bool is64 = (V && opc == 1) || (!V && opc == 2);  // SIMD D or GPR X pair
         int64_t offset = (int64_t)imm7 * (is64 ? 8 : 4);
 
@@ -3358,67 +3175,9 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        // Fused path for signed-offset mode (most common LDP/STP encoding)
-        if (is_offset) {
-            int16_t off16 = (int16_t)offset;
-            uint64_t param = (uint64_t)(rt & 0x1f)
-                           | ((uint64_t)(rt2 & 0x1f) << 8)
-                           | ((uint64_t)(rn & 0x1f) << 16)
-                           | (((uint64_t)(uint16_t)off16) << 24);
-            bool fast_pair = rn != 31 && rt != 31 && rt2 != 31;
-            void *gadget;
-            if (L) {
-                if (is_ldpsw)
-                    gadget = fast_pair ? gadget_ldpsw_imm_fast : gadget_ldpsw_imm;
-                else
-                    gadget = fast_pair ? (is64 ? gadget_ldp64_imm_fast : gadget_ldp32_imm_fast)
-                                       : (is64 ? gadget_ldp64_imm : gadget_ldp32_imm);
-            } else {
-                gadget = fast_pair ? (is64 ? gadget_stp64_imm_fast : gadget_stp32_imm_fast)
-                                   : (is64 ? gadget_stp64_imm : gadget_stp32_imm);
-            }
-            gen_mem(state, gadget);
-            gen(state, param);
-            return 1;
-        }
-
-        if (is64 && rn == 31 && rt != 31 && rt2 != 31 && (L ? is_post : is_pre)) {
-            gen_mem(state, L ? gadget_ldp64_sp_post : gadget_stp64_sp_pre);
-            gen(state, rt | ((uint64_t) rt2 << 8) | ((uint64_t) (uint16_t) offset << 24));
-            return 1;
-        }
-
-        // Pre/post-indexed: use separate calc_addr + ldp/stp + writeback
-
-        // Step 1: Calculate address
-        if (is_post) {
-            // Post-indexed: use base register directly
-            gen_mem(state, gadget_calc_addr_base);
-            gen(state, rn);
-        } else {
-            // Pre-indexed: add offset to base
-            gen_mem(state, gadget_calc_addr_imm);
-            gen(state, rn | ((uint64_t)offset << 8));
-        }
-
-        // Step 2: Perform the load/store pair
-        if (L) {
-            gen(state, (unsigned long) (is_ldpsw ? gadget_ldpsw : (is64 ? gadget_ldp64 : gadget_ldp32)));
-        } else {
-            gen(state, (unsigned long) (is64 ? gadget_stp64 : gadget_stp32));
-        }
-        gen(state, rt | (rt2 << 8));
-
-        // Step 3: Writeback for pre/post-indexed
-        if (is_post) {
-            gen(state, (unsigned long) gadget_update_base);
-            gen(state, rn | ((uint64_t)offset << 8));
-        } else {
-            // Pre-indexed: writeback calculated address
-            gen(state, (unsigned long) gadget_writeback_addr);
-            gen(state, rn);
-        }
-
+        gen_mem(state, slot_pair[opc][L][is_offset ? FORM_IMM : is_pre ? FORM_PRE : FORM_POST]);
+        gen(state, (L ? slot_dst(rt) | slot_dst(rt2) << 8 : slot_src(rt) | slot_src(rt2) << 8) |
+                   SLOT(rn) << 16 | (uint64_t) offset << 24);
         return 1;
     }
 
@@ -3516,92 +3275,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        bool is_pre_indexed = (mode == 3);
-        bool is_unscaled = (mode == 0);  // STUR/LDUR - offset applied, no writeback
-        bool is_load = (opc == 1) || (opc == 2) || (opc == 3);
-
-        // One gadget for the access, and one for the base register if it
-        // changes. Using the base for the value too is unpredictable then;
-        // that and the loads that gen_ldst_imm lacks keep the steps below.
-        if ((is_unscaled || rn != rt) && !(is_load && opc >= 2 && size < 2)) {
-            gen_ldst_imm(state, rn, rt, size, is_load, opc >= 2, mode == 1 ? 0 : imm9);
-            if (!is_unscaled) {
-                gen(state, (unsigned long) gadget_update_base);
-                gen(state, rn | ((int64_t) imm9 << 8));
-            }
-            return 1;
+        if (slot_access[size][opc][FORM_IMM] == NULL) {
+            gen_interrupt(state, INT_UNDEFINED);
+            return 0;
         }
-
-        // Calculate address:
-        // - mode=0 (unscaled): address = base + offset (no writeback)
-        // - mode=1 (post-indexed): address = base (base+offset for writeback)
-        // - mode=3 (pre-indexed): address = base + offset (same for writeback)
-        if (is_pre_indexed || is_unscaled) {
-            // Pre-indexed or unscaled: address = base + offset
-            gen_mem(state, gadget_calc_addr_imm);
-            gen(state, rn | ((int64_t)(int32_t)imm9 << 8));
-        } else {
-            // Post-indexed: address = base only
-            gen_mem(state, gadget_calc_addr_base);
-            gen(state, rn);
-        }
-
-        if (is_load) {
-            void *gadget;
-            bool sign_extend = (opc >= 2);
-            bool extend_to_64 = (opc == 2);
-
-            switch (size) {
-                case 0:  // Byte
-                    gadget = sign_extend ? (extend_to_64 ? gadget_load8_sx64 : gadget_load8_sx32) : gadget_load8;
-                    break;
-                case 1:  // Halfword
-                    gadget = sign_extend ? (extend_to_64 ? gadget_load16_sx64 : gadget_load16_sx32) : gadget_load16;
-                    break;
-                case 2:  // Word
-                    gadget = sign_extend ? gadget_load32_sx : gadget_load32;
-                    break;
-                case 3:  // Doubleword
-                    gadget = gadget_load64;
-                    break;
-                default:
-                    gen_interrupt(state, INT_UNDEFINED);
-                    return 0;
-            }
-            gen(state, (unsigned long) gadget);
-            gen(state, (unsigned long) gadget_store_reg);
-            gen(state, rt);
-        } else {
-            // Store
-            gen(state, (unsigned long) gadget_load_reg);
-            gen(state, rt);
-
-            void *gadget;
-            switch (size) {
-                case 0: gadget = gadget_store8; break;
-                case 1: gadget = gadget_store16; break;
-                case 2: gadget = gadget_store32; break;
-                case 3: gadget = gadget_store64; break;
-                default:
-                    gen_interrupt(state, INT_UNDEFINED);
-                    return 0;
-            }
-            gen(state, (unsigned long) gadget);
-        }
-
-        // Writeback to base register (only for pre/post-indexed, not unscaled)
-        if (!is_unscaled) {
-            if (is_pre_indexed) {
-                // Pre-indexed: base = address (which is base + offset)
-                gen(state, (unsigned long) gadget_writeback_addr);
-                gen(state, rn);
-            } else {
-                // Post-indexed: base = base + offset
-                gen(state, (unsigned long) gadget_update_base);
-                gen(state, rn | ((int64_t)(int32_t)imm9 << 8));
-            }
-        }
-
+        gen_access(state, size, opc, mode == 0 ? FORM_IMM : mode == 3 ? FORM_PRE : FORM_POST, rt, rn, imm9);
         return 1;
     }
 
@@ -3660,12 +3338,12 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             // Guest threads share host memory, so real barriers are required.
             if (L) {
                 // LDAR (load-acquire): load + DMB after
-                gen_ldst_imm(state, rn, rt, size, true, false, 0);
+                gen_access(state, size, 1, FORM_IMM, rt, rn, 0);
                 gen(state, (unsigned long) gadget_dmb);
             } else {
                 // STLR (store-release): DMB before + store
                 gen(state, (unsigned long) gadget_dmb);
-                gen_ldst_imm(state, rn, rt, size, false, false, 0);
+                gen_access(state, size, 0, FORM_IMM, rt, rn, 0);
                 // No Rs writeback for STLR/STLLR (non-exclusive)
             }
         } else if (L) {
