@@ -158,6 +158,23 @@ tl_apply_pending() {
     { tl_apply_locked "$1"; } 9<>"$_lock"
 }
 
+# The installation itself, in a shell of its own that keeps the lock (9) until
+# it is over, also when the session's script is gone before that. The programs
+# it runs do not get the lock: a service or an agent they leave running would
+# hold it long after them. The exit at the end keeps that shell from turning
+# into the last program.
+tl_install() (
+    trap 'TL_STOPPED=1' INT QUIT
+    if ! command -v doas >/dev/null 2>&1; then
+        apk add --quiet doas 9>&- || [ -n "$TL_STOPPED" ] ||
+            tl_say "doas could not be installed: sudo approves on the screen only"
+    fi
+    [ -z "$TL_STOPPED" ] || exit 1
+    # shellcheck disable=SC2086 # one profile per word
+    TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles 9>&-
+    exit $?
+)
+
 tl_apply_locked() {
     _profiles=$(cat "$TL_PENDING" 2>/dev/null)
     tl_valid_profiles "$_profiles" || _profiles=base
@@ -207,12 +224,7 @@ tl_apply_locked() {
     # lists a package as installed only once its files are in place, and the
     # lock on its database ends with it too.
     tl_say "installing the chosen tools: $_profiles"
-    if ! command -v doas >/dev/null 2>&1; then
-        apk add --quiet doas || [ -n "$TL_STOPPED" ] ||
-            tl_say "doas could not be installed: sudo approves on the screen only"
-    fi
-    # shellcheck disable=SC2086 # one profile per word
-    if [ -z "$TL_STOPPED" ] && TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles; then
+    if tl_install "$1"; then
         rm -f "$TL_PENDING"
         tl_say "setup finished"
     elif [ -n "$TL_STOPPED" ]; then

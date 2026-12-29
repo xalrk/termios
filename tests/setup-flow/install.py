@@ -227,6 +227,23 @@ def second_session(box):
     box.complete(box.session(), 'after an orphan')
 
 
+def left_running(box):
+    """What a failed installation leaves running does not count as one."""
+    box.write('profiles/tools.sh', PROFILE.replace(
+        'ts_apk_add three', '{ sleep 300 & echo $! > "$T/left"; } && ts_apk_add three && false'))
+    text = box.session()
+    left = int(box.read('left'))
+    try:
+        check('some tools did not install' in text, 'the failure is not said', text)
+        check(os.path.exists(box.path('state/pending-profiles')), 'nothing pending after a failure')
+        os.kill(left, 0)
+        box.write('profiles/tools.sh', PROFILE)
+        box.complete(box.session(), 'beside a program left running')
+        os.kill(left, 0)
+    finally:
+        os.kill(left, signal.SIGKILL)
+
+
 def many(box):
     """Eight sessions at once, as when Termios opens the tabs of last time."""
     box.stop_at('half-one')
@@ -337,7 +354,7 @@ def main():
     if not shells:
         shells = ['sh'] + (['busybox sh'] if looks_in_path('busybox') else [])
     for shell in shells:
-        for test in (cut_off, second_session, many, interrupted, slow_network, leftovers):
+        for test in (cut_off, second_session, left_running, many, interrupted, slow_network, leftovers):
             box = Box(shell)
             try:
                 test(box)
