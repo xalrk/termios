@@ -126,7 +126,7 @@ jobs:
             checks: >-
               git-clone git-status git-log git-commit git-status-default git-status-tuned git-gc
               git-clone-https curl-https find-rg stdout-guest-file cli-stdout-file tmux
-              setup-rerun doctor login-hint install-cut-off archive-install ssh-localhost gh-api sqlite-queries
+              setup-rerun doctor login-hint install-cut-off broken-shell archive-install ssh-localhost gh-api sqlite-queries
               glibc-hello glibc-jq agent-doctor
             answers: |
               TERMIOS_SETUP_SHELL=bash

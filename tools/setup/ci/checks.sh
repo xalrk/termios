@@ -70,6 +70,7 @@ zig-build|zig|3600|900|zig build-exe of hello world with an empty cache, then ru
 java-hello|java|1800|300|javac and java of hello world
 login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
 install-cut-off|base|900|300|a first installation of tools ended in the middle five times, then finished by the next session
+broken-shell|base|300|60|login-as for a user whose login shell is gone, empty, or without its loader starts ash as that user
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
 agent-doctor|agent-cli|600|60|termios setup doctor agent
 redis-service|base|600|60|redis as a termios service: start, PING, SET and GET on 127.0.0.1 with the password, refused without it, stop
@@ -401,6 +402,37 @@ PY
                 apk info -e gnupg gawk || _rc=1
             apk del --quiet gnupg gawk
             rm -rf "$_s" "$_p/cut-off.sh"
+            return $_rc ;;
+        broken-shell)
+            # With the real su, env, and loader. The session's commands come
+            # on standard input; /bin/true stands for login.
+            _s=/tmp/broken-shell
+            rm -rf "$_s"
+            mkdir -p "$_s/state" && chmod 755 "$_s"
+            adduser -D -s "$_s/shell" shelltest || return 1
+            _rc=0
+            for _case in gone empty not-executable no-loader fine; do
+                rm -f "$_s/shell"
+                case $_case in
+                    empty) : > "$_s/shell" ;;
+                    no-loader) sed 's/ld-musl-/ld-gone-/' /bin/busybox > "$_s/shell" ;;
+                    not-executable|fine) printf '#!/bin/sh\n' > "$_s/shell" ;;
+                esac
+                case $_case in gone|not-executable) ;; *) chmod 755 "$_s/shell" ;; esac
+                echo 'echo "$(id -un) $0 $SHELL $HOME $(pwd)"' |
+                    TERMIOS_LOGIN_STATE=$_s/state TERMIOS_LOGIN_PROGRAM=/bin/true \
+                        sh /usr/local/libexec/termios/login-as shelltest > "$_s/out" 2>&1
+                echo "$_case:"
+                cat "$_s/out"
+                if [ "$_case" = fine ]; then
+                    [ ! -s "$_s/out" ] || _rc=1
+                else
+                    grep -qxF "termios: the login shell $_s/shell cannot be run; this session starts /bin/ash instead" "$_s/out" &&
+                        grep -qxF -e 'shelltest -ash /bin/ash /home/shelltest /home/shelltest' "$_s/out" || _rc=1
+                fi
+            done
+            deluser --remove-home shelltest
+            rm -rf "$_s"
             return $_rc ;;
         archive-install)
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup

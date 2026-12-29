@@ -109,4 +109,54 @@ printf 'user=dev\nhash=%s\nprofiles=base;reboot $(x)\n' "$HASH" > "$T/run/reques
 ONLINE=0 run dev
 grep -qx 'base' "$T/state/pending-profiles" || fail "profile names not checked"
 
+# 6. A login shell that cannot be run: the user gets ash (sh where there is
+# none), as themselves. The stand-in su runs the check and records the rest.
+cat > "$T/bin/su" <<STUB
+#!/bin/sh
+printf 'su' >> "$LOG"
+for a in "\$@"; do printf ' [%s]' "\$a" >> "$LOG"; done
+printf '\n' >> "$LOG"
+[ ! -e "$T/no-su" ] || exit 127
+[ "\$3" != -c ] || exec "\$2" -c "\$4" "\$6"
+STUB
+chmod +x "$T/bin/su"
+printf '#!/bin/sh\necho "$*" > "%s/ran"\nexit 1\n' "$T" > "$T/shell-ok"
+printf '#!/bin/sh\nexec sleep 30\n' > "$T/shell-waits"
+printf '#!/nowhere/loader\n' > "$T/shell-no-loader"
+printf '#!/bin/sh\n' > "$T/shell-not-executable"
+printf '#!/bin/sh\nexit 127\n' > "$T/shell-no-library"
+chmod +x "$T/shell-ok" "$T/shell-waits" "$T/shell-no-loader" "$T/shell-no-library"
+mkdir "$T/shell-folder"
+ash=/bin/ash
+[ -x "$ash" ] || ash=/bin/sh
+with_shell() {
+    echo "dev2:x:1001:1001::/home/dev2:$1" > "$T/etc/passwd"
+    : > "$LOG"
+    run dev2
+    [ "$(cat "$T/etc/passwd")" = "dev2:x:1001:1001::/home/dev2:$1" ] || fail "$1: passwd changed"
+    ! grep -q '\[root\]' "$LOG" || fail "$1: something for root"
+}
+rm -f "$T/state/pending-profiles"
+for shell in shell-gone shell-no-loader shell-not-executable shell-no-library shell-folder; do
+    with_shell "$T/$shell"
+    [ "$(tail -n 1 "$LOG")" = "su [-l] [-s] [$ash] [dev2]" ] || fail "$shell: not ash as the user"
+    ! grep -q '^login' "$LOG" || fail "$shell: login too"
+    grep -qxF "termios: the login shell $T/$shell cannot be run; this session starts $ash instead" "$T/out" ||
+        fail "$shell: message"
+done
+for shell in shell-ok shell-waits; do
+    with_shell "$T/$shell"
+    [ "$(tail -n 1 "$LOG")" = "login [-f] [dev2]" ] || fail "$shell: not the user's shell"
+    [ ! -s "$T/out" ] || fail "$shell: says something"
+done
+grep -qx -- '--version' "$T/ran" || fail "the shell was not tried with --version"
+for shell in /bin/ash /bin/sh ''; do
+    with_shell "$shell"
+    [ "$(cat "$LOG")" = "login [-f] [dev2]" ] || fail "'$shell': more than a login"
+done
+# su itself failing says nothing about the shell.
+: > "$T/no-su"
+with_shell "$T/shell-gone"
+[ "$(tail -n 1 "$LOG")" = "login [-f] [dev2]" ] || fail "a broken su counts as a broken shell"
+
 echo "setup-flow-login-ok"

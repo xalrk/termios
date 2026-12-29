@@ -8,7 +8,7 @@
 #      SHA-512 crypt hash, never in clear), the first time;
 #   2. installs the tools chosen on the setup screen, with visible progress,
 #      when they are still pending and the network answers;
-#   3. logs USER in.
+#   3. logs USER in, with ash when their login shell cannot be run.
 # Run by anyone else it only logs in.
 
 # The app starts this with no PATH of its own: a fixed one, so that the
@@ -36,7 +36,7 @@ tl_user_exists() {
 # Reads KEY=VALUE lines of the request file into TL_R_USER, TL_R_HASH and
 # TL_R_PROFILES. Values are data: nothing in them is run.
 tl_read_request() {
-    TL_R_USER= TL_R_HASH= TL_R_PROFILES=
+    TL_R_USER='' TL_R_HASH='' TL_R_PROFILES=''
     while IFS= read -r _line || [ -n "$_line" ]; do
         case $_line in
             user=*) TL_R_USER=${_line#user=} ;;
@@ -236,6 +236,50 @@ tl_apply_locked() {
     return 0
 }
 
+# Whether USER's login shell $2 can be run, found out by running it once with
+# --version, as USER. A file that is there and executable is not enough: its
+# loader or one of its libraries can be missing, or it can be empty. env runs
+# the file itself and never as a script of sh, so it fails where login would:
+# with 127 for a file or loader that is missing (musl's loader says the same
+# for a library), 126 for anything else. Every other end, also one by the
+# time limit, means that the shell started.
+tl_shell_runs() {
+    case $2 in
+        ''|/bin/ash|/bin/sh) return 0 ;; # login takes /bin/sh for none
+    esac
+    _limit=
+    ! command -v timeout >/dev/null 2>&1 || _limit='timeout -s KILL 5'
+    # "started" comes from su's side: without it, su is what failed.
+    # shellcheck disable=SC2016,SC2086 # for the inner sh; words of a command
+    _said=$($_limit su -s /bin/sh -c 'echo started; exec env "$0" --version >/dev/null' "$1" "$2" \
+        </dev/null 2>/dev/null)
+    case $?:$_said in
+        126:started|127:started) return 1 ;;
+    esac
+    return 0
+}
+
+# Logs USER in. With a login shell that cannot be run, login would end at
+# once and Termios would start the next session, so the user gets ash then,
+# in the same way: as USER, with a login's environment and the terminal
+# theirs. /etc/passwd stays as it is.
+tl_login() {
+    _shell=$(grep "^$1:" /etc/passwd 2>/dev/null | head -n 1)
+    _shell=${_shell##*:}
+    trap : INT QUIT # Ctrl-C ends the check only; exec takes the trap back
+    if ! tl_shell_runs "$1" "$_shell"; then
+        _other=/bin/ash
+        [ -x "$_other" ] || _other=/bin/sh
+        tl_say "the login shell $_shell cannot be run; this session starts $_other instead"
+        _tty=$(tty 2>/dev/null)
+        case $_tty in
+            /dev/*) chown "$1:" "$_tty" && chmod 600 "$_tty" ;;
+        esac
+        exec su -l -s "$_other" "$1"
+    fi
+    exec "$TL_LOGIN" -f "$1"
+}
+
 main() {
     _user=$1
     if [ "$(id -u)" != 0 ]; then
@@ -246,10 +290,10 @@ main() {
     fi
     if tl_valid_name "$_user" && tl_user_exists "$_user"; then
         tl_apply_pending "$_user"
-        exec "$TL_LOGIN" -f "$_user"
+        tl_login "$_user"
     fi
     tl_say "user ${_user:-?} does not exist on this system; the session starts as root"
-    exec "$TL_LOGIN" -f root
+    tl_login root
 }
 
 main "$@"
