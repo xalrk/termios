@@ -28,10 +28,13 @@ static const NSUInteger kHistoryEntryLimit = 16 * 1024;
         textView.layer.cornerRadius = 8;
         textView.textContainerInset = UIEdgeInsetsMake(8, 4, 8, 4);
         textView.accessibilityLabel = @"Compose";
-        // Normal text editing, unlike the terminal: autocorrect, prediction,
-        // smart punctuation follow the user's keyboard settings.
+        // Normal text editing, unlike the terminal: autocorrect and prediction
+        // follow the user's keyboard settings. Not so what would change a
+        // command: curly quotes, long dashes, and capitals.
         textView.autocorrectionType = UITextAutocorrectionTypeDefault;
-        textView.autocapitalizationType = UITextAutocapitalizationTypeSentences;
+        textView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textView.smartQuotesType = UITextSmartQuotesTypeNo;
+        textView.smartDashesType = UITextSmartDashesTypeNo;
 
         UIButton *close = [self buttonWithSymbol:@"xmark" label:@"Close Compose" action:@selector(close:)];
         self.historyButton = [self buttonWithSymbol:@"clock.arrow.circlepath" label:@"Recent Prompts" action:nil];
