@@ -2190,17 +2190,34 @@ static void receive_ends(struct fd *sock, bool counted) {
         atomic_fetch_add(&sock->async_reads[1], 1);
     errno = saved;
 }
+// MSG_TRUNC asks for the length of a datagram that does not fit, which Darwin's
+// receives do not tell: the length of the next one, or 0.
+static ssize_t datagram_length(struct fd *sock, int flags) {
+#ifdef __APPLE__
+    int length = 0;
+    socklen_t len = sizeof(length);
+    if (flags & MSG_TRUNC && (sock->socket.type == SOCK_DGRAM_ || sock->socket.type == SOCK_RAW_) &&
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_NREAD, &length, &len) == 0)
+        return length;
+#else
+    (void) sock, (void) flags;
+#endif
+    return 0;
+}
+
 static ssize_t host_recvfrom(struct fd *sock, void *buffer, size_t size, int flags, void *addr, socklen_t *len) {
+    ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
     ssize_t res = recvfrom(sock->real_fd, buffer, size, flags, addr, len);
     receive_ends(sock, counted);
-    return res;
+    return res >= 0 && (size_t) res == size && whole > res ? whole : res;
 }
 static ssize_t host_recvmsg(struct fd *sock, struct msghdr *msg, int flags) {
+    ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
     ssize_t res = recvmsg(sock->real_fd, msg, flags);
     receive_ends(sock, counted);
-    return res;
+    return res >= 0 && msg->msg_flags & MSG_TRUNC && whole > res ? whole : res;
 }
 
 static int sock_wait_readable(struct fd *sock) {
@@ -2318,7 +2335,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _ENETDOWN;
     }
 
-    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res)) {
+    // With MSG_TRUNC the length may be more than there was room for.
+    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res < len ? (size_t) res : len)) {
         free(buffer);
         return _EFAULT;
     }

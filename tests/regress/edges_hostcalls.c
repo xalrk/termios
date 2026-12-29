@@ -200,6 +200,25 @@ static void datagrams(void) {
         struct pollfd ready = {.fd = to, .events = POLLIN};
         CHECK(poll(&ready, 1, 2000) == 1 && recv(to, in, sizeof(in), 0) == sizes[i], "arrives");
     }
+
+    // MSG_TRUNC: the length of a datagram that does not fit, and no more bytes
+    // than there is room for.
+    char small[12];
+    memset(small, '.', sizeof(small));
+    CHECK(sendto(from, out, 1000, 0, (struct sockaddr *) &name, len) == 1000 &&
+            sendto(from, out, 700, 0, (struct sockaddr *) &name, len) == 700, "two datagrams");
+    CHECK(recv(to, small, 4, MSG_PEEK | MSG_TRUNC) == 1000, "the length of the next one");
+    CHECK(memcmp(small, "dddd........", 12) == 0, "its first bytes");
+    CHECK(recv(to, small, 4, MSG_TRUNC) == 1000, "its length as it is taken");
+    struct iovec room = {small, 4};
+    struct msghdr message = {.msg_iov = &room, .msg_iovlen = 1};
+    CHECK(recvmsg(to, &message, MSG_TRUNC) == 700 && message.msg_flags & MSG_TRUNC, "the other's with recvmsg");
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0 && send(pair[0], out, 300, 0) == 300 &&
+            recv(pair[1], small, 4, MSG_PEEK | MSG_TRUNC) == 300 && recv(pair[1], small, 4, 0) == 4,
+            "the length of a Unix datagram");
+    close(pair[0]);
+    close(pair[1]);
     close(to);
     close(from);
 }
