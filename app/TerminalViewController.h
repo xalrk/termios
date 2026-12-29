@@ -22,7 +22,9 @@
 // The sessions screen with its dashboard, scrolled to the kept program name
 // when it is not nil (a widget's link). Shows; never starts or types.
 - (void)showKeptProgramNamed:(NSString *)name;
-@property UISceneSession *sceneSession API_AVAILABLE(ios(13.0));
+@property (nonatomic) UISceneSession *sceneSession API_AVAILABLE(ios(13.0));
+// For a window that is gone for good (its scene session's identifier).
++ (void)removeSavedScreensForWindow:(NSString *)identifier;
 
 @end
 

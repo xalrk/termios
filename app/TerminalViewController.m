@@ -269,9 +269,21 @@ static const NSUInteger kMaximumSessions = 9;
 - (NSMutableArray<TerminalSession *> *)sessions {
     if (_sessions == nil) {
         _sessions = [NSMutableArray new];
-        [TerminalSessionRegistry registerGroup:_sessions];
+        [TerminalSessionRegistry registerGroup:_sessions window:self.sceneSession.persistentIdentifier];
     }
     return _sessions;
+}
+
+- (void)setSceneSession:(UISceneSession *)sceneSession {
+    _sceneSession = sceneSession;
+    if (_sessions != nil)
+        [TerminalSessionRegistry registerGroup:_sessions window:sceneSession.persistentIdentifier];
+}
+
+// The window's terminal went to another window: back to its own session.
+- (void)terminalWasTaken {
+    if (self.activeSession != nil && self.terminal != self.activeSession.terminal)
+        self.terminal = self.activeSession.terminal;
 }
 
 - (Terminal *)sessionTerminal {
@@ -318,6 +330,9 @@ static const NSUInteger kMaximumSessions = 9;
 
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid {
     NSMutableArray<TerminalSession *> *group = uuid ? [TerminalSessionRegistry groupContainingTerminalUUID:uuid] : nil;
+    // The session on screen when the window last said so may have ended since.
+    if (group.count == 0)
+        group = [TerminalSessionRegistry groupForWindow:self.sceneSession.persistentIdentifier];
     if (group.count == 0) {
         [self startNewSession];
         return;
@@ -325,6 +340,7 @@ static const NSUInteger kMaximumSessions = 9;
     if (_sessions != nil && _sessions != group)
         [TerminalSessionRegistry unregisterGroup:_sessions];
     _sessions = group;
+    [TerminalSessionRegistry registerGroup:group window:self.sceneSession.persistentIdentifier];
     for (TerminalSession *session in group)
         self.sessionCounter = MAX(self.sessionCounter, session.number);
     // Sessions that ended while there was no window for them.
@@ -1021,7 +1037,16 @@ static const int kSnapshotScrollback = 2000;
 static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
 
 - (NSURL *)snapshotDirectory {
-    NSString *identifier = self.sceneSession.persistentIdentifier ?: @"default";
+    return [TerminalViewController snapshotDirectoryForWindow:self.sceneSession.persistentIdentifier ?: @"default"];
+}
+
++ (void)removeSavedScreensForWindow:(NSString *)identifier {
+    NSURL *directory = identifier.length > 0 ? [self snapshotDirectoryForWindow:identifier] : nil;
+    if (directory != nil)
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+}
+
++ (NSURL *)snapshotDirectoryForWindow:(NSString *)identifier {
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
                                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"];
     identifier = [[identifier componentsSeparatedByCharactersInSet:allowed.invertedSet] componentsJoinedByString:@""];
