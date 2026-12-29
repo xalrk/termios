@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,6 +172,134 @@ static void permissions(void) {
         FAILS(open("dir/in/f", O_RDONLY), EACCES, "open it");
     close(in), close(dir);
     unlink("dir/in/f"), rmdir("dir/in"), rmdir("dir");
+}
+
+// Paths that lead through what is missing or no directory.
+static void missing(void) {
+    struct stat st;
+    mkdir("d", 0755), mkdir("d/in", 0755);
+    make("d/b", "b"), make("a", "a");
+    CHECK(symlink("a", "l") == 0 && symlink("d", "way") == 0 && symlink("none", "lost") == 0 && symlink("l", "ll") == 0,
+        "make links");
+    for (int i = 0; i < 2; i++) { // looked up before, too
+        FAILS(open("d/e/../b", O_RDWR), ENOENT, "back out of what is missing");
+        FAILS(stat("none/..", &st), ENOENT, "the directory of what is missing");
+        FAILS(stat("none/.", &st), ENOENT, "a missing directory itself");
+        FAILS(stat("a/..", &st), ENOTDIR, "back out of a file");
+        FAILS(stat("a/", &st), ENOTDIR, "a file with a slash");
+        FAILS(stat("l/", &st), ENOTDIR, "a link to a file with a slash");
+        FAILS(lstat("l/", &st), ENOTDIR, "the link itself with a slash");
+        FAILS(lstat("ll/", &st), ENOTDIR, "a link to that link with a slash");
+        FAILS(chmod("l/", 0644), ENOTDIR, "chmod a link to a file with a slash");
+        FAILS(stat("lost/", &st), ENOENT, "a link to nothing with a slash");
+        CHECK(lstat("way/", &st) == 0 && S_ISDIR(st.st_mode), "a link to a directory with a slash");
+        CHECK(lstat("way", &st) == 0 && S_ISLNK(st.st_mode), "without one");
+        CHECK(stat("way/../a", &st) == 0 && stat("d/in/../../a", &st) == 0 && stat("way/in/../b", &st) == 0,
+            "back out of what is there");
+    }
+    FAILS(unlink("d/e/../b"), ENOENT, "remove by way of what is missing");
+    FAILS(rename("none/../a", "c"), ENOENT, "rename by way of what is missing");
+    mkdir("d/e", 0755);
+    CHECK(stat("d/e/../b", &st) == 0 && rmdir("d/e") == 0, "once it is there");
+    FAILS(stat("d/e/../b", &st), ENOENT, "and once it is gone");
+    CHECK(mkdir("made/", 0755) == 0 && rmdir("made/") == 0, "make and remove a directory with a slash");
+    unlink("l"), unlink("ll"), unlink("way"), unlink("lost"), unlink("a"), unlink("d/b");
+    rmdir("d/in"), rmdir("d");
+}
+
+// What a user can do in the working directory w, in d, both open to all,
+// once root (or the user who has made it) has closed one of them.
+static int closed_work(void) {
+    char away[320];
+    snprintf(away, sizeof(away), "%s/away", base);
+    struct stat st;
+    // Nothing is looked up in w, but the paths from the root work.
+    FAILS(stat("f", &st), EACCES, "a name in a closed working directory");
+    FAILS(stat(".", &st), EACCES, "itself");
+    FAILS(stat("..", &st), EACCES, "the one above");
+    FAILS(chdir("."), EACCES, "go to it");
+    FAILS(chdir(".."), EACCES, "go up from it");
+    FAILS(stat("./f", &st), EACCES, "a name by way of itself");
+    FAILS(open("f", O_RDONLY), EACCES, "open a file in it");
+    FAILS(open("new", O_CREAT | O_WRONLY, 0644), EACCES, "make a file in it");
+    FAILS(mkdir("new", 0755), EACCES, "make a directory in it");
+    FAILS(symlink("x", "new"), EACCES, "make a link in it");
+    FAILS(rename("f", "g"), EACCES, "rename in it");
+    FAILS(chmod("f", 0600), EACCES, "chmod in it");
+    FAILS(unlink("f"), EACCES, "remove from it");
+    CHECK(stat("/", &st) == 0 && stat(away, &st) == 0, "paths from the root");
+    int fd = open(away, O_RDONLY);
+    CHECK(fd >= 0, "open one of them");
+    close(fd);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/proc/self/exe", "edges_start", "nothing", (char *) NULL);
+        _exit(1);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "start a program there");
+    CHECK(chdir(base) == 0, "leave it");
+    return failures;
+}
+
+static int closed_above(void) {
+    struct stat st;
+    CHECK(stat("f", &st) == 0 && stat(".", &st) == 0 && stat("..", &st) == 0, "below a closed directory");
+    CHECK(stat("near", &st) == 0, "by a link in the same directory");
+    FAILS(stat("../other", &st), EACCES, "a name in a closed directory above");
+    FAILS(stat("../../away", &st), EACCES, "past it");
+    FAILS(stat("up/other", &st), EACCES, "by a link that leads up");
+    FAILS(stat("../w/f", &st), EACCES, "down again");
+    return failures;
+}
+
+static void working_directory(void) {
+    int root = getuid() == 0;
+    static const mode_t modes[] = {02770, 0, 0666, 0700};
+    CHECK(chmod(base, 0755) == 0 && mkdir("d", 0755) == 0 && mkdir("d/w", 0755) == 0, "make directories");
+    make("away", "a"), make("d/w/f", "f"), make("d/other", "o");
+    CHECK(symlink("..", "d/w/up") == 0 && symlink("f", "d/w/near") == 0, "make links");
+    for (int i = 0; i < 8; i++) {
+        const char *closed = i < 4 ? "d/w" : "d";
+        if (!root && (modes[i % 4] & 0100))
+            continue; // the user who runs this owns them
+        int go[2], here[2];
+        if (pipe(go) < 0 || pipe(here) < 0)
+            return;
+        CHECK(chmod("d", 0777) == 0 && chmod("d/w", 0777) == 0, "open them");
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct stat st;
+            char c = 'x';
+            failures = 0;
+            CHECK(chdir("d/w") == 0 && (!root || (setgroups(0, NULL) == 0 && setgid(1000) == 0 && setuid(1000) == 0)),
+                "become a user");
+            CHECK(stat("f", &st) == 0 && stat(".", &st) == 0 && stat("../other", &st) == 0 && stat("up/other", &st) == 0,
+                "while they are open");
+            if (write(here[1], &c, 1) != 1 || read(go[0], &c, 1) != 1)
+                _exit(1);
+            int failed = i < 4 ? closed_work() : closed_above();
+            fflush(stdout);
+            _exit(failed != 0);
+        }
+        char c;
+        if (read(here[0], &c, 1) != 1)
+            CHECK(0, "wait for the user");
+        CHECK(chmod(closed, modes[i % 4]) == 0 && write(go[1], &c, 1) == 1, "close one");
+        int status = -1;
+        waitpid(pid, &status, 0);
+        if (status != 0) {
+            printf("FAIL in %s of mode %o\n", closed, (unsigned) modes[i % 4]);
+            failures++;
+        }
+        close(go[0]), close(go[1]), close(here[0]), close(here[1]);
+    }
+    chmod("d", 0755), chmod("d/w", 0755);
+    unlink("away"), unlink("d/w/f"), unlink("d/other"), unlink("d/w/up"), unlink("d/w/near");
+    CHECK(rmdir("d/w") == 0 && rmdir("d") == 0, "nothing else was made");
 }
 
 // The names of a directory have the numbers stat tells, also when it moves
@@ -353,11 +482,15 @@ static void memory(void) {
 int main(int argc, char **argv, char **envp) {
     if (argc > 1 && strcmp(argv[1], "args") == 0)
         return started(argc, argv, envp);
+    if (argc > 1 && strcmp(argv[1], "nothing") == 0)
+        return 0;
     if (mkdtemp(base) == NULL || chdir(base) < 0) {
         perror(base);
         return 1;
     }
     moves();
+    missing();
+    working_directory();
     listing();
     race();
     arguments();
