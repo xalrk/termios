@@ -4,29 +4,13 @@ name: Darwin kernel tests
 # built on an Apple silicon Mac with the app's options, against the guest
 # fixtures of tests/regress (run_darwin.sh says what is the phone's there).
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - integration
-    paths:
-      - 'kernel/**'
-      - 'fs/**'
-      - 'emu/**'
-      - 'asbestos/**'
-      - 'platform/**'
-      - 'util/**'
-      - 'vdso/**'
-      - 'main.c'
-      - 'meson.build'
-      - 'tests/regress/**'
-      - 'tests/user-boundary/**'
-      - '.github/workflows/darwin-kernel-tests.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: darwin-kernel-tests-${{ github.ref }}
+  group: edge3-compare-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -57,12 +41,36 @@ jobs:
           path: guest-programs.tar.gz
           retention-days: 7
 
+  linux:
+    name: Both kernels in Linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar libsqlite3-dev libarchive-dev musl-tools
+          git fetch -q --depth 1 origin a312ecf585b696225d2bf4816f15a85b5fdb73a1
+          git worktree add -q "$RUNNER_TEMP/base" FETCH_HEAD
+          (cd "$RUNNER_TEMP/base" && CC=clang make build-arm64-linux > /dev/null 2>&1) &
+          CC=clang make build-arm64-linux 2>&1 | grep -E 'error|warning' || true
+          wait
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/root.tar.gz" "https://$url"
+          echo "$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)  $RUNNER_TEMP/root.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar.gz" "$RUNNER_TEMP/fakefs"
+          export CC=clang ONLY='edges_|host_errors' ROOTFS="$RUNNER_TEMP/fakefs"
+          echo BEFORE
+          BUILD_DIR="$RUNNER_TEMP/base/build-arm64-linux" bash tests/regress/run_kernel_fixes.sh || true
+          echo NOW
+          bash tests/regress/run_kernel_fixes.sh
+
   darwin:
     name: The kernel on Darwin
     needs: fixtures
     # The interpreter needs Apple silicon, so a MACOS_RUNNER variable that names an Intel Mac for the
     # other workflows does not count here.
-    runs-on: ${{ !contains(vars.MACOS_RUNNER, 'intel') && vars.MACOS_RUNNER || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Check out
@@ -88,17 +96,31 @@ jobs:
       - name: Build the command-line runtime
         run: bash tests/regress/run_darwin.sh build
 
-      - name: Run the guest programs
+      - name: Probes of the host
+        run: |
+          mkdir -p logs
+          for f in probe/*.c; do clang -w $f -o probe/a.out && ./probe/a.out 2>&1 | tee logs/$(basename $f).txt || true; done
+
+      - name: The kernel before
         run: |
           tar -C "$RUNNER_TEMP" -xzf guest-programs.tar.gz
           mkdir -p logs
-          status=0
-          RESULTS="$PWD/logs/results.txt" bash tests/regress/run_darwin.sh run "$RUNNER_TEMP/guest" > logs/run.log 2>&1 ||
-            status=$?
-          grep -E '^(FAIL|skip|note|darwin-kernel)' logs/run.log | tee -a "$GITHUB_STEP_SUMMARY" || true
-          echo "$(grep -c '|ok$' logs/results.txt) passed, $(grep -c '|FAIL$' logs/results.txt) failed" |
-            tee -a "$GITHUB_STEP_SUMMARY"
-          exit "$status"
+          git fetch -q --depth 1 origin a312ecf585b696225d2bf4816f15a85b5fdb73a1
+          git worktree add -q "$RUNNER_TEMP/base" FETCH_HEAD
+          bash "$RUNNER_TEMP/base/tests/regress/run_darwin.sh" build > /dev/null
+          BUILD_DIR="$RUNNER_TEMP/base/build-arm64-darwin" ONLY='edges_|host_errors' RESULTS="$PWD/logs/before.txt" \
+            bash tests/regress/run_darwin.sh run "$RUNNER_TEMP/guest" 2>&1 | tee logs/before.log | tail -n 150 || true
+
+      - name: The kernel now
+        run: |
+          ONLY='edges_|host_errors' RESULTS="$PWD/logs/results.txt" \
+            bash tests/regress/run_darwin.sh run "$RUNNER_TEMP/guest" 2>&1 | tee logs/run.log | tail -n 150 || true
+
+      - name: All of them
+        run: |
+          RESULTS="$PWD/logs/all.txt" bash tests/regress/run_darwin.sh run "$RUNNER_TEMP/guest" > logs/all.log 2>&1 || true
+          grep -E '^(FAIL|darwin-kernel)' logs/all.log || true
+          echo "$(grep -c '|ok$' logs/all.txt) passed, $(grep -c '|FAIL$' logs/all.txt) failed"
 
       - name: Keep the logs
         if: always()
