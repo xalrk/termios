@@ -185,6 +185,10 @@ static void missing(void) {
         FAILS(open("d/e/../b", O_RDWR), ENOENT, "back out of what is missing");
         FAILS(stat("none/..", &st), ENOENT, "the directory of what is missing");
         FAILS(stat("none/.", &st), ENOENT, "a missing directory itself");
+        FAILS(stat("none/x/../..", &st), ENOENT, "back out of what is missing in it");
+        FAILS(stat("none/x/../../a", &st), ENOENT, "and on from there");
+        FAILS(stat("none/x/..", &st), ENOENT, "back to it");
+        FAILS(mkdir("none/.", 0755), ENOENT, "make a directory by its dot");
         FAILS(stat("a/..", &st), ENOTDIR, "back out of a file");
         FAILS(stat("a/", &st), ENOTDIR, "a file with a slash");
         FAILS(stat("l/", &st), ENOTDIR, "a link to a file with a slash");

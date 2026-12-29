@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "kernel/calls.h"
 #include "fs/path.h"
+#include "fs/real.h"
 #include "misc.h"
 #define ISH_INTERNAL
 #include "fs/fake.h"
@@ -163,6 +164,20 @@ static int may_search(const char *dir) {
     return err >= 0 && S_ISDIR(stat.mode) ? access_check(&stat, AC_X) : 0;
 }
 
+// The error for a walk that goes on from path, a directory that could not be
+// looked up, to "." or "..". In a fakefs a directory may be there without an
+// entry: one whose archive did not name it, or a mount point being made.
+static int walk_from_missing(const char *path, int err) {
+    char buf[MAX_PATH];
+    strcpy(buf, path);
+    struct mount *mount = find_mount_and_trim_path(buf);
+    struct stat host;
+    if (mount->fs == &fakefs && realfs_host_lstat(mount, buf, &host) == 0)
+        err = 0;
+    mount_release(mount);
+    return err;
+}
+
 static int __path_normalize(const char *at_path, const char *path, char *out,
         int flags, const char *root_path) {
     char expanded[MAX_PATH];
@@ -200,6 +215,11 @@ restart:;
     // "..", and through those that ".." leads up to from there. The part of
     // out before searched has been asked about, or was walked through.
     size_t searched = o - out;
+    // Where out ends with the first directory that is missing, and the error.
+    // What is looked up below it is missing too; only "." and ".." have to be
+    // refused.
+    size_t missing = 0;
+    int missing_err = 0;
     if (at_path != NULL && *p != '\0') {
         int err = may_search(out);
         if (err < 0)
@@ -219,6 +239,13 @@ restart:;
                 size_t floor = root_path ? strlen(root_path) : 0;
                 if ((flags & N_BENEATH) && (size_t) (o - out) <= floor)
                     return _EXDEV;
+                if (missing != 0 && (size_t) (o - out) <= missing) {
+                    *o = '\0';
+                    int err = walk_from_missing(out, missing_err);
+                    if (err < 0)
+                        return err;
+                    missing = 0;
+                }
                 if ((size_t)(o - out) > floor) {
                     do {
                         o--;
@@ -349,13 +376,15 @@ restart:;
             }
 
             // What a slash follows is a directory, and it can be searched
-            // when something comes after the slash, "." and ".." too. Only the
-            // last name may be missing: the call may be one that makes it.
+            // when something comes after the slash, "." and ".." too. The last
+            // name may be missing: the call may be one that makes it.
             if (wants_dir) {
                 int err = mount->fs == &fakefs ? stat_err : mount->fs->stat(mount, possible_symlink, &stat);
                 mount_release(mount);
-                if (err < 0 && !last)
-                    return err;
+                if (err < 0 && !last && missing == 0) {
+                    missing = o - out;
+                    missing_err = err;
+                }
                 if (err >= 0 && !S_ISDIR(stat.mode))
                     return _ENOTDIR;
                 if (err >= 0 && !last && (err = access_check(&stat, AC_X)) < 0)
@@ -367,6 +396,11 @@ restart:;
     }
 
     *o = '\0';
+    if (missing != 0 && (size_t) (o - out) == missing) {
+        int err = walk_from_missing(out, missing_err);
+        if (err < 0)
+            return err;
+    }
     assert(path_is_normalized(out));
     if ((flags & N_NO_XDEV) && !same_mount(start, out))
         return _EXDEV;
