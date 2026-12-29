@@ -14,6 +14,11 @@
 const char *uname_version = "Block Emulation";
 const char *uname_hostname_override = NULL;
 
+// sethostname(2) and setdomainname(2)
+static lock_t names_lock = LOCK_INITIALIZER;
+static char set_hostname[UNAME_LENGTH], set_domainname[UNAME_LENGTH];
+static bool hostname_set, domainname_set;
+
 void do_uname(struct uname *uts) {
     struct utsname real_uname;
     uname(&real_uname);
@@ -30,6 +35,34 @@ void do_uname(struct uname *uts) {
     snprintf(uts->version, sizeof(uts->version), "%s %s %s", uname_version, __DATE__, __TIME__);
     strcpy(uts->arch, "aarch64");
     strcpy(uts->domain, "(none)");
+    // Names set from inside go before the app's.
+    lock(&names_lock);
+    if (hostname_set)
+        strcpy(uts->hostname, set_hostname);
+    if (domainname_set)
+        strcpy(uts->domain, set_domainname);
+    unlock(&names_lock);
+}
+
+static int name_set(char *name, bool *set, const char *value, size_t length) {
+    if (!superuser())
+        return _EPERM;
+    if (length >= UNAME_LENGTH)
+        return _EINVAL;
+    lock(&names_lock);
+    memset(name, 0, UNAME_LENGTH);
+    memcpy(name, value, length);
+    *set = true;
+    unlock(&names_lock);
+    return 0;
+}
+
+int uname_set_hostname(const char *name, size_t length) {
+    return name_set(set_hostname, &hostname_set, name, length);
+}
+
+int uname_set_domainname(const char *name, size_t length) {
+    return name_set(set_domainname, &domainname_set, name, length);
 }
 
 dword_t sys_uname(addr_t uts_addr) {
@@ -40,8 +73,25 @@ dword_t sys_uname(addr_t uts_addr) {
     return 0;
 }
 
-dword_t sys_sethostname(addr_t UNUSED(hostname_addr), dword_t UNUSED(hostname_len)) {
-    return _EPERM;
+static int_t name_from_user(addr_t addr, int_t length, int (*set)(const char *, size_t)) {
+    char name[UNAME_LENGTH];
+    if (!superuser())
+        return _EPERM;
+    if (length < 0 || length >= UNAME_LENGTH)
+        return _EINVAL;
+    if (user_read(addr, name, length))
+        return _EFAULT;
+    return set(name, length);
+}
+
+int_t sys_sethostname(addr_t name_addr, int_t length) {
+    STRACE("sethostname(%#llx, %d)", (unsigned long long) name_addr, length);
+    return name_from_user(name_addr, length, uname_set_hostname);
+}
+
+int_t sys_setdomainname(addr_t name_addr, int_t length) {
+    STRACE("setdomainname(%#llx, %d)", (unsigned long long) name_addr, length);
+    return name_from_user(name_addr, length, uname_set_domainname);
 }
 
 static void sysinfo_specific(struct sys_info *info) {
@@ -58,8 +108,8 @@ static void sysinfo_specific(struct sys_info *info) {
         total_bytes = GUEST_MAX_RAM;
     info->totalram = total_bytes;
     info->sharedram = host_info.sharedram * host_mem_unit;
-    info->totalswap = host_info.totalswap * host_mem_unit;
-    info->freeswap = host_info.freeswap * host_mem_unit;
+    // No swap, as /proc/meminfo says.
+    info->totalswap = info->freeswap = 0;
     info->totalhigh = host_info.totalhigh * host_mem_unit;
     info->freehigh = host_info.freehigh * host_mem_unit;
     info->mem_unit = 1;
@@ -84,27 +134,6 @@ dword_t sys_sysinfo(addr_t info_addr) {
     info.loads[1] = uptime.load_5m;
     info.loads[2] = uptime.load_15m;
     sysinfo_specific(&info);
-
-    // glibc static binaries sometimes call sysinfo with the __stack_chk_guard address
-    // as the buffer. This is a quirk of glibc's raise()/abort() implementation.
-    // The canary address is typically in .data.rel.ro section.
-    // We detect this by checking if the address is in that range and preserving
-    // the first 8 bytes (the canary value).
-    //
-    // Known canary address: 0x613870 for busybox-static (glibc)
-    // Check if this looks like a canary address by seeing if we'd overwrite
-    // a value that looks like a canary (high entropy, low byte is 0)
-    uint64_t existing_value = 0;
-    if (user_get(info_addr, existing_value) == 0) {
-        // Check if this looks like a canary: non-zero, low byte is 0
-        if (existing_value != 0 && (existing_value & 0xFF) == 0) {
-            // Write sysinfo data starting AFTER the canary (skip first 8 bytes)
-            // This means info.uptime won't be written, which is acceptable
-            if (user_write(info_addr + 8, ((char*)&info) + 8, sizeof(info) - 8))
-                return _EFAULT;
-            return 0;
-        }
-    }
 
     if (user_put(info_addr, info))
         return _EFAULT;

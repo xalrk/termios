@@ -126,8 +126,7 @@ static int signal_is_blockable(int sig) {
 
 static int signal_default_action(int sig) {
     switch (sig) {
-        case SIGURG_: case SIGCONT_: case SIGCHLD_:
-        case SIGIO_: case SIGWINCH_:
+        case SIGURG_: case SIGCONT_: case SIGCHLD_: case SIGWINCH_:
             return SIGNAL_IGNORE;
 
         case SIGSTOP_: case SIGTSTP_: case SIGTTIN_: case SIGTTOU_:
@@ -136,6 +135,12 @@ static int signal_default_action(int sig) {
         default:
             return SIGNAL_KILL;
     }
+}
+
+// Signals whose positive si_code values have a meaning of their own.
+static bool signal_has_codes(int sig) {
+    return sig == SIGILL_ || sig == SIGFPE_ || sig == SIGSEGV_ || sig == SIGBUS_ || sig == SIGTRAP_ ||
+        sig == SIGCHLD_ || sig == SIGSYS_;
 }
 
 static int signal_action(struct sighand *sighand, int sig) {
@@ -321,10 +326,33 @@ static struct sigqueue *sigqueue_take_from(sigset_t_ *pending, struct list *queu
 // sighand lock held; the caller frees the entry.
 static struct sigqueue *sigqueue_take_locked(sigset_t_ set) {
     struct sigqueue *sigqueue = sigqueue_take_from(&current->pending, &current->queue, set);
-    if (sigqueue != NULL)
-        return sigqueue;
     struct tgroup *group = current->group;
-    return sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
+    if (sigqueue == NULL)
+        sigqueue = sigqueue_take_from(&group->shared_pending, &group->shared_queue, set);
+    if (sigqueue != NULL && sigqueue->info.code == SI_TIMER_)
+        sigqueue->info.timer.overrun = posix_timer_take_overrun(group, sigqueue->info.timer.timer);
+    return sigqueue;
+}
+
+static bool queue_has_timer(struct list *queue, int_t timer_id) {
+    struct sigqueue *sigqueue;
+    list_for_each_entry(queue, sigqueue, queue) {
+        if (sigqueue->info.code == SI_TIMER_ && sigqueue->info.timer.timer == timer_id)
+            return true;
+    }
+    return false;
+}
+
+bool signal_timer_queued(struct task *task, int_t timer_id) {
+    struct sighand *sighand = task_sighand_retain(task);
+    if (sighand == NULL)
+        return false;
+    lock(&sighand->lock);
+    bool queued = task->sighand == sighand &&
+        (queue_has_timer(&task->queue, timer_id) || queue_has_timer(&task->group->shared_queue, timer_id));
+    unlock(&sighand->lock);
+    sighand_release(sighand);
+    return queued;
 }
 
 // Removes every entry for a signal in set from one queue. Sighand lock held.
@@ -548,7 +576,8 @@ static int queue_process_signal_locked(struct task *task, struct sighand *sighan
     // SIGURG, ignored by default, through a signalfd). Linux looks at the
     // mask of the thread named (for kill(), the leader's).
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
-    if (!blocked && signal_action(sighand, sig) == SIGNAL_IGNORE)
+    // A tracer sees also what the process ignores.
+    if (!blocked && !task->ptrace.traced && signal_action(sighand, sig) == SIGNAL_IGNORE)
         return 0;
 
     struct task *target = process_signal_target_locked(task, sighand, sig);
@@ -618,7 +647,7 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
     // A blocked signal is queued whatever its action (queue_process_signal_locked).
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
     int err = 0;
-    if (blocked || signal_action(sighand, sig) != SIGNAL_IGNORE)
+    if (blocked || task->ptrace.traced || signal_action(sighand, sig) != SIGNAL_IGNORE)
         err = deliver_signal_unlocked(task, sig, info, refusable);
     unlock(&sighand->lock);
     sighand_release(sighand);
@@ -771,6 +800,66 @@ int send_group_signal(dword_t pgid, int sig, struct siginfo_ info) {
     int err = send_group_signal_locked(pgid, sig, info);
     unlock(&pids_lock);
     return err;
+}
+
+// Linux's sigio_perm: the ids the owner was named with, against those the
+// process has now. pids_lock held, as below.
+static bool io_signal_permitted(const struct fd_owner *owner, struct task *task) {
+    return owner->euid == 0 || owner->euid == task->suid || owner->euid == task->uid ||
+        owner->uid == task->suid || owner->uid == task->uid;
+}
+
+static void io_signal_task(const struct fd_owner *owner, struct task *task, int sig, struct siginfo_ info) {
+    if (!io_signal_permitted(owner, task))
+        return;
+    int err = 0;
+    if (sig != 0)
+        err = owner->is_thread ? send_signal_status(task, sig, info, sig >= SIGRTMIN_) :
+            send_process_signal_status(task, sig, info, sig >= SIGRTMIN_, true);
+    // No signal chosen, or no room for another of it: plain SIGIO, which
+    // says less and is not lost.
+    if (sig == 0 || err < 0) {
+        if (owner->is_thread)
+            send_signal(task, SIGIO_, SIGINFO_NIL);
+        else
+            send_process_signal_locked(task, SIGIO_, SIGINFO_NIL);
+    }
+}
+
+static void io_signal_owner(const struct fd_owner *owner, int sig, struct siginfo_ info) {
+    if (owner->id == 0)
+        return;
+    lock(&pids_lock);
+    struct pid *pid = pid_get(owner->id < 0 ? -owner->id : owner->id);
+    // The number may have gone to another process since.
+    if (pid != NULL && pid->serial == owner->serial) {
+        if (owner->id > 0) {
+            if (pid->task != NULL)
+                io_signal_task(owner, pid->task, sig, info);
+        } else {
+            struct tgroup *group;
+            list_for_each_entry(&pid->pgroup, group, pgroup)
+                io_signal_task(owner, group->leader, sig, info);
+        }
+    }
+    unlock(&pids_lock);
+}
+
+void send_io_signal(const struct fd_owner *owner, int_t number, int reason) {
+    // As poll's events, with the bits only Linux's own table has.
+    static const int bands[] = {
+        [IO_IN_] = 0x041, [IO_OUT_] = 0x304, [IO_MSG_] = 0x441,
+        [IO_ERR_] = 0x008, [IO_PRI_] = 0x082, [IO_HUP_] = 0x018,
+    };
+    int sig = owner->signal;
+    struct siginfo_ info = {.code = reason, .io.band = bands[reason], .io.fd = number};
+    if (signal_has_codes(sig))
+        info.code = SI_SIGIO_;
+    io_signal_owner(owner, sig, info);
+}
+
+void send_urgent_signal(const struct fd_owner *owner) {
+    io_signal_owner(owner, SIGURG_, SIGINFO_NIL);
 }
 
 static addr_t sigreturn_trampoline(const char *name) {
@@ -1170,16 +1259,18 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
 #endif
 
     if (action->flags & SA_RESETHAND_)
-        *action = (struct sigaction_) {.handler = SIG_DFL_};
+        action->handler = SIG_DFL_; // the flags stay
     return handler_mask;
 }
 
+// Returns with the signal the tracer lets through in info->sig, or 0.
 void signal_delivery_stop(int sig, struct siginfo_ *info) {
     struct sighand *sighand = current->sighand;
     lock(&current->ptrace.lock);
     current->ptrace.stopped = true;
     current->ptrace.signal = sig;
     current->ptrace.info = *info;
+    current->ptrace.resume_signal = 0;
     unlock(&current->ptrace.lock);
     // The parent's process is told without this sighand lock: it may be
     // the parent's too (CLONE_SIGHAND), and pids_lock comes first.
@@ -1193,7 +1284,7 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
         .child.uid = current->uid,
         .child.status = sig,
     };
-    send_process_signal_locked(current->parent, current->group->leader->exit_signal, cld);
+    send_process_signal_locked(current->parent, SIGCHLD_, cld);
     unlock(&pids_lock);
 
     lock(&current->ptrace.lock);
@@ -1213,11 +1304,23 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
             do_exit_group(SIGKILL_);
         }
     }
+    int resume = current->ptrace.resume_signal;
+    if (resume == sig) {
+        *info = current->ptrace.info; // perhaps changed (PTRACE_SETSIGINFO)
+        info->sig = sig;
+    } else {
+        *info = (struct siginfo_) {.sig = resume, .code = SI_USER_};
+    }
     unlock(&current->ptrace.lock);
     lock(&sighand->lock);
 }
 
 void receive_signals() {
+    // What the last call made ready for the process's own descriptors is
+    // signalled before the call returns, as on Linux.
+    if (atomic_load_explicit(&current->group->uses_async, memory_order_relaxed))
+        fd_async_deliver();
+
     lock(&current->group->lock);
     bool was_stopped = current->group->stopped;
     unlock(&current->group->lock);
@@ -1257,7 +1360,8 @@ void receive_signals() {
             // Any signals received while waiting are left on the queue, except
             // for SIGKILL_, which causes an immediate exit.
             signal_delivery_stop(info.sig, &info);
-        } else {
+        }
+        if (info.sig != 0) {
             blocked |= receive_signal(sighand, &info, cont_gen);
         }
     }
@@ -1354,7 +1458,7 @@ void signal_notify_parent_cldstop(int code, int status) {
         info.child.utime = clock_from_ns(time.user);
         info.child.stime = clock_from_ns(time.system);
         if (!(signal_child_action(parent).flags & SA_NOCLDSTOP_))
-            send_process_signal_locked(parent, leader->exit_signal, info);
+            send_process_signal_locked(parent, SIGCHLD_, info);
     }
     unlock(&pids_lock);
 }
@@ -1497,9 +1601,10 @@ void sighand_release(struct sighand *sighand) {
 }
 
 static int do_sigaction(int sig, const struct sigaction_ *action, struct sigaction_ *oldaction) {
-    if (sig >= NUM_SIGS)
+    if (sig < 1 || sig >= NUM_SIGS)
         return _EINVAL;
-    if (!signal_is_blockable(sig))
+    // Looking is allowed.
+    if (action != NULL && !signal_is_blockable(sig))
         return _EINVAL;
 
     // An action that ignores the signal discards it where it is pending, in
@@ -1680,6 +1785,12 @@ static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct si
         out->overrun = in->timer.overrun;
         out->int_ = in->timer.value.sv_int;
         out->ptr = in->timer.value.sv_ptr;
+    } else if (in->code == SI_SIGIO_ || (in->code >= IO_IN_ && in->code <= IO_HUP_ &&
+                (in->sig == SIGIO_ || !signal_has_codes(in->sig)))) {
+        // Linux's SIL_POLL: what is ready, and on which descriptor.
+        out->band = in->io.band;
+        out->fd = in->io.fd;
+        return;
     } else if (in->code < 0) {
         // Linux's SIL_RT layout for another negative si_code (tkill's
         // SI_TKILL, sigqueue's SI_QUEUE, a forged one sent to the caller's
@@ -1772,14 +1883,13 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
     // The kernel silently removes SIGKILL/SIGSTOP from the signalfd mask.
     sigset_del(&mask, SIGKILL_);
     sigset_del(&mask, SIGSTOP_);
-    if (fd_no >= 0) {
+    if (fd_no != -1) {
         struct fd *fd FD_REF = f_get_retained(fd_no);
         if (fd == NULL)
             return _EBADF;
         if (fd->ops != &signalfd_ops)
             return _EINVAL;
         fd->data = (void *)(uintptr_t)mask;
-        fd_setflags(fd, flags & O_NONBLOCK_);
         return fd_no;
     }
     struct fd *fd = adhoc_fd_create(&signalfd_ops);
@@ -1814,16 +1924,14 @@ static void altstack_to_user(struct task *task, struct stack_t_ *user_stack) {
 
 dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
     STRACE("sigaltstack(0x%x, 0x%x)", ss_addr, old_ss_addr);
+    // The new one is read before the old one is written: they may be one
+    // structure.
+    struct stack_t_ ss = {}, old_ss = {};
+    if (ss_addr != 0 && user_get(ss_addr, ss))
+        return _EFAULT;
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
-    if (old_ss_addr != 0) {
-        struct stack_t_ old_ss = {};
-        altstack_to_user(current, &old_ss);
-        if (user_put(old_ss_addr, old_ss)) {
-            unlock(&sighand->lock);
-            return _EFAULT;
-        }
-    }
+    altstack_to_user(current, &old_ss);
     if (ss_addr != 0) {
 #if defined(GUEST_ARM64)
         if (is_on_altstack(current->cpu.sp, current)) {
@@ -1833,12 +1941,12 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
             unlock(&sighand->lock);
             return _EPERM;
         }
-        struct stack_t_ ss;
-        if (user_get(ss_addr, ss)) {
+        dword_t mode = ss.flags & ~SS_AUTODISARM_;
+        if (mode != 0 && mode != SS_ONSTACK_ && mode != SS_DISABLE_) {
             unlock(&sighand->lock);
-            return _EFAULT;
+            return _EINVAL;
         }
-        if (ss.flags & SS_DISABLE_) {
+        if (mode == SS_DISABLE_) {
             current->altstack = 0;
             current->altstack_size = 0;
         } else {
@@ -1851,7 +1959,7 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
         }
     }
     unlock(&sighand->lock);
-    return 0;
+    return old_ss_addr != 0 && user_put(old_ss_addr, old_ss) ? _EFAULT : 0;
 }
 
 int_t sys_rt_sigsuspend(addr_t mask_addr, uint_t size) {
@@ -2011,6 +2119,9 @@ static bool signal_refusable(int sig, struct siginfo_ info) {
 static int kill_task(struct task *task, int sig, struct siginfo_ info, bool to_thread) {
     if (!kill_permitted(task))
         return _EPERM;
+    // Until it is waited for, an ended process still takes (and ignores) one.
+    if (task->zombie)
+        return 0;
     bool refusable = signal_refusable(sig, info);
     if (to_thread)
         return send_signal_status(task, sig, info, refusable);
@@ -2073,7 +2184,7 @@ static int do_kill(pid_t_ pid, int sig, pid_t_ tgid, struct siginfo_ info, bool 
     } else if (pid < 0) {
         err = kill_group(-pid, sig, info);
     } else {
-        struct task *task = pid_get_task(pid);
+        struct task *task = pid_get_task_zombie(pid);
         if (task == NULL) {
             unlock(&pids_lock);
             return _ESRCH;

@@ -569,6 +569,12 @@ int realfs_poll(struct fd *fd) {
         p.events |= POLLIN;
     if ((flags & O_ACCMODE) != O_RDONLY)
         p.events |= POLLOUT;
+#if defined(__linux__)
+#ifndef POLLRDHUP
+#define POLLRDHUP 0x2000 // the build does not define _GNU_SOURCE
+#endif
+    p.events |= POLLRDHUP;
+#endif
     if (poll(&p, 1, 0) <= 0)
         return 0;
 
@@ -578,6 +584,9 @@ int realfs_poll(struct fd *fd) {
     // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
     if (p.revents & POLLHUP)
         p.revents |= POLLOUT;
+    // The hang-up of a socket is the end of what its peer sends.
+    if (p.revents & POLLHUP && fd->ops == &socket_fdops)
+        p.revents |= 0x2000; // POLL_RDHUP (fs/poll.h)
     // An empty pipe whose writers are gone is POLLIN|POLLHUP here but only
     // POLLHUP on Linux. CoreCLR's PAL worker waits for exactly that bare
     // POLLHUP at shutdown; given POLLIN it spun in ppoll until the 2 s
@@ -619,7 +628,8 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
     int mmap_flags = 0;
     if (flags & MMAP_PRIVATE) mmap_flags |= MAP_PRIVATE;
     if (flags & MMAP_SHARED) mmap_flags |= MAP_SHARED;
-    int mmap_prot = PROT_READ;
+    // Without access the host pages have none either (mprotect opens them).
+    int mmap_prot = prot & P_RWX ? PROT_READ : PROT_NONE;
     if (prot & P_WRITE) mmap_prot |= PROT_WRITE;
 
     off_t real_offset = (offset / real_page_size) * real_page_size;
@@ -631,20 +641,20 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
 
     // Check if the mapping extends beyond the file size.
     if (have_stat && (off_t)(real_offset + map_size) > st.st_size) {
-        // For MAP_SHARED writable mappings, use a direct file-backed mmap.
-        // The host kernel handles beyond-EOF correctly: writes within the
-        // file are flushed on munmap, and the zero-filled region between
+        // The host kernel handles beyond-EOF correctly: shared writes within
+        // the file are flushed on munmap, and the zero-filled region between
         // file end and page boundary is discarded. This is what apk needs
         // for its posix_fallocate + mmap(MAP_SHARED) extraction pattern.
         // We must NOT extend the file via ftruncate, because apk doesn't
         // truncate it back, leaving trailing null bytes that corrupt files.
-        // Read-only shared mappings too: a database (bbolt, LMDB) maps more
-        // than its file and grows the file with write(2) afterwards; the
-        // mapping must then show the new pages, as on Linux, not anonymous
-        // zeros. A page still past the end faults on the host and the guest
-        // gets SIGBUS (kernel/calls.c), as on Linux; the app recovers the
-        // host fault as the command-line build does (platform/native_fault*.c).
-        if (mmap_flags & MAP_SHARED) {
+        // Private and read-only shared mappings too: a database (bbolt,
+        // LMDB) maps more than its file and grows the file with write(2)
+        // afterwards; the mapping must then show the new pages, as on Linux,
+        // not anonymous zeros. A page still past the end faults on the host
+        // and the guest gets SIGBUS (kernel/calls.c), as on Linux; the app
+        // recovers the host fault as the command-line build does
+        // (platform/native_fault*.c).
+        {
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
@@ -820,6 +830,28 @@ int realfs_rename(struct mount *mount, const char *src, const char *dst) {
     return err;
 }
 
+int realfs_exchange(struct mount *mount, const char *a, const char *b) {
+    struct realfs_at from, to;
+    int err = realfs_at(mount, a, &from);
+    if (err < 0)
+        return err;
+    err = realfs_at(mount, b, &to);
+    if (err == 0) {
+#if defined(__APPLE__)
+        if (renameatx_np(from.dirfd, from.leaf, to.dirfd, to.leaf, RENAME_SWAP) < 0)
+            err = errno_map();
+#elif defined(__linux__) && defined(SYS_renameat2)
+        if (syscall(SYS_renameat2, from.dirfd, from.leaf, to.dirfd, to.leaf, 1 << 1 /* RENAME_EXCHANGE */) < 0)
+            err = errno_map();
+#else
+        err = _EINVAL;
+#endif
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
+    return err;
+}
+
 int realfs_symlink(struct mount *mount, const char *target, const char *link) {
     struct realfs_at at;
     int err = realfs_at(mount, link, &at);
@@ -830,6 +862,40 @@ int realfs_symlink(struct mount *mount, const char *target, const char *link) {
     realfs_at_done(&at);
     return err;
 }
+
+#if defined(__APPLE__)
+// A socket node made by bind(). Darwin's bind follows a symbolic link at the
+// name, also one that points out of the root or the mounted folder, so it is
+// given a name nobody knows, and the node is renamed to its own.
+static int realfs_bind_node(int dirfd, const char *leaf, mode_t mode) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path, sizeof(addr.sun_path), ".termios-%08x%08x", arc4random(), arc4random());
+    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sock < 0)
+        return -1;
+    int err = lock_fchdir(dirfd);
+    if (err == 0) {
+        err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+        int saved = errno;
+        unlock_fchdir();
+        errno = saved;
+    }
+    if (err == 0) {
+        err = fchmodat(dirfd, addr.sun_path, mode, AT_SYMLINK_NOFOLLOW);
+        if (err == 0)
+            err = renameatx_np(dirfd, addr.sun_path, dirfd, leaf, RENAME_EXCL);
+        if (err < 0) {
+            int saved = errno;
+            unlinkat(dirfd, addr.sun_path, 0);
+            errno = saved;
+        }
+    }
+    int saved = errno;
+    close(sock);
+    errno = saved;
+    return err;
+}
+#endif
 
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
     struct realfs_at at;
@@ -864,11 +930,9 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
 #if defined(__APPLE__)
         // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
         // refuses socket nodes to non-root anyway: always bind.
-        err = -1;
-        errno = EPERM;
+        err = realfs_bind_node(at.dirfd, at.leaf, mode & 0777);
 #else
         err = mknodat(at.dirfd, at.leaf, S_IFSOCK | (mode & 0777), 0);
-#endif
         if (err < 0 && errno == EPERM) {
             struct sockaddr_un addr = {.sun_family = AF_UNIX};
             const char *name = at.leaf;
@@ -901,6 +965,7 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
             // bind() names an existing name EADDRINUSE; mknod says EEXIST.
             errno = saved == EADDRINUSE ? EEXIST : saved;
         }
+#endif
     }
     if (err < 0)
         err = errno_map();
@@ -925,6 +990,10 @@ int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
     return err;
 }
 
+// Held while a mode is changed, so that clearing the set-user-ID bits (reads
+// the mode and writes it back) and a chmod do not undo each other.
+static lock_t mode_lock = LOCK_INITIALIZER;
+
 int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     if (attr.type == attr_size)
         return realfs_truncate(mount, path, attr.size);
@@ -936,6 +1005,18 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     path = at.leaf;
     // The guest walk has resolved every link the guest should follow: a link
     // at the leaf here is the object itself, never followed on the host.
+    lock(&mode_lock);
+    if (attr.type == attr_kill_priv) {
+        struct stat info;
+        if (fstatat(root, path, &info, AT_SYMLINK_NOFOLLOW) < 0)
+            err = errno_map();
+        attr = make_attr(mode, setattr_chown_mode(info.st_mode) & 07777);
+        if (err < 0 || attr.mode == (info.st_mode & 07777)) {
+            unlock(&mode_lock);
+            realfs_at_done(&at);
+            return err;
+        }
+    }
     switch (attr.type) {
         case attr_uid:
             err = fchownat(root, path, attr.uid, -1, AT_SYMLINK_NOFOLLOW);
@@ -966,6 +1047,7 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     }
     if (err < 0)
         err = errno_map();
+    unlock(&mode_lock);
     realfs_at_done(&at);
     return err;
 }
@@ -985,8 +1067,18 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
                 return 0;
             break;
         case attr_mode:
-            err = fchmod(real_fd, attr.mode);
-            break;
+        case attr_kill_priv: {
+            // Locked as in realfs_setattr.
+            struct stat info;
+            lock(&mode_lock);
+            err = attr.type == attr_mode ? 0 : fstat(real_fd, &info);
+            if (err == 0)
+                err = fchmod(real_fd, attr.type == attr_mode ? attr.mode : setattr_chown_mode(info.st_mode) & 07777);
+            if (err < 0)
+                err = errno_map();
+            unlock(&mode_lock);
+            return err;
+        }
         case attr_size:
             err = ftruncate(real_fd, attr.size);
             break;
@@ -997,8 +1089,22 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
     return err;
 }
 
+// "Now" and "leave it" are other numbers on Darwin.
+static struct timespec host_utime(struct timespec t) {
+    if (t.tv_nsec == (1l << 30) - 1)
+        t.tv_nsec = UTIME_NOW;
+    else if (t.tv_nsec == (1l << 30) - 2)
+        t.tv_nsec = UTIME_OMIT;
+    return t;
+}
+
+int realfs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    struct timespec times[2] = {host_utime(atime), host_utime(mtime)};
+    return futimens(fd->real_fd, times) < 0 ? errno_map() : 0;
+}
+
 int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
-    struct timespec times[2] = {atime, mtime};
+    struct timespec times[2] = {host_utime(atime), host_utime(mtime)};
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
     if (err < 0)
@@ -1021,6 +1127,10 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
 }
 
 int realfs_flock(struct fd *fd, int operation) {
+    // One of the three, as Linux checks it: Darwin has another error for none.
+    int kind = operation & ~LOCK_NB_;
+    if (kind != LOCK_SH_ && kind != LOCK_EX_ && kind != LOCK_UN_)
+        return _EINVAL;
     int real_op = 0;
     if (operation & LOCK_SH_) real_op |= LOCK_SH;
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
@@ -1173,9 +1283,15 @@ const struct fs_ops realfs = {
     .setattr = realfs_setattr,
     .fsetattr = realfs_fsetattr,
     .utime = realfs_utime,
+    .futime = realfs_futime,
     .getpath = realfs_getpath,
     .flock = realfs_flock,
 
+    // No extended attributes (ENOTSUP). The files are the user's, and on
+    // Darwin theirs are Finder's and iCloud's: cp -a or tar would copy them
+    // into places they do not belong, or drop them. A guest has no names of
+    // its own to keep beside them there, as Darwin has no user.* and knows
+    // nothing of who may see trusted.*.
     .mkdir = realfs_mkdir,
 };
 
