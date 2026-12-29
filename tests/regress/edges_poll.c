@@ -97,7 +97,7 @@ struct player {
     // what came of it
     _Atomic uint64_t messages, longest;
     atomic_int way, longest_way, longest_by;
-    atomic_bool waits;
+    atomic_bool waits, done;
 };
 
 static void add(int ep, int fd, unsigned events) {
@@ -236,6 +236,7 @@ static void leave(struct player *p) {
     int all[] = {p->level, p->edge, p->oneshot, p->outer, p->outer_edge, p->inner};
     for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++)
         close(all[i]);
+    p->done = true;
 }
 
 static atomic_bool *stop_play;
@@ -314,11 +315,17 @@ static void pairs(double seconds) {
     uint64_t end = now_ns() + seconds * 1e9, moved[PAIRS], had[PAIRS] = {0};
     for (int i = 0; i < PAIRS; i++)
         moved[i] = now_ns();
-    while (now_ns() < end) {
-        nap_us(50000);
+    int left = 1;
+    while (left > 0) {
+        nap_us(20000);
+        if (now_ns() >= end)
+            *stop_play = true;
+        left = 0;
+        for (int i = 0; i < PAIRS; i++)
+            left += !all[i][0].done + !all[i][1].done;
         for (int i = 0; i < PAIRS; i++) {
             uint64_t messages = all[i][0].messages + all[i][1].messages;
-            if (messages != had[i]) {
+            if (messages != had[i] || (all[i][0].done && all[i][1].done)) {
                 had[i] = messages;
                 moved[i] = now_ns();
             } else if (now_ns() - moved[i] > STUCK_MS * 1000000ull) {
@@ -335,7 +342,6 @@ static void pairs(double seconds) {
             }
         }
     }
-    *stop_play = true;
     uint64_t messages = 0, longest = 0;
     for (int i = 0; i < PAIRS; i++) {
         pthread_join(threads[i][0], NULL);

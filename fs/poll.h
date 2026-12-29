@@ -27,6 +27,13 @@ struct poll {
     // thread keeps for futexes.
     int notify_pipe[2];
     bool for_call; // the set of a poll or select, only this thread's
+#ifdef __APPLE__
+    // Set for good once the epoll is a member of another with EPOLLET
+    // (poll_tell_arrivals in fs/poll.c), and how often its members have had
+    // news since.
+    bool tells_arrivals;
+    atomic_uint arrivals;
+#endif
 
     // This is used to solve the race/UaF described here: https://lwn.net/Articles/520012/
     // thread 1: calls poll_wait, real_poll_wait returns an event with a pointer to a poll_fd
@@ -79,6 +86,9 @@ struct poll_fd {
     // poll_wakeup walks fd->poll_fds under fd->poll_lock, so the tty input
     // thread would race the free and crash. Written under poll->lock.
     bool oneshot_fired;
+#ifdef __APPLE__
+    unsigned arrivals; // of an epoll that is the member, when last looked at
+#endif
     // A file without a poll operation (Linux DEFAULT_POLLMASK): a host fd
     // the host poller cannot watch (see host_fd_unpollable_by_type in
     // fs/poll.c), or an emulated fd whose ops have no poll (procfs, tmpfs).

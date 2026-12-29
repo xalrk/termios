@@ -225,6 +225,10 @@ static int poll_real_refresh(struct poll *poll, struct fd *fd) {
     // empty union read as "delete" and the guest got the host's ENOENT.
     if (armed)
         types |= POLL_ERR | POLL_HUP;
+#if HAVE_KQUEUE
+    if (armed && poll->tells_arrivals)
+        types |= POLL_EDGETRIGGERED;
+#endif
     if (poll->real.fd == -1) {
         if (types == 0)
             return 0;
@@ -283,6 +287,9 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
     poll_fd->triggered_types = 0;
     poll_fd->oneshot_fired = false;
     poll_fd->always_ready = false;
+#if HAVE_KQUEUE
+    poll_fd->arrivals = 0;
+#endif
 
     // Link first, then refresh the (shared) host registration to the union of
     // all registrations of this description in this poll.
@@ -364,8 +371,17 @@ out:
     return err;
 }
 
+#if HAVE_KQUEUE
+static void poll_tell_arrivals(struct fd *fd);
+#endif
+
 int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info) {
     int err;
+#if HAVE_KQUEUE
+    // Not when it is no member: then it may be the set itself, or above it.
+    if (types & POLL_EDGETRIGGERED && poll_fd_is_nested(fd) && poll_has_fd(poll, fd, fd_no))
+        poll_tell_arrivals(fd);
+#endif
     lock(&fd->poll_lock);
     lock(&poll->lock);
     struct poll_fd *poll_fd = poll_find_fd(poll, fd, fd_no);
@@ -498,6 +514,14 @@ static int poll_fd_ready_types(struct poll_fd *poll_fd) {
     if (poll_fd->types & POLL_WRITE && !(types & POLL_WRITE) && fd->ops == &socket_fdops)
         atomic_store_explicit(&fd->async_full, true, memory_order_relaxed);
     types &= poll_fd->types | POLL_HUP | POLL_ERR;
+#if HAVE_KQUEUE
+    if (poll_fd->types & POLL_EDGETRIGGERED && poll_fd_is_nested(fd)) {
+        unsigned arrivals = atomic_load(&fd->epollfd.poll->arrivals);
+        if (arrivals != poll_fd->arrivals)
+            poll_fd->triggered_types = 0;
+        poll_fd->arrivals = arrivals;
+    }
+#endif
     if (poll_fd->types & POLL_EDGETRIGGERED)
         types &= ~poll_fd->triggered_types;
     return types;
@@ -550,6 +574,21 @@ int poll_nested_poll(struct fd *fd) {
         taken = true;
         edges -= edges < 4 ? edges : 4;
     }
+#if HAVE_KQUEUE
+    // Each can have an event of three kinds.
+    for (int left = poll->tells_arrivals ? 3 * list_size(&poll->poll_fds) + 1 : 0; left > 0; left -= 4) {
+        struct real_poll_event e[4];
+        struct timespec now = {0};
+        int count = real_poll_wait(&poll->real, e, 4, &now);
+        if (count <= 0)
+            break;
+        poll_take_edges(poll, e, count);
+        atomic_fetch_add(&poll->arrivals, 1);
+        taken = true;
+        if (count < 4)
+            break;
+    }
+#endif
     // A waiter of this set may have slept through an edge taken here.
     if (taken)
         poll_notify_locked(poll);
@@ -558,7 +597,7 @@ int poll_nested_poll(struct fd *fd) {
     // A kqueue tells the one it is in of an event only when it had none, and
     // it keeps one that is over until somebody asks. So it has to be asked
     // now, or the outer set would not hear of the next event.
-    if (types == 0) {
+    if (types == 0 && !poll->tells_arrivals) {
         struct real_poll_event e[4];
         struct timespec now = {0};
         int count = real_poll_wait(&poll->real, e, 4, &now);
@@ -615,11 +654,47 @@ static int nest_depth_above(struct fd *fd) {
     return most + 1;
 }
 
+#if HAVE_KQUEUE
+// Prepares an epoll for being a member with EPOLLET, which has to be told of
+// everything that arrives in it. The kqueue under it tells of the first only:
+// after that it has an event, and keeps it when the data is read, until
+// somebody asks. What arrived between the reading and the next look was no
+// news to anyone, and the waiter slept on.
+//
+// So its members are watched for arrivals. Each look takes those from the
+// kqueue (poll_nested_poll, or a waiter of the epoll itself), which leaves it
+// empty for the next, and counts them for the epolls it is in. Its own
+// waiters do not need more: they look at the members before they sleep.
+static void poll_tell_arrivals(struct fd *fd) {
+    struct poll *poll = fd->epollfd.poll;
+    lock(&poll->lock);
+    if (!poll->tells_arrivals) {
+        poll->tells_arrivals = true;
+        struct poll_fd *member;
+        list_for_each_entry(&poll->poll_fds, member, fds) {
+            if (!poll_fd_is_real(member))
+                continue;
+            if (poll_fd_is_nested(member->fd))
+                poll_tell_arrivals(member->fd);
+            // Made anew: a kqueue does not change the kind of a watch.
+            real_poll_update(&poll->real, poll_host_fd(member->fd), 0, NULL);
+            poll_real_refresh(poll, member->fd);
+        }
+    }
+    unlock(&poll->lock);
+}
+#endif
+
 int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info) {
     lock(&nest_lock);
     int err = _ELOOP;
-    if (nest_depth_below(fd, poll, 0) + nest_depth_above(poll->owner) <= NEST_MAX)
+    if (nest_depth_below(fd, poll, 0) + nest_depth_above(poll->owner) <= NEST_MAX) {
+#if HAVE_KQUEUE
+        if (types & POLL_EDGETRIGGERED || poll->tells_arrivals)
+            poll_tell_arrivals(fd);
+#endif
         err = poll_add_fd(poll, fd, fd_no, types, info);
+    }
     unlock(&nest_lock);
     return err;
 }
@@ -1003,6 +1078,9 @@ wait_backend:;
             // Also when the task has to leave now: the others are told below.
             took = true;
             poll_take_edges(poll_, e, err);
+#if HAVE_KQUEUE
+            atomic_fetch_add(&poll_->arrivals, 1);
+#endif
         }
         if (task_status) { res = task_status; break; }
         waited = true;
