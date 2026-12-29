@@ -102,11 +102,16 @@ void handle_interrupt(int interrupt) {
         current->syscall_restart_nohand = false;
         current->syscall_restart_block = false;
         current->syscall_restart_untaken = false;
+        current->syscall_restart_always = false;
         current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
         bool fast_path_taken = false;
+
+        // A call seccomp refuses is over: x0 is its result.
+        if (current->seccomp_mode != 0 && !seccomp_allows(cpu))
+            goto syscall_made;
 
         // Fast path 1: fstat64 (syscall 80) - most common during Python import
         if (syscall_num == 80) {
@@ -179,8 +184,8 @@ void handle_interrupt(int interrupt) {
                 // restart their full timeout: a `timeout N` sleep never ends.)
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     switch (syscall_num) {
-                        case 98:  // futex: only an untimed wait
-                            current->syscall_restartable = cpu->regs[3] == 0;
+                        case 98:  // futex: only an untimed wait, or a lock's
+                            current->syscall_restartable = cpu->regs[3] == 0 || current->syscall_restart_always;
                             break;
                         case 25:  // fcntl: only a waiting lock (F_SETLKW, F_SETLKW64, F_OFD_SETLKW)
                             current->syscall_restartable = cpu->regs[1] == 7 ||
@@ -212,7 +217,9 @@ void handle_interrupt(int interrupt) {
                             break;
                         case 29:  // ioctl (a terminal change from the background)
                         case 45:  // truncate (a lease)
-                        case 56:  // openat (a FIFO, a lease)
+                        case 56:  // openat (a FIFO without its other end, a lease)
+                        case 182: // mq_timedsend, with an absolute deadline
+                        case 183: // mq_timedreceive
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
@@ -274,6 +281,7 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+syscall_made:
         current->in_syscall = false;
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);

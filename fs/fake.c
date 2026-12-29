@@ -781,8 +781,13 @@ static int name_change_check(struct fakefs_db *fs, const char *path, bool makes,
 // entry read with it is then that file's and not another's.
 static bool opened_is_at(struct mount *mount, const char *path, struct fd *fd) {
     struct stat opened, named;
-    return fstat(fd->real_fd, &opened) == 0 &&
-        fstatat(mount->root_fd, fix_path(path), &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+    if (fstat(fd->real_fd, &opened) < 0)
+        return false;
+    // The host takes a path of up to PATH_MAX bytes at once, which are 1024 on
+    // Darwin and 4096 on Linux. A longer one goes the slower way, in pieces.
+    int err = strlen(path) < PATH_MAX ? fstatat(mount->root_fd, fix_path(path), &named, AT_SYMLINK_NOFOLLOW) :
+        realfs_host_lstat(mount, path, &named);
+    return err == 0 &&
         opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
 }
 

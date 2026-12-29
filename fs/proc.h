@@ -10,6 +10,9 @@ struct proc_entry {
     char **child_names;
     char *name;
     pid_t_ pid;
+    // Which holder of the number a /proc/PID directory is (struct pid), as a
+    // later process may get the same one.
+    dword_t pid_serial;
     sdword_t fd; // typedef might not have been read yet
     // The address space an open /proc/PID/mem is bound to (retained), as on
     // Linux: after the process runs a new program the descriptor no longer
@@ -79,6 +82,10 @@ extern const struct fd_ops procfs_fdops;
 void proc_mounts_changed(void);
 struct task;
 bool proc_task_waits(struct task *task);
+struct mm;
+// The pages an address space has now, as VmRSS counts them. Without wait, 0
+// when it is being changed.
+uint64_t mm_resident_pages(struct mm *mm, bool wait);
 extern struct proc_dir_entry proc_pid_fdinfo; // a file of /proc/PID/fdinfo
 extern struct proc_children proc_ish_children;
 extern struct proc_children proc_sys_fs_inotify_children; // kernel/fsnotify.c

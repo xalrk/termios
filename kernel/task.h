@@ -42,6 +42,8 @@ struct task {
     // of what needs one. These are what capset and prctl took away or set,
     // for capget, prctl and /proc to report (task_cap_permitted).
     uint64_t cap_perm_dropped, cap_eff_dropped, cap_bset_dropped, cap_inheritable;
+    uint64_t cap_ambient; // as raised, see task_cap_ambient
+    dword_t securebits;
     bool keep_caps; // prctl(PR_SET_KEEPCAPS)
     // Scheduling attributes, per thread and inherited by fork. Reported back
     // and checked as on Linux; the host schedules all threads alike.
@@ -72,6 +74,7 @@ struct task {
     // sharing this through sighand corrupts signal delivery between threads.
     addr_t altstack;
     dword_t altstack_size;
+    dword_t altstack_flags; // SS_AUTODISARM, while there is one
     sigset_t_ blocked;
     sigset_t_ pending;
     sigset_t_ waiting; // if nonzero, an ongoing call to sigtimedwait is waiting on these
@@ -113,6 +116,9 @@ struct task {
     // prctl(PR_SET_NO_NEW_PRIVS): exec ignores set-user and set-group ID
     // bits; inherited by fork and kept across exec, never cleared
     bool no_new_privs;
+    // What seccomp(2) set (kernel/seccomp.c). Changed with pids_lock held.
+    int seccomp_mode;
+    struct seccomp_filter *seccomp_filter;
 
     // locked by pids_lock
     struct task *parent;
@@ -150,7 +156,10 @@ struct task {
     // epoll wait woken for a signal another thread took).
     bool syscall_restart_nohand;
     bool syscall_restart_block;
+    // syscall_restart_always: after any handler too (ERESTARTNOINTR: a
+    // priority-inheritance lock).
     bool syscall_restart_untaken;
+    bool syscall_restart_always;
     // What restart_syscall goes on with: an interrupted relative sleep's
     // deadline on the monotonic clock, and where its remainder goes.
     bool restart_sleep;
@@ -190,6 +199,9 @@ struct task {
         cond_t cond;
         lock_t lock;
     } *vfork;
+    // EXIT_SIGNAL_NONE: started by the app and not by clone. init is told
+    // nothing, and waits for it like for any other.
+#define EXIT_SIGNAL_NONE (-1)
     int exit_signal;
     // The parent process's exec_count when this one was made: once it differs
     // the parent is told with SIGCHLD (task_exit_signal). Locked by pids_lock.
@@ -274,6 +286,9 @@ struct tgroup {
     // the children waited for with theirs. Locked by pids_lock.
     struct cpu_time ended_cpu_time;
     struct cpu_time children_cpu_time;
+    // The most pages the process, and any child waited for, was seen with
+    // (mm_resident_pages): looked at when it asks and as it ends. pids_lock.
+    uint64_t max_resident, children_max_resident;
 
     // locked by pids_lock
     unsigned exec_count; // programs it has started
@@ -322,7 +337,7 @@ struct tgroup {
     struct timer *itimer;
     struct cpu_timer *cpu_itimers[2]; // ITIMER_VIRTUAL and ITIMER_PROF
     struct cpu_timer *cpu_limit;      // RLIMIT_CPU
-#define TIMERS_MAX 16
+#define TIMERS_MAX 128
     struct posix_timer posix_timers[TIMERS_MAX];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
@@ -337,7 +352,7 @@ struct tgroup {
     // > the SIGNAL_GROUP_EXIT flag will be set and wait will return the status passed to exit_group
     //
     // TODO locking
-    bool doing_group_exit;
+    _Atomic bool doing_group_exit; // set with pids_lock and lock held
     // prctl(PR_SET_DUMPABLE): kept across fork, reset by exec
     bool not_dumpable;
     // prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are given to this
@@ -421,6 +436,7 @@ extern void (*exit_hook)(struct task *task, int code);
 #define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
 uint64_t task_cap_permitted(struct task *task);
 uint64_t task_cap_effective(struct task *task);
+uint64_t task_cap_ambient(struct task *task);
 
 // Linux's ptrace_may_access without capabilities: whether the current task
 // may read or change task's memory. Root may; otherwise the task must belong

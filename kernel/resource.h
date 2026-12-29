@@ -43,6 +43,15 @@ dword_t sys_old_getrlimit32(dword_t resource, addr_t rlim_addr);
 
 rlim_t_ rlimit(int resource);
 
+#define SCHED_FIFO_ 1
+#define SCHED_RR_ 2
+
+// /proc/sys/fs/nr_open and /proc/sys/kernel/sched_rr_timeslice_ms
+#define NR_OPEN_MAX (1024 * 1024)
+#define RR_TIMESLICE_MS 100
+extern _Atomic int nr_open;
+extern _Atomic int sched_rr_timeslice_ms;
+
 // struct rusage: the fourteen counters after the times are longs, 8 bytes
 // each on a 64-bit guest (144 bytes in all on AArch64 Linux).
 #ifdef GUEST_ARM64
@@ -96,7 +105,8 @@ struct cpu_time group_cpu_time(struct tgroup *group);
 // ends, or is taken out): its time so far is added to what the process's
 // ended threads used, and stays its time from then on.
 void task_end_cpu_time(struct task *task);
-struct rusage_ rusage_from_cpu_time(struct cpu_time time);
+// resident: the peak memory, in pages.
+struct rusage_ rusage_from(struct cpu_time time, uint64_t resident);
 // In clock ticks of 1/100 s (USER_HZ, AT_CLKTCK).
 #define CLOCK_TICKS_PER_SEC_ 100
 static inline clock_t_ clock_from_ns(uint64_t ns) {

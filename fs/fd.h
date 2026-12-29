@@ -60,6 +60,7 @@ struct fd {
             // would create a poll->lock <-> pids_lock ABBA against the exit
             // path that wakes pidfd pollers while holding pids_lock).
             _Atomic bool exited;
+            dword_t serial; // which holder of the number (struct pid)
         } pidfd;
         // tty
         struct {

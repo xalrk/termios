@@ -26,6 +26,8 @@ static void mem_range_changed(struct mem *mem, page_t start, pages_t pages);
 static void mem_counts_changed(struct mem *mem);
 static struct mmu_ops mem_mmu_ops;
 
+_Atomic int max_map_count = 65530; // fs/proc/sys.c
+
 #include "kernel/mm.h"
 #include "kernel/memory_policy.h"
 #include "emu/tlb.h"

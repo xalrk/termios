@@ -127,9 +127,10 @@ struct mem {
 
 // A stack does not grow closer than this to an accessible mapping below it.
 #define STACK_GAP_PAGES 256
-// As Linux's vm.max_map_count. Only mappings apart from each other are
-// counted (struct mem.extents), so nothing is refused that Linux allows.
-#define MAP_COUNT_MAX 65530
+// vm.max_map_count, which root may change. Only mappings apart from each other
+// are counted (struct mem.extents), so nothing is refused that Linux allows.
+extern _Atomic int max_map_count;
+#define MAP_COUNT_MAX ((size_t) max_map_count)
 
 // Initialize the address space
 void mem_init(struct mem *mem);

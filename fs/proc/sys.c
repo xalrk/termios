@@ -5,6 +5,7 @@
 #include <string.h>
 #include "kernel/calls.h"
 #include "kernel/ipc.h"
+#include "kernel/memory.h"
 #include "kernel/random.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
@@ -114,6 +115,11 @@ static struct proc_children proc_sys_kernel_random_children = PROC_CHILDREN({
     {"uuid", .show = proc_show_uuid},
 });
 
+// Kept and shown, and nothing more: memory is never promised beyond what the
+// app may use, and the number of mappings has no limit of its own.
+static _Atomic int overcommit_memory = 0;
+static _Atomic int overcommit_ratio = 50;
+
 // Settings that are one number. Those that change nothing here can be read
 // only, or take their own value again (programs put back what they read).
 struct sysctl {
@@ -138,7 +144,7 @@ static struct sysctl sysctls[] = {
     {"overflowuid", 65534},
     {"pid_max", MAX_PID},
     {"randomize_va_space", 0},
-    {"sched_rr_timeslice_ms", 100},
+    {"sched_rr_timeslice_ms", .var = &sched_rr_timeslice_ms, .min = INT_MIN, .max = INT_MAX},
     {"sem_next_id", .var = &ipc_sem_next_id, .min = -1, .max = INT_MAX},
     {"shm_next_id", .var = &ipc_shm_next_id, .min = -1, .max = INT_MAX},
     {"shmmni", .var = &ipc_shmmni, .min = 0, .max = 1 << 15},
@@ -146,16 +152,16 @@ static struct sysctl sysctls[] = {
     {"tainted", 0},
     {"threads-max", MAX_PID},
     // vm
-    {"max_map_count", 65530},
+    {"max_map_count", .var = &max_map_count, .min = 0, .max = INT_MAX},
     {"mmap_min_addr", 65536},
-    {"overcommit_memory", 0},
-    {"overcommit_ratio", 50},
+    {"overcommit_memory", .var = &overcommit_memory, .min = 0, .max = 2},
+    {"overcommit_ratio", .var = &overcommit_ratio, .min = 0, .max = INT_MAX},
     {"swappiness", 60},
     {"vfs_cache_pressure", 100},
     // fs
     {"file-max", INT_MAX},
     {"lease-break-time", .var = &lease_break_time, .min = 0, .max = INT_MAX},
-    {"nr_open", 1048576},
+    {"nr_open", .var = &nr_open, .min = 64, .max = NR_OPEN_MAX},
     {"overflowgid", 65534},
     {"overflowuid", 65534},
     {"pipe-user-pages-hard", 0},
@@ -205,6 +211,9 @@ static ssize_t sysctl_write(struct proc_entry *entry, struct proc_data *buf, off
         return value == ctl->value ? (ssize_t) buf->size : _EINVAL;
     if (value < ctl->min || value > ctl->max)
         return _EINVAL;
+    // As on Linux, nothing or less puts the default back.
+    if (ctl->var == &sched_rr_timeslice_ms && value <= 0)
+        value = RR_TIMESLICE_MS;
     atomic_store(ctl->var, (int) value);
     return buf->size;
 }

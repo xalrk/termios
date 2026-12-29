@@ -2,6 +2,7 @@
 #define CALLS_H
 
 #include "kernel/task.h"
+#include "kernel/seccomp.h"
 #include "kernel/errno.h"
 #include "fs/fd.h"
 #include "fs/dev.h"

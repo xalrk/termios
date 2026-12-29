@@ -99,7 +99,7 @@ pid_t_ sys_getpgid(pid_t_ pid) {
     lock(&pids_lock);
     struct task *task = current;
     if (pid != 0)
-        task = pid_get_task(pid);
+        task = pid_get_task_zombie(pid); // until it is waited for
     if (!task) {
         unlock(&pids_lock);
         return _ESRCH;
@@ -194,7 +194,7 @@ dword_t sys_setsid() {
 dword_t sys_getsid(pid_t_ pid) {
     STRACE("getsid(%d)", pid);
     lock(&pids_lock);
-    struct task *task = pid == 0 ? current : pid_get_task(pid);
+    struct task *task = pid == 0 ? current : pid_get_task_zombie(pid);
     pid_t_ sid = task == NULL ? _ESRCH : task->group->sid;
     unlock(&pids_lock);
     return sid;
