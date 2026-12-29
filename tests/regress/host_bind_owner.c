@@ -1,7 +1,8 @@
 // Host-linked: who owns a mounted folder. The app names the login user with
 // fakefs_bind_set_owner, also after the folders are mounted, as at the first
 // start, where the user is made later. A mount point becomes that user's once,
-// and only while it is as mounting made it.
+// only while it is as mounting made it, and
+// only below /mnt, /media, and the user's home.
 #define ISH_INTERNAL // fs/fake.h
 #include <assert.h>
 #include <fcntl.h>
@@ -19,6 +20,7 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 
+extern struct mount *g_fakefs_mount;
 static int failures;
 static void check(int ok, const char *what) {
     printf("  %s  %s\n", ok ? "PASS" : "FAIL", what);
@@ -100,9 +102,9 @@ int main(void) {
     assert(fakefs_bind_mount("/mnt/touched", again, false) == 0);
     assert(generic_setattrat(AT_PWD, "/mnt/touched", make_attr(mode, 0700), false) == 0);
     check(is("/mnt/late", 0, 0, 0755) && is("/mnt/late/seen", 0, 0, 0644), "without a login user all is root's");
-    check(fakefs_bind_set_owner(-1, -1) == _EINVAL && is("/mnt/late", 0, 0, 0755), "no user has the id -1");
-    check(fakefs_bind_set_owner(0, 7) == 0 && is("/mnt/late", 0, 0, 0755), "root as login user changes nothing");
-    check(fakefs_bind_set_owner(1000, 1001) == 0 && is("/mnt/late", 1000, 1001, 0755),
+    check(fakefs_bind_set_owner(-1, -1, NULL) == _EINVAL && is("/mnt/late", 0, 0, 0755), "no user has the id -1");
+    check(fakefs_bind_set_owner(0, 7, NULL) == 0 && is("/mnt/late", 0, 0, 0755), "root as login user changes nothing");
+    check(fakefs_bind_set_owner(1000, 1001, "/home/u") == 0 && is("/mnt/late", 1000, 1001, 0755),
             "a folder mounted before the user was made becomes theirs");
     check(is("/mnt/late/unseen", 1000, 1001, 0644), "so do files the guest has not seen");
     check(is("/mnt/late/seen", 0, 0, 0644), "a file it has seen stays root's");
@@ -113,19 +115,68 @@ int main(void) {
             "a folder mounted later, read-only, is theirs without write permission");
 
     chown_to("/mnt/late", 0);
-    check(fakefs_bind_set_owner(1000, 1001) == 0 && is("/mnt/late", 0, 0, 0755), "a chown to root stays");
+    check(fakefs_bind_set_owner(1000, 1001, "/home/u") == 0 && is("/mnt/late", 0, 0, 0755), "a chown to root stays");
     assert(fakefs_bind_mount("/mnt/late", late, true) == 0);
     check(is("/mnt/late", 0, 0, 0555), "also when the folder is mounted again read-only");
     assert(fakefs_bind_mount("/mnt/late", late, false) == 0);
     check(is("/mnt/late", 0, 0, 0755), "and read-write");
-    assert(fakefs_bind_mount("/mnt/touched", again, false) == 0 && fakefs_bind_set_owner(1000, 1001) == 0);
+    assert(fakefs_bind_mount("/mnt/touched", again, false) == 0 && fakefs_bind_set_owner(1000, 1001, "/home/u") == 0);
     check(is("/mnt/touched", 0, 0, 0755), "the changed one too, though mounting resets its mode");
-    check(fakefs_bind_set_owner(1002, 1002) == 0 && is("/mnt/early", 1000, 1001, 0555),
+    check(fakefs_bind_set_owner(1002, 1002, NULL) == 0 && is("/mnt/early", 1000, 1001, 0555),
             "another login user does not take over a mount point");
 
     assert(fakefs_bind_unmount("/mnt/late") == 0 && fakefs_bind_mount("/mnt/late", late, false) == 0);
     check(is("/mnt/late", 1002, 1002, 0755) && is("/mnt/late/seen", 1002, 1002, 0644),
             "unmounting forgets the owner with the rest of the metadata");
+
+    // Only below /mnt, /media, and the user's home, by whole components.
+    static const struct {
+        const char *point;
+        int theirs;
+    } places[] = {
+        {"/media/x", 1}, {"/home/u/x", 1}, {"/mnt/deep/x", 1}, {"/opt/x", 0}, {"/mntx", 0}, {"/home/u2", 0},
+        {"/home/v/x", 0}, {"/srv", 0}, {"/usr/local/x", 0},
+    };
+    const char *const made[] = {"/media", "/home", "/home/u", "/home/v", "/mnt/deep", "/opt", "/usr", "/usr/local"};
+    for (size_t i = 0; i < sizeof(made) / sizeof(made[0]); i++)
+        assert(generic_mkdirat(AT_PWD, made[i], 0755) == 0);
+    assert(fakefs_bind_set_owner(1000, 1001, "/home/u/") == 0);
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        char name[32], file[64];
+        snprintf(name, sizeof(name), "place%zu", i);
+        snprintf(file, sizeof(file), "%s/seen", places[i].point);
+        assert(fakefs_bind_mount(places[i].point, folder_new(name), false) == 0);
+        uid_t_ uid = places[i].theirs ? 1000 : 0, gid = places[i].theirs ? 1001 : 0;
+        check(is(places[i].point, uid, gid, 0755) && is(file, uid, gid, 0644), places[i].point);
+    }
+    // Homes that do not count, and one that does, for folders mounted before.
+    const char *const homes[] = {"/", "/home", "/root", "/opt", "/home/../opt", "home/v", "", NULL};
+    for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
+        assert(fakefs_bind_set_owner(1000, 1001, homes[i]) == 0);
+        check(is("/opt/x", 0, 0, 0755) && is("/opt/x/unseen", 0, 0, 0644) && is("/home/v/x", 0, 0, 0755),
+                homes[i] != NULL ? homes[i] : "no home");
+    }
+    check(fakefs_bind_set_owner(1000, 1001, "/home/v") == 0 && is("/home/v/x", 1000, 1001, 0755),
+            "a place that did not count before can count later");
+
+    // A link on the way leads elsewhere: one of the guest, and one of the host.
+    assert(generic_symlinkat("/opt", AT_PWD, "/mnt/y") == 0);
+    char host[700];
+    snprintf(host, sizeof(host), "%s/mnt/h", data);
+    assert(symlink("../opt", host) == 0);
+    const char *const linked[] = {"/mnt/y", "/mnt/y/z", "/mnt/h/z"};
+    for (size_t i = 0; i < sizeof(linked) / sizeof(linked[0]); i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "linked%zu", i);
+        int err = fakefs_bind_mount(linked[i], folder_new(name), false);
+        struct ish_stat entry = {0};
+        ino_t inode;
+        db_begin_read(&g_fakefs_mount->fakefs);
+        path_read_stat(&g_fakefs_mount->fakefs, linked[i], &entry, &inode);
+        db_commit(&g_fakefs_mount->fakefs);
+        printf("  %s: mounting answers %d\n", linked[i], err);
+        check(entry.uid == 0 && entry.gid == 0, linked[i]);
+    }
 
     char cmd[sizeof(dir) + 16];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

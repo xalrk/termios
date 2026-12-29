@@ -39,7 +39,7 @@ extern volatile bool g_trace_highbits;
 extern volatile bool g_trace_faults;
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
-int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid);
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid, const char *home);
 
 // Assembly trampoline: returns INT_JIT_CRASH via fiber_exit (defined in entry.S)
 extern void jit_crash_trampoline(void);
@@ -155,12 +155,14 @@ static void apply_env_bind_mounts(void) {
     if (spec == NULL || spec[0] == '\0')
         return;
 
-    // UID:GID of the user the folders are for, as the app names it.
+    // UID:GID or UID:GID:HOME of the user the folders are for, as the app
+    // names it.
     const char *owner = getenv("ISH_BIND_OWNER");
     unsigned uid, gid;
+    char home[1024] = "";
     if (owner != NULL && owner[0] != '\0' &&
-            (sscanf(owner, "%u:%u", &uid, &gid) != 2 || fakefs_bind_set_owner(uid, gid) < 0))
-        fprintf(stderr, "ISH_BIND_OWNER: not UID:GID: %s\n", owner);
+            (sscanf(owner, "%u:%u:%1023s", &uid, &gid, home) < 2 || fakefs_bind_set_owner(uid, gid, home) < 0))
+        fprintf(stderr, "ISH_BIND_OWNER: not UID:GID or UID:GID:HOME: %s\n", owner);
 
     char *copy = strdup(spec);
     if (copy == NULL) {

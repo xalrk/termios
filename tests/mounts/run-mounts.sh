@@ -215,6 +215,7 @@ fi
 
 OWN=$WORK/own
 mkdir -p "$OWN/sub" "$WORK/own-ro"
+for name in opt mntx home; do mkdir -p "$WORK/own-$name"; echo host > "$WORK/own-$name/doc.txt"; done
 for name in seen doc.txt old.txt gone.txt theirs.txt; do echo host > "$OWN/$name"; done
 printf '#!/bin/sh\necho tool\n' > "$OWN/tool.sh"
 chmod 755 "$OWN/tool.sh"
@@ -222,8 +223,9 @@ ln -s doc.txt "$OWN/hostlink"
 echo host > "$WORK/own-ro/doc.txt"
 echo one > "$WORK/own.txt"
 spec="/mnt/own=$OWN,/mnt/own-ro=$WORK/own-ro:ro,/mnt/own.txt=$WORK/own.txt,/mnt/ro-paths=$RODIR:ro"
+spec="$spec,/opt/own=$WORK/own-opt,/mntx=$WORK/own-mntx,/home/walker/own=$WORK/own-home"
 for session in owner1 owner2 owner3; do
-    login=1000:1000
+    login=1000:1000:/home/walker
     [ "$session" = owner1 ] && login=
     [ "$session" = owner3 ] && echo late > "$OWN/late.txt"
     ISH_BIND_MOUNTS=$spec ISH_BIND_OWNER=$login timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" \
