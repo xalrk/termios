@@ -443,6 +443,9 @@ static int poll_fd_ready_types(struct poll_fd *poll_fd) {
         types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
     else if (fd->ops->poll)
         types = fd->ops->poll(fd);
+    // The host's poll() of a Mac never tells of an urgent byte.
+    if (poll_fd->types & POLL_PRI && fd->ops == &socket_fdops && sock_urgent(fd))
+        types |= POLL_PRI;
     // Told that there is no room: room is news again, as on Linux.
     if (poll_fd->types & POLL_WRITE && !(types & POLL_WRITE) && fd->ops == &socket_fdops)
         atomic_store_explicit(&fd->async_full, true, memory_order_relaxed);
@@ -871,7 +874,11 @@ static int real_poll_update(struct real_poll *real, int fd, int types, void *dat
     struct kevent e[3] = {
         {.filter = EVFILT_READ, .flags = types & (POLL_READ | POLL_HUP) ? EV_ADD : EV_DELETE},
         {.filter = EVFILT_WRITE, .flags = types & POLL_WRITE ? EV_ADD : EV_DELETE},
-        {.filter = EVFILT_EXCEPT, .flags = types & POLL_ERR ? EV_ADD : EV_DELETE},
+        // On a socket this tells of all there is to read, not of errors and
+        // urgent data alone, so once for each arrival: a waiter that asked for
+        // something else would be woken again and again.
+        {.filter = EVFILT_EXCEPT, .flags = types & (POLL_ERR | POLL_PRI) ? EV_ADD | EV_CLEAR : EV_DELETE,
+            .fflags = types & POLL_PRI ? NOTE_OOB : 0},
     };
     if (!(types & POLL_READ) && types & POLL_HUP) {
         // Set the low water mark really high so we'll only get woken up on a hangup
@@ -907,7 +914,7 @@ static int rpe_events(struct real_poll_event *rpe) {
         return events;
     }
     if (rpe->real.filter == EVFILT_WRITE) return POLL_WRITE;
-    if (rpe->real.filter == EVFILT_EXCEPT) return POLL_ERR;
+    if (rpe->real.filter == EVFILT_EXCEPT) return POLL_ERR | (rpe->real.fflags & NOTE_OOB ? POLL_PRI : 0);
     return 0;
 }
 
@@ -944,6 +951,12 @@ struct fd_async {
     fd_t number;         // si_fd of each: the descriptor it was asked with
     fd_t directory_number;
     int watched[2];      // what the host pollers watch for
+    bool urgent_told;    // of the urgent byte that is waiting
+#if HAVE_KQUEUE
+    int64_t after_urgent; // how much had come after it then
+#else
+    unsigned urgent_reads; // the receives done then
+#endif
     // async_due_lock
     int due;
     struct list due_link;
@@ -1143,8 +1156,22 @@ static int async_watch(bool room, int fd, int types, void *data) {
     return real_poll_update(&async_polls[room], fd, types, data) < 0 ? errno_map() : 0;
 }
 
+// The host has an event for everything that arrives, with EPOLLPRI as long as
+// an urgent byte waits: the same one as before when nothing was read since.
 static int async_event_types(struct real_poll_event *event) {
-    return rpe_events(event);
+    struct fd_async *async = rpe_data(event);
+    int types = rpe_events(event);
+    if (!(types & POLL_PRI)) {
+        async->urgent_told = false;
+        return types;
+    }
+    unsigned begun = atomic_load(&async->fd->async_reads[0]);
+    unsigned done = atomic_load(&async->fd->async_reads[1]);
+    if (async->urgent_told && begun == done && done == async->urgent_reads)
+        types &= ~POLL_PRI;
+    async->urgent_told = true;
+    async->urgent_reads = done;
+    return types;
 }
 
 #elif HAVE_KQUEUE
@@ -1175,10 +1202,33 @@ static int async_watch(bool room, int fd, int types, void *data) {
     return 0;
 }
 
+// Whether an event of EVFILT_EXCEPT is a new urgent byte. The host has it for
+// everything that arrives, with NOTE_OOB as long as the program has not read
+// as far as the last urgent byte.
+static bool async_urgent_news(struct fd_async *async, struct kevent *event) {
+    if (!(event->fflags & NOTE_OOB)) {
+        async->urgent_told = false;
+        return false;
+    }
+    int in_line = 0;
+    socklen_t len = sizeof(in_line);
+    char byte;
+    getsockopt(async->fd->real_fd, SOL_SOCKET, SO_OOBINLINE, &in_line, &len);
+    if (!in_line && recv(async->fd->real_fd, &byte, 1, MSG_OOB | MSG_PEEK | MSG_DONTWAIT) != 1) {
+        async->urgent_told = false; // taken already
+        return false;
+    }
+    // More behind the same one.
+    bool news = !async->urgent_told || event->data <= async->after_urgent;
+    async->urgent_told = true;
+    async->after_urgent = event->data;
+    return news;
+}
+
 static int async_event_types(struct real_poll_event *event) {
     struct fd *fd = ((struct fd_async *) event->real.udata)->fd;
     if (event->real.filter == EVFILT_EXCEPT)
-        return POLL_PRI;
+        return async_urgent_news(event->real.udata, &event->real) ? POLL_PRI : 0;
     if (event->real.filter == EVFILT_WRITE)
         return POLL_WRITE;
     int types = POLL_READ;

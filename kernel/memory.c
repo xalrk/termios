@@ -1314,16 +1314,15 @@ static uintptr_t host_page_at(struct data *data, size_t offset) {
 
 // --- Host protection of pages without access ---
 //
-// mprotect(PROT_NONE) takes the host page's access away too, so that
-// translated code, which checks guest write permission but reads through any
-// mapped page, faults on the host; the fault becomes SIGSEGV (handle_interrupt,
-// SEGV_ACCERR). Only where nothing else can see the host page: every guest
+// mprotect(PROT_NONE) takes the host page's access away too, so that a
+// translation in use at that moment faults on the host; the fault becomes
+// SIGSEGV (handle_interrupt, SEGV_ACCERR). A new one is refused
+// (mem_mmu_translate). Only where nothing else can see the host page: every guest
 // page on it is a private anonymous page that only this address space maps
 // (not shared, no file, and not copy-on-write with a live fork) and has no
 // access. A host page larger than a guest page (16 KiB host pages) that also
-// holds an accessible guest page keeps its access, and translated code can
-// still read the guest PROT_NONE pages on it, as before; so can it while a
-// forked process still shares the page.
+// holds an accessible guest page keeps its access; so does one that a forked
+// process still shares.
 
 static bool host_protectable(const struct page_info *info) {
     return (info->flags & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
@@ -2207,7 +2206,14 @@ static void *mem_mmu_translate(struct mmu *mmu, addr_t addr, int type) {
     // Use mem_ptr instead of mem_ptr_nofault to properly handle:
     // 1. Copy-on-write (COW) pages - need to copy before write
     // 2. Growing stack pages (P_GROWSDOWN)
-    return mem_ptr(container_of(mmu, struct mem, mmu), addr, type);
+    struct mem *mem = container_of(mmu, struct mem, mmu);
+    void *ptr = mem_ptr(mem, addr, type);
+    // Translated code does not look at the protection of what it reads, so a
+    // page without access gets no translation. (The host page's own protection
+    // cannot stand for it where the page shares a 16 KiB one, see host_protect_none.)
+    if (type == MEM_READ && ptr != NULL && !(pt_entry_flags(mem_pt(mem, PAGE(addr))) & P_RWX))
+        return NULL;
+    return ptr;
 }
 
 static void *mem_mmu_translate_write_nofault(struct mmu *mmu, addr_t addr) {
