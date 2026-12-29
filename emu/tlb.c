@@ -360,8 +360,14 @@ static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr
             return false;
         uint64_t changes = tlb->mem_changes;
         *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-        if (*ptr2 == NULL)
+        if (*ptr2 == NULL) {
+            // A first page past the end of its file is translated, and
+            // faults on the host: then it is the one to report.
+            uint32_t probe;
+            if (!ish_fetch_u32((const void *) ((uintptr_t) *ptr1 & ~(uintptr_t) 3), &probe))
+                return fault_at(tlb, addr);
             return false;
+        }
         if (tlb->mem_changes == changes || attempt >= 8)
             return true;
     }

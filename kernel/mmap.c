@@ -385,9 +385,8 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
         return _EBADF;
     if (len == 0 || PGOFFSET(offset) != 0)
         return _EINVAL;
-    prot &= ~PROT_SEM_;
-    if (prot & ~P_RWX)
-        return _EINVAL;
+    // Unlike mprotect, Linux ignores the bits it does not know.
+    prot &= P_RWX;
     if ((flags & MMAP_TYPE) == MMAP_SHARED_VALIDATE) {
         if (flags & ~MMAP_KNOWN_FLAGS)
             return _EOPNOTSUPP;
@@ -999,13 +998,15 @@ static int mlock_range(addr_t addr, addr_t len, unsigned set) {
         write_wrunlock(&current->mem->lock);
         return _ENOMEM;
     }
-    bool mapped = mem_range_is_mapped(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
-    pt_change_flags(current->mem, PAGE(addr), PAGE_ROUND_UP(len), set, (P_LOCKED | P_LOCKED_ONFAULT) & ~set);
+    // What comes before a hole is locked or unlocked all the same.
+    page_t start = PAGE(addr), end = start + PAGE_ROUND_UP(len);
+    page_t stop = mem_mapped_end(current->mem, start, end);
+    bool mapped = stop == end;
+    pt_change_flags(current->mem, start, stop - start, set, (P_LOCKED | P_LOCKED_ONFAULT) & ~set);
     mem_changed_pub(current->mem); // the counts for /proc are made again
     // Pages without access are locked, but cannot be brought in.
     struct mem_run run;
-    page_t end = PAGE(addr) + PAGE_ROUND_UP(len);
-    for (page_t page = PAGE(addr); set == P_LOCKED && mapped && page < end &&
+    for (page_t page = start; set == P_LOCKED && mapped && page < end &&
             mem_next_run(current->mem, page, &run) && run.start < end; page = run.end)
         mapped = run.flags & P_RWX;
     write_wrunlock(&current->mem->lock);
@@ -1090,7 +1091,7 @@ int_t sys_msync(addr_t addr, addr_t len, dword_t flags) {
     read_wrlock(&mem->lock);
     if (!mem_range_is_mapped(mem, start, end - start))
         err = _ENOMEM;
-    for (page_t page = start; (flags & MS_INVALIDATE_) && page < end && err == 0; mem_next_present(mem, &page)) {
+    for (page_t page = start; (flags & MS_INVALIDATE_) && page < end && err != _EBUSY; mem_next_present(mem, &page)) {
         struct pt_entry *entry = mem_pt_present(mem, page);
         if (entry != NULL && (pt_entry_flags(entry) & P_LOCKED))
             err = _EBUSY;

@@ -1855,6 +1855,11 @@ void pt_change_flags(struct mem *mem, page_t start, pages_t pages, unsigned set,
     }
 }
 
+// The flags of a page in the child of a fork. Locks are not inherited.
+static unsigned forked_flags(unsigned flags) {
+    return (flags & ~(P_LOCKED | P_LOCKED_ONFAULT)) | (flags & P_SHARED ? 0 : P_FORKED);
+}
+
 int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t pages) {
 #if ANON_MMAP_LIMIT_PAGES > 0
     long anon_copied = 0;
@@ -1891,7 +1896,7 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
         if (entry == NULL || (entry->flags & P_DONTFORK))
             continue;
         if (entry->flags & P_WIPEONFORK) {
-            unsigned flags = (entry->flags & (P_RWX | P_WIPEONFORK)) | P_FORKED;
+            unsigned flags = forked_flags(entry->flags & (P_RWX | P_WIPEONFORK));
             if (map_nothing(dst, page, 1, flags, false) < 0) {
                 err = -1;
                 break;
@@ -1911,9 +1916,7 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
             taken = 0;
         }
         taken++;
-        unsigned forked = entry->flags & P_SHARED ? 0 : P_FORKED;
-        fill_entries(dst, page, page + 1, entry->data, entry->offset,
-            (entry->flags & ~(P_LOCKED | P_LOCKED_ONFAULT)) | forked);
+        fill_entries(dst, page, page + 1, entry->data, entry->offset, forked_flags(entry->flags));
         if (page != run_end) {
             extents_add(dst, run_start, run_end);
             run_start = page;

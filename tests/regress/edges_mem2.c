@@ -292,6 +292,9 @@ static void protecting(void) {
     CHECK(faults(at + 3 * page, 1, SIGSEGV, SEGV_ACCERR), "changes nothing");
     CHECK(protect(at + 2 * page, 0, RW) == 0, "protect nothing");
     FAILS(protect(at, page, 0x100), EINVAL, "an unknown protection");
+    char *odd = map_at(NULL, 1, 0x100, ANON, -1, 0);
+    CHECK(odd != MAP_FAILED && faults(odd, 0, SIGSEGV, SEGV_ACCERR), "a mapping with an unknown protection has none");
+    munmap(odd, page);
     FAILS(protect(at, SIZE_MAX - page + 1, PROT_READ), ENOMEM, "protect past the end");
     munmap(at, 4 * page);
 
@@ -611,6 +614,34 @@ static void faulting(void) {
     at = anon(2, PROT_NONE);
     FAILS(mlock(at, page), ENOMEM, "lock a page without access");
     munmap(at, 2 * page);
+
+    // A lock ends at a hole; one behind it counts for msync all the same.
+    at = anon(4, RW);
+    munmap(at + 2 * page, page);
+    FAILS(mlock(at, 4 * page), ENOMEM, "lock with a hole");
+    FAILS(msync(at + page, page, MS_INVALIDATE), EBUSY, "what is before it is locked");
+    CHECK(msync(at + 3 * page, page, MS_INVALIDATE) == 0, "what is behind it is not");
+    munlock(at, 2 * page), mlock(at + 3 * page, page);
+    FAILS(msync(at, 4 * page, MS_INVALIDATE), EBUSY, "invalidate a hole and a locked page");
+    munmap(at, 4 * page);
+
+    // Of two pages that both fault, the first is named.
+    int fd = letters(1);
+    at = room(9);
+    map_at(at, 8, RW, MAP_SHARED | MAP_FIXED, fd, 0);
+    for (int write = 0; write < 2; write++) {
+        edge = at + 8 * page - 4;
+        ok = 0;
+        if (sigsetjmp(back, 1) != 0)
+            ok = fault_signal == SIGBUS && fault_code == BUS_ADRERR && fault_at == edge;
+        else if (write)
+            *(volatile uint64_t *) edge = 1;
+        else
+            (void) *(volatile uint64_t *) edge;
+        CHECK(ok, write ? "write over two pages that are not there" : "read over them");
+    }
+    leave(at, 9);
+    close(fd);
 
     // Pages had in advance.
     unsigned char in[2] = {0};
