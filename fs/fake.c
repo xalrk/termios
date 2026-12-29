@@ -123,6 +123,7 @@ struct fakefs_bind_mount {
     int  host_path_len;
     bool active;
     bool read_only;           /* Reject write syscalls with EROFS at fakefs layer. */
+    bool for_owner;           /* At a place of the login user's: bind_place_for_owner. */
 };
 
 /* The bind table is read by every fakefs operation and changed by
@@ -148,6 +149,8 @@ struct mount *g_fakefs_mount = NULL;
 /* The user mounted folders are for (fakefs_bind_set_owner), root without one.
  * Protected by g_bind_lock. */
 static uid_t_ g_bind_owner_uid, g_bind_owner_gid;
+/* That user's home folder, or "". Changed and read with g_bind_change_lock. */
+static char g_bind_owner_home[PATH_MAX];
 /* Active entries of the table, changed with g_bind_lock held for writing.
  * With no folder mounted, the usual case outside the app, the lookups below
  * skip the lock and the walk of the table that every fakefs operation made
@@ -427,7 +430,7 @@ static uint32_t bind_default_mode(const char *path, const struct stat *host_stat
 }
 
 /* The guest owner of a host file that has no metadata yet: the login user
- * under a bind mount, root anywhere else. */
+ * under a bind mount at a place of theirs, root anywhere else. */
 static void bind_default_owner(const char *path, struct ish_stat *ishstat) {
     ishstat->uid = ishstat->gid = 0;
     if (bind_none())
@@ -435,7 +438,15 @@ static void bind_default_owner(const char *path, struct ish_stat *ishstat) {
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     host_rwlock_rdlock(&g_bind_lock);
-    if (bind_find_locked(cmp_path, false) >= 0) {
+    // The innermost mount decides: one may lie in the folder of another.
+    const struct fakefs_bind_mount *inner = NULL;
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
+        const struct fakefs_bind_mount *entry = &g_bind_mounts[i];
+        if (entry->active && host_path_within(cmp_path, entry->path) &&
+                (inner == NULL || entry->path_len > inner->path_len))
+            inner = entry;
+    }
+    if (inner != NULL && inner->for_owner) {
         ishstat->uid = g_bind_owner_uid;
         ishstat->gid = g_bind_owner_gid;
     }
@@ -1986,6 +1997,43 @@ static int clear_mount_point(int dir_fd, const char *path) {
     return 0;
 }
 
+/* Whether path is strictly below dir, by whole components. */
+static bool bind_place_below(const char *path, const char *dir) {
+    size_t len = strlen(dir);
+    return len != 0 && strncmp(path, dir, len) == 0 && path[len] == '/';
+}
+
+/* Whether a folder mounted at linux_path (normalized) is for the login user:
+ * below /mnt, below /media, or below that user's home. Anywhere else, such as
+ * /opt, programs that root runs may be looked for, and the folder stays
+ * root's. /mnt and /media themselves do not count. With a link on the way the
+ * place is really another one, and does not count either. Call with
+ * g_bind_change_lock held and no database section open. */
+static bool bind_place_for_owner(const char *linux_path) {
+    if (!bind_place_below(linux_path, "/mnt") && !bind_place_below(linux_path, "/media") &&
+            !bind_place_below(linux_path, g_bind_owner_home))
+        return false;
+    struct fakefs_db *fs = &g_fakefs_mount->fakefs;
+    char above[PATH_MAX];
+    for (const char *slash = strchr(linux_path + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/')) {
+        memcpy(above, linux_path, slash - linux_path);
+        above[slash - linux_path] = '\0';
+        // A link made in the guest is a file on the host; a mounted folder
+        // is a folder here, as it is for the guest.
+        struct stat host;
+        if (realfs_host_lstat(g_fakefs_mount, above, &host) < 0 || !S_ISDIR(host.st_mode))
+            return false;
+        struct ish_stat entry;
+        ino_t inode;
+        db_begin_read(fs);
+        bool link = path_read_stat(fs, above, &entry, &inode) && !S_ISDIR(entry.mode);
+        db_commit(fs);
+        if (link)
+            return false;
+    }
+    return true;
+}
+
 /* Whether the owner of the mount point at path is decided, and with settle,
  * records that it is. The record is what lets a later chown to root stay: the
  * login user is given a mount point once. Without the table (no space to
@@ -2007,11 +2055,12 @@ static bool bind_point_settled(struct fakefs_db *fs, const char *path, bool sett
 }
 
 /* Gives the mount point at linux_path, whose entry is *point, to the login
- * user, unless that was done before or the entry is no longer what mounting
- * itself wrote: root's, with one of its four modes. Returns whether *point
+ * user, unless it is at no place of theirs (for_owner; nothing is recorded
+ * then, so that other places can be added later), that was done before, 
+ * or the entry is no longer what mounting itself wrote: root's, with one of its four modes. Returns whether *point
  * changed. In a database transaction. */
-static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, struct ish_stat *point) {
-    if (bind_point_settled(fs, linux_path, false))
+static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, bool for_owner, struct ish_stat *point) {
+    if (!for_owner || bind_point_settled(fs, linux_path, false))
         return false;
     bool untouched = point->uid == 0 && point->gid == 0 &&
             (point->mode == (S_IFDIR | 0755) || point->mode == (S_IFDIR | 0555) ||
@@ -2029,7 +2078,7 @@ static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, struct 
 }
 
 /* Sets the meta.db mode of the mount point, creating the entry if needed. */
-static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
+static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode, bool for_owner) {
     struct fakefs_db *fs = &g_fakefs_mount->fakefs;
     db_begin_write(fs);
     // The directory that was there has given way to the link.
@@ -2037,12 +2086,12 @@ static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
     inode_t ino = path_get_inode(fs, linux_path);
     if (ino == 0) {
         struct ish_stat ishstat = {.mode = top_mode, .uid = 0, .gid = 0, .rdev = 0};
-        bind_point_own(fs, linux_path, &ishstat);
+        bind_point_own(fs, linux_path, for_owner, &ishstat);
         path_create(fs, linux_path, &ishstat);
     } else {
         struct ish_stat prev;
         if (inode_read_stat_if_exist(fs, ino, &prev)) {
-            bind_point_own(fs, linux_path, &prev);
+            bind_point_own(fs, linux_path, for_owner, &prev);
             prev.mode = top_mode;
             inode_write_stat(fs, ino, &prev);
         }
@@ -2050,10 +2099,13 @@ static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
     db_commit(fs);
 }
 
-int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid) {
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid, const char *home) {
     if (uid == (uid_t_) -1 || gid == (uid_t_) -1)
         return _EINVAL;
     pthread_mutex_lock(&g_bind_change_lock);
+    if (home == NULL || normalize_bind_path(home, g_bind_owner_home, sizeof(g_bind_owner_home)) < 0 ||
+            !bind_place_below(g_bind_owner_home, "/home"))
+        g_bind_owner_home[0] = '\0';
     bind_write_lock();
     g_bind_owner_uid = uid;
     g_bind_owner_gid = uid != 0 ? gid : 0;
@@ -2064,10 +2116,14 @@ int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid) {
             continue;
         struct fakefs_db *fs = &g_fakefs_mount->fakefs;
         struct ish_stat point;
+        bool for_owner = bind_place_for_owner(g_bind_mounts[i].path);
+        bind_write_lock();
+        g_bind_mounts[i].for_owner = for_owner;
+        host_rwlock_unlock(&g_bind_lock);
         db_begin_write(fs);
         inode_t ino = path_get_inode(fs, g_bind_mounts[i].path);
         if (ino != 0 && inode_read_stat_if_exist(fs, ino, &point) &&
-                bind_point_own(fs, g_bind_mounts[i].path, &point))
+                bind_point_own(fs, g_bind_mounts[i].path, for_owner, &point))
             inode_write_stat(fs, ino, &point);
         db_commit(fs);
     }
@@ -2126,6 +2182,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
             return err;
     }
 
+    bool for_owner = bind_place_for_owner(linux_path);
     bind_write_lock();
     struct fakefs_bind_mount *entry = &g_bind_mounts[slot >= 0 ? slot : free_slot];
     if (slot < 0) {
@@ -2135,6 +2192,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     strlcpy(entry->host_path, host_path, sizeof(entry->host_path));
     entry->host_path_len = (int) strlen(host_path);
     entry->read_only = read_only;
+    entry->for_owner = for_owner;
     bind_set_active_locked(entry, true);
     host_rwlock_unlock(&g_bind_lock);
 
@@ -2147,7 +2205,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
         return _EINVAL;
     }
 
-    bind_mount_set_top_mode(linux_path, top_mode);
+    bind_mount_set_top_mode(linux_path, top_mode, for_owner);
     return 0;
 }
 

@@ -389,6 +389,12 @@ t_owner_read_only() {
 t_owner_root_fs() { # nothing beside the mounts changed hands
     owned /mnt 0:0 755 && owned /etc/passwd 0:0 644 && refused 1000 "echo x > /mnt/new" && refused 1000 "chown 1001 $O/doc.txt"
 }
+t_owner_places() { # only below /mnt, /media, and the home folder
+    owned /opt/own 0:0 755 && owned /opt/own/doc.txt 0:0 644 && refused 1000 "echo x > /opt/own/new" &&
+        refused 1000 "echo x >> /opt/own/doc.txt" && owned /mntx 0:0 755 && owned /mntx/doc.txt 0:0 644 &&
+        refused 1000 "echo x > /mntx/new" && owned /home/walker/own 1000:1000 755 &&
+        owned /home/walker/own/doc.txt 1000:1000 644 && as 1000 "echo x > ~/own/new && echo x >> ~/own/doc.txt"
+}
 t_owner_seen_kept() { owned $O/seen 0:0 644 && refused 1000 "echo x >> $O/seen"; }
 t_owner_chown_wins() {
     chown 0:0 $O/theirs.txt && owned $O/theirs.txt 0:0 644 && refused 1000 "echo x >> $O/theirs.txt" &&
@@ -426,7 +432,7 @@ if [ "$PHASE" = owner1 ]; then
     adduser -D -u 1000 walker && adduser -D -u 1001 visitor || exit 1
     check owner_none t_owner_none
 elif [ "$PHASE" = owner2 ]; then
-    for t in point files create edit rename_delete others_refused read_only root_fs seen_kept chown_wins swap_race point_chown; do
+    for t in point files create edit rename_delete others_refused read_only root_fs places seen_kept chown_wins swap_race point_chown; do
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = owner3 ]; then

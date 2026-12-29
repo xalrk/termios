@@ -30,7 +30,7 @@
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
 int fakefs_bind_unmount(const char *linux_path);
-int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid);
+int fakefs_bind_set_owner(uid_t_ uid, uid_t_ gid, const char *home);
 
 const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFileCoordinatorWritingForMerging;
 
@@ -781,7 +781,9 @@ static void park_all_mount_points_for_safe_mode(void) {
 //
 // Files of a mounted folder that Linux has not seen before, and the folder
 // itself, belong to the user the terminal logs in as, so that this user can
-// change them. Without such a user they are root's.
+// change them. This holds below /mnt, /media, and the user's home
+// (fakefs_bind_set_owner); elsewhere, and without such a user, they are
+// root's.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #define MOUNT_OWNER_LOGIN @"/usr/local/libexec/termios/login-as"
@@ -791,11 +793,11 @@ static void park_all_mount_points_for_safe_mode(void) {
 static BOOL mount_owner_known;
 static BOOL mount_owner_waiting;
 
-static BOOL set_mount_owner(int uid, int gid) {
+static BOOL set_mount_owner(int uid, int gid, NSString *home) {
     // Ids that do not fit their type read as negative or as INT_MAX.
     if (uid <= 0 || gid < 0 || uid == INT_MAX || gid == INT_MAX)
         return NO;
-    mount_owner_known = fakefs_bind_set_owner((uid_t_) uid, (uid_t_) gid) == 0;
+    mount_owner_known = fakefs_bind_set_owner((uid_t_) uid, (uid_t_) gid, home.UTF8String) == 0;
     return mount_owner_known;
 }
 
@@ -820,7 +822,7 @@ static BOOL find_made_user(void) {
     for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *fields = [line componentsSeparatedByString:@":"];
         if (fields.count >= 7 && [fields[0] isEqualToString:command[1]])
-            return set_mount_owner(fields[2].intValue, fields[3].intValue);
+            return set_mount_owner(fields[2].intValue, fields[3].intValue, fields[5]);
     }
     return NO;
 }
@@ -843,7 +845,7 @@ static void find_mount_owner(void) {
     int uid, gid;
     NSString *home;
     inbound_default_user(&uid, &gid, &home, NULL);
-    if (set_mount_owner(uid, gid))
+    if (set_mount_owner(uid, gid, home))
         return;
     [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
