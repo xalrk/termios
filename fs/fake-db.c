@@ -210,6 +210,34 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
  *   inode_try_cleanup the inode (the stats row of an orphan is deleted)
  *   fake_db_cache_forget_paths every path, for SQL outside the primitives
  *                   (the bind unmount in fs/fake.c deletes a subtree)
+ *
+ * What a change to the file systems has to keep to, so that no answer is
+ * older than a change that has returned:
+ * 1. A row of paths or stats changes through the primitives above only, or
+ *    the same section calls fake_db_cache_forget_paths before it ends. For
+ *    rows of stats changed by other SQL there is no such call: do not.
+ * 2. A host file under data/ is made, replaced, moved, or removed inside the
+ *    write section that changes its row. fakefs_open_locked and fakefs_step
+ *    hold a read section and take host file and row for a pair. The one
+ *    exception is a new file (fakefs_open_once): it is made first, and has
+ *    no row until the section after.
+ * 3. A cached path is dropped or replaced by path_create, path_link,
+ *    path_unlink, and path_rename; a cached inode by path_create,
+ *    inode_write_stat, and inode_try_cleanup; everything by a rollback after
+ *    a write, a commit that fails, and a commit of another connection.
+ * 4. The place of an open directory (fakefs_getpath) holds while
+ *    fake_db_places is the same. It changes whenever every path is dropped,
+ *    when path_rename moves a directory, and when fake_db_places_changed is
+ *    called, which is to be done in the section that removes a directory
+ *    (fakefs_rmdir, bind_mount_set_top_mode). Paths in shared folders are
+ *    not kept, as other apps move those.
+ * 5. Who takes an inode with inode_get and needs its row to stay counts
+ *    fs->opened up after that, in a section that also looks whether the row
+ *    is still there (fakefs_opened). A removal deletes the row at once when
+ *    nobody had the inode and opened is as it was (struct removal).
+ * 6. fakefs_step, path_stat_entry, and fd_stat_entry set mode, uid, gid,
+ *    rdev, and inode only. Who needs the size or a time calls stat or fstat.
+ *
  * The rebuild and migration (fs/fake-rebuild.c, fs/fake-migrate.c) and the
  * orphan sweep run in fake_db_init before the cache exists. The bind_meta
  * table (host identities) and the xattrs table (extended attributes) are not
