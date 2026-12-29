@@ -210,6 +210,7 @@ static int bootError;
     generic_mknodat(AT_PWD, "/dev/urandom", S_IFCHR|0666, dev_make(MEM_MAJOR, DEV_URANDOM_MINOR));
     generic_mknodat(AT_PWD, "/dev/fuse", S_IFCHR|0666, dev_make(10, 229)); // fs/fuse.h, docs/FUSE.md
     
+    create_dev_links(); // stdin, stdout, stderr, fd, shm
     generic_mkdirat(AT_PWD, "/dev/pts", 0755);
     generic_mkdirat(AT_PWD, "/mnt", 0755);
     
