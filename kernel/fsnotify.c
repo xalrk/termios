@@ -1832,6 +1832,9 @@ static void host_compare_dir(struct fsnotify_host_target *t, struct snap_entry *
                 added[j] = true;
             } else if (!S_ISDIR(x->mode) && (o->size != x->size || !snap_same_time(o->mtime, x->mtime))) {
                 report_add(tail, x->name, IN_MODIFY_ | isdir, 0);
+            } else if (!S_ISDIR(x->mode) && x->nlink == 0 && o->nlink != 0) {
+                // On its way out: the end of that changes the directory,
+                // and the comparison after it tells of the deletion.
             } else if (o->mode != x->mode || (!S_ISDIR(x->mode) && o->nlink != x->nlink) ||
                     (!S_ISDIR(x->mode) && !snap_same_time(o->ctime, x->ctime))) {
                 report_add(tail, x->name, IN_ATTRIB_ | isdir, 0);
