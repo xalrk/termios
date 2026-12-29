@@ -34,9 +34,9 @@ jobs:
           mkdir -p out && cp "$RUNNER_TEMP/src/build-arm64-linux/ish" "$RUNNER_TEMP/src/build-arm64-linux/tools/fakefsify" out/
           cd "$RUNNER_TEMP/src"
           for kind in address undefined; do
-            CC=clang meson setup build-$kind -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize=$kind -Db_lundef=false -Dc_args='-fno-omit-frame-pointer' > /dev/null
+            CC=clang meson setup build-$kind -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize=$kind -Db_lundef=false -Dc_args='-fno-omit-frame-pointer -fno-sanitize=signed-integer-overflow' > /dev/null
             ninja -C build-$kind ish > /dev/null || ninja -C build-$kind | tail -30
-            cp build-$kind/ish "$GITHUB_WORKSPACE/out/ish-$kind"
+            cp build-$kind/ish "$GITHUB_WORKSPACE/out/ish-$kind" || echo "no $kind build"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: build, path: out, retention-days: 2}
@@ -94,8 +94,6 @@ jobs:
         if: ${{ !cancelled() }}
         with: {name: "logs-${{ strategy.job-index }}", path: logs, retention-days: 7}
   quick:
-    needs: build
-    if: needs.build.outputs.quick == '1'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:

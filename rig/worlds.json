@@ -1,4 +1,4 @@
-["--minutes 14 terminals 1 100000", "--minutes 9 files 200001 100000", "--minutes 5 --tmpfs files 200001 100000", "--minutes 10 pipes 200001 100000",
+["--minutes 14 terminals 1 100000", "--minutes 14 mixed 1 100000", "--minutes 9 files 200001 100000", "--minutes 5 --tmpfs files 200001 100000", "--minutes 10 pipes 200001 100000",
  "--minutes 8 sockets 200001 100000", "--minutes 9 memory 200001 100000", "--minutes 9 processes 200001 100000", "--minutes 7 events 200001 100000",
  "--minutes 6 ipc 200001 100000", "random --minutes 14 1", "random --minutes 14 --threads 1000000", "random address --minutes 15 2000000",
  "random address --minutes 15 --threads 3000000", "random undefined --minutes 8 --threads 4000000"]

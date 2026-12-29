@@ -93,10 +93,23 @@ static void ended_input(void) {
         ;
     CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EAGAIN, "splice from a pipe at its end to a full one");
     CHECK(tee(in[0], out[1], 100, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN, "tee from a pipe at its end to a full one");
+    int epoll = epoll_create1(0);
+    CHECK(splice(epoll, NULL, out[1], NULL, 100, 0) == -1 && errno == EAGAIN, "splice from an epoll to a full pipe");
     close(out[0]);
+    CHECK(splice(epoll, NULL, out[1], NULL, 100, 0) == -1 && errno == EPIPE, "splice from an epoll to a pipe without a reader");
     CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EPIPE, "splice from a pipe at its end to one without a reader");
     alarm(0);
     close(in[0]);
+    close(out[1]);
+
+    CHECK(pipe2(out, O_NONBLOCK | O_DIRECT) == 0 && !(fcntl(out[0], F_GETFL) & O_DIRECT) &&
+        (fcntl(out[1], F_GETFL) & O_DIRECT), "O_DIRECT is of the writing end");
+    struct epoll_event event = {.events = EPOLLOUT | EPOLLET};
+    CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, out[1], &event) == 0 && epoll_wait(epoll, &event, 1, 0) == 1 &&
+        epoll_wait(epoll, &event, 1, 0) == 0, "an edge of a pipe");
+    CHECK(fcntl(out[0], F_SETPIPE_SZ, 4096) == 4096 && epoll_wait(epoll, &event, 1, 0) == 1, "an edge from a pipe's new size");
+    close(epoll);
+    close(out[0]);
     close(out[1]);
 }
 
