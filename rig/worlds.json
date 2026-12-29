@@ -1,2 +1,2 @@
 ["--minutes 10 files 1 100000", "--minutes 10 --tmpfs files 1 100000", "--minutes 10 pipes 1 100000", "--minutes 10 sockets 1 100000",
- "--minutes 10 memory 1 100000", "--minutes 10 processes 1 100000", "--minutes 10 events 1 100000"]
+ "--minutes 10 memory 1 100000", "--minutes 10 processes 1 100000", "--minutes 10 events 1 100000", "--minutes 10 ipc 1 100000"]

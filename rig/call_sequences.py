@@ -19,7 +19,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-LINE = re.compile(r'(\d+) ([A-E]) (.*?) = ((?:-1 E|ok|sleeps|ends|stops|-?\d|SIG|0x|not mapped|pid\[|group|other|unknown| ).*|)$')
+LINE = re.compile(r'(\d+) ([A-E]) (.*) = ((?:-1 E|ok|sleeps|ends|stops|-?\d|SIG|0x|not mapped|pid\[|group|other|unknown| ).*|)$')
 
 
 class Lane:
@@ -70,11 +70,11 @@ def parts(line):
     found = LINE.match(line)
     if not found:
         return None, re.sub(r'\d+', 'N', line)
-    text = re.sub(r'^(?:fd\[\d+\] = |close\(fd\[\d+\]\), |\(char \*\) )*', '', found[3])
+    text = re.sub(r'^(?:(?:fd|id)\[\d+\] = |close\(fd\[\d+\]\), |\(char \*\) )*', '', found[3])
     name = re.match(r'\W*(?:syscall\(SYS_)?(\w+)', text)
     result = found[4]
     kind = re.match(r'-1 \w+|ok|sleeps|ends|stops|not mapped|SIG\w+ code \d+', result)
-    return name[1] if name else text, kind[0] if kind else re.sub(r'\d+', 'N', result.split(' ')[0])
+    return name[1] if name else text, kind[0] if kind else re.sub(r'0x[0-9a-f]+|\d+', 'N', result.split(' ')[0])
 
 
 def signature(diff):
@@ -103,6 +103,7 @@ class Comparison:
         self.known = {}
         self.unstable = 0
         self.compared = 0
+        self.agree = []
         self.deadline = time.time() + options.minutes * 60
 
     def arguments(self, keep=None, seeds=1, first=0, more=()):
@@ -132,13 +133,13 @@ class Comparison:
         size = max(1, len(keep) // 2)
         while True:
             at, changed = 0, False
-            while at < len(keep):
+            while at < len(keep) and time.time() < self.deadline + 90:
                 fewer = keep[:at] + keep[at + size:]
                 if fewer and self.confirmed(worker, seed, fewer, wanted):
                     keep, changed = fewer, True
                 else:
                     at += size
-            if size == 1 and not changed:
+            if (size == 1 and not changed) or time.time() > self.deadline + 90:
                 return keep
             size = max(1, size // 2)
 
@@ -198,9 +199,13 @@ class Comparison:
             out, err, code = self.guest.run(worker, arguments, 60 + count * 15)
             guest = split(out)
             for seed in range(first, first + count):
+                if native.get(seed, [])[-1:] != ['== end']:
+                    print(f'no whole run of seed {seed} on Linux: {native.get(seed, [])[-2:]}', flush=True)
+                    continue
                 self.compared += 1
                 diff = difference(native.get(seed, []), guest.get(seed, []))
                 if diff is None:
+                    self.agree.append(seed)
                     continue
                 if guest.get(seed, [])[-1:] != ['== end']:
                     print(f'guest left at seed {seed}: {code}\n{err}', flush=True)
@@ -221,6 +226,7 @@ class Comparison:
                 pass
         print(f'==== {self.options.world}{" on tmpfs" if self.options.tmpfs else ""}: {self.compared} seeds, '
               f'{len(self.known)} kinds of difference, {self.unstable} unstable')
+        print('agree:', *sorted(self.agree)[:200])
         for kind, seeds in sorted(self.known.items(), key=lambda item: -len(item[1])):
             print(f'{len(seeds):5} {kind}   seeds {seeds[:6]}')
         return 1 if self.known else 0

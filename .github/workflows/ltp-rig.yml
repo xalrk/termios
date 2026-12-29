@@ -58,7 +58,7 @@ jobs:
           for i in 0 1 2 3; do mkdir -p "native$i"; out/fakefsify root.tar "$PWD/fake$i"; done
       - run: |
           sudo unshare -p -f --mount-proc --kill-child python3 rig/call_sequences.py \
-            --native "sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
+            --native "unshare -i sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
             --guest "$PWD/out/ish -f $PWD/fake{} /call_sequences" \
             --workers 4 --output cases ${{ matrix.world }} > report.txt 2>&1 || true
           tail -60 report.txt
