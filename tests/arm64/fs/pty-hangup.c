@@ -46,6 +46,15 @@ static short poll_one(int fd, short events, int ms) {
     return poll(&p, 1, ms) > 0 ? p.revents : 0;
 }
 
+// Linux hands a line and its end over in one or two parts.
+static ssize_t read_all(int fd, char *buf, size_t size) {
+    size_t got = 0;
+    ssize_t r = 0;
+    while (got < size && (poll_one(fd, POLLIN, 2000) & POLLIN) && (r = read(fd, buf + got, size - got)) > 0)
+        got += r;
+    return got > 0 ? (ssize_t) got : r;
+}
+
 static const char *err_or(ssize_t r, const char *ok) {
     if (r >= 0)
         return ok;
@@ -68,7 +77,7 @@ static void slave_closes(void) {
     short ev = poll_one(m, POLLIN, 2000);
     CHECK(ev & POLLIN, "poll with output left: %#x, no POLLIN", ev);
     char buf[64];
-    ssize_t r = read(m, buf, sizeof buf);
+    ssize_t r = read_all(m, buf, 5);
     CHECK(r == 5 && memcmp(buf, "bye\r\n", 5) == 0, "output left after the slave closed: %zd bytes", r);
     printf("slave closed, output: %zd bytes\n", r);
     r = read(m, buf, sizeof buf);
@@ -91,7 +100,7 @@ static void slave_closes(void) {
         CHECK(r == 2 && memcmp(buf, "x\n", 2) == 0, "slave opened again reads %zd bytes", r);
         CHECK(write(s, "y\n", 2) == 2, "write to the slave opened again");
         CHECK(poll_one(m, POLLIN, 2000) & POLLIN, "output of the slave opened again does not reach the master");
-        r = read(m, buf, sizeof buf);
+        r = read_all(m, buf, 3);
         CHECK(r == 3 && memcmp(buf, "y\r\n", 3) == 0, "master reads %zd bytes from the slave opened again", r);
         close(s);
     }
