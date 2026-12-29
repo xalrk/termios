@@ -268,6 +268,9 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     if (S_ISDIR(mode))
         inode->stat.size = 2 * BOGO_DIRENT_SIZE;
     inode_touch_locked(inode, TOUCH_A | TOUCH_M | TOUCH_C);
+    inode->stat.has_btime = true;
+    inode->stat.btime = inode->stat.ctime;
+    inode->stat.btime_nsec = inode->stat.ctime_nsec;
     fs->inodes++;
     return inode;
 }

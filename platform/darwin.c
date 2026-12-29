@@ -216,3 +216,9 @@ void platform_release_thread_memory_pressure(void) {
     dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
             dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, relieve_memory_pressure);
 }
+
+bool platform_birth_time(const struct stat *st, int UNUSED(dir), const char *UNUSED(name), struct timespec *birth) {
+    // Volumes that do not keep it say 0 or -1.
+    *birth = st->st_birthtimespec;
+    return birth->tv_sec > 0;
+}

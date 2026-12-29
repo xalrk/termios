@@ -1396,7 +1396,7 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
 }
 
 // What a file's stat takes from the host. The rest is in its entry.
-static void stat_from_host(struct statbuf *fake_stat, const struct stat *host) {
+static void stat_from_host(struct statbuf *fake_stat, const struct stat *host, int fd) {
     memset(fake_stat, 0, sizeof(*fake_stat));
     fake_stat->dev = dev_fake_from_real(host->st_dev);
     fake_stat->blksize = host->st_blksize;
@@ -1409,6 +1409,7 @@ static void stat_from_host(struct statbuf *fake_stat, const struct stat *host) {
     fake_stat->atime_nsec = platform_stat_atime_nsec(host);
     fake_stat->mtime_nsec = platform_stat_mtime_nsec(host);
     fake_stat->ctime_nsec = platform_stat_ctime_nsec(host);
+    realfs_birth_time(fake_stat, host, fd);
 }
 
 static void stat_from_entry(struct statbuf *fake_stat, inode_t inode, const struct ish_stat *ishstat) {
@@ -1494,7 +1495,7 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         stale_link = S_ISLNK(real_stat.st_mode) && !S_ISLNK(ishstat.mode);
         /* Match fstat's host identity and block metadata (OpenMinis 359a268d).
          * Guest ownership/mode/inode are overlaid from fakefs below. */
-        stat_from_host(fake_stat, &real_stat);
+        stat_from_host(fake_stat, &real_stat, -1);
         err = 0;
     } else {
         err = realfs.stat(mount, path, fake_stat);
@@ -1533,7 +1534,7 @@ static int fakefs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     struct stat host;
     if (fstat(fd->real_fd, &host) < 0)
         return errno_map();
-    stat_from_host(fake_stat, &host);
+    stat_from_host(fake_stat, &host, fd->real_fd);
     return fakefs_fstat_entry(fd, fake_stat);
 }
 

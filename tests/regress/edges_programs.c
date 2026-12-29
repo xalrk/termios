@@ -1455,12 +1455,25 @@ static void self(void) {
     stat("born", &a);
     CHECK(st.stx_ino == a.st_ino && st.stx_mtime.tv_sec == a.st_mtim.tv_sec && st.stx_mtime.tv_nsec == a.st_mtim.tv_nsec &&
             st.stx_ctime.tv_sec == a.st_ctim.tv_sec && st.stx_ctime.tv_nsec == a.st_ctim.tv_nsec, "as stat has it");
-    CHECK(!(st.stx_mask & 0x800) || st.stx_btime.tv_sec >= a.st_mtim.tv_sec - 2, "when it was made");
+    CHECK((st.stx_mask & 0x800) && st.stx_btime.tv_sec <= a.st_ctim.tv_sec && st.stx_btime.tv_sec >= a.st_ctim.tv_sec - 5, "when it was made");
+    struct timespec past[2] = {{.tv_sec = 1000000000}, {.tv_sec = 1000000000}};
+    WORKS(utimensat(AT_FDCWD, "born", past, 0), "an older time");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0xfff, &link) == 0 && link.stx_mtime.tv_sec == 1000000000 && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_sec == st.stx_btime.tv_sec && link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "does not change that");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0x7ff, &link) == 0 && !(link.stx_mask & 0x800), "which was not asked for");
+    CHECK(file_status(AT_FDCWD, "/proc/self/status", 0, 0xfff, &link) == 0 && !(link.stx_mask & 0x800) && link.stx_btime.tv_sec == 0,
+            "a file that was never made");
+    fd = open("/dev/shm", O_TMPFILE | O_RDWR, 0600);
+    if (fd >= 0)
+        CHECK(file_status(fd, "", AT_EMPTY_PATH, 0xfff, &link) == 0 && (link.stx_mask & 0x800) &&
+                link.stx_btime.tv_sec >= st.stx_btime.tv_sec - 1, "when one in memory was made");
+    close(fd);
     WORKS(symlink("born", "alias"), "a link");
     CHECK(file_status(AT_FDCWD, "alias", AT_SYMLINK_NOFOLLOW, 0xfff, &link) == 0 && S_ISLNK(link.stx_mode) && link.stx_size == 4,
             "statx of a link");
     fd = open("born", O_RDONLY);
-    CHECK(file_status(fd, "", AT_EMPTY_PATH, 1, &link) == 0 && link.stx_ino == st.stx_ino, "statx by descriptor");
+    CHECK(file_status(fd, "", AT_EMPTY_PATH, 0x801, &link) == 0 && link.stx_ino == st.stx_ino && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "statx by descriptor");
     FAILS(file_status(fd, "", 0, 1, &link), ENOENT, "without the flag");
     FAILS(file_status(AT_FDCWD, "born", 0x100000, 1, &link), EINVAL, "an unknown flag");
     FAILS(file_status(AT_FDCWD, "born", 0, 0x80000000U, &link), EINVAL, "an unknown field");
