@@ -371,7 +371,7 @@ syscall_made:
                 .code = SEGV_ACCERR_,
                 .fault.addr = cpu->segfault_addr,
             };
-            deliver_signal(current, SIGSEGV_, info);
+            force_signal(current, SIGSEGV_, info);
             goto gpf_handled;
         }
         if (ptr != NULL) {
@@ -805,7 +805,7 @@ syscall_made:
                 dump_stack(8);
                 dump_maps();
             }
-            deliver_signal(current, SIGSEGV_, info);
+            force_signal(current, SIGSEGV_, info);
         }
         gpf_handled:;
     } else if (interrupt == INT_UNDEFINED) {
@@ -828,7 +828,7 @@ syscall_made:
             .code = SI_KERNEL_,
             .fault.addr = cpu->pc,
         };
-        deliver_signal(current, SIGILL_, info);
+        force_signal(current, SIGILL_, info);
     } else if (interrupt == INT_BREAKPOINT) {
         {
             uint32_t brk_insn = 0;

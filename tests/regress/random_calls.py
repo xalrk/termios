@@ -36,6 +36,8 @@ class Runner:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True, restore_signals=False) as process:
             try:
+                if self.options.whole:
+                    return self.watch(process, limit)
                 out, err = process.communicate(timeout=limit)
                 code = process.returncode
             except subprocess.TimeoutExpired:
@@ -44,6 +46,30 @@ class Runner:
                 out, err = process.communicate()
                 err += stacks
                 code = 'hangs'
+        return out.decode(errors='replace'), err.decode(errors='replace'), code
+
+    def watch(self, process, limit):
+        """As run, and what does not end is looked at while it is there."""
+        said, stacks = {process.stdout: b'', process.stderr: b''}, None
+
+        def keep(pipe):
+            for line in pipe:
+                said[pipe] += line
+
+        readers = [threading.Thread(target=keep, args=(pipe,)) for pipe in said]
+        for reader in readers:
+            reader.start()
+        end = time.time() + limit
+        while process.poll() is None and stacks is None:
+            time.sleep(0.05)
+            if b'LEFT' in said[process.stdout] or time.time() > end:
+                time.sleep(1)
+                stacks = self.stacks(process.pid) + self.stacks(process.pid)
+                os.killpg(process.pid, 9)
+        code = process.wait() if stacks is None else 'hangs'
+        for reader in readers:
+            reader.join()
+        out, err = said[process.stdout], said[process.stderr] + (stacks or b'')
         return out.decode(errors='replace'), err.decode(errors='replace'), code
 
     def stacks(self, pid):
@@ -124,7 +150,7 @@ class Runner:
             with self.lock:
                 first = self.next
                 self.next += self.options.batch
-            out, err, code = self.run(worker, [*self.base(), first, self.options.batch], 60 + self.options.batch * 10)
+            out, err, code = self.run(worker, [*self.base(), *(['-d'] if self.options.whole else []), first, self.options.batch], 60 + self.options.batch * 10)
             done = [int(s) for s in re.findall(r'^done (\d+)', out, re.M)]
             with self.lock:
                 self.seeds += len(done)
@@ -139,13 +165,13 @@ class Runner:
                 continue
             left = [int(s) for s in re.findall(r'^LEFT (\d+)', out, re.M)]
             suspect = left[0] if left else max(done, default=first - 1) + 1
-            if not self.one(worker, suspect):
+            if self.options.whole or not self.one(worker, suspect):
                 kind = 'only after others: ' + self.kind(out, err, code)
                 with self.lock:
                     fresh = kind not in self.known
                     self.known.setdefault(kind, []).append(suspect)
                     if fresh:
-                        print(f'######## {kind}\nseeds from {first} to {suspect}: {code}\n{out[-300:]}\n{err[-5000:]}\n' +
+                        print(f'######## {kind}\nseeds from {first} to {suspect}: {code}\n{out[-1500:]}\n{err[-60000:]}\n' +
                               '\n'.join(self.place(err, code)[1]), flush=True)
             with self.lock:
                 self.next = max(self.next, suspect + 1)
