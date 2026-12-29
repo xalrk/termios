@@ -1713,9 +1713,14 @@ static void do_itimer(const uint32_t *a) {
     }
     T("setitimer(ITIMER_REAL, &(struct itimerval) {{%ld, 0}, {%ld, %ld}}, NULL) + 0 * usleep(3000)",
             (long) value.it_interval.tv_sec, (long) value.it_value.tv_sec, (long) value.it_value.tv_usec);
+    // It may end the process at once, after the result is noted.
+    sigset_t all, before;
+    sigfillset(&all);
+    sigprocmask(SIG_BLOCK, &all, &before);
     ret(setitimer(ITIMER_REAL, &value, &old));
-    usleep(3000);
     R(" was %ld every %ld", (long) (old.it_value.tv_sec + (old.it_value.tv_usec > 500000)), (long) old.it_interval.tv_sec);
+    sigprocmask(SIG_SETMASK, &before, NULL);
+    usleep(3000);
 }
 
 static void do_prctl(const uint32_t *a) {
@@ -2598,10 +2603,20 @@ static bool one_call(int number) {
     return look_at_all();
 }
 
+static int open_one(const char *name, const struct stat *st, int type, struct FTW *at) {
+    (void) st, (void) at;
+    if (type == FTW_D || type == FTW_DNR)
+        chmod(name, 0700);
+    return 0;
+}
 static int remove_one(const char *name, const struct stat *st, int type, struct FTW *at) {
     (void) st, (void) type, (void) at;
     remove(name);
     return 0;
+}
+static void remove_folder(const char *name) {
+    nftw(name, open_one, 20, FTW_PHYS);
+    nftw(name, remove_one, 20, FTW_DEPTH | FTW_PHYS);
 }
 
 static bool wanted(const char *list, int number) {
@@ -2676,10 +2691,12 @@ static void c_end(void) {
 }
 
 static void run_seed(const char *keep, int calls) {
-    char folder[64];
+    char folder[64], inner[80];
     snprintf(folder, sizeof(folder), "cs-%s-%llu", world->name, (unsigned long long) seed);
-    nftw(folder, remove_one, 20, FTW_DEPTH | FTW_PHYS);
-    if (mkdir(folder, 0777) < 0 || chmod(folder, 0777) < 0) {
+    remove_folder(folder);
+    // One folder in another: the calls may close the outer one with "..".
+    snprintf(inner, sizeof(inner), "%s/w", folder);
+    if (mkdir(folder, 0777) < 0 || mkdir(inner, 0777) < 0) {
         printf("no folder: %s\n", strerror(errno));
         return;
     }
@@ -2706,7 +2723,7 @@ static void run_seed(const char *keep, int calls) {
 
     pid_t first = fork();
     if (first == 0) {
-        if (chdir(folder) < 0)
+        if (chdir(inner) < 0)
             _exit(97);
         start_actors();
         _exit(97);
@@ -2741,7 +2758,7 @@ static void run_seed(const char *keep, int calls) {
     }
     if (world->calls == ipc_calls)
         remove_ipc();
-    nftw(folder, remove_one, 20, FTW_DEPTH | FTW_PHYS);
+    remove_folder(folder);
 }
 
 int main(int argc, char **argv) {
