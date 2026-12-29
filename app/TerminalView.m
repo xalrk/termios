@@ -1235,7 +1235,20 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark IME Input and Selection
 
 - (void)setMarkedText:(nullable NSString *)markedText selectedRange:(NSRange)selectedRange {
-    self.markedText = markedText;
+    // An emptied composition is over.
+    self.markedText = markedText.length > 0 ? markedText : nil;
+}
+
+// Sends text still being composed as it stands, and tells the keyboard that
+// the composition is over: a key of the key bar or a paste comes after it.
+- (void)commitMarkedText {
+    NSString *text = self.markedText;
+    if (text == nil)
+        return;
+    [self.inputDelegate textWillChange:self];
+    self.markedText = nil;
+    [self.inputDelegate textDidChange:self];
+    [self sendUserInput:[text dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 - (void)unmarkText {
@@ -1923,7 +1936,7 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 // Sends bytes as they are, without the sticky modifiers and newline
 // translation insertText: applies to typed text.
 - (void)sendString:(NSString *)string {
-    self.markedText = nil;
+    [self commitMarkedText];
     NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length > 0)
         [self sendUserInput:data];
@@ -1959,7 +1972,9 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     // While another view in this one has the keyboard (the find field),
     // terminal keys must not take its arrows, Tab or Control keys; only the
     // Command shortcuts stay.
-    if (!self.isFirstResponder) {
+    // So it is while text is being composed (Chinese, Japanese, accents): the
+    // arrows, Tab, Return, and Escape belong to the list of candidates.
+    if (!self.isFirstResponder || self.markedText.length > 0) {
         NSMutableArray<UIKeyCommand *> *commands = [NSMutableArray new];
         for (UIKeyCommand *command in [self allKeyCommands]) {
             if (command.modifierFlags & UIKeyModifierCommand)
