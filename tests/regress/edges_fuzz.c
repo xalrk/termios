@@ -73,6 +73,27 @@ static void full_fifo(void) {
     rmdir(folder);
 }
 
+// From one pipe to another, a full output or one without a reader is told of
+// even when the input is at its end.
+static void ended_input(void) {
+    int in[2], out[2];
+    static char data[4096];
+    CHECK(pipe(in) == 0 && pipe2(out, O_NONBLOCK) == 0, "two pipes");
+    close(in[1]);
+    signal(SIGPIPE, SIG_IGN);
+    alarm(20);
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == 0, "splice from a pipe at its end");
+    while (write(out[1], data, sizeof(data)) > 0)
+        ;
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EAGAIN, "splice from a pipe at its end to a full one");
+    CHECK(tee(in[0], out[1], 100, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN, "tee from a pipe at its end to a full one");
+    close(out[0]);
+    CHECK(splice(in[0], NULL, out[1], NULL, 100, 0) == -1 && errno == EPIPE, "splice from a pipe at its end to one without a reader");
+    alarm(0);
+    close(in[0]);
+    close(out[1]);
+}
+
 // POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
 // eventfds; a socket has POLLWRBAND too.
 static int polled(int fd, int events) {
@@ -103,6 +124,7 @@ int main(void) {
     other_names();
     new_timers();
     full_fifo();
+    ended_input();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
     return failures != 0;
