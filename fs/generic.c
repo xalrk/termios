@@ -704,13 +704,19 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     if (notify)
         fsnotify_lookup(mount, path, &before);
     err = _EPERM;
-    if (mount->fs->unlink)
-        err = mount->fs->unlink(mount, path);
+    if (mount->fs->unlink) {
+        struct mount_names names;
+        err = mount_names_begin(&names, mount, path, NULL, true);
+        if (err == 0) {
+            err = mount->fs->unlink(mount, path);
+            mount_names_end(&names);
+        }
+    }
     // Linux answers unlink() on a directory with EISDIR; the macOS host says
     // EPERM. musl's remove() falls back to rmdir only on EISDIR, so with EPERM
     // remove() - and Java's File.delete() - never deletes a directory.
     // Checked only on failure, so a successful unlink costs nothing extra.
-    if (err == _EPERM && mount->fs->stat) {
+    if ((err == _EPERM || err == _EBUSY) && mount->fs->stat) {
         struct statbuf stat = {};
         if (mount->fs->stat(mount, path, &stat) == 0 && S_ISDIR(stat.mode))
             err = _EISDIR;
@@ -719,6 +725,16 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
         fsnotify_unlinked(&before);
     change_end(&change);
     return err;
+}
+
+// The result of a rename to a name that a bind mount shows: 0 only when both
+// are names of one file already, as rename changes nothing then.
+static int rename_over_bound(struct mount *mount, const char *src, const char *dst) {
+    struct statbuf from, to;
+    int err = mount->fs->stat != NULL ? mount->fs->stat(mount, src, &from) : 0;
+    if (err < 0 || mount->fs->stat == NULL)
+        return err < 0 ? err : _EBUSY;
+    return mount->fs->stat(mount, dst, &to) == 0 && from.inode == to.inode ? 0 : _EBUSY;
 }
 
 // rename on one mount: src and dst are relative to it, src_full and dst_full
@@ -755,7 +771,12 @@ static int rename_in_mount(struct mount *mount, const char *src, const char *dst
         fsnotify_lookup(mount, src, &before_src);
         fsnotify_lookup(mount, dst, &before_dst);
     }
-    int err;
+    struct mount_names names;
+    int err = mount_names_begin(&names, mount, dst, src, !(flags & RENAME_EXCHANGE_));
+    if (err == _EBUSY)
+        return rename_over_bound(mount, src, dst);
+    if (err < 0)
+        return err;
     if (mount->fs->rename == NULL)
         err = _EPERM;
     else if (flags != 0)
@@ -764,6 +785,7 @@ static int rename_in_mount(struct mount *mount, const char *src, const char *dst
         err = mount->fs->rename(mount, src, dst);
     if (err >= 0)
         mounts_renamed(mount, src, dst, flags & RENAME_EXCHANGE_);
+    mount_names_end(&names);
     if (notify && err >= 0)
         fsnotify_renamed(&before_src, &before_dst);
     return err;
@@ -1055,8 +1077,18 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
     if (notify)
         fsnotify_lookup(mount, path, &before);
     err = _EPERM;
-    if (mount->fs->rmdir)
-        err = mount->fs->rmdir(mount, path);
+    if (mount->fs->rmdir) {
+        struct mount_names names;
+        err = mount_names_begin(&names, mount, path, NULL, true);
+        if (err == 0) {
+            err = mount->fs->rmdir(mount, path);
+            mount_names_end(&names);
+        } else if (err == _EBUSY && mount->fs->stat != NULL) {
+            struct statbuf stat;
+            if (mount->fs->stat(mount, path, &stat) == 0 && !S_ISDIR(stat.mode))
+                err = _ENOTDIR;
+        }
+    }
     if (notify && err >= 0)
         fsnotify_unlinked(&before);
     change_end(&change);

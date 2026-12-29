@@ -214,6 +214,61 @@ void mount_write_end(struct mount *mount) {
     unlock(&mounts_lock);
 }
 
+// The names on their way (mount_names_begin), under mounts_lock.
+static struct list changing_names = LIST_INITIALIZER(changing_names);
+static cond_t names_changed = COND_INITIALIZER;
+
+static bool paths_overlap(const char *a, const char *b) {
+    return a != NULL && b != NULL && (path_below(a, b) != NULL || path_below(b, a) != NULL);
+}
+
+// mounts_lock held.
+static bool names_changing(struct mount_names *names) {
+    struct mount_names *other;
+    list_for_each_entry(&changing_names, other, list) {
+        if (other->origin == names->origin &&
+                (paths_overlap(names->name, other->name) || paths_overlap(names->name, other->other) ||
+                 paths_overlap(names->other, other->name) || paths_overlap(names->other, other->other)))
+            return true;
+    }
+    return false;
+}
+
+int mount_names_begin(struct mount_names *names, struct mount *origin, const char *name, const char *other,
+        bool name_goes) {
+    *names = (struct mount_names) {.origin = origin, .name = name, .other = other};
+    lock(&mounts_lock);
+    int err = 0;
+    // The daemon of a FUSE mount may keep a name on its way as long as it
+    // likes, so there a signal ends the wait; elsewhere it is short.
+    while (err == 0 && names_changing(names))
+        err = origin->fs == &fusefs ? wait_for(&names_changed, &mounts_lock, NULL) :
+            wait_for_ignore_signals(&names_changed, &mounts_lock, NULL);
+    struct mount *mount;
+    if (err == 0 && name_goes && origin->binds != 0) {
+        // One that shows something below a directory needs no look: with that
+        // in it, the directory is not removed or replaced.
+        list_for_each_entry(&mounts, mount, mounts) {
+            if (mount->origin == origin && mount->root != NULL && mount->root[0] != '\0' &&
+                    strcmp(mount->root, name) == 0) {
+                err = _EBUSY;
+                break;
+            }
+        }
+    }
+    if (err == 0)
+        list_add(&changing_names, &names->list);
+    unlock(&mounts_lock);
+    return err;
+}
+
+void mount_names_end(struct mount_names *names) {
+    lock(&mounts_lock);
+    list_remove(&names->list);
+    notify(&names_changed);
+    unlock(&mounts_lock);
+}
+
 // The path with the part from at or below replaced, or NULL.
 static char *path_moved(const char *path, const char *from, const char *to) {
     const char *rest = path_below(path, from);
@@ -578,9 +633,46 @@ static int mount_move(const char *source, const char *point) {
     return err;
 }
 
+// MS_BIND: what has the name when the mount is listed is what was looked at,
+// as the name is kept from changing meanwhile.
+static int mount_bind_name(const char *source_raw, const char *point, bool point_is_dir, bool recursive) {
+    char source[MAX_PATH], name[MAX_PATH];
+    int err = _EBUSY;
+    // Again when the path came to lead elsewhere before its name was kept.
+    for (int tries = 0; tries < 100; tries++) {
+        err = path_normalize(AT_PWD, source_raw, source, N_SYMLINK_FOLLOW);
+        if (err < 0)
+            return err;
+        strcpy(name, source);
+        struct mount *at, *origin = mount_lookup(name, &at);
+        struct mount_names names;
+        err = mount_names_begin(&names, origin, name, NULL, false);
+        bool again = false;
+        if (err == 0) {
+            struct statbuf stat;
+            err = origin->fs->stat != NULL ? origin->fs->stat(origin, name, &stat) : _EPERM;
+            if (err >= 0) {
+                lock(&mounts_lock);
+                again = S_ISLNK(stat.mode) || mount_covering(source) != at;
+                if (!again)
+                    err = (bool) S_ISDIR(stat.mode) != point_is_dir ? _ENOTDIR : mount_bind(source, point, recursive);
+                unlock(&mounts_lock);
+            }
+            mount_names_end(&names);
+        }
+        mount_release(at);
+        mount_release(origin);
+        if (!again)
+            return err;
+    }
+    return _EBUSY;
+}
+
 // MS_BIND and MS_MOVE: a directory goes on a directory, anything else on a
 // file that is no directory.
 static int mount_existing(const char *source_raw, const char *point, bool point_is_dir, dword_t flags) {
+    if (flags & MS_BIND_)
+        return mount_bind_name(source_raw, point, point_is_dir, flags & MS_REC_);
     struct statbuf stat;
     int err = generic_statat(AT_PWD, source_raw, &stat, true);
     if (err < 0)
@@ -590,10 +682,7 @@ static int mount_existing(const char *source_raw, const char *point, bool point_
     if (err < 0)
         return err;
     lock(&mounts_lock);
-    if ((bool) S_ISDIR(stat.mode) != point_is_dir)
-        err = _ENOTDIR;
-    else
-        err = flags & MS_BIND_ ? mount_bind(source, point, flags & MS_REC_) : mount_move(source, point);
+    err = (bool) S_ISDIR(stat.mode) != point_is_dir ? _ENOTDIR : mount_move(source, point);
     unlock(&mounts_lock);
     return err;
 }
