@@ -54,6 +54,24 @@ static const char *path_below(const char *path, const char *point) {
     return strncmp(path, point, n) == 0 && (path[n] == '/' || path[n] == '\0') ? path + n : NULL;
 }
 
+// What every path is on when no root file system could be mounted: the app
+// still runs then, to say so, and finds nothing at any path.
+static int nothing_stat(struct mount *UNUSED(mount), const char *UNUSED(path), struct statbuf *UNUSED(stat)) {
+    return _ENOENT;
+}
+static struct fd *nothing_open(struct mount *UNUSED(mount), const char *UNUSED(path), int UNUSED(flags),
+        int UNUSED(mode)) {
+    return ERR_PTR(_ENOENT);
+}
+static int nothing_statfs(struct mount *UNUSED(mount), struct statfsbuf *UNUSED(stat)) {
+    return _ENOENT;
+}
+static const struct fs_ops nothing = {
+    .name = "none", .stat = nothing_stat, .open = nothing_open, .statfs = nothing_statfs,
+};
+static struct mount no_root = {.point = "", .source = "", .info = "", .fs = &nothing, .flags = MS_READONLY_,
+    .sb_readonly = true, .locked_flags = MS_READONLY_};
+
 // The mount a path is on. The list has the newest mount first, and a mount
 // hides what was mounted on its mount point or below it before: the first one
 // that covers the path is it. mounts_lock held.
@@ -63,8 +81,7 @@ static struct mount *mount_covering(const char *path) {
         if (path_below(path, mount->point) != NULL)
             return mount;
     }
-    assert(!"no root file system");
-    return NULL;
+    return &no_root;
 }
 
 // The mount whose operations serve this one.
