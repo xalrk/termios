@@ -1370,10 +1370,14 @@ bool mem_next_run(struct mem *mem, page_t page, struct mem_run *run) {
 struct fd *mem_page_file(const struct data *data, size_t offset, size_t *file_offset) {
     if (data == NULL)
         return NULL;
-    // The backing starts at the host page below the mapping's offset.
-    *file_offset = data->fd != NULL ? data->file_offset / real_page_size * real_page_size + offset :
-        data->copied_offset + offset;
+    *file_offset = (data->fd != NULL ? data->file_start : data->copied_offset) + offset;
     return data->fd != NULL ? data->fd : data->copied_from;
+}
+
+void mem_set_file(struct pt_entry *first, struct fd *file, size_t offset) {
+    first->data->fd = file;
+    first->data->file_offset = offset;
+    first->data->file_start = offset - first->offset;
 }
 
 void mem_count_range(struct mem *mem, page_t start, page_t end, struct mem_vm_counts *counts) {
@@ -1701,8 +1705,7 @@ static int64_t discard_file_pages(struct mem *mem, page_t page, page_t end) {
         defer_unmapped_close(file);
         return err < 0 ? err : _ENOMEM;
     }
-    mapped->data->fd = file; // with the reference
-    mapped->data->file_offset = offset;
+    mem_set_file(mapped, file, offset);
     return run_end;
 }
 

@@ -329,8 +329,7 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
             prot |= P_PRIVATE_COPY;
         if ((err = fd->ops->mmap(fd, current->mem, page, pages, offset, prot, flags)) < 0)
             return err;
-        mem_pt(current->mem, page)->data->fd = fd_retain(fd);
-        mem_pt(current->mem, page)->data->file_offset = offset;
+        mem_set_file(mem_pt(current->mem, page), fd_retain(fd), offset);
     }
     return page << PAGE_BITS;
 }
@@ -501,9 +500,7 @@ static int map_file_part(struct fd *file, page_t start, pages_t pages, off_t_ of
         fd_close(file);
         return err;
     }
-    struct data *data = mem_pt(current->mem, start)->data;
-    data->fd = file; // with the reference
-    data->file_offset = offset;
+    mem_set_file(mem_pt(current->mem, start), file, offset);
     return 0;
 }
 

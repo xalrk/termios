@@ -175,6 +175,9 @@ struct data {
     // for display in /proc/pid/maps
     struct fd *fd;
     size_t file_offset;
+    // The offset in the file of the first byte of this memory, below
+    // file_offset where the mapping begins inside a host page.
+    size_t file_start;
     // A copy of a page of a private file mapping (made on a write after a
     // fork): the file, with a reference, and the page's offset in it. The
     // mapping is still the file's in /proc/PID/maps, for MADV_DONTNEED, and
@@ -272,6 +275,7 @@ page_t mem_mapped_end(struct mem *mem, page_t start, page_t end);
 
 // Pages that are alike: consecutive places of one backing with the same
 // flags, or a part of a lazy reservation that has no pages yet (data NULL).
+struct pt_entry;
 struct mem_run {
     page_t start, end;
     struct data *data;
@@ -283,6 +287,9 @@ struct mem_run {
 bool mem_next_run(struct mem *mem, page_t page, struct mem_run *run);
 // The file that a page shows and the page's offset in it, or NULL.
 struct fd *mem_page_file(const struct data *data, size_t offset, size_t *file_offset);
+// Says that the backing of a mapping just made, which begins with this entry,
+// shows a file from that offset on. The backing keeps the reference.
+void mem_set_file(struct pt_entry *first, struct fd *file, size_t offset);
 // Pages of [start, end) that are taken, that count as data (private and
 // writable, no stack), and that are locked.
 void mem_count_range(struct mem *mem, page_t start, page_t end, struct mem_vm_counts *counts);
