@@ -11,6 +11,15 @@
 #include "fs/fake-db.h"
 #include "misc.h"
 
+// One step of a path walk: what is at path. A link's text goes to link (not
+// terminated, at most size bytes) and its length is returned; for anything
+// else the answer is _EINVAL, as it is with link NULL, and _ENOENT when there
+// is nothing. stat gets the mode, owner, and inode of what is no link: only
+// what the database tells, without asking the host.
+int fakefs_step(struct mount *mount, const char *path, char *link, size_t size, struct statbuf *stat);
+// The same part of an open file's stat.
+int fakefs_fstat_entry(struct fd *fd, struct statbuf *stat);
+
 struct fd *fakefs_open_inode(struct mount *mount, ino_t inode);
 
 /* Bind mount API — redirect a fakefs path to an external host directory.

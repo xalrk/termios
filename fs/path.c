@@ -5,6 +5,18 @@
 #include "kernel/calls.h"
 #include "fs/path.h"
 #include "misc.h"
+#define ISH_INTERNAL
+#include "fs/fake.h"
+
+// The type, permissions, and owner of what is at a path, which is all a walk
+// asks for. A fakefs has them in its database: the host, which every stat
+// asks for the rest, is left out. 0 or an error.
+static int walk_stat(struct mount *mount, const char *path, struct statbuf *stat) {
+    if (mount->fs != &fakefs)
+        return mount->fs->stat != NULL ? mount->fs->stat(mount, path, stat) : _ENOSYS;
+    int res = fakefs_step(mount, path, NULL, 0, stat);
+    return res == _EINVAL ? 0 : res;
+}
 
 // Creating or removing an entry needs write and search permission on its
 // directory. As on Linux the entry is looked up first: creating one that
@@ -34,13 +46,16 @@ static int check_parent_write(const char *path, int flags) {
     struct statbuf stat, entry;
     strcpy(buf, path);
     struct mount *entry_mount = find_mount_and_trim_path(buf);
-    bool exists = entry_mount->fs->stat(entry_mount, buf, &entry) >= 0;
+    // One to be removed is checked for whatever its file system has of it. One
+    // to be made is not checked for when it is there: that must be sure.
+    bool exists = (want & N_PARENT_DIR_REMOVE ? walk_stat(entry_mount, buf, &entry) :
+            entry_mount->fs->stat(entry_mount, buf, &entry)) >= 0;
     mount_release(entry_mount);
     if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE)) {
         mount_release(mount);
         return 0;
     }
-    int err = mount->fs->stat(mount, parent, &stat);
+    int err = walk_stat(mount, parent, &stat);
     mount_release(mount);
     if (err < 0)
         return err;
@@ -74,11 +89,11 @@ static int may_follow_link(struct mount *mount, const char *link_path) {
     memcpy(dir_path, link_path, len);
     dir_path[len] = '\0';
     struct statbuf dir, link;
-    if (mount->fs->stat(mount, dir_path, &dir) < 0)
+    if (walk_stat(mount, dir_path, &dir) < 0)
         return 0;
     if ((dir.mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH))
         return 0;
-    if (mount->fs->stat(mount, link_path, &link) < 0)
+    if (walk_stat(mount, link_path, &link) < 0)
         return 0;
     if (link.uid == current->fsuid || link.uid == dir.uid)
         return 0;
@@ -173,7 +188,7 @@ restart:;
         strcpy(start_path, out);
         struct mount *mount = find_mount_and_trim_path(start_path);
         struct statbuf stat;
-        int err = mount->fs->stat != NULL ? mount->fs->stat(mount, start_path, &stat) : _ENOSYS;
+        int err = walk_stat(mount, start_path, &stat);
         mount_release(mount);
         if (err >= 0 && S_ISDIR(stat.mode) && (err = access_check(&stat, AC_X)) < 0)
             return err;
@@ -241,9 +256,17 @@ restart:;
             struct mount *mount = mount_lookup_step(possible_symlink, &mount_flags, &mount_point);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
+            struct statbuf stat;
+            int stat_err = _ENOSYS;
             // A mount point is a directory; its file system is not asked.
-            if (mount->fs->readlink && !keep_link && !mount_point)
+            bool read_link = mount->fs->readlink && !keep_link && !mount_point;
+            if (mount->fs == &fakefs) {
+                // Both answers at once.
+                res = fakefs_step(mount, possible_symlink, read_link ? c : NULL, MAX_PATH - (c - out), &stat);
+                stat_err = res == _EINVAL ? 0 : res;
+            } else if (read_link) {
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
+            }
             if (res >= 0) {
                 int denied = may_follow_link(mount, possible_symlink);
                 if ((flags & N_NO_SYMLINKS) || (mount_flags & MS_NOSYMFOLLOW_) ||
@@ -301,8 +324,7 @@ restart:;
             // if there's a slash after this component, ensure that if it
             // exists, it's a directory and that we have execute perms on it
             if (wants_dir) {
-                struct statbuf stat;
-                int err = mount->fs->stat(mount, possible_symlink, &stat);
+                int err = mount->fs == &fakefs ? stat_err : mount->fs->stat(mount, possible_symlink, &stat);
                 mount_release(mount);
                 if (err >= 0) {
                     if (!S_ISDIR(stat.mode))

@@ -12,6 +12,8 @@
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fsnotify.h"
+#define ISH_INTERNAL
+#include "fs/fake.h"
 
 // Root, or the app's own code running with no guest task.
 static bool fs_privileged(void) {
@@ -303,7 +305,7 @@ look_again:
     // whose unmap path holds mm while calling inode_release: a lock cycle.
     // Fakefs already pins its inode during open, before metadata can vanish.
     // Other filesystems retain their opened object through fd itself.
-    err = fd->mount->fs->fstat(fd, &stat);
+    err = mount->fs == &fakefs ? fakefs_fstat_entry(fd, &stat) : fd->mount->fs->fstat(fd, &stat);
     if (err < 0)
         goto error;
     if (fd->inode == NULL) {

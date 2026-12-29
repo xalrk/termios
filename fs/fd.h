@@ -177,6 +177,7 @@ struct fd {
     DIR *dir;
     struct inode_data *inode;
     ino_t fake_inode;
+    struct fake_place *fake_place; // where a directory is (fs/fake.c)
     // The flock(2) lock fs/lock.c keeps for this open file description
     // (flock_emulated), if any; under its lock.
     struct emul_flock *emul_flock;
