@@ -515,6 +515,12 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 // it. Main thread only.
 static int lastStartedPid;
 
+// For a session that could not be started.
+static void discard_current_task(void) {
+    task_discard_unstarted(current);
+    current = NULL;
+}
+
 static void remember_started_pid(int pid) {
     lastStartedPid = pid;
     static dispatch_once_t once;
@@ -554,6 +560,7 @@ static void remember_started_pid(int pid) {
     Terminal *terminal = [Terminal createPseudoTerminal:&tty];
     if (terminal == nil) {
         NSAssert(IS_ERR(tty), @"tty should be error");
+        discard_current_task();
         return (int) PTR_ERR(tty);
     }
     [self setInitialWindowSizeForTerminal:terminal];
@@ -563,8 +570,10 @@ static void remember_started_pid(int pid) {
     lock(&ttys_lock);
     tty_release(tty);
     unlock(&ttys_lock);
-    if (err < 0)
+    if (err < 0) {
+        discard_current_task();
         return err;
+    }
     // The user Set Up asked for, for login-as to create.
     if (!plain)
         linux_setup_write_request();
@@ -577,8 +586,10 @@ static void remember_started_pid(int pid) {
     }
     [envp appendBytes:"" length:1];
     err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
-    if (err < 0)
+    if (err < 0) {
+        discard_current_task();
         return err;
+    }
     int pid = current->pid;
     [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
@@ -589,8 +600,7 @@ static void remember_started_pid(int pid) {
     NSLog(@"started terminal session pid %d on %@", pid, stdioFile);
     err = task_start(current);
     if (err < 0) {
-        task_discard_unstarted(current);
-        current = NULL;
+        discard_current_task();
         [self.sessions removeObjectIdenticalTo:session];
         if (self.activeSession == session)
             _activeSession = self.sessions.lastObject;
