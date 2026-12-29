@@ -28,3 +28,9 @@ sendfile*
 pwritev*
 preadv*
 execve*
+read0*
+write0*
+readv0*
+writev0*
+pread0*
+pwrite0*
