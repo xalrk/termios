@@ -1315,7 +1315,9 @@ bool mem_range_is_mapped(struct mem *mem, page_t start, pages_t pages) {
     return mem_mapped_end(mem, start, end) == end;
 }
 
-bool mem_next_run(struct mem *mem, page_t page, struct mem_run *run) {
+// The run of mem_next_run, with no more than most pages of it looked at when
+// they have entries.
+static bool next_run(struct mem *mem, page_t page, pages_t most, struct mem_run *run) {
     if (page >= MEM_PAGES)
         return false;
     page_t entry = page, deferred = MEM_PAGES, reserved = MEM_PAGES;
@@ -1358,13 +1360,17 @@ bool mem_next_run(struct mem *mem, page_t page, struct mem_run *run) {
     // Entries stay while mem->lock is held; only their flags may change.
     struct pt_entry *first = mem_pt_present(mem, entry);
     *run = (struct mem_run) {entry, entry + 1, first->data, first->offset, pt_entry_flags(first)};
-    for (; run->end < MEM_PAGES; run->end++) {
+    for (; run->end < MEM_PAGES && run->end - entry < most; run->end++) {
         struct pt_entry *next = mem_pt_present(mem, run->end);
         if (next == NULL || next->data != run->data || pt_entry_flags(next) != run->flags ||
                 next->offset != run->offset + ((size_t) (run->end - entry) << PAGE_BITS))
             break;
     }
     return true;
+}
+
+bool mem_next_run(struct mem *mem, page_t page, struct mem_run *run) {
+    return next_run(mem, page, MEM_PAGES, run);
 }
 
 struct fd *mem_page_file(const struct data *data, size_t offset, size_t *file_offset) {
@@ -2071,7 +2077,8 @@ long lazydiag_anon_pages(void) {
 // mem->lock held.
 static page_t stack_above(struct mem *mem, page_t page, unsigned *flags) {
     struct mem_run above, run;
-    if (!mem_next_run(mem, page, &above) || above.data == NULL ||
+    // Programs that catch SIGSEGV come here often: one page tells.
+    if (!next_run(mem, page, 1, &above) || above.data == NULL ||
             !(above.flags & P_GROWSDOWN) || !(above.flags & P_RWX))
         return BAD_PAGE;
     *flags = above.flags & (P_RWX | P_GROWSDOWN | P_DONTFORK | P_WIPEONFORK | P_LOCKED | P_LOCKED_ONFAULT | P_FORKED);
@@ -2098,7 +2105,7 @@ static page_t stack_above(struct mem *mem, page_t page, unsigned *flags) {
     }
 
     page_t from = page > STACK_GAP_PAGES ? page - STACK_GAP_PAGES : 0;
-    while (mem_next_run(mem, from, &run) && run.start < page) {
+    while (next_run(mem, from, STACK_GAP_PAGES, &run) && run.start < page) {
         if ((run.flags & P_RWX) && !(run.flags & P_GROWSDOWN))
             return BAD_PAGE;
         from = run.end;
