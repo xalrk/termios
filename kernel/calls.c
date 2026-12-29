@@ -364,7 +364,19 @@ void handle_interrupt(int interrupt) {
         }
         if (ptr != NULL) {
             uint32_t probe;
-            if (!ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe)) {
+            bool backed = ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+#ifdef __APPLE__
+            // The file may have grown since it was mapped private.
+            if (!backed && mem_map_file_again(current->mem, PAGE(cpu->segfault_addr))) {
+                read_wrlock(&current->mem->lock);
+                ptr = mem_ptr(current->mem, cpu->segfault_addr, MEM_READ);
+                backed = ptr != NULL && ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+                read_wrunlock(&current->mem->lock);
+                if (backed)
+                    goto gpf_handled;
+            }
+#endif
+            if (!backed) {
                 struct siginfo_ info = {
                     .code = BUS_ADRERR_,
                     .fault.addr = cpu->segfault_addr,
