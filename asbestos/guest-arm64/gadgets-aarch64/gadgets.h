@@ -79,6 +79,20 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low 
     NAME(gadget_\()\name) :
 .endm
 
+// A gadget that starts a memory access, with a second entry (gadget_NAME_pc,
+// GADGET_PC_ENTRY bytes before gadget_NAME: gen_mem in gen.c) that first takes
+// the guest PC of the instruction from the code stream and records it as the PC
+// to retry, like gadget_set_jit_saved_pc but without a dispatch of its own.
+.macro .mem_gadget name
+    .global NAME(gadget_\name\()_pc)
+    .global NAME(gadget_\name)
+    .align 4
+    NAME(gadget_\name\()_pc) :
+    ldr x8, [_pc], #8
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
+    NAME(gadget_\name) :
+.endm
+
 .macro gret pop=0
 .if \pop == 0
     ldr x8, [_pc], #8

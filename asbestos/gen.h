@@ -18,6 +18,7 @@ struct gen_state {
     unsigned capacity;
     bool oom; // Discard partial blocks after allocation failure; never finalise.
     unsigned jump_ip[2];
+    unsigned saved_pc_end; // size right after a standalone save of the retry PC, or 0 (gen_mem)
     unsigned block_patch_ip; // for call/call_indir gadgets
     // Dormant true-superblock scaffold: internal continue operands store code
     // offsets while state->block is reallocatable, then gen_end patches them

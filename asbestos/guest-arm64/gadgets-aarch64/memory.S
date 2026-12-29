@@ -37,7 +37,7 @@ GADGET_TEXT
 // offset is a signed immediate starting at bit 8
 // The width varies: imm9 for pre/post-indexed, larger for LDP/STP
 // Using 16-bit signed extraction to handle all cases (max ±32K)
-.gadget calc_addr_imm
+.mem_gadget calc_addr_imm
     ldr x8, [_pc]
     add _pc, _pc, #8
 
@@ -67,14 +67,14 @@ GADGET_TEXT
 // Calculate address for PC-relative literal loads
 // Code stream: [gadget addr][64-bit target address]
 // Used for LDR (literal) instructions
-.gadget calc_addr_pc_rel
+.mem_gadget calc_addr_pc_rel
     ldr _addr, [_pc]
     add _pc, _pc, #8
     gret
 
 // Calculate address from base register + register offset
 // Code stream: [gadget addr][rn | rm<<8 | extend<<16 | shift<<24]
-.gadget calc_addr_reg
+.mem_gadget calc_addr_reg
     ldr x8, [_pc]
     add _pc, _pc, #8
 
@@ -285,7 +285,7 @@ GADGET_TEXT
  * Code stream: [gadget addr][rd_or_rt | rn<<8 | offset<<16]
  *   bits 0-4:   rd (load dest) or rt (store source)
  *   bits 8-12:  rn (base register)
- *   bits 16-31: offset (unsigned, already scaled by gen.c)
+ *   bits 16-63: signed offset in bytes (scaled by gen.c)
  *
  * Register usage:
  *   x22: packed parameter (callee-saved, survives TLB miss)
@@ -296,11 +296,11 @@ GADGET_TEXT
  */
 
 // LDR Xd, [Xn, #imm] - fused 64-bit load with unsigned offset
-.gadget load64_imm
+.mem_gadget load64_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5       // rn
-    lsr x10, x22, #16           // offset (unsigned)
+    asr x10, x22, #16           // offset (signed)
     add x11, _cpu, #CPU_x0
     cmp x9, #31
     b.eq 1f
@@ -322,11 +322,11 @@ GADGET_TEXT
     read_bullshit 64, load64_imm_1
 
 // LDR Wd, [Xn, #imm] - fused 32-bit load with unsigned offset
-.gadget load32_imm
+.mem_gadget load32_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
     cmp x9, #31
     b.eq 1f
@@ -348,11 +348,11 @@ GADGET_TEXT
     read_bullshit 32, load32_imm_1
 
 // LDRH Wd, [Xn, #imm] - fused 16-bit load with unsigned offset
-.gadget load16_imm
+.mem_gadget load16_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
     cmp x9, #31
     b.eq 1f
@@ -374,11 +374,11 @@ GADGET_TEXT
     read_bullshit 16, load16_imm_1
 
 // LDRB Wd, [Xn, #imm] - fused 8-bit load with unsigned offset
-.gadget load8_imm
+.mem_gadget load8_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
     cmp x9, #31
     b.eq 1f
@@ -400,11 +400,11 @@ GADGET_TEXT
     read_bullshit 8, load8_imm_1
 
 // LDRSW Xd, [Xn, #imm] - fused 32-bit sign-extending load with unsigned offset
-.gadget load32_sx_imm
+.mem_gadget load32_sx_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
     cmp x9, #31
     b.eq 1f
@@ -426,7 +426,7 @@ GADGET_TEXT
     read_bullshit 32, load32_sx_imm_1
 
 // STR Xt, [Xn, #imm] - fused 64-bit store with unsigned offset
-.gadget store64_imm
+.mem_gadget store64_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (source register)
@@ -437,7 +437,7 @@ GADGET_TEXT
     b 2f
 1:  mov x23, #0                 // XZR
 2:  ubfx x9, x22, #8, #5       // rn
-    lsr x10, x22, #16           // offset
+    asr x10, x22, #16           // offset
     cmp x9, #31
     b.eq 3f
     ldr x12, [x11, x9, lsl #3]
@@ -454,7 +454,7 @@ GADGET_TEXT
     write_bullshit 64, store64_imm_1
 
 // STR Wt, [Xn, #imm] - fused 32-bit store with unsigned offset
-.gadget store32_imm
+.mem_gadget store32_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -465,7 +465,7 @@ GADGET_TEXT
     b 2f
 1:  mov x23, #0
 2:  ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     cmp x9, #31
     b.eq 3f
     ldr x12, [x11, x9, lsl #3]
@@ -482,7 +482,7 @@ GADGET_TEXT
     write_bullshit 32, store32_imm_1
 
 // STRH Wt, [Xn, #imm] - fused 16-bit store with unsigned offset
-.gadget store16_imm
+.mem_gadget store16_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -493,7 +493,7 @@ GADGET_TEXT
     b 2f
 1:  mov x23, #0
 2:  ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     cmp x9, #31
     b.eq 3f
     ldr x12, [x11, x9, lsl #3]
@@ -510,7 +510,7 @@ GADGET_TEXT
     write_bullshit 16, store16_imm_1
 
 // STRB Wt, [Xn, #imm] - fused 8-bit store with unsigned offset
-.gadget store8_imm
+.mem_gadget store8_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -521,7 +521,7 @@ GADGET_TEXT
     b 2f
 1:  mov x23, #0
 2:  ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     cmp x9, #31
     b.eq 3f
     ldr x12, [x11, x9, lsl #3]
@@ -552,7 +552,7 @@ GADGET_TEXT
     ldp x22, x8, [_pc], #16
     str x8, [_cpu, #LOCAL_jit_saved_pc]
     ubfx x9, x22, #8, #5       // rn (guaranteed != 31)
-    lsr x10, x22, #16           // offset (unsigned)
+    asr x10, x22, #16           // offset (signed)
     add x11, _cpu, #CPU_x0
     ldr x12, [x11, x9, lsl #3]  // load base (no SP check)
     add _addr, x12, x10
@@ -567,19 +567,13 @@ GADGET_TEXT
     read_bullshit 64, load64_imm_fast_1
 
 // LDR Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
-.gadget load32_imm_fast
+.mem_gadget load32_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
-    cmp x9, #31
-    b.eq fused_ldr32_cbz_sp_base
     ldr x12, [x11, x9, lsl #3]
-    b fused_ldr32_cbz_have_base
-fused_ldr32_cbz_sp_base:
-    ldr x12, [_cpu, #CPU_sp]
-fused_ldr32_cbz_have_base:
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
     mov x24, _addr
@@ -592,14 +586,14 @@ fused_ldr32_cbz_have_base:
     read_bullshit 32, load32_imm_fast_1
 
 // STR Xt, [Xn, #imm] - fast path (rn!=31, rt!=31)
-.gadget store64_imm_fast
+.mem_gadget store64_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
     ubfx x9, x22, #8, #5       // rn (guaranteed != 31)
-    lsr x10, x22, #16           // offset
+    asr x10, x22, #16           // offset
     ldr x12, [x11, x9, lsl #3]  // load base (no SP check)
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -611,14 +605,14 @@ fused_ldr32_cbz_have_base:
     write_bullshit 64, store64_imm_fast_1
 
 // STR Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
-.gadget store32_imm_fast
+.mem_gadget store32_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     ldr x12, [x11, x9, lsl #3]
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -630,11 +624,11 @@ fused_ldr32_cbz_have_base:
     write_bullshit 32, store32_imm_fast_1
 
 // LDRH Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
-.gadget load16_imm_fast
+.mem_gadget load16_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5       // rn (guaranteed != 31)
-    lsr x10, x22, #16           // offset (unsigned)
+    asr x10, x22, #16           // offset (signed)
     add x11, _cpu, #CPU_x0
     ldr x12, [x11, x9, lsl #3]  // load base (no SP check)
     add _addr, x12, x10
@@ -649,19 +643,13 @@ fused_ldr32_cbz_have_base:
     read_bullshit 16, load16_imm_fast_1
 
 // LDRB Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
-.gadget load8_imm_fast
+.mem_gadget load8_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     add x11, _cpu, #CPU_x0
-    cmp x9, #31
-    b.eq fused_ldr32_cbnz_sp_base
     ldr x12, [x11, x9, lsl #3]
-    b fused_ldr32_cbnz_have_base
-fused_ldr32_cbnz_sp_base:
-    ldr x12, [_cpu, #CPU_sp]
-fused_ldr32_cbnz_have_base:
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
     mov x24, _addr
@@ -674,14 +662,14 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 8, load8_imm_fast_1
 
 // STRH Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
-.gadget store16_imm_fast
+.mem_gadget store16_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
     ubfx x9, x22, #8, #5       // rn (guaranteed != 31)
-    lsr x10, x22, #16           // offset
+    asr x10, x22, #16           // offset
     ldr x12, [x11, x9, lsl #3]  // load base (no SP check)
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -693,14 +681,14 @@ fused_ldr32_cbnz_have_base:
     write_bullshit 16, store16_imm_fast_1
 
 // STRB Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
-.gadget store8_imm_fast
+.mem_gadget store8_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
     ubfx x9, x22, #8, #5
-    lsr x10, x22, #16
+    asr x10, x22, #16
     ldr x12, [x11, x9, lsl #3]
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -721,10 +709,10 @@ fused_ldr32_cbnz_have_base:
  */
 
 // LDR Xd, [SP, #imm] - SP-relative 64-bit load (rd!=31)
-.gadget load64_sp_imm
+.mem_gadget load64_sp_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
-    lsr x10, x22, #16           // offset (unsigned)
+    asr x10, x22, #16           // offset (signed)
     ldr x12, [_cpu, #CPU_sp]    // direct SP load
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -738,10 +726,10 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 64, load64_sp_imm_1
 
 // LDR Wd, [SP, #imm] - SP-relative 32-bit load (rd!=31)
-.gadget load32_sp_imm
+.mem_gadget load32_sp_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
-    lsr x10, x22, #16
+    asr x10, x22, #16
     ldr x12, [_cpu, #CPU_sp]
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -755,13 +743,13 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 32, load32_sp_imm_1
 
 // STR Xt, [SP, #imm] - SP-relative 64-bit store (rt!=31)
-.gadget store64_sp_imm
+.mem_gadget store64_sp_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (guaranteed != 31)
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]  // load value (no XZR check)
-    lsr x10, x22, #16           // offset
+    asr x10, x22, #16           // offset
     ldr x12, [_cpu, #CPU_sp]    // direct SP load
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -773,13 +761,13 @@ fused_ldr32_cbnz_have_base:
     write_bullshit 64, store64_sp_imm_1
 
 // STR Wt, [SP, #imm] - SP-relative 32-bit store (rt!=31)
-.gadget store32_sp_imm
+.mem_gadget store32_sp_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
     add x11, _cpu, #CPU_x0
     ldr x23, [x11, x8, lsl #3]
-    lsr x10, x22, #16
+    asr x10, x22, #16
     ldr x12, [_cpu, #CPU_sp]
     add _addr, x12, x10
     and _addr, _addr, #0xffffffffffff
@@ -811,7 +799,7 @@ fused_ldr32_cbnz_have_base:
  */
 
 // LDRSW Xd, [Xn, Xm{, LSL #shift}] - fused sign-extending 32-bit load, register offset
-.gadget load32_sx_reg
+.mem_gadget load32_sx_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5        // rn
@@ -846,7 +834,7 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 32, load32_sx_reg_1
 
 // LDR Xd, [Xn, Xm{, LSL #shift}] - fused 64-bit load, register offset
-.gadget load64_reg
+.mem_gadget load64_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
@@ -879,7 +867,7 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 64, load64_reg_1
 
 // LDR Wd, [Xn, Xm{, LSL #shift}] - fused 32-bit load, register offset
-.gadget load32_reg
+.mem_gadget load32_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
@@ -912,7 +900,7 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 32, load32_reg_1
 
 // LDRH Wd, [Xn, Xm{, LSL #shift}] - fused 16-bit load, register offset
-.gadget load16_reg
+.mem_gadget load16_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
@@ -945,7 +933,7 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 16, load16_reg_1
 
 // LDRB Wd, [Xn, Xm{, LSL #shift}] - fused 8-bit load, register offset
-.gadget load8_reg
+.mem_gadget load8_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #8, #5
@@ -978,7 +966,7 @@ fused_ldr32_cbnz_have_base:
     read_bullshit 8, load8_reg_1
 
 // STR Xt, [Xn, Xm{, LSL #shift}] - fused 64-bit store, register offset
-.gadget store64_reg
+.mem_gadget store64_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f          // rt (source register)
@@ -1013,7 +1001,7 @@ fused_ldr32_cbnz_have_base:
     write_bullshit 64, store64_reg_1
 
 // STR Wt, [Xn, Xm{, LSL #shift}] - fused 32-bit store, register offset
-.gadget store32_reg
+.mem_gadget store32_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -1048,7 +1036,7 @@ fused_ldr32_cbnz_have_base:
     write_bullshit 32, store32_reg_1
 
 // STRH Wt, [Xn, Xm{, LSL #shift}] - fused 16-bit store, register offset
-.gadget store16_reg
+.mem_gadget store16_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -1083,7 +1071,7 @@ fused_ldr32_cbnz_have_base:
     write_bullshit 16, store16_reg_1
 
 // STRB Wt, [Xn, Xm{, LSL #shift}] - fused 8-bit store, register offset
-.gadget store8_reg
+.mem_gadget store8_reg
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f
@@ -1404,7 +1392,7 @@ atomic_casp_segfault:
  * Calculate address from base register only (for pre/post-indexed)
  * Code stream: [gadget addr][rn]
  */
-.gadget calc_addr_base
+.mem_gadget calc_addr_base
     ldr x8, [_pc]
     add _pc, _pc, #8
 
@@ -1558,7 +1546,7 @@ atomic_casp_segfault:
  */
 
 // Fast-path LDP Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
-.gadget ldp64_imm_fast
+.mem_gadget ldp64_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #16, #5          // rn
@@ -1580,7 +1568,7 @@ atomic_casp_segfault:
     read_bullshit 128, ldp64_imm_fast_1
 
 // Fast-path STP Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
-.gadget stp64_imm_fast
+.mem_gadget stp64_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f              // rt
@@ -1603,7 +1591,7 @@ atomic_casp_segfault:
     write_bullshit 128, stp64_imm_fast_1
 
 // Fast-path LDP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
-.gadget ldp32_imm_fast
+.mem_gadget ldp32_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #16, #5          // rn
@@ -1625,7 +1613,7 @@ atomic_casp_segfault:
     read_bullshit 64, ldp32_imm_fast_1
 
 // Fast-path LDPSW Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
-.gadget ldpsw_imm_fast
+.mem_gadget ldpsw_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #16, #5          // rn
@@ -1647,7 +1635,7 @@ atomic_casp_segfault:
     read_bullshit 64, ldpsw_imm_fast_1
 
 // Fast-path STP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
-.gadget stp32_imm_fast
+.mem_gadget stp32_imm_fast
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f              // rt
@@ -1669,8 +1657,50 @@ atomic_casp_segfault:
     gret
     write_bullshit 64, stp32_imm_fast_1
 
+// STP Xt, Xt2, [SP, #imm]! (rt!=31, rt2!=31), the usual start of a function.
+// SP changes only after the store, so a fault can be retried.
+.mem_gadget stp64_sp_pre
+    ldr x22, [_pc], #8
+    and x8, x22, #0x1f              // rt
+    ubfx x9, x22, #8, #5            // rt2
+    add x10, _cpu, #CPU_x0
+    ldr x23, [x10, x8, lsl #3]
+    ldr x25, [x10, x9, lsl #3]
+    sbfx x10, x22, #24, #16         // signed offset
+    ldr x12, [_cpu, #CPU_sp]
+    add _addr, x12, x10
+    and _addr, _addr, #0xffffffffffff
+    mov x24, _addr
+    write_prep 128, stp64_sp_pre_1
+    str x23, [_addr]
+    str x25, [_addr, #8]
+    write_done 128, stp64_sp_pre_1
+    str x24, [_cpu, #CPU_sp]
+    gret
+    write_bullshit 128, stp64_sp_pre_1
+
+// LDP Xt, Xt2, [SP], #imm (rt!=31, rt2!=31), the usual end of a function.
+.mem_gadget ldp64_sp_post
+    ldr x22, [_pc], #8
+    ldr _addr, [_cpu, #CPU_sp]
+    mov x24, _addr
+    read_prep 128, ldp64_sp_post_1
+    ldr x23, [_addr]
+    ldr x25, [_addr, #8]
+    and x8, x22, #0x1f              // rt
+    ubfx x9, x22, #8, #5            // rt2
+    add x11, _cpu, #CPU_x0
+    str x23, [x11, x8, lsl #3]
+    str x25, [x11, x9, lsl #3]
+    sbfx x10, x22, #24, #16         // signed offset
+    add x12, x24, x10
+    and x12, x12, #0xffffffffffff
+    str x12, [_cpu, #CPU_sp]
+    gret
+    read_bullshit 128, ldp64_sp_post_1
+
 // Fused LDP Xt, Xt2, [Xn, #imm] - 64-bit load pair with signed offset
-.gadget ldp64_imm
+.mem_gadget ldp64_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     // Unpack parameters
@@ -1703,7 +1733,7 @@ atomic_casp_segfault:
     read_bullshit 128, ldp64_imm_1
 
 // Fused LDP Wt, Wt2, [Xn, #imm] - 32-bit load pair with signed offset
-.gadget ldp32_imm
+.mem_gadget ldp32_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #16, #5
@@ -1734,7 +1764,7 @@ atomic_casp_segfault:
     read_bullshit 64, ldp32_imm_1
 
 // Fused LDPSW Xt, Xt2, [Xn, #imm] - sign-extending word load pair with signed offset
-.gadget ldpsw_imm
+.mem_gadget ldpsw_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     ubfx x9, x22, #16, #5
@@ -1765,7 +1795,7 @@ atomic_casp_segfault:
     read_bullshit 64, ldpsw_imm_1
 
 // Fused STP Xt, Xt2, [Xn, #imm] - 64-bit store pair with signed offset
-.gadget stp64_imm
+.mem_gadget stp64_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     // Load register values before write_prep (which clobbers x8-x10)
@@ -1801,7 +1831,7 @@ atomic_casp_segfault:
     write_bullshit 128, stp64_imm_1
 
 // Fused STP Wt, Wt2, [Xn, #imm] - 32-bit store pair with signed offset
-.gadget stp32_imm
+.mem_gadget stp32_imm
     ldr x22, [_pc]
     add _pc, _pc, #8
     and x8, x22, #0x1f

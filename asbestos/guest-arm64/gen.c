@@ -887,6 +887,8 @@ extern void gadget_load16_imm(void);
 extern void gadget_load8_imm(void);
 extern void gadget_load32_sx_imm(void);
 extern void gadget_load64_imm_fast(void);
+extern void gadget_stp64_sp_pre(void);
+extern void gadget_ldp64_sp_post(void);
 extern void gadget_load32_imm_fast(void);
 extern void gadget_load16_imm_fast(void);
 extern void gadget_load8_imm_fast(void);
@@ -1000,6 +1002,21 @@ static void gen(struct gen_state *state, unsigned long thing) {
     state->block->code[state->size++] = thing;
 }
 
+// Emit a gadget that starts a memory access (.mem_gadget in gadgets.h). When
+// the standalone save of the retry PC is the last thing in the stream, the
+// gadget's other entry, which saves it itself, takes its place.
+#define GADGET_PC_ENTRY 8
+static void gen_mem(struct gen_state *state, void *gadget) {
+    if (!state->oom && state->saved_pc_end != 0 && state->size == state->saved_pc_end) {
+        state->size -= 2;
+        gen(state, (unsigned long) gadget - GADGET_PC_ENTRY);
+        gen(state, state->orig_ip);
+    } else {
+        gen(state, (unsigned long) gadget);
+    }
+    state->saved_pc_end = 0;
+}
+
 static bool gen_record_internal_continue_patch(struct gen_state *state, unsigned patch_ip, unsigned target_ip) {
     if (state->internal_continue_count >= GEN_INTERNAL_CONTINUE_MAX)
         return false;
@@ -1038,6 +1055,7 @@ void gen_start(addr_t addr, struct gen_state *state) {
         state->jump_ip[i] = 0;
     }
     state->block_patch_ip = 0;
+    state->saved_pc_end = 0;
     state->internal_continue_count = 0;
     state->internal_continue_used = 0;
     state->internal_continue_segment_start = 0;
@@ -2990,16 +3008,63 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
 /*
  * Loads and Stores
  */
+
+// A load or store of a general register at a signed offset from rn, in one
+// gadget: [gadget addr][rt | rn<<8 | offset<<16]. Everything but sign-extending
+// loads of 8 and 16 bits.
+static void gen_ldst_imm(struct gen_state *state, uint32_t rn, uint32_t rt, uint32_t size,
+        bool is_load, bool sign_extend, int64_t offset) {
+    bool fast = rn != 31 && rt != 31;
+    bool sp_fast = rn == 31 && rt != 31;
+    void *gadget;
+    if (is_load) {
+        switch (size) {
+            case 0: gadget = fast ? gadget_load8_imm_fast : gadget_load8_imm; break;
+            case 1: gadget = fast ? gadget_load16_imm_fast : gadget_load16_imm; break;
+            case 2: gadget = sign_extend ? gadget_load32_sx_imm :
+                             fast ? gadget_load32_imm_fast :
+                             sp_fast ? gadget_load32_sp_imm : gadget_load32_imm; break;
+            default: gadget = fast ? gadget_load64_imm_fast :
+                              sp_fast ? gadget_load64_sp_imm : gadget_load64_imm; break;
+        }
+    } else {
+        switch (size) {
+            case 0: gadget = fast ? gadget_store8_imm_fast : gadget_store8_imm; break;
+            case 1: gadget = fast ? gadget_store16_imm_fast : gadget_store16_imm; break;
+            case 2: gadget = fast ? gadget_store32_imm_fast :
+                             sp_fast ? gadget_store32_sp_imm : gadget_store32_imm; break;
+            default: gadget = fast ? gadget_store64_imm_fast :
+                              sp_fast ? gadget_store64_sp_imm : gadget_store64_imm; break;
+        }
+    }
+    uint64_t param = rt | ((uint64_t) rn << 8) | ((uint64_t) offset << 16);
+    if (gadget == gadget_load64_imm_fast) {
+        // This one takes the retry PC after its operands.
+        if (!state->oom && state->saved_pc_end != 0 && state->size == state->saved_pc_end)
+            state->size -= 2;
+        state->saved_pc_end = 0;
+        gen(state, (unsigned long) gadget);
+        gen(state, param);
+        gen(state, state->orig_ip);
+        return;
+    }
+    gen_mem(state, gadget);
+    gen(state, param);
+}
+
 static int gen_ldst(struct gen_state *state, uint32_t insn) {
     // Normal-register LDR X unsigned-immediate saves its retry PC in the load
     // gadget itself (as does its LDR+CBZ/CBNZ fusion). Avoid a separate gadget
     // dispatch and code-stream pointer for this common case. All other memory
-    // instructions retain the standalone precise-PC save.
+    // instructions start with the standalone save, which gen_mem folds into the
+    // gadget that follows it.
+    state->saved_pc_end = 0;
     bool inline_load64_pc = (insn & 0xffc00000) == 0xf9400000 &&
                            ((insn >> 5) & 0x1f) != 31 && (insn & 0x1f) != 31;
     if (!inline_load64_pc) {
         gen(state, (unsigned long) gadget_set_jit_saved_pc);
         gen(state, state->orig_ip);
+        state->saved_pc_end = state->size;
     }
     uint32_t op0 = (insn >> 28) & 0xf;
 
@@ -3022,7 +3087,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         }
 
         // Generate address from Rn
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));  // offset = 0
 
         if (R) gen(state, (unsigned long) gadget_dmb);  // release barrier before
@@ -3049,7 +3114,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rt = insn & 0x1f;
 
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));
         if (R) gen(state, (unsigned long) gadget_dmb);
         gen(state, (unsigned long) gadget_atomic_casp);
@@ -3072,7 +3137,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         uint32_t rt = insn & 0x1f;          // new value
 
         // Generate address from Rn
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));  // offset = 0
 
         if (R) gen(state, (unsigned long) gadget_dmb);  // release barrier before
@@ -3110,7 +3175,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             // opc=00: LDR St (32-bit float)
             // opc=01: LDR Dt (64-bit float)
             // opc=10: LDR Qt (128-bit)
-            gen(state, (unsigned long) gadget_calc_addr_pc_rel);
+            gen_mem(state, gadget_calc_addr_pc_rel);
             gen(state, (unsigned long) target);  // 32-bit guest address
 
             void *gadget;
@@ -3127,7 +3192,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             return 1;
         } else {
             // GPR literal load
-            gen(state, (unsigned long) gadget_calc_addr_pc_rel);
+            gen_mem(state, gadget_calc_addr_pc_rel);
             gen(state, (unsigned long) target);  // 32-bit guest address
 
             void *gadget;
@@ -3169,7 +3234,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             uint64_t offset = imm12 << scale;
 
             // Generate address calculation
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (offset << 8));
 
             bool is_load = (opc & 1) == 1;
@@ -3245,44 +3310,10 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             use_fused = false;
 
         if (use_fused) {
-            // Fused gadget: [gadget addr][rd_or_rt | rn<<8 | offset<<16]
-            uint64_t fused_param = (is_load ? rt : rt) | ((uint64_t)rn << 8) | ((uint64_t)offset << 16);
-
-            bool fast = (rn != 31 && rt != 31);
-            bool sp_fast = (rn == 31 && rt != 31);
-            if (is_load) {
-                void *gadget;
-                switch (size) {
-                    case 0: gadget = fast ? gadget_load8_imm_fast : gadget_load8_imm; break;
-                    case 1: gadget = fast ? gadget_load16_imm_fast : gadget_load16_imm; break;
-                    case 2: gadget = sign_extend ? gadget_load32_sx_imm :
-                                     (fast ? gadget_load32_imm_fast :
-                                      (sp_fast ? gadget_load32_sp_imm : gadget_load32_imm)); break;
-                    case 3: gadget = fast ? gadget_load64_imm_fast :
-                                     (sp_fast ? gadget_load64_sp_imm : gadget_load64_imm); break;
-                    default: gen_interrupt(state, INT_UNDEFINED); return 0;
-                }
-                gen(state, (unsigned long) gadget);
-                gen(state, fused_param);
-                if (gadget == gadget_load64_imm_fast)
-                    gen(state, state->orig_ip);
-            } else {
-                void *gadget;
-                switch (size) {
-                    case 0: gadget = fast ? gadget_store8_imm_fast : gadget_store8_imm; break;
-                    case 1: gadget = fast ? gadget_store16_imm_fast : gadget_store16_imm; break;
-                    case 2: gadget = fast ? gadget_store32_imm_fast :
-                                     (sp_fast ? gadget_store32_sp_imm : gadget_store32_imm); break;
-                    case 3: gadget = fast ? gadget_store64_imm_fast :
-                                     (sp_fast ? gadget_store64_sp_imm : gadget_store64_imm); break;
-                    default: gen_interrupt(state, INT_UNDEFINED); return 0;
-                }
-                gen(state, (unsigned long) gadget);
-                gen(state, fused_param);
-            }
+            gen_ldst_imm(state, rn, rt, size, is_load, sign_extend, (int64_t) offset);
         } else {
             // Fallback 3-gadget path for sign-extending 8/16-bit loads
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             uint64_t param = rn | ((uint64_t)offset << 8);
             gen(state, param);
 
@@ -3326,7 +3357,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             uint32_t shift = S ? (is_128bit ? 4 : size) : 0;
 
             // Generate address calculation with register offset
-            gen(state, (unsigned long) gadget_calc_addr_reg);
+            gen_mem(state, gadget_calc_addr_reg);
             gen(state, rn | (rm << 8) | (option << 16) | (shift << 24));
 
             void *gadget;
@@ -3388,7 +3419,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                     case 3: gadget = gadget_load64_reg; break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
-                gen(state, (unsigned long) gadget);
+                gen_mem(state, gadget);
                 gen(state, fused_param);
             } else {
                 void *gadget;
@@ -3399,13 +3430,13 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                     case 3: gadget = gadget_store64_reg; break;
                     default: gen_interrupt(state, INT_UNDEFINED); return 0;
                 }
-                gen(state, (unsigned long) gadget);
+                gen_mem(state, gadget);
                 gen(state, fused_param);
             }
         } else {
             // Fallback 3-gadget path for extend types other than UXTX,
             // and for sign-extending 8/16-bit loads
-            gen(state, (unsigned long) gadget_calc_addr_reg);
+            gen_mem(state, gadget_calc_addr_reg);
             gen(state, rn | (rm << 8) | (option << 16) | (shift << 24));
 
             if (is_load) {
@@ -3493,10 +3524,10 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
 
             // Calculate address
             if (is_post) {
-                gen(state, (unsigned long) gadget_calc_addr_base);
+                gen_mem(state, gadget_calc_addr_base);
                 gen(state, rn);
             } else {
-                gen(state, (unsigned long) gadget_calc_addr_imm);
+                gen_mem(state, gadget_calc_addr_imm);
                 gen(state, rn | ((uint64_t)simd_offset << 8));
             }
 
@@ -3567,8 +3598,14 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
                 gadget = fast_pair ? (is64 ? gadget_stp64_imm_fast : gadget_stp32_imm_fast)
                                    : (is64 ? gadget_stp64_imm : gadget_stp32_imm);
             }
-            gen(state, (unsigned long) gadget);
+            gen_mem(state, gadget);
             gen(state, param);
+            return 1;
+        }
+
+        if (is64 && rn == 31 && rt != 31 && rt2 != 31 && (L ? is_post : is_pre)) {
+            gen_mem(state, L ? gadget_ldp64_sp_post : gadget_stp64_sp_pre);
+            gen(state, rt | ((uint64_t) rt2 << 8) | ((uint64_t) (uint16_t) offset << 24));
             return 1;
         }
 
@@ -3577,11 +3614,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         // Step 1: Calculate address
         if (is_post) {
             // Post-indexed: use base register directly
-            gen(state, (unsigned long) gadget_calc_addr_base);
+            gen_mem(state, gadget_calc_addr_base);
             gen(state, rn);
         } else {
             // Pre-indexed: add offset to base
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | ((uint64_t)offset << 8));
         }
 
@@ -3639,11 +3676,11 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             bool is_pre = (mode == 3);
 
             if (is_pre || is_unscaled) {
-                gen(state, (unsigned long) gadget_calc_addr_imm);
+                gen_mem(state, gadget_calc_addr_imm);
                 gen(state, rn | ((int64_t)(int32_t)imm9 << 8));
             } else if (mode == 1) {
                 // Post-indexed
-                gen(state, (unsigned long) gadget_calc_addr_base);
+                gen_mem(state, gadget_calc_addr_base);
                 gen(state, rn);
             } else {
                 gen_interrupt(state, INT_UNDEFINED);
@@ -3704,17 +3741,29 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         bool is_unscaled = (mode == 0);  // STUR/LDUR - offset applied, no writeback
         bool is_load = (opc == 1) || (opc == 2) || (opc == 3);
 
+        // One gadget for the access, and one for the base register if it
+        // changes. Using the base for the value too is unpredictable then;
+        // that and the loads that gen_ldst_imm lacks keep the steps below.
+        if ((is_unscaled || rn != rt) && !(is_load && opc >= 2 && size < 2)) {
+            gen_ldst_imm(state, rn, rt, size, is_load, opc >= 2, mode == 1 ? 0 : imm9);
+            if (!is_unscaled) {
+                gen(state, (unsigned long) gadget_update_base);
+                gen(state, rn | ((int64_t) imm9 << 8));
+            }
+            return 1;
+        }
+
         // Calculate address:
         // - mode=0 (unscaled): address = base + offset (no writeback)
         // - mode=1 (post-indexed): address = base (base+offset for writeback)
         // - mode=3 (pre-indexed): address = base + offset (same for writeback)
         if (is_pre_indexed || is_unscaled) {
             // Pre-indexed or unscaled: address = base + offset
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | ((int64_t)(int32_t)imm9 << 8));
         } else {
             // Post-indexed: address = base only
-            gen(state, (unsigned long) gadget_calc_addr_base);
+            gen_mem(state, gadget_calc_addr_base);
             gen(state, rn);
         }
 
@@ -3801,7 +3850,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         // Handle pair exclusives (LDXP/STXP/LDAXP/STLXP): o2=0, o1=1
         if (o2 == 0 && o1 == 1) {
             // Generate address from Rn
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));  // offset = 0
 
             if (L) {
@@ -3832,39 +3881,17 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             // Guest threads share host memory, so real barriers are required.
             if (L) {
                 // LDAR (load-acquire): load + DMB after
-                gen(state, (unsigned long) gadget_calc_addr_imm);
-                gen(state, rn | (0ULL << 8));
-                void (*load_gadget)(void) = NULL;
-                switch (size) {
-                case 0: load_gadget = gadget_load8; break;
-                case 1: load_gadget = gadget_load16; break;
-                case 2: load_gadget = gadget_load32; break;
-                case 3: load_gadget = gadget_load64; break;
-                }
-                gen(state, (unsigned long) load_gadget);
+                gen_ldst_imm(state, rn, rt, size, true, false, 0);
                 gen(state, (unsigned long) gadget_dmb);
-                gen(state, (unsigned long) gadget_store_reg);
-                gen(state, rt);
             } else {
                 // STLR (store-release): DMB before + store
-                gen(state, (unsigned long) gadget_load_reg);
-                gen(state, rt);
-                gen(state, (unsigned long) gadget_calc_addr_imm);
-                gen(state, rn | (0ULL << 8));
                 gen(state, (unsigned long) gadget_dmb);
-                void (*store_gadget)(void) = NULL;
-                switch (size) {
-                case 0: store_gadget = gadget_store8; break;
-                case 1: store_gadget = gadget_store16; break;
-                case 2: store_gadget = gadget_store32; break;
-                case 3: store_gadget = gadget_store64; break;
-                }
-                gen(state, (unsigned long) store_gadget);
+                gen_ldst_imm(state, rn, rt, size, false, false, 0);
                 // No Rs writeback for STLR/STLLR (non-exclusive)
             }
         } else if (L) {
             // LDXR/LDAXR - Load exclusive
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));  // offset = 0
             gen(state, (unsigned long) gadget_ldxr);
             gen(state, rt | ((uint64_t)size << 8));
@@ -3872,7 +3899,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         } else {
             // STXR/STLXR - Store exclusive
             if (o0) gen(state, (unsigned long) gadget_dmb);  // STLXR: release
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));  // offset = 0
             gen(state, (unsigned long) gadget_stxr);
             gen(state, rt | ((uint64_t)rs << 8) | ((uint64_t)size << 16));
@@ -3900,7 +3927,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
 
         if (num_regs > 0) {
             int bytes_per_reg = Q ? 16 : 8;
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));
             for (int i = 0; i < num_regs; i++) {
                 uint32_t vt = (rt + i) & 0x1f;
@@ -3926,7 +3953,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         else if (opcode == 0x0) interleave_regs = 4;
 
         if (interleave_regs > 0) {
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));
             uint64_t param = rt | ((uint64_t)interleave_regs << 8) |
                              ((uint64_t)size << 16) | ((uint64_t)Q << 24);
@@ -3975,7 +4002,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         int bytes_per_reg = Q ? 16 : 8;
         int total_bytes = bytes_per_reg * effective_regs;
 
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));
 
         if (num_regs > 0) {
@@ -4042,7 +4069,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             else if (opcode == 7 && R == 0) { gadget = gadget_ld3r_vec; }
             else { gadget = gadget_ld4r_vec; }
 
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));
             gen(state, (unsigned long) gadget);
             gen(state, rt | (size << 8) | (Q << 16));
@@ -4085,7 +4112,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
 
         int lane_offset = lane * elem_size;
 
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));
 
         for (int i = 0; i < num_regs; i++) {
@@ -4144,7 +4171,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
             int ldnr_elem_size = 1 << size;
             int total_bytes = ldnr_elem_size * num_regs;
 
-            gen(state, (unsigned long) gadget_calc_addr_imm);
+            gen_mem(state, gadget_calc_addr_imm);
             gen(state, rn | (0ULL << 8));
             gen(state, (unsigned long) gadget);
             gen(state, rt | (size << 8) | (Q << 16));
@@ -4193,7 +4220,7 @@ static int gen_ldst(struct gen_state *state, uint32_t insn) {
         int lane_offset = lane * elem_size;
         int total_bytes = elem_size * num_regs;
 
-        gen(state, (unsigned long) gadget_calc_addr_imm);
+        gen_mem(state, gadget_calc_addr_imm);
         gen(state, rn | (0ULL << 8));
 
         for (int i = 0; i < num_regs; i++) {
