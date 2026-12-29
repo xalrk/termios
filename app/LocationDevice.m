@@ -294,6 +294,8 @@ static __weak LocationTracker *shared_tracker;
     }
     CLAuthorizationStatus status = self.authorization;
     ask_permission(self.locationManager, self.heldByKeepalive);
+    if (status == kCLAuthorizationStatusDenied || status == kCLAuthorizationStatusRestricted)
+        [self endOpenFiles];
     if (!CLIsAuthorized(status))
         return;
     CLLocationAccuracy accuracy = readers > 0 ? kCLLocationAccuracyBest :
@@ -328,6 +330,20 @@ static __weak LocationTracker *shared_tracker;
     notify(&_updateCond);
     unlock(&_lock);
     [self refresh];
+}
+
+// iOS gives no location any more, or never did: a read would wait without an
+// end. termios location says so itself.
+- (void)endOpenFiles {
+    dispatch_async(check_queue(), ^{
+        NSMutableArray *files = [NSMutableArray array];
+        for (LocationReader *reader in readers_now()) {
+            if (reader.approval != LOCATION_APPROVAL_COMMAND && !atomic_load(&reader->ended))
+                [files addObject:reader];
+        }
+        if (files.count > 0)
+            readers_end(files);
+    });
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
