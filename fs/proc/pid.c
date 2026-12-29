@@ -239,11 +239,11 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
         lock(&task->sighand->lock);
         pending = task->pending & 0xffffffff;
         blocked = task->blocked & 0xffffffff;
-        for (int i = 0; i < 32; i++) {
-            if (task->sighand->action[i].handler == SIG_IGN_)
-                ignored |= 1u << i;
-            else if (task->sighand->action[i].handler != SIG_DFL_)
-                caught |= 1u << i;
+        for (int sig = 1; sig < 32; sig++) {
+            if (task->sighand->action[sig].handler == SIG_IGN_)
+                ignored |= sig_mask(sig);
+            else if (task->sighand->action[sig].handler != SIG_DFL_)
+                caught |= sig_mask(sig);
         }
         unlock(&task->sighand->lock);
     }
@@ -270,6 +270,25 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     uint64_t start_ns = thread ? task->start_ns : task->group->leader->start_ns;
     unsigned long stack_start = task->mm ? task->mm->stack_start : 0;
     int exit_signal = task->exit_signal;
+    int nice = task->sched.nice;
+    int policy = task->sched.policy;
+    int rt_priority = task->sched.priority;
+    // Addresses and the exit code are for those who may trace the process.
+    addr_t start_brk = 0, arg_start = 0, arg_end = 0, env_start = 0, env_end = 0;
+    dword_t exit_code = 0;
+    if (task_may_access(task)) {
+        if (task->mm != NULL) {
+            start_brk = task->mm->start_brk;
+            arg_start = task->mm->argv_start;
+            arg_end = task->mm->argv_end;
+            env_start = task->mm->env_start;
+            env_end = task->mm->env_end;
+        }
+        if (zombie)
+            exit_code = task->exit_code;
+    } else {
+        stack_start = 0;
+    }
 
     unlock(&task->group->lock);
     unlock(&task->general_lock);
@@ -299,8 +318,9 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lld ", (long long) clock_from_ns(children.user));
     proc_printf(buf, "%lld ", (long long) clock_from_ns(children.system));
 
-    proc_printf(buf, "%ld ", 20l); // priority (not adjustable)
-    proc_printf(buf, "%ld ", 0l); // nice (also not adjustable)
+    bool realtime = policy == SCHED_FIFO_ || policy == SCHED_RR_;
+    proc_printf(buf, "%d ", realtime ? -1 - rt_priority : 20 + nice);
+    proc_printf(buf, "%d ", nice);
     proc_printf(buf, "%ld ", threads);
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
     // Start time in clock ticks since boot.
@@ -326,9 +346,15 @@ static int proc_stat_show(struct proc_entry *entry, struct proc_data *buf, bool 
     proc_printf(buf, "%lu ", 0l); // nswap
     proc_printf(buf, "%lu ", 0l); // cnswap
     proc_printf(buf, "%d ", exit_signal);
-    proc_printf(buf, "%d", 0); // processor
-    // that's enough for now
-    proc_printf(buf, "\n");
+    proc_printf(buf, "%d ", 0); // processor
+    proc_printf(buf, "%d ", realtime ? rt_priority : 0);
+    proc_printf(buf, "%d ", policy);
+    proc_printf(buf, "0 0 0 "); // time waited for disks, guest time, children's guest time
+    proc_printf(buf, "0 0 "); // start and end of data
+    proc_printf(buf, "%llu %llu %llu ", (unsigned long long) start_brk,
+            (unsigned long long) arg_start, (unsigned long long) arg_end);
+    proc_printf(buf, "%llu %llu ", (unsigned long long) env_start, (unsigned long long) env_end);
+    proc_printf(buf, "%d\n", exit_code);
     return 0;
 }
 

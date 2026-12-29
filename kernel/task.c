@@ -62,7 +62,13 @@ _Atomic int pid_last = 0;
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
     int cur_pid = pid_last;
+    int tried = 0;
     do {
+        // Every number taken: looking on would keep pids_lock for ever.
+        if (tried++ == MAX_PID) {
+            unlock(&pids_lock);
+            return NULL;
+        }
         cur_pid++;
         if (cur_pid > MAX_PID) cur_pid = 1;
     } while (!pid_empty(&pids[cur_pid]));

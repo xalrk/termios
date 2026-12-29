@@ -93,12 +93,13 @@ dword_t sys_old_getrlimit32(dword_t resource, addr_t rlim_addr) {
     return 0;
 }
 
-#define NR_OPEN_MAX (1024 * 1024) // /proc/sys/fs/nr_open
+_Atomic int nr_open = NR_OPEN_MAX;
+_Atomic int sched_rr_timeslice_ms = RR_TIMESLICE_MS;
 
 static int check_setrlimit(struct task *task, int resource, struct rlimit_ new_limit) {
     if (!resource_valid(resource) || new_limit.cur > new_limit.max)
         return _EINVAL;
-    if (resource == RLIMIT_NOFILE_ && new_limit.max > NR_OPEN_MAX)
+    if (resource == RLIMIT_NOFILE_ && new_limit.max > (rlim_t_) atomic_load(&nr_open))
         return _EPERM;
     if (superuser())
         return 0;
@@ -405,8 +406,6 @@ int_t sys_setpriority(int_t which, pid_t_ who, int_t prio) {
 // Scheduling policies are checked, kept and reported as on Linux, but the
 // host schedules all threads alike.
 #define SCHED_OTHER_ 0
-#define SCHED_FIFO_ 1
-#define SCHED_RR_ 2
 #define SCHED_BATCH_ 3
 #define SCHED_IDLE_ 5
 #define SCHED_DEADLINE_ 6
@@ -630,9 +629,10 @@ int_t sys_sched_rr_get_interval(pid_t_ pid, addr_t interval_addr) {
     unlock(&pids_lock);
     if (task == NULL)
         return _ESRCH;
-    // Linux's defaults: 100 ms round robin, no limit for FIFO, a few
+    // As Linux: the setting for round robin, no limit for FIFO, a few
     // milliseconds for everything else.
-    struct timespec_ interval = {.nsec = policy == SCHED_RR_ ? 100000000 : policy == SCHED_FIFO_ ? 0 : 4000000};
+    int ms = policy == SCHED_RR_ ? atomic_load(&sched_rr_timeslice_ms) : policy == SCHED_FIFO_ ? 0 : 4;
+    struct timespec_ interval = {.sec = ms / 1000, .nsec = ms % 1000 * 1000000};
     return user_put(interval_addr, interval) ? _EFAULT : 0;
 }
 
