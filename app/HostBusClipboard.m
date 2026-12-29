@@ -153,10 +153,10 @@ static void clipboard_close(void *ctx, struct hostbus_chan *chan, int reason) {
     (void) reason;
     NSValue *key = [NSValue valueWithPointer:chan];
     [lock lock];
-    bool subscribed = subscribers[key] != nil;
+    bool was_subscribed = subscribers[key] != nil;
     [subscribers removeObjectForKey:key];
     [lock unlock];
-    if (subscribed) {
+    if (was_subscribed) {
         // Main-thread emitters may still hold the pointer; release after them.
         dispatch_async(dispatch_get_main_queue(), ^{
             hostbus_chan_release(chan);
