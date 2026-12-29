@@ -15,6 +15,9 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 #include <stdatomic.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -180,9 +183,12 @@ static int realfs_open_dir(int base, char *dir) {
         int fd = openat(base, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
         if (fd >= 0)
             return fd;
-        if (errno != EINVAL)
+        // Darwin takes at most 1024 bytes at once, and the guest's paths may
+        // have 4096: a longer one is walked.
+        if (errno != EINVAL && errno != ENAMETOOLONG)
             return errno_map();
-        atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
+        if (errno == EINVAL)
+            atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
     }
 #endif
     return realfs_open_dir_walk(base, dir);
@@ -418,9 +424,10 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
     return fd;
 }
 
+static void realfs_closedir(struct fd *fd);
+
 int realfs_close(struct fd *fd) {
-    if (fd->dir != NULL)
-        closedir(fd->dir);
+    realfs_closedir(fd);
     int err = close(fd->real_fd);
     if (err < 0)
         return errno_map();
@@ -525,6 +532,24 @@ ssize_t realfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
     return res;
 }
 
+#ifdef __APPLE__
+bool realfs_appends(struct fd *fd) {
+    if (fd->ops->pwrite != realfs_pwrite || !S_ISREG(fd->type))
+        return false;
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    return flags >= 0 && flags & O_APPEND;
+}
+
+ssize_t realfs_append(struct fd *fd, const void *buf, size_t bufsize) {
+    off_t position = lseek(fd->real_fd, 0, SEEK_CUR);
+    if (position < 0)
+        return errno_map();
+    ssize_t res = realfs_write(fd, buf, bufsize);
+    lseek(fd->real_fd, position, SEEK_SET);
+    return res;
+}
+#endif
+
 ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off) {
     ssize_t res;
     do {
@@ -535,22 +560,59 @@ ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off)
     return res;
 }
 
-void realfs_opendir(struct fd *fd) {
-    if (fd->dir == NULL) {
-        int dirfd = dup(fd->real_fd);
-        if (dirfd < 0) return;
-        fd->dir = fdopendir(dirfd);
-        if (fd->dir == NULL) {
-            // fdopendir failed (fd may not be a directory, or was closed).
-            // Close the dup'd fd and leave fd->dir NULL for callers to handle.
+// Where a folder is read. Darwin's telldir keeps a record for every call and
+// looks through all of them each time, and its seekdir reads a part of the
+// folder again and counts entries in it, so it leaves some out when files have
+// been removed since: rm -r then failed on a large folder. So a Darwin host is
+// only read forwards. A position is the number of entries before it, and the
+// step back that getdents takes gives the last entry again.
+struct realfs_dir {
+    lock_t lock;
+    DIR *host;
+    unsigned long at;
+    bool again; // the next entry is last
+    bool have_last;
+    struct dir_entry last;
+};
+
+static struct realfs_dir *realfs_opendir(struct fd *fd) {
+    struct realfs_dir *dir = __atomic_load_n(&fd->dir, __ATOMIC_ACQUIRE);
+    if (dir != NULL)
+        return dir;
+    dir = calloc(1, sizeof(*dir));
+    if (dir == NULL)
+        return NULL;
+    int dirfd = dup(fd->real_fd);
+    if (dirfd >= 0) {
+        dir->host = fdopendir(dirfd);
+        if (dir->host == NULL)
             close(dirfd);
-        }
     }
+    if (dir->host == NULL) {
+        free(dir);
+        return NULL;
+    }
+    lock_init(&dir->lock);
+    // Another thread may read the folder for the first time as well.
+    struct realfs_dir *first = NULL;
+    if (!__atomic_compare_exchange_n(&fd->dir, &first, dir, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        closedir(dir->host);
+        free(dir);
+        return first;
+    }
+    return dir;
 }
 
-int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
-    realfs_opendir(fd);
-    if (fd->dir == NULL) return _EIO;
+static void realfs_closedir(struct fd *fd) {
+    if (fd->dir == NULL)
+        return;
+    closedir(fd->dir->host);
+    pthread_mutex_destroy(&fd->dir->lock.m);
+    free(fd->dir);
+}
+
+// Called with the lock.
+static int realfs_dir_next(struct realfs_dir *dir, struct dir_entry *entry) {
     // Darwin filenames (APFS/HFS+) can be up to 255 UTF-16 units, which in
     // UTF-8 may exceed Linux NAME_MAX (255 bytes). An unchecked strcpy into
     // entry->name[NAME_MAX + 1] smashes the caller's stack-allocated
@@ -558,7 +620,7 @@ int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
     // Skip any entry whose name doesn't fit so the guest can continue walking.
     for (;;) {
         errno = 0;
-        struct dirent *dirent = readdir(fd->dir);
+        struct dirent *dirent = readdir(dir->host);
         if (dirent == NULL) {
             if (errno != 0)
                 return errno_map();
@@ -576,20 +638,73 @@ int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
     }
 }
 
+int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
+    struct realfs_dir *dir = realfs_opendir(fd);
+    if (dir == NULL)
+        return _EIO;
+    int res = 1;
+    lock(&dir->lock);
+#if defined(__APPLE__)
+    if (dir->again) {
+        *entry = dir->last;
+    } else {
+        res = realfs_dir_next(dir, entry);
+        if (res > 0) {
+            dir->last = *entry;
+            dir->have_last = true;
+        }
+    }
+    if (res > 0) {
+        dir->again = false;
+        dir->at++;
+    }
+#else
+    res = realfs_dir_next(dir, entry);
+#endif
+    unlock(&dir->lock);
+    return res;
+}
+
 unsigned long realfs_telldir(struct fd *fd) {
-    realfs_opendir(fd);
-    if (fd->dir == NULL) return 0;
-    return telldir(fd->dir);
+    struct realfs_dir *dir = realfs_opendir(fd);
+    if (dir == NULL)
+        return 0;
+    lock(&dir->lock);
+#if defined(__APPLE__)
+    unsigned long at = dir->at;
+#else
+    unsigned long at = telldir(dir->host);
+#endif
+    unlock(&dir->lock);
+    return at;
 }
 
 void realfs_seekdir(struct fd *fd, unsigned long ptr) {
-    realfs_opendir(fd);
-    if (fd->dir == NULL) return;
-    seekdir(fd->dir, ptr);
+    struct realfs_dir *dir = realfs_opendir(fd);
+    if (dir == NULL)
+        return;
+    lock(&dir->lock);
+#if defined(__APPLE__)
+    if (ptr != 0 && ptr == dir->at - 1 && dir->have_last && !dir->again) {
+        dir->again = true;
+        dir->at = ptr;
+    } else if (ptr == 0 || ptr != dir->at) {
+        // From the start, which also shows what is new in the folder.
+        rewinddir(dir->host);
+        dir->at = 0;
+        dir->again = dir->have_last = false;
+        struct dir_entry entry;
+        while (dir->at < ptr && realfs_dir_next(dir, &entry) > 0)
+            dir->at++;
+    }
+#else
+    seekdir(dir->host, ptr);
+#endif
+    unlock(&dir->lock);
 }
 
 off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
-    if (fd->dir != NULL && whence == LSEEK_SET) {
+    if (whence == LSEEK_SET && (fd->dir != NULL || S_ISDIR(fd->type))) {
         realfs_seekdir(fd, offset);
         return offset;
     }
@@ -784,9 +899,73 @@ ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t
     return size;
 }
 
+#ifdef __APPLE__
+// The path of a folder below the mount's root that Darwin has no path for:
+// F_GETPATH gives at most 1024 bytes. Its name in its parent, that one's in
+// the next, and so on.
+static int realfs_long_path(struct fd *fd, char *buf) {
+    struct stat root, dir;
+    if (fstat(fd->mount->root_fd, &root) < 0 || fstat(fd->real_fd, &dir) < 0)
+        return errno_map();
+    if (!S_ISDIR(dir.st_mode))
+        return _ENAMETOOLONG;
+    size_t at = MAX_PATH - 1; // built from its end
+    buf[at] = '\0';
+    int cur = fd->real_fd, err = 0;
+    while (dir.st_ino != root.st_ino || dir.st_dev != root.st_dev) {
+        struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_NAME};
+        struct {
+            uint32_t length;
+            attrreference_t name;
+            char room[NAME_MAX * 3 + 1];
+        } __attribute__((aligned(4), packed)) got;
+        if (fgetattrlist(cur, &want, &got, sizeof(got), 0) < 0) {
+            err = errno_map();
+            break;
+        }
+        const char *name = (char *) &got.name + got.name.attr_dataoffset;
+        size_t length = strlen(name);
+        if (length + 1 > at) {
+            err = _ENAMETOOLONG;
+            break;
+        }
+        at -= length;
+        memcpy(buf + at, name, length);
+        buf[--at] = '/';
+        ino_t below = dir.st_ino;
+        int parent = openat(cur, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (parent < 0) {
+            err = errno_map();
+            break;
+        }
+        if (cur != fd->real_fd)
+            close(cur);
+        cur = parent;
+        if (fstat(cur, &dir) < 0) {
+            err = errno_map();
+            break;
+        }
+        // The host's own root: the folder is outside the mount.
+        if (dir.st_ino == below) {
+            err = _ENAMETOOLONG;
+            break;
+        }
+    }
+    if (cur != fd->real_fd)
+        close(cur);
+    if (err == 0)
+        memmove(buf, buf + at, MAX_PATH - at);
+    return err;
+}
+#endif
+
 int realfs_getpath(struct fd *fd, char *buf) {
     errno = 0;
     int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
+#ifdef __APPLE__
+    if (err < 0 && (errno == ENOSPC || errno == ENAMETOOLONG))
+        return realfs_long_path(fd, buf);
+#endif
     if (err < 0)
         return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
 
@@ -1211,6 +1390,14 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     return err;
 }
 
+static int realfs_flock_wait(int fd, int operation) {
+    int res;
+    do {
+        HOST_WAIT(res, realfs_should_surface_eintr(), flock(fd, operation));
+    } while (res < 0 && errno == EINTR && !realfs_should_surface_eintr());
+    return res;
+}
+
 int realfs_flock(struct fd *fd, int operation) {
     // One of the three, as Linux checks it: Darwin has another error for none.
     int kind = operation & ~LOCK_NB_;
@@ -1221,7 +1408,8 @@ int realfs_flock(struct fd *fd, int operation) {
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
     if (operation & LOCK_UN_) real_op |= LOCK_UN;
     if (operation & LOCK_NB_) real_op |= LOCK_NB;
-    if (flock(fd->real_fd, real_op) < 0)
+    int res = real_op & (LOCK_NB | LOCK_UN) ? flock(fd->real_fd, real_op) : realfs_flock_wait(fd->real_fd, real_op);
+    if (res < 0)
         return errno_map(); // a raw -1 reads as EPERM in the guest
     return 0;
 }

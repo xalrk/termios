@@ -788,6 +788,10 @@ struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
 }
 
 static ssize_t fd_pwrite_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
+#ifdef __APPLE__
+    if (realfs_appends(fd))
+        return realfs_append(fd, buf, size);
+#endif
     if (fd->ops->pwrite)
         return fd->ops->pwrite(fd, buf, size, off);
     if (!fd->ops->lseek || !fd->ops->write)

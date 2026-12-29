@@ -756,6 +756,8 @@ host_check host_net_listen_revoke net-listen-revoke-ok
 host_check host_net_listen_late net-listen-late-ok bind accept
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
+# Every error of the host is an error to the guest.
+host_check host_errors errors-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
@@ -773,7 +775,7 @@ else
 fi
 # What Linux answers at the edges of its calls: processes, memory, files,
 # signals, sockets, programs, and the rest, each in a fixture of its own.
-for edges in process memory files mounts xattrs signals pipes speed review darwin poll start mem2 proc2 fuzz; do
+for edges in process memory files mounts xattrs signals pipes speed review darwin poll start mem2 proc2 fuzz hostcalls; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done

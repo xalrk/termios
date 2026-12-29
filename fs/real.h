@@ -70,6 +70,14 @@ int realfs_getpath(struct fd *fd, char *buf);
 bool realfs_should_surface_eintr(void);
 ssize_t realfs_read(struct fd *fd, void *buf, size_t bufsize);
 ssize_t realfs_write(struct fd *fd, const void *buf, size_t bufsize);
+ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off);
+#ifdef __APPLE__
+// Linux's pwrite on a file open for appending writes at its end, whatever the
+// offset, and Darwin's at the offset. realfs_append does what Linux does; the
+// caller holds fd->lock, as the position moves and is put back.
+bool realfs_appends(struct fd *fd);
+ssize_t realfs_append(struct fd *fd, const void *buf, size_t bufsize);
+#endif
 
 int realfs_readdir(struct fd *fd, struct dir_entry *entry);
 unsigned long realfs_telldir(struct fd *fd);

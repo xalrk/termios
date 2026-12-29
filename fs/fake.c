@@ -1809,16 +1809,18 @@ retry:
         return res;
 
     // this is annoying
-    char entry_path[MAX_PATH + 1];
-    if (fakefs_getpath(fd, entry_path) < 0)
-        entry_path[0] = '\0';
+    char entry_path[MAX_PATH + 1 + NAME_MAX + 1];
+    // A folder that is gone has no path, and Darwin gives none longer than
+    // 1024 bytes.
+    int err = fakefs_getpath(fd, entry_path);
+    if (err < 0)
+        return err;
 
     if (strcmp(entry->name, "..") == 0) {
-        if (strcmp(entry_path, "") != 0) {
-            *strrchr(entry_path, '/') = '\0';
-        }
+        char *slash = strrchr(entry_path, '/');
+        if (slash != NULL)
+            *slash = '\0';
     } else if (strcmp(entry->name, ".") != 0) {
-        // god I don't know what to do if this would overflow
         strcat(entry_path, "/");
         strcat(entry_path, entry->name);
     }

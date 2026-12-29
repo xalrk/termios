@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <assert.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <errno.h>
 #include <time.h>
 #include <stdio.h>
@@ -386,5 +387,33 @@ static inline int sigunwind_start(void) {
 static inline void sigunwind_end(void) {
     should_unwind = false;
 }
+
+// result = call, for a host call that may wait for long; or -1 with EINTR when
+// pending, looked at first, says that a signal is there, or when SIGUSR1 comes.
+// One that comes after the look but before the call waits would interrupt
+// nothing, and a program told to end stayed in the call; so SIGUSR1 is kept
+// back over the look and leaves the call from its handler. A call that has just
+// succeeded may be left as well: only for calls that can be made again.
+#define HOST_WAIT(result, pending, call) do { \
+    sigset_t usr1_; \
+    sigemptyset(&usr1_); \
+    sigaddset(&usr1_, SIGUSR1); \
+    if (sigsetjmp(unwind_buf, 1)) { \
+        (result) = -1; \
+        errno = EINTR; \
+    } else { \
+        pthread_sigmask(SIG_BLOCK, &usr1_, NULL); \
+        bool pending_ = (pending); \
+        should_unwind = !pending_; \
+        pthread_sigmask(SIG_UNBLOCK, &usr1_, NULL); \
+        if (pending_) { \
+            (result) = -1; \
+            errno = EINTR; \
+        } else { \
+            (result) = (call); \
+            should_unwind = false; \
+        } \
+    } \
+} while (0)
 
 #endif
