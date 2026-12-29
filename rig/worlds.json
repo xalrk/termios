@@ -1,1 +1,1 @@
-["random races --minutes 12 1", "random races --minutes 12 500000", "random address races --minutes 12 1000000"]
+["random races --minutes 28 2000001", "random races --minutes 28 2500000", "random races --minutes 28 3000000", "random races --minutes 28 1", "random address races --minutes 28 4000000", "random address races --minutes 28 4500000", "random address races --minutes 28 1020000", "random --minutes 28 5000000", "random address --minutes 28 6000000"]
