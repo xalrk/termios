@@ -18,6 +18,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestConsent.h"
 #import "ImportedFonts.h"
+#import "InboundFiles.h"
 #define HAVE_IMPORTED_FONTS 1
 #endif
 
@@ -1311,6 +1312,13 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark Keyboard Actions
 
 - (void)paste:(id)sender {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // Asked without reading the clipboard, so iOS shows no question of its own.
+    if (!UIPasteboard.generalPasteboard.hasStrings && !UIPasteboard.generalPasteboard.hasURLs) {
+        inbound_files_show_notice(@"The clipboard holds no text");
+        return;
+    }
+#endif
     [self pasteText:UIPasteboard.generalPasteboard.string];
 }
 
@@ -1341,9 +1349,10 @@ static BOOL consumeStickyKey(UIButton *key) {
     size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
     preview.length = previewLength;
     NSString *previewText = [[NSString alloc] initWithData:preview encoding:NSUTF8StringEncoding] ?: @"";
-    NSUInteger lines = [string componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet].count;
+    size_t lines = terminal_paste_lines(utf8.bytes, utf8.length);
     NSString *title = bracketed ? @"Paste Escape Characters?" :
-        lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
+        lines > 1 ? [NSString stringWithFormat:@"Paste %zu Lines?", lines] :
+        lines == 1 ? @"Paste 1 Line?" : @"Paste Control Characters?";
     NSString *message = [NSString stringWithFormat:@"%@\n\n%@", bracketed ?
                          @"The text holds escape characters, which could act as terminal commands; they will be left out." :
                          @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.",
