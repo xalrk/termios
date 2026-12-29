@@ -737,8 +737,14 @@ static NSString *file_type_for_provider(NSItemProvider *provider) {
 // keystrokes. The drop target is the terminal's web view, inside the
 // TerminalView.
 static void paste_dropped_text(UIView *web_view, NSString *text) {
-    if (text.length == 0 || text.length > DROP_TEXT_LIMIT)
+    if (text.length == 0)
         return;
+    if (text.length > DROP_TEXT_LIMIT) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            show_notice(@[], @[@"the dropped text is too long to paste"], @[]);
+        });
+        return;
+    }
     dispatch_block_t paste = ^{
         for (UIView *view = web_view; view != nil; view = view.superview) {
             if ([view isKindOfClass:TerminalView.class]) {
@@ -820,6 +826,8 @@ static void paste_dropped_text(UIView *web_view, NSString *text) {
         }];
     }
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        if (items.count == 0)
+            show_notice(@[], @[@"the dropped item could not be read"], @[]);
         import_items(items);
         // Imports run in order on their queue; the staging copies go after.
         dispatch_async(inbound_queue(), ^{
