@@ -112,6 +112,10 @@ Linux and Darwin use different signal frames, polling facilities, socket behavio
 
 Darwin forgets a TCP urgent byte that is the next byte to be read when more data arrives behind it: `recv` with `MSG_OOB` then fails with `EINVAL`, though `SIGURG` and `EPOLLPRI` told of the byte when it came. Darwin also tells nobody when the receiver of a Unix datagram has room again: a blocking send looks again every millisecond, and `poll` calls a non-blocking sender writable although its next send may give `EAGAIN`.
 
+A connection to a Unix socket whose queue of waiting clients is full is refused by Darwin, where Linux waits for room. The runtime makes the program wait as on Linux and tries again after 1 to 16 milliseconds, so clients are not always served in the order in which they came.
+
+File names are kept by Darwin's file system. It takes only valid UTF-8, so making a file whose name has other bytes, such as a name in Latin-1 from an old archive, fails with `EILSEQ`. Two names that differ only in how an accented letter is written (one character, or a letter followed by its accent) are the same file, where Linux has two. Both hold for the root file system and mounted folders, not for `tmpfs`.
+
 A test passing on the Linux host does not establish iOS behaviour for:
 
 - app lifecycle and background suspension;
