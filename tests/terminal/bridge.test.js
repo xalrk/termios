@@ -17,6 +17,42 @@ test('paste turns line breaks into carriage returns', () => {
     assert.equal(helpers.preparePaste(undefined, false), '');
 });
 
+test('keyboard protocol state ends with the group that set it', () => {
+    const state = helpers.createKeyboardProtocol();
+    const owners = helpers.createKeyboardOwners();
+    const send = (group, prefix, params, screen = 'normal') => {
+        helpers.kittyKeyboardCsi(state, prefix, params, screen);
+        helpers.noteKittyOwner(state, owners, prefix, screen, group);
+        assert.equal(owners[screen].length, state.kitty[screen].length);
+    };
+    // A shell's own entry stays below the one of a program that is gone.
+    send(1, '>', [1]);
+    send(2, '>', [5]);
+    send(2, '=', [8], 'alternate');
+    helpers.modifyOtherKeysCsi(state, '>', 'm', [4, 2]);
+    owners.modifyOtherKeys = 2;
+    helpers.dropForeignKeyboardState(state, owners, [1]);
+    assert.deepEqual(state, {kitty: {normal: [0, 1], alternate: [0]}, modifyOtherKeys: 0});
+    // More entries than the stack holds, then all of them popped.
+    for (let i = 0; i < 100; i++)
+        send(3, '>', [1]);
+    send(3, '<', [1000]);
+    assert.deepEqual(state.kitty.normal, [0]);
+    helpers.dropForeignKeyboardState(state, owners, [1]);
+    assert.deepEqual(state.kitty.normal, [0]);
+});
+
+test('a group that writes again ends those started after it', () => {
+    const next = helpers.writerGroups;
+    assert.deepEqual(next([], 1, 1), {groups: [1], returned: true});
+    assert.deepEqual(next([1], 2, 1), {groups: [1, 2], returned: false});
+    assert.deepEqual(next([1, 2], 3, 1), {groups: [1, 2, 3], returned: false});
+    assert.deepEqual(next([1, 2, 3], 2, 1), {groups: [1, 2], returned: true});
+    assert.deepEqual(next([1, 2, 3], 1, 1), {groups: [1], returned: true});
+    // After a reload the shell may not be known yet.
+    assert.deepEqual(next([5], 1, 1), {groups: [1], returned: true});
+});
+
 test('bracketed paste wraps the text in paste markers', () => {
     assert.equal(helpers.preparePaste('ls\n', true), `${ESC}[200~ls\r${ESC}[201~`);
     assert.equal(helpers.preparePaste('', true), `${ESC}[200~${ESC}[201~`);
