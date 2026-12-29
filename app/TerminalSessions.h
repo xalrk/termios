@@ -26,6 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nullable, copy) NSString *customTitle;
 // A program's title from the previous run, shown until it sets a new one.
 @property (nullable, copy) NSString *restoredTitle;
+// The directory it was restored in, until its shell reports one.
+@property (nullable, copy) NSString *restoredDirectory;
 @property (readonly) NSString *displayTitle;
 // Its first process has exited, also when no window was there to notice.
 @property (readonly) BOOL ended;
