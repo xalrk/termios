@@ -293,6 +293,7 @@ static const struct sock_kept_option {
 // What a socket has been told of these, in fd->fs_data once there is any.
 struct sock_kept {
     atomic_bool passcred; // SO_PASSCRED
+    atomic_bool read_shut; // shutdown for reading, of a datagram socket
     atomic_uint set;
     atomic_int values[SOCK_KEPT_OPTIONS];
 };
@@ -312,6 +313,17 @@ static bool sock_passcred(struct fd *sock) {
         return false;
     struct sock_kept *kept = sock_kept_get(sock, false);
     return kept != NULL && atomic_load(&kept->passcred);
+}
+
+// A datagram socket shut down for reading: a read that would wait ends with 0
+// once nothing is left, though one that does not wait still gives EAGAIN, and
+// poll calls it readable. An unconnected one is shut down too, by a call that
+// fails with ENOTCONN, and Darwin then does nothing.
+static bool sock_read_shut(struct fd *sock) {
+    if (sock->socket.type != SOCK_DGRAM_)
+        return false;
+    struct sock_kept *kept = sock_kept_get(sock, false);
+    return kept != NULL && atomic_load(&kept->read_shut);
 }
 
 // Set once any socket asks for the senders' credentials: until then no
@@ -746,19 +758,42 @@ static void unix_abstract_release(struct unix_abstract *name) {
     free(name);
 }
 
+// The number in the name of a host socket of ours (unix_host_path), or 0.
+static uint32_t unix_id_from_host(const struct sockaddr_un *host, uint_t host_len) {
+    if (host_len <= offsetof(struct sockaddr_un, sun_path))
+        return 0;
+    char path[sizeof(host->sun_path) + 1] = {0};
+    size_t path_len = host_len - offsetof(struct sockaddr_un, sun_path);
+    memcpy(path, host->sun_path, path_len < sizeof(host->sun_path) ? path_len : sizeof(host->sun_path));
+    const char *dot = strrchr(path, '.');
+    if (strncmp(path, sock_tmp_prefix, strlen(sock_tmp_prefix)) != 0 || dot == NULL)
+        return 0;
+    return (uint32_t) strtoul(dot + 1, NULL, 10);
+}
+
+// Whether the socket with that host name is of another type than the one that
+// connects or sends to it: EPROTOTYPE, where the host may say something else.
+static bool unix_type_differs(struct fd *sock, const void *host, uint_t host_len) {
+    uint32_t id = sock->socket.domain == AF_LOCAL_ ? unix_id_from_host(host, host_len) : 0;
+    if (id == 0)
+        return false;
+    bool differs = false;
+    lock(&unix_bound_lock);
+    struct fd *other;
+    list_for_each_entry(&unix_bound, other, socket.unix_bound_link) {
+        if (other->socket.unix_id == id) {
+            differs = other->socket.type != sock->socket.type;
+            break;
+        }
+    }
+    unlock(&unix_bound_lock);
+    return differs;
+}
+
 // The guest's name for the host address of an AF_LOCAL socket, into addr;
 // returns its length. Without a name that is the family alone.
 static uint_t unix_name_from_host(const struct sockaddr_un *host, uint_t host_len, struct sockaddr_max_ *addr) {
-    uint32_t id = 0;
-    if (host_len > offsetof(struct sockaddr_un, sun_path)) {
-        char path[sizeof(host->sun_path) + 1] = {0};
-        size_t path_len = host_len - offsetof(struct sockaddr_un, sun_path);
-        memcpy(path, host->sun_path, path_len < sizeof(host->sun_path) ? path_len : sizeof(host->sun_path));
-        size_t prefix = strlen(sock_tmp_prefix);
-        const char *dot = strrchr(path, '.');
-        if (strncmp(path, sock_tmp_prefix, prefix) == 0 && dot != NULL)
-            id = (uint32_t) strtoul(dot + 1, NULL, 10);
-    }
+    uint32_t id = unix_id_from_host(host, host_len);
     addr->family = PF_LOCAL_;
     uint_t len = offsetof(struct sockaddr_max_, data);
     if (id == 0)
@@ -774,6 +809,20 @@ static uint_t unix_name_from_host(const struct sockaddr_un *host, uint_t host_le
     }
     unlock(&unix_bound_lock);
     return len;
+}
+
+// bind of a socket that has a name: Linux makes the new name first, so one
+// that is in use or cannot be made is told before EINVAL.
+static int unix_bind_again(const char *path_raw) {
+    char path[MAX_PATH];
+    int err = path_normalize(AT_PWD, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    if (err < 0)
+        return err;
+    struct mount *mount = find_mount_and_trim_path(path);
+    struct statbuf stat;
+    err = mount->fs->stat(mount, path, &stat);
+    mount_release(mount);
+    return err == 0 ? _EADDRINUSE : _EINVAL;
 }
 
 
@@ -819,7 +868,7 @@ static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sock
                 path_size = strlen(path) < sizeof(fake_addr->data) ? strlen(path) + 1 : strlen(path);
             // A name is given once.
             if (bind_fd != NULL && bind_fd->socket.unix_name_len != 0)
-                return _EINVAL;
+                return path_size != 0 && path[0] != '\0' ? unix_bind_again(path) : _EINVAL;
 
             uint32_t socket_id;
             int err;
@@ -1406,6 +1455,8 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
     if (err < 0)
         return err;
+    if (unix_type_differs(sock, &sockaddr, sockaddr_len))
+        return _EPROTOTYPE;
     // As a firewall rule that rejects: the connection is refused at once.
     if (sock_policy_refuses(&sockaddr, sockaddr_len))
         return _ECONNREFUSED;
@@ -1694,6 +1745,34 @@ int_t sys_getsockname(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
     return res;
 }
 
+// The name the other end of a Unix connection has now, which it may have got
+// after they were connected. Darwin keeps the one from before, or none. False
+// if there is no other end, or it is not known.
+static bool unix_peer_name(struct fd *sock, struct sockaddr_max_ *sockaddr, uint_t *sockaddr_len) {
+    if (sock->socket.domain != AF_LOCAL_)
+        return false;
+    lock(&peer_lock);
+    struct fd *peer = sock->socket.unix_peer;
+    if (peer != NULL)
+        copy_unix_name(sockaddr, sizeof(*sockaddr), sockaddr_len, peer);
+    unlock(&peer_lock);
+    return peer != NULL;
+}
+
+// sockaddr_write for the sender of a message: the other end, if there is one.
+static int sockaddr_write_sender(struct fd *sock, ssize_t got, addr_t sockaddr_addr, void *sockaddr, uint_t buffer_len, uint_t *sockaddr_len) {
+    struct sockaddr_max_ name;
+    uint_t name_len;
+    // (The end of a stream has no sender.)
+    if ((got == 0 && sock->socket.type == SOCK_STREAM_) || !unix_peer_name(sock, &name, &name_len))
+        return sockaddr_write(sockaddr_addr, sockaddr, buffer_len, sockaddr_len);
+    // One without a name is no sender with an address of two bytes.
+    if (name_len == offsetof(struct sockaddr_max_, data))
+        name_len = 0;
+    *sockaddr_len = name_len;
+    return user_write(sockaddr_addr, &name, buffer_len < name_len ? buffer_len : name_len) ? _EFAULT : 0;
+}
+
 int_t sys_getpeername(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("getpeername(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1711,6 +1790,13 @@ int_t sys_getpeername(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
     int res = getpeername(sock->real_fd, (void *) &sockaddr, &sockaddr_len);
     if (res < 0)
         return errno_map();
+    struct sockaddr_max_ name;
+    if (unix_peer_name(sock, &name, &sockaddr_len)) {
+        if (user_write(sockaddr_addr, &name, sockaddr_buffer_len < sockaddr_len ? sockaddr_buffer_len : sockaddr_len) ||
+                user_put(sockaddr_len_addr, sockaddr_len))
+            return _EFAULT;
+        return 0;
+    }
     if (sockaddr_len == 0 && sock->socket.domain == AF_LOCAL_) {
         ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
         sockaddr_len = offsetof(struct sockaddr_un, sun_path);
@@ -1890,6 +1976,8 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
         int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
         if (err < 0)
             return err;
+        if (sock->socket.type == SOCK_DGRAM_ && unix_type_differs(sock, &sockaddr, sockaddr_len))
+            return _EPROTOTYPE;
         // A datagram a local firewall rule drops: EPERM, as on Linux.
         if (sock_policy_refuses(&sockaddr, sockaddr_len))
             return _EPERM;
@@ -1978,6 +2066,8 @@ static int sock_wait_for(struct fd *sock, short events, int timeout_opt) {
         // fresh host socket behind it that would never become ready.
         if (sock_revoked(sock))
             return _ENETDOWN;
+        if (events == POLLIN && sock_read_shut(sock))
+            return 0;
 
         // Keep this shorter than exit_group's safety-valve window so helper
         // threads blocked in recv/recvmsg can observe SIGKILL/exiting and
@@ -2138,6 +2228,11 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
             }
             // EAGAIN: no data yet. Wait (bounded) for readability or a
             // guest signal, then retry.
+            if (sock_read_shut(sock)) {
+                res = 0;
+                sockaddr_len = 0;
+                break;
+            }
             int wr = sock_wait_readable(sock);
             if (wr < 0) {
                 if (got > 0) {
@@ -2169,7 +2264,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     }
     free(buffer);
     if (sockaddr_addr != 0) {
-        int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
+        int err = sockaddr_write_sender(sock, res, sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
         if (err < 0)
             return err;
     }
@@ -2380,6 +2475,12 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
         if (how == 1)
             return 0;
         return sock_shutdown_listener(sock, how);
+    }
+    if (sock->socket.type == SOCK_DGRAM_ && how != 1) {
+        struct sock_kept *kept = sock_kept_get(sock, true);
+        if (kept == NULL)
+            return _ENOMEM;
+        atomic_store(&kept->read_shut, true);
     }
     int err = shutdown(sock->real_fd, how);
     if (err < 0)
@@ -3089,6 +3190,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         int err = sockaddr_read(msg_fake.msg_name, &msg_name, &msg_fake.msg_namelen);
         if (err < 0)
             return err;
+        if (sock->socket.type == SOCK_DGRAM_ && unix_type_differs(sock, &msg_name, msg_fake.msg_namelen))
+            return _EPROTOTYPE;
         if (sock_policy_refuses(&msg_name, msg_fake.msg_namelen))
             return _EPERM;
         msg.msg_name = &msg_name;
@@ -3431,6 +3534,13 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
                 err = errno_map();
                 break;
             }
+            if (sock_read_shut(sock)) {
+                res = 0;
+                msg.msg_namelen = 0;
+                msg.msg_controllen = 0;
+                msg.msg_flags = 0;
+                break;
+            }
             int wr = sock_wait_readable(sock);
             if (wr < 0) {
                 err = wr;
@@ -3606,7 +3716,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
 
     // msg_name (changed)
     if (msg.msg_name != 0) {
-        int err = sockaddr_write(msg_fake.msg_name, msg.msg_name, msg_name_buffer_len, &msg.msg_namelen);
+        int err = sockaddr_write_sender(sock, res, msg_fake.msg_name, msg.msg_name, msg_name_buffer_len, &msg.msg_namelen);
         if (err < 0)
             return err;
     }

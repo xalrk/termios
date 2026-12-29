@@ -15,6 +15,7 @@
 #include <semaphore.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1879,6 +1880,235 @@ static void terminals(void) {
     close(master);
 }
 
+static struct sockaddr_un unix_name(const char *path) {
+    struct sockaddr_un name = {.sun_family = AF_UNIX};
+    strcpy(name.sun_path, path);
+    return name;
+}
+
+// recvmsg into size bytes, with the flags the message came with and one
+// descriptor, or -1.
+static ssize_t take(int fd, void *buf, size_t size, int flags, int *got, int *passed) {
+    struct iovec to = {buf, size};
+    union { char space[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } control;
+    struct msghdr msg = {.msg_iov = &to, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = sizeof(control)};
+    ssize_t n = recvmsg(fd, &msg, flags);
+    *got = n < 0 ? 0 : msg.msg_flags;
+    if (passed != NULL) {
+        struct cmsghdr *head = n < 0 ? NULL : CMSG_FIRSTHDR(&msg);
+        *passed = -1;
+        if (head != NULL && head->cmsg_type == SCM_RIGHTS)
+            memcpy(passed, CMSG_DATA(head), sizeof(int));
+    }
+    return n;
+}
+
+// Records of many lengths, each of one byte value: a reader that gets parts of
+// two, or a part of one, sees it.
+#define RECORDS 1500
+static size_t record_size(int i) {
+    return i % 7 == 0 ? 0 : i % 50 == 1 ? 150000 : (size_t) i * 37 % 9000 + 1;
+}
+static void *write_records(void *fd) {
+    static char data[2][150000];
+    static atomic_int threads;
+    char *mine = data[atomic_fetch_add(&threads, 1) % 2];
+    for (int i = 0; i < RECORDS; i++) {
+        memset(mine, 'a' + i % 26, record_size(i));
+        if (send((int) (intptr_t) fd, mine, record_size(i), 0) != (ssize_t) record_size(i))
+            return "failed";
+    }
+    return NULL;
+}
+
+// Sockets that keep messages apart: conmon and runc, Rust's spawn, udev, and
+// everything that sends datagrams.
+static void records(void) {
+    static char big[300000];
+    int pair[2], flags, passed;
+    char text[64];
+    WORKS(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), "a pair that keeps records");
+    CHECK(send(pair[0], "hello", 5, 0) == 5 && send(pair[0], "", 0, 0) == 0 && send(pair[0], "xy", 2, 0) == 2 &&
+            write(pair[0], "zzz", 3) == 3, "four records");
+    int waiting = 0;
+    CHECK(ioctl(pair[1], FIONREAD, &waiting) == 0 && waiting == 10, "the bytes in all of them");
+    CHECK(recv(pair[1], text, 2, 0) == 2 && memcmp(text, "he", 2) == 0, "the rest of a record is dropped");
+    CHECK(take(pair[1], text, 9, 0, &flags, NULL) == 0 && flags == 0, "an empty record");
+    CHECK(take(pair[1], text, 1, 0, &flags, NULL) == 1 && text[0] == 'x' && flags == MSG_TRUNC, "a record that was cut");
+    CHECK(recv(pair[1], text, 1, MSG_PEEK | MSG_TRUNC) == 3 && recv(pair[1], text, 9, MSG_PEEK) == 3 &&
+            read(pair[1], text, 9) == 3 && memcmp(text, "zzz", 3) == 0, "looked at before it is read");
+    FAILS(recv(pair[1], text, 9, MSG_DONTWAIT), EAGAIN, "nothing is left");
+    struct sockaddr_un nowhere = unix_name("nowhere");
+    CHECK(sendto(pair[0], "q", 1, 0, (void *) &nowhere, sizeof(nowhere)) == 1 && recv(pair[1], text, 9, 0) == 1,
+            "an address is not looked at");
+    FAILS(send(pair[0], "1", 1, MSG_OOB), EOPNOTSUPP, "no urgent records");
+    FAILS(send(pair[0], big, sizeof(big), 0), EMSGSIZE, "a record too large");
+    struct iovec parts[3] = {{"ab", 2}, {"", 0}, {"cde", 3}}, into[2] = {{text, 1}, {text + 10, 9}};
+    CHECK(writev(pair[0], parts, 3) == 5 && readv(pair[1], into, 2) == 5 && text[0] == 'a' && memcmp(text + 10, "bcde", 4) == 0,
+            "one record from parts, into parts");
+
+    // Until there is no room: each comes out whole, and there is room again.
+    WORKS(fcntl(pair[0], F_SETFL, O_NONBLOCK), "a sender that does not wait");
+    int sent = 0, whole = 0;
+    ssize_t n;
+    for (;; sent++) {
+        memset(big, 'a' + sent % 26, 30000);
+        if (send(pair[0], big, 30000, 0) != 30000)
+            break;
+    }
+    CHECK(errno == EAGAIN && sent > 2 && sent < 100, "a full socket");
+    struct pollfd room = {.fd = pair[0], .events = POLLOUT};
+    CHECK(poll(&room, 1, 0) == 0, "is not writable");
+    for (; whole < sent; whole++) {
+        n = recv(pair[1], big, sizeof(big), MSG_DONTWAIT);
+        if (n != 30000 || big[0] != 'a' + whole % 26 || big[n - 1] != big[0] || memcmp(big, big + 1, n - 1) != 0)
+            break;
+    }
+    CHECK(whole == sent, "every record that was sent");
+    FAILS(recv(pair[1], text, 9, MSG_DONTWAIT), EAGAIN, "and no more");
+    CHECK(poll(&room, 1, 1000) == 1 && send(pair[0], big, 150000, 0) == 150000 && send(pair[0], "e", 1, 0) == 1 &&
+            recv(pair[1], text, 3, 0) == 3 && recv(pair[1], text, 3, 0) == 1, "room again");
+    WORKS(fcntl(pair[0], F_SETFL, 0), "a sender that waits");
+
+    // A descriptor with a large record.
+    int pipes[2];
+    WORKS(pipe(pipes), "a pipe");
+    union { char space[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } control = {{0}};
+    struct iovec from = {big, 100000};
+    struct msghdr msg = {.msg_iov = &from, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = sizeof(control)};
+    struct cmsghdr *head = CMSG_FIRSTHDR(&msg);
+    head->cmsg_level = SOL_SOCKET;
+    head->cmsg_type = SCM_RIGHTS;
+    head->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(head), &pipes[1], sizeof(int));
+    memset(big, 'f', 100000);
+    CHECK(sendmsg(pair[0], &msg, 0) == 100000 && send(pair[0], "next", 4, 0) == 4, "a descriptor and a large record");
+    memset(big, 0, sizeof(big));
+    CHECK(take(pair[1], big, sizeof(big), 0, &flags, &passed) == 100000 && passed >= 0 && big[99999] == 'f' && big[100000] == 0,
+            "come together");
+    CHECK(write(passed, "p", 1) == 1 && read(pipes[0], text, 1) == 1, "and the descriptor works");
+    CHECK(take(pair[1], text, 9, 0, &flags, &passed) == 4 && passed < 0, "the next has none");
+
+    // Two writers that wait, and one reader.
+    pthread_t writers[2];
+    for (int i = 0; i < 2; i++)
+        pthread_create(&writers[i], NULL, write_records, (void *) (intptr_t) pair[0]);
+    long total = 0, expected = 0;
+    int bad = 0;
+    for (int i = 0; i < RECORDS; i++)
+        expected += 2 * (long) record_size(i);
+    for (int i = 0; i < 2 * RECORDS; i++) {
+        n = recv(pair[1], big, sizeof(big), 0);
+        if (n < 0 || (n > 1 && memcmp(big, big + 1, n - 1) != 0))
+            bad++;
+        total += n;
+    }
+    for (int i = 0; i < 2; i++) {
+        void *result;
+        pthread_join(writers[i], &result);
+        CHECK(result == NULL, "a writer");
+    }
+    CHECK(bad == 0 && total == expected, "records of two writers stay whole");
+
+    CHECK(send(pair[0], "last", 4, 0) == 4, "sent before the end");
+    close(pair[0]);
+    CHECK(recv(pair[1], text, 9, 0) == 4 && recv(pair[1], text, 9, 0) == 0 && recv(pair[1], text, 9, 0) == 0, "then the end");
+    FAILS(send(pair[1], "1", 1, MSG_NOSIGNAL), EPIPE, "nobody to send to");
+    close(pair[1]);
+    int alone = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    FAILS(recv(alone, text, 9, 0), ENOTCONN, "not connected");
+    FAILS(send(alone, "1", 1, 0), ENOTCONN, "nor to send");
+    close(alone);
+
+    // Records over a connection, sent before it is accepted.
+    struct sockaddr_un name = unix_name("records");
+    int listener = socket(AF_UNIX, SOCK_SEQPACKET, 0), client = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    WORKS(bind(listener, (void *) &name, sizeof(name)), "a name");
+    WORKS(listen(listener, 4), "a listener");
+    WORKS(connect(client, (void *) &name, sizeof(name)), "a client");
+    CHECK(send(client, "one", 3, 0) == 3 && send(client, "two!", 4, 0) == 4, "sent at once");
+    int server = accept(listener, NULL, NULL);
+    CHECK(server >= 0 && recv(server, text, 9, 0) == 3 && recv(server, text, 9, 0) == 4, "arrive apart");
+
+    // A socket of another type at the name.
+    static const int types[] = {SOCK_STREAM, SOCK_DGRAM};
+    for (int i = 0; i < 2; i++) {
+        int other = socket(AF_UNIX, types[i], 0);
+        FAILS(connect(other, (void *) &name, sizeof(name)), EPROTOTYPE, "connect to another type");
+        if (types[i] == SOCK_DGRAM)
+            FAILS(sendto(other, "1", 1, 0, (void *) &name, sizeof(name)), EPROTOTYPE, "send to another type");
+        close(other);
+    }
+    FAILS(bind(listener, (void *) &name, sizeof(name)), EADDRINUSE, "the same name again");
+    FAILS(bind(listener, (void *) &nowhere, sizeof(nowhere)), EINVAL, "a second name");
+    FAILS(access("nowhere", F_OK), ENOENT, "is not made");
+    close(listener);
+    close(client);
+    close(server);
+
+    // A name given after the two were connected.
+    static const int kinds[] = {SOCK_STREAM, SOCK_SEQPACKET, SOCK_DGRAM};
+    for (int i = 0; i < 3; i++) {
+        struct sockaddr_un seen;
+        char late[16];
+        snprintf(late, sizeof(late), "late%d", i);
+        name = unix_name(late);
+        socklen_t full = offsetof(struct sockaddr_un, sun_path) + strlen(late) + 1, len = sizeof(seen);
+        WORKS(socketpair(AF_UNIX, kinds[i], 0, pair), "a pair");
+        CHECK(getpeername(pair[1], (void *) &seen, &len) == 0 && len == 2, "no name yet");
+        CHECK(send(pair[0], "1", 1, 0) == 1 && (len = sizeof(seen), recvfrom(pair[1], text, 1, 0, (void *) &seen, &len)) == 1 &&
+                len == 0, "nor of the sender");
+        WORKS(bind(pair[0], (void *) &name, full), "a late name");
+        len = sizeof(seen);
+        CHECK(getpeername(pair[1], (void *) &seen, &len) == 0 && len == full && strcmp(seen.sun_path, late) == 0, "is the peer's");
+        len = sizeof(seen);
+        CHECK(send(pair[0], "1", 1, 0) == 1 && recvfrom(pair[1], text, 1, 0, (void *) &seen, &len) == 1 && len == full &&
+                strcmp(seen.sun_path, late) == 0, "and the sender's");
+        close(pair[0]);
+        close(pair[1]);
+    }
+
+    // The length of a message that was cut, and nothing past the buffer.
+    WORKS(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair), "datagrams");
+    memset(big, 'd', 60000);
+    CHECK(send(pair[0], big, 60000, 0) == 60000, "a large one");
+    char *small = mmap(NULL, 3 * getpagesize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(small, 'g', 3 * getpagesize());
+    CHECK(recvfrom(pair[1], small, 1000, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT, NULL, NULL) == 60000 &&
+            small[999] == 'd' && small[1000] == 'g' && small[3 * getpagesize() - 1] == 'g', "its length, and what fits");
+    memset(small, 'g', 1000);
+    CHECK(take(pair[1], small, 1000, MSG_TRUNC, &flags, NULL) == 60000 && flags == MSG_TRUNC &&
+            small[999] == 'd' && small[1000] == 'g', "also with recvmsg");
+    munmap(small, 3 * getpagesize());
+    close(pair[0]);
+    close(pair[1]);
+
+    // TCP throws the bytes away instead.
+    struct sockaddr_in at = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(at);
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(bind(listener, (void *) &at, len) == 0 && listen(listener, 1) == 0 && getsockname(listener, (void *) &at, &len) == 0 &&
+            connect(client, (void *) &at, len) == 0 && (server = accept(listener, NULL, NULL)) >= 0 &&
+            send(client, "abc", 3, 0) == 3, "a connection");
+    memset(text, 'g', sizeof(text));
+    CHECK(recv(server, text, 2, MSG_TRUNC) == 2 && text[0] == 'g' && text[1] == 'g', "two bytes thrown away");
+    CHECK(recv(server, text, 9, 0) == 1 && text[0] == 'c', "the third");
+    close(listener);
+    close(client);
+    close(server);
+
+    // A datagram socket shut down for reading.
+    at.sin_port = 0;
+    int udp = socket(AF_INET, SOCK_DGRAM, 0);
+    WORKS(bind(udp, (void *) &at, len), "a port");
+    FAILS(shutdown(udp, SHUT_RD), ENOTCONN, "shutdown without a peer");
+    CHECK(recv(udp, text, 9, 0) == 0 && take(udp, text, 9, 0, &flags, NULL) == 0 && read(udp, text, 9) == 0,
+            "ends the reads all the same");
+    FAILS(recv(udp, text, 9, MSG_DONTWAIT), EAGAIN, "but not one that does not wait");
+    close(udp);
+}
+
 // Each part runs in a process of its own, in a folder of its own, so that one
 // that hangs or crashes hides nothing of the others.
 static void part(const char *name, void (*run)(void)) {
@@ -1909,7 +2139,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"git", git}, {"sqlite", sqlite}, {"packages", packages}, {"processes", processes}, {"jobserver", jobserver},
         {"loops", loops}, {"watches", watches}, {"agents", agents}, {"network", network}, {"memory", memory}, {"self", self},
-        {"terminals", terminals},
+        {"terminals", terminals}, {"records", records},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (argc < 2 || strcmp(argv[1], parts[i].name) == 0)
