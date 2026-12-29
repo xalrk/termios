@@ -1196,6 +1196,11 @@ static BOOL consumeStickyKey(UIButton *key) {
     ScrollbarView *scroll = self.scrollbarView;
     if (scroll.scrollEnabled && scroll.contentOffset.y < scroll.contentSize.height - scroll.bounds.size.height - 0.5)
         [self.terminal.webView evaluateJavaScript:@"exports.scrollToBottom()" completionHandler:nil];
+    if (self.terminal.endedInput != nil) {
+        self.terminal.endedInput(data);
+        return;
+    }
+    self.terminal.userTyped = YES;
     [self.terminal sendInput:data];
 }
 
@@ -1400,6 +1405,9 @@ static BOOL consumeStickyKey(UIButton *key) {
 #endif
         return;
     }
+    if (terminal.endedInput != nil)
+        return;
+    terminal.userTyped = YES;
     // The web view knows the program's mode at this moment.
     NSData *json = terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string, @(bracketed)] options:0 error:nil] : nil;
     if (json == nil) {

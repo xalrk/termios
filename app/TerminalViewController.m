@@ -20,6 +20,7 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "SessionStart.h"
 #import "SessionsDashboard.h"
 #import "KeptWidgets.h"
 #import "TerminalBarLayout.h"
@@ -96,6 +97,10 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
+// Sessions in a row that ended right after their start (SessionStart.h), and
+// whether the next one runs plainShellCommand instead of the launch command.
+@property unsigned quickEnds;
+@property BOOL startsPlainShell;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -385,7 +390,7 @@ static const NSUInteger kMaximumSessions = 9;
 
 - (TerminalSession *)sessionWithPid:(int)pid {
     for (TerminalSession *session in self.sessions) {
-        if (session.pid == pid)
+        if (session.pid == pid && !session.startFailed)
             return session;
     }
     return nil;
@@ -526,7 +531,8 @@ static void remember_started_pid(int pid) {
 #endif
 
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
-    NSArray<NSString *> *command = linux_setup_launch_command();
+    BOOL plain = self.startsPlainShell && [self plainShellCommand] != nil;
+    NSArray<NSString *> *command = plain ? [self plainShellCommand] : linux_setup_launch_command();
     if (command.count == 0) {
         NSLog(@"terminal session launch command is empty");
         return _EINVAL;
@@ -560,7 +566,8 @@ static void remember_started_pid(int pid) {
     if (err < 0)
         return err;
     // The user Set Up asked for, for login-as to create.
-    linux_setup_write_request();
+    if (!plain)
+        linux_setup_write_request();
 
     // NUL-separated, ending with an empty string.
     NSMutableData *envp = [NSMutableData new];
@@ -1375,8 +1382,71 @@ static BOOL previousRunEndedUncleanly(void) {
 
     int code = [notif.userInfo[@"code"] intValue];
     NSLog(@"terminal session pid %d exited with code %d", pid, code);
+    BOOL typed = session.terminal.userTyped;
+    NSTimeInterval seconds = NSProcessInfo.processInfo.systemUptime - session.startUptime;
+    BOOL failed = session_start_failed(seconds, code, typed, self.quickEnds);
+    self.quickEnds = typed || seconds > SESSION_START_SECONDS ? 0 : self.quickEnds + 1;
     [session.terminal destroy];
-    [self removeSession:session];
+    if (failed)
+        [self keepFailedSession:session exitCode:session_exit_code(code)];
+    else
+        [self removeSession:session];
+}
+
+// Leaves the screen of a session that ended at once, with what it said, and
+// starts the next one only when the user asks: another would end the same way.
+- (void)keepFailedSession:(TerminalSession *)session exitCode:(int)code {
+    session.startFailed = YES;
+    BOOL offersPlain = self.quickEnds > 1 && [self plainShellCommand] != nil;
+    // On the normal screen, with the normal keyboard.
+    NSString *message = [NSString stringWithFormat:@"\x1b[?1049l\x1b[<99u\x1b[>4;0m\x1b[?25h\x1b[0m\r\n"
+                         "[The session ended at once (exit code %d). Press Enter to start it again%@.]\r\n",
+                         code, offersPlain ? @", or S for a plain shell (/bin/sh)" : @""];
+    NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
+    [session.terminal sendOutput:utf8.bytes length:(int) utf8.length];
+    __weak TerminalViewController *weakSelf = self;
+    __weak TerminalSession *weakSession = session;
+    session.terminal.endedInput = ^(NSData *input) {
+        NSString *typed = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
+        if ([typed isEqualToString:@"\r"] || [typed isEqualToString:@"\n"])
+            [weakSelf restartSession:weakSession plain:NO];
+        else if (offersPlain && [typed.lowercaseString isEqualToString:@"s"])
+            [weakSelf restartSession:weakSession plain:YES];
+    };
+}
+
+// A new session in the place of one that ended.
+- (void)restartSession:(TerminalSession *)ended plain:(BOOL)plain {
+    if (ended == nil || [self.sessions indexOfObjectIdenticalTo:ended] == NSNotFound)
+        return;
+    self.startsPlainShell = plain;
+    TerminalSession *session = [self openSessionPreparing:^(TerminalSession *started) {
+        started.customTitle = ended.customTitle;
+    }];
+    self.startsPlainShell = NO;
+    if (session == nil)
+        return; // said so; the ended one still waits
+    NSUInteger index = [self.sessions indexOfObjectIdenticalTo:ended];
+    [self.sessions removeObjectIdenticalTo:session];
+    self.sessions[index] = session;
+    [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:ended] error:nil];
+    [self reloadSessionStrip];
+}
+
+// /bin/sh without a login shell's start files, in the home folder of the user
+// the launch command logs in as and as that user; nil when that user cannot
+// be told. su fails, and does not stay root, if there is no such user.
+- (NSArray<NSString *> *)plainShellCommand {
+    NSArray<NSString *> *command = linux_setup_launch_command();
+    if (command.count == 0 || command.count > 3)
+        return nil;
+    const char *arguments[3];
+    for (NSUInteger i = 0; i < command.count; i++)
+        arguments[i] = command[i].UTF8String;
+    const char *user = session_login_user(command.count, arguments);
+    if (user == NULL)
+        return nil;
+    return @[@"/bin/sh", @"-c", @"eval \"cd ~$1\" 2>/dev/null; exec su -s /bin/sh \"$1\"", @"sh", @(user)];
 }
 #endif
 
@@ -2296,6 +2366,12 @@ static void scheduleSigningExpiryNotification(void) {
                  subtitle:@"The text was not sent. Tap Send again to send it to the session now on screen."];
         return;
     }
+    if (self.terminal.endedInput != nil) {
+        compose.textView.text = text;
+        [self showMessage:@"The session has ended" subtitle:@"The text was not sent."];
+        return;
+    }
+    self.terminal.userTyped = YES;
     NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
     NSMutableData *data = [NSMutableData dataWithLength:utf8.length + 2 * TERMINAL_PASTE_MARKER_LENGTH + 1];
     size_t length = terminal_prepare_paste(utf8.bytes, utf8.length, self.terminal.bracketedPaste, data.mutableBytes);

@@ -1253,7 +1253,9 @@ static CFAbsoluteTime spareCreated;
 #endif
     }
     @synchronized (Terminal.class) {
-        [terminals removeObjectForKey:self.terminalsKey];
+        // Another terminal can have the number by now.
+        if ([terminals objectForKey:self.terminalsKey] == self)
+            [terminals removeObjectForKey:self.terminalsKey];
     }
 }
 
