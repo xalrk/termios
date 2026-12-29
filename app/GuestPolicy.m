@@ -70,7 +70,8 @@ NSNotificationName const GuestPolicyChangedNotification = @"GuestPolicyChangedNo
 static pthread_mutex_t policy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guest_policy policy;
 static struct guest_session session;
-// Counts the times session grants and holds were ended; under policy_lock.
+// Counts the times session grants and holds were ended, by leaving the app or by
+// a changed setting; under policy_lock.
 static unsigned long grant_epoch;
 static bool loaded;
 static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
@@ -716,7 +717,7 @@ static int request(enum guest_capability capability, const char *target, const c
                     // request, but is never granted anything.
                     pthread_mutex_lock(&policy_lock);
                     // Grants and holds ended while the prompt was up (the
-                    // app went to the background): the answer counts for
+                    // app went to the background, a setting changed): the answer counts for
                     // this request only.
                     enum guest_answer kept = answer;
                     if (grant_epoch != epoch && answer == GUEST_ANSWER_SESSION)
@@ -1190,6 +1191,10 @@ bool guest_policy_password_route_now(void) {
 // Under policy_lock.
 static bool apply_locked(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
+    // An answer given under the old setting ends with it, also one to a
+    // question that is still open.
+    if (guest_session_policy_changed(&session, &policy, value))
+        grant_epoch++;
     policy = *value;
     loaded = true;
     apply_switches_locked();
