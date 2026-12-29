@@ -19,12 +19,17 @@
 // processes of the user who started the agent can use it, and every one of
 // them can: the host cannot tell which program asked. A refused request is
 // answered with SSH_AGENT_FAILURE, and the host's reason goes to stderr.
+//
+// With -a, a socket at that path that nobody accepts on is replaced. One that
+// an agent still serves, or anything else with that name, is an error and
+// stays as it is.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -37,6 +42,11 @@ static const char *service = "ssh-agent";
 static unsigned timeout_s = 120; // a host prompt may wait for the user
 static char sock_path[108];
 static char sock_dir[96];
+// The process that serves the socket and the file it bound, so that nothing
+// else is ever removed: not another agent's socket, and not by a child.
+static pid_t sock_owner;
+static dev_t sock_dev;
+static ino_t sock_ino;
 
 static int read_full(int fd, void *buf, size_t len) {
     uint8_t *p = buf;
@@ -227,10 +237,77 @@ static void serve_client(int client) {
 }
 
 static void cleanup(void) {
-    if (sock_path[0])
+    if (sock_owner != getpid())
+        return;
+    struct stat st;
+    if (lstat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_dev == sock_dev && st.st_ino == sock_ino)
         unlink(sock_path);
     if (sock_dir[0])
         rmdir(sock_dir);
+}
+
+// Holds the directory of path while a socket there is looked at and replaced,
+// so that two agents started together cannot remove each other's. -1 when
+// that is not possible.
+static int lock_directory(const char *path) {
+    char dir[sizeof(sock_path)];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash == NULL)
+        snprintf(dir, sizeof(dir), ".");
+    else
+        slash[slash == dir ? 1 : 0] = 0;
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (int i = 0; fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0; i++) {
+        if (i == 20 || (errno != EWOULDBLOCK && errno != EINTR)) {
+            close(fd);
+            return -1;
+        }
+        usleep(100000);
+    }
+    return fd;
+}
+
+// Removes the socket at addr if it is a dead one: connecting is refused.
+static bool remove_dead_socket(const struct sockaddr_un *addr) {
+    struct stat before, now;
+    if (lstat(addr->sun_path, &before) < 0 || !S_ISSOCK(before.st_mode))
+        return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return false;
+    bool refused = connect(fd, (const struct sockaddr *) addr, sizeof(*addr)) < 0 && errno == ECONNREFUSED;
+    close(fd);
+    return refused && lstat(addr->sun_path, &now) == 0 && S_ISSOCK(now.st_mode) && now.st_dev == before.st_dev &&
+            now.st_ino == before.st_ino && unlink(addr->sun_path) == 0;
+}
+
+// Binds and listens on sock_path. False with errno set.
+static bool make_socket(int fd, bool replace_dead) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+    int dir = replace_dead ? lock_directory(sock_path) : -1;
+    bool made = bind(fd, (struct sockaddr *) &addr, sizeof(addr)) == 0;
+    if (!made && errno == EADDRINUSE && dir >= 0) {
+        if (remove_dead_socket(&addr))
+            made = bind(fd, (struct sockaddr *) &addr, sizeof(addr)) == 0;
+        else
+            errno = EADDRINUSE;
+    }
+    struct stat st;
+    if (made && lstat(sock_path, &st) == 0) {
+        sock_owner = getpid();
+        sock_dev = st.st_dev;
+        sock_ino = st.st_ino;
+        made = chmod(sock_path, 0600) == 0 && (!sock_dir[0] || chmod(sock_dir, 0700) == 0) && listen(fd, 16) == 0;
+    } else {
+        made = false;
+    }
+    int err = errno;
+    if (dir >= 0)
+        close(dir);
+    errno = err;
+    return made;
 }
 
 static void on_term(int sig) {
@@ -270,25 +347,25 @@ int main(int argc, char **argv) {
         }
         snprintf(sock_path, sizeof(sock_path), "%s/agent.%d", sock_dir, (int) getpid());
     } else {
-        if (strlen(path) >= sizeof(sock_path)) {
-            fprintf(stderr, "termios ssh-agent: socket path too long\n");
+        if (path[0] == 0 || strlen(path) >= sizeof(sock_path)) {
+            fprintf(stderr, "termios ssh-agent: socket path %s\n", path[0] == 0 ? "empty" : "too long");
             return 2;
         }
         snprintf(sock_path, sizeof(sock_path), "%s", path);
     }
     int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_un addr = {.sun_family = AF_UNIX};
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *) &addr, sizeof(addr)) < 0 || chmod(sock_path, 0600) < 0 ||
-            (sock_dir[0] && chmod(sock_dir, 0700) < 0) || listen(lfd, 16) < 0) {
-        perror("termios ssh-agent: socket");
+    if (lfd < 0 || !make_socket(lfd, path != NULL)) {
+        fprintf(stderr, "termios ssh-agent: %s: %s\n", sock_path, strerror(errno));
         cleanup();
+        if (sock_dir[0])
+            rmdir(sock_dir); // made here, and empty
         return 1;
     }
     if (!foreground) {
         pid_t pid = fork();
         if (pid < 0) {
             perror("termios ssh-agent: fork");
+            cleanup();
             return 1;
         }
         if (pid > 0) {
@@ -296,6 +373,7 @@ int main(int argc, char **argv) {
                     "echo Agent pid %d;\n", sock_path, (int) pid, (int) pid);
             return 0;
         }
+        sock_owner = getpid();
         setsid();
         int null = open("/dev/null", O_RDWR);
         if (null >= 0) {
@@ -324,6 +402,9 @@ int main(int argc, char **argv) {
         }
         pid_t pid = fork();
         if (pid == 0) {
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            signal(SIGHUP, SIG_DFL);
             close(lfd);
             serve_client(client);
             _exit(0);

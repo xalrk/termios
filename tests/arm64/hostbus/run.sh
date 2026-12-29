@@ -83,6 +83,10 @@ native() {
         "$CC" -O2 -Wall -Wextra -Werror "${san[@]}" "$PROJECT/tools/guest/termios-bus/termios-bus.c" -o "$out/termios-bus"
         client_checks "$out/pty-bridge" "$out/termios-bus" | tee "$EV/native-client.log"
         grep -q '^client-ok' "$EV/native-client.log"
+        "$CC" -O2 -Wall -Wextra -Werror "${san[@]}" "$PROJECT/tools/guest/termios-bus/termios-ssh-agent.c" \
+            -o "$out/termios-ssh-agent"
+        timeout -k 5 120 python3 "$HERE/agent-program.py" "$out/termios-ssh-agent" | tee "$EV/native-agent-program.log"
+        grep -q '^agent-program-ok' "$EV/native-agent-program.log"
     fi
 }
 
