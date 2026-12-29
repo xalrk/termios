@@ -1405,8 +1405,11 @@ static BOOL consumeStickyKey(UIButton *key) {
 }
 
 - (void)selectTerminalText:(UILongPressGestureRecognizer *)gesture {
-    if (!self.terminal.loaded)
+    if (!self.terminal.loaded) {
+        // The page went away under the finger; scrolling must come back.
+        [self updateApplicationScroll];
         return;
+    }
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
