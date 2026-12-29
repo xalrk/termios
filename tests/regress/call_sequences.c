@@ -294,10 +294,20 @@ static int read_size(uint32_t random) {
     return *PICK(sizes, random);
 }
 
+// What a signalfd or an inotify gives has process ids and the like in it.
+static void show_read(int slot, long size) {
+    char link[40], name[40] = "";
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", FD(slot));
+    int error = errno;
+    if (size > 0 && readlink(link, name, sizeof(name) - 1) > 0 && (strstr(name, "signalfd") || strstr(name, "inotify")))
+        return;
+    errno = error;
+    show_data(buf, size);
+}
 static void do_read(const uint32_t *a) {
     int s = slot_in_use(a[0]), size = read_size(a[1]);
     T("read(fd[%d], buf, %d)", s, size);
-    show_data(buf, ret(read(FD(s), buf, size)));
+    show_read(s, ret(read(FD(s), buf, size)));
 }
 
 static void do_write(const uint32_t *a) {
@@ -310,7 +320,7 @@ static void do_readv(const uint32_t *a) {
     int s = slot_in_use(a[0]), one = *PICK(small_sizes, a[1]), two = *PICK(small_sizes, a[2]);
     struct iovec iov[2] = {{buf, one}, {buf + one, two}};
     T("readv(fd[%d], (struct iovec[]) {{buf, %d}, {buf + %d, %d}}, 2)", s, one, one, two);
-    show_data(buf, ret(readv(FD(s), iov, 2)));
+    show_read(s, ret(readv(FD(s), iov, 2)));
 }
 
 static void do_writev(const uint32_t *a) {
@@ -2577,6 +2587,15 @@ static const struct call terminal_calls[] = {
     {5, do_sigaction}, {2, do_sigprocmask}, {4, do_setpgid}, {1, do_setsid}, {2, do_ids}, {0, NULL},
 };
 
+// All that has a descriptor, for what one kind does to another.
+static const struct call mixed_calls[] = {
+    {4, do_pipe}, {3, do_fifo}, {4, do_plain_file}, {4, do_socketpair}, {3, do_socket}, {3, do_bind}, {3, do_listen}, {4, do_connect}, {4, do_accept},
+    {3, do_eventfd}, {3, do_timerfd}, {4, do_timerfd_settime}, {3, do_signalfd}, {3, do_queue_self}, {2, do_inotify}, {4, do_add_watch}, {6, do_change},
+    {3, do_open_terminal}, {4, do_close}, {8, do_read}, {8, do_write}, {2, do_readv}, {2, do_writev}, {5, do_write_number}, {6, do_send}, {6, do_recv},
+    {6, do_send_fd}, {6, do_recvmsg}, {2, do_shutdown}, {8, do_splice}, {4, do_tee}, {3, do_vmsplice}, {6, do_copy}, {2, do_pipe_size}, {3, do_fionread},
+    {9, do_poll}, {4, do_epoll_create}, {12, do_epoll_ctl}, {12, do_epoll_wait}, {4, do_dup}, {3, do_dup2}, {4, do_setfl}, {2, do_getfl}, {2, do_lseek}, {0, NULL},
+};
+
 enum { TWO_THREADS, TWO_USERS, FAMILY };
 static const struct world {
     const char *name;
@@ -2591,6 +2610,7 @@ static const struct world {
     {"processes", process_calls, FAMILY, {do_fork, do_sigaction, do_fork, do_sigaction, do_fork, do_sigprocmask}},
     {"events", event_calls, TWO_THREADS, {do_eventfd, do_inotify, do_add_watch, do_timerfd, do_signalfd, do_epoll_create}},
     {"ipc", ipc_calls, TWO_USERS, {do_msgget, do_semget, do_shmget, do_mq_open, do_mq_open, do_shmat}},
+    {"mixed", mixed_calls, TWO_THREADS, {do_pipe, do_socketpair, do_eventfd, do_open_terminal, do_epoll_create, do_epoll_ctl}},
     {"terminals", terminal_calls, FAMILY, {do_open_terminal, do_fork, do_control, do_type, do_read_terminal, do_set_terminal}},
 };
 static const struct world *world;
@@ -2607,6 +2627,8 @@ static void run_call(int number) {
     int at = args[7] % total;
     for (i = 0; at >= world->calls[i].weight; i++)
         at -= world->calls[i].weight;
+    if (world->calls == mixed_calls && (find_kind(0, "master") >= 0 || find_kind(0, "slave") >= 0))
+        let_pass();
     errno = 0;
     (number <= COUNT(world->first) ? world->first[number - 1] : world->calls[i].run)(args);
 }
@@ -2667,7 +2689,7 @@ static void start_actors(void) {
     struct sigaction wake = {.sa_sigaction = on_signal, .sa_flags = SA_SIGINFO};
     sigaction(WAKE, &wake, NULL);
     signal(SIGPIPE, SIG_IGN);
-    if (world->calls == event_calls) {
+    if (world->calls == event_calls || world->calls == mixed_calls) {
         sigset_t set;
         sigemptyset(&set);
         for (int i = 0; i < COUNT(queued_signals); i++)
@@ -2949,7 +2971,7 @@ static void c_end(void) {
     printf("    while (shared->turn <= steps) usleep(100);\n    exit(0);\n}\nint main(void) {\n"
         "    setvbuf(stdout, NULL, _IONBF, 0);\n    shared = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED|MAP_ANONYMOUS, -1, 0);\n"
         "    shared->turn = 1; pid[0] = getpid(); back = open(\".\", O_PATH); memset(fd, -1, sizeof(fd)); signal(SIGPIPE, SIG_IGN);\n");
-    if (world->calls == event_calls)
+    if (world->calls == event_calls || world->calls == mixed_calls)
         printf("    sigprocmask(SIG_BLOCK, SET(0, SIGUSR1, SIGUSR2, 40, 41, SIGCHLD, SIGCONT), NULL);\n"
             "    mkdir(\"d\", 0755); touch(\"a\", O_WRONLY|O_CREAT, \"\", 0); symlink(\"a\", \"l\");\n");
     if (world->calls == memory_calls)

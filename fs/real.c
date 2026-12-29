@@ -416,6 +416,15 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
         free(fd);
         return ERR_PTR(fd_no);
     }
+#ifdef __APPLE__
+    // Linux makes no file where a folder is; Darwin opens the folder.
+    struct stat opened;
+    if (flags & O_CREAT_ && fstat(fd_no, &opened) == 0 && S_ISDIR(opened.st_mode)) {
+        close(fd_no);
+        free(fd);
+        return ERR_PTR(_EISDIR);
+    }
+#endif
     // F_GETFL reads the host's flags: drop the O_NONBLOCK added above.
     if (no_wait)
         realfs_clear_nonblock(fd_no);
@@ -763,6 +772,16 @@ int realfs_poll(struct fd *fd) {
     // The hang-up of a socket is the end of what its peer sends.
     if (p.revents & POLLHUP && fd->ops == &socket_fdops)
         p.revents |= 0x2000; // POLL_RDHUP (fs/poll.h)
+    // A connection that could not be made is only POLLHUP here. Linux adds
+    // the error, which is what programs look for, and that calls do not wait.
+    if (fd->ops == &socket_fdops && fd->socket.connecting) {
+        struct sockaddr_storage peer;
+        socklen_t len = sizeof(peer);
+        if (!(p.revents & POLLHUP))
+            fd->socket.connection_seen |= (p.revents & POLLOUT) != 0;
+        else if (!fd->socket.connection_seen && getpeername(fd->real_fd, (struct sockaddr *) &peer, &len) < 0)
+            p.revents |= POLLERR | POLLIN | POLLOUT;
+    }
     // An empty pipe whose writers are gone is POLLIN|POLLHUP here but only
     // POLLHUP on Linux. CoreCLR's PAL worker waits for exactly that bare
     // POLLHUP at shutdown; given POLLIN it spun in ppoll until the 2 s
@@ -968,6 +987,16 @@ int realfs_getpath(struct fd *fd, char *buf) {
 #endif
     if (err < 0)
         return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
+#ifdef __APPLE__
+    // Darwin goes on telling the old path of a folder that is gone, and there
+    // may be another one of that name: what a program does in the old one must
+    // not happen in the new one.
+    struct stat self, named;
+    if (fstat(fd->real_fd, &self) == 0 && S_ISDIR(self.st_mode) &&
+            (lstat(buf, &named) < 0 ? errno == ENOENT || errno == ENOTDIR :
+             self.st_ino != named.st_ino || self.st_dev != named.st_dev))
+        return _ENOENT;
+#endif
 
     /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
      * host persistent path (e.g. /Users/.../MinisChat/minis/<sid>/attachments).

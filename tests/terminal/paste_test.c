@@ -77,6 +77,19 @@ int main(void) {
         failures++;
     }
 
+    // Lines, for the question before a paste.
+    static const struct { const char *text; size_t lines; } counts[] = {
+        {"", 0}, {"ls", 0}, {"\x1b[A", 0}, {"ls\n", 1}, {"ls\r\n", 1}, {"ls\r", 1},
+        {"a\nb", 2}, {"a\r\nb\r\n", 2}, {"a\rb", 2}, {"a\n\nb\n", 3}, {"a\n\n", 2}, {"a\n\rb", 3},
+    };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        size_t got = terminal_paste_lines(counts[i].text, strlen(counts[i].text));
+        if (got != counts[i].lines) {
+            printf("FAIL lines %zu: %zu, not %zu\n", i, got, counts[i].lines);
+            failures++;
+        }
+    }
+
     // One line.
     char line[64];
     const char *lines = "git add .\r\ngit commit\n\x1b[31mx\ty\x7f\xc2\x9bz";

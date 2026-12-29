@@ -231,6 +231,38 @@ static void ended(void) {
     FAILS(getpgid(first), ESRCH, "getpgid after the wait");
     FAILS(syscall(SYS_pidfd_send_signal, fd, 0, NULL, 0), ESRCH, "a signal after the wait");
     close(fd);
+
+    // On its way to its end, with much memory to give back, it is shown too.
+    int unread = 0;
+    for (int i = 0; i < 10; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            size_t size = 64 << 20;
+            char *memory = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (memory != MAP_FAILED)
+                memset(memory, 1, size);
+            _exit(0);
+        }
+        char state = '?';
+        while (state != 'Z' && unread == 0) {
+            const char *files[] = {"status", "stat"};
+            for (int f = 0; f < 2; f++) {
+                char path[64], text[4096];
+                snprintf(path, sizeof(path), "/proc/%d/%s", pid, files[f]);
+                int file = open(path, O_RDONLY);
+                ssize_t n = read(file, text, sizeof(text) - 1);
+                close(file);
+                text[n > 0 ? n : 0] = '\0';
+                char *end = strrchr(text, ')');
+                if (n <= 0)
+                    unread++;
+                else if (f == 1 && end != NULL)
+                    state = end[2];
+            }
+        }
+        waitpid(pid, &status, 0);
+    }
+    CHECK(unread == 0, "stat and status of a process that is ending");
 }
 
 // --- job control ---

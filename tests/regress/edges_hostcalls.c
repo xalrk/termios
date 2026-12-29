@@ -210,7 +210,8 @@ static void datagrams(void) {
     CHECK(sendto(from, out, 1000, 0, (struct sockaddr *) &name, len) == 1000 &&
             sendto(from, out, 700, 0, (struct sockaddr *) &name, len) == 700, "two datagrams");
     int next = 0;
-    CHECK(ioctl(to, FIONREAD, &next) == 0 && next == 1000, "FIONREAD tells of the next one");
+    struct pollfd come = {.fd = to, .events = POLLIN};
+    CHECK(poll(&come, 1, 2000) == 1 && ioctl(to, FIONREAD, &next) == 0 && next == 1000, "FIONREAD tells of the next one");
     CHECK(recv(to, small, 4, MSG_PEEK | MSG_TRUNC) == 1000, "the length of the next one");
     CHECK(memcmp(small, "dddd........", 12) == 0, "its first bytes");
     CHECK(recv(to, small, 4, MSG_TRUNC) == 1000, "its length as it is taken");

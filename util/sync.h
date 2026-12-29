@@ -131,6 +131,7 @@ typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t free;
 } host_rwlock_t;
+#define HOST_RWLOCK_INITIALIZER {0, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER}
 static inline int host_rwlock_init(host_rwlock_t *lock, const pthread_rwlockattr_t *attr) {
     (void) attr;
     atomic_init(&lock->state, 0);
@@ -184,6 +185,7 @@ static inline int host_rwlock_unlock(host_rwlock_t *lock) {
 }
 #else
 typedef pthread_rwlock_t host_rwlock_t;
+#define HOST_RWLOCK_INITIALIZER PTHREAD_RWLOCK_INITIALIZER
 #define host_rwlock_init pthread_rwlock_init
 #define host_rwlock_destroy pthread_rwlock_destroy
 #define host_rwlock_tryrdlock pthread_rwlock_tryrdlock
