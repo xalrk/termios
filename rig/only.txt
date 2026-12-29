@@ -1,1 +1,6 @@
-none
+open*
+execve*
+rename*
+unlink*
+mount*
+*xattr*
