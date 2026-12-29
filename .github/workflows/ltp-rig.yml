@@ -26,5 +26,8 @@ jobs:
           mkdir -p t; for e in speed pipes memory process; do musl-gcc -O2 -static -pthread -o t/edges_$e tests/regress/edges_$e.c || true; done
           tar -C t -cf - . | build-arm64-linux/ish -f alpine-arm64-fakefs /bin/tar -xf - -C /tmp
       - run: |
+          set +e
+          build-arm64-linux/ish -f alpine-arm64-fakefs /bin/ls -l /dev/stdin /dev/stdout /dev/fd
+          build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c "ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin; ln -sf /proc/self/fd/1 /dev/stdout"
           echo "native:"; timeout 120 t/edges_speed; echo "exit $?"
           for i in 1 2 3; do for e in speed pipes memory process; do timeout -k 5 150 build-arm64-linux/ish -f alpine-arm64-fakefs /tmp/edges_$e; echo "$e exit $?"; done; done
