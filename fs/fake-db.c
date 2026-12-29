@@ -998,6 +998,7 @@ extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->cache = NULL;
     fs->last_inode = 0;
+    fs->opened = 0;
     fs->txn_open = false;
     fs->txn_dirty = false;
     memset(&fs->stmt, 0, sizeof(fs->stmt));

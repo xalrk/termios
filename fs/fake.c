@@ -797,6 +797,7 @@ static struct fd *fakefs_opened(struct mount *mount, struct fd *fd) {
     // It keeps its entry from here on. Before, someone may have deleted it.
     struct ish_stat kept;
     db_begin_read(fs);
+    fs->opened++; // after inode_get: see struct removal
     bool there = inode_read_stat_if_exist(fs, fd->fake_inode, &kept);
     db_commit(fs);
     if (!there) {
@@ -1030,6 +1031,41 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     return 0;
 }
 
+// The file whose name is about to go. When no one has it open, its entry goes
+// in the same transaction as the name, instead of in a second one after it
+// (inode_check_orphaned), which would write to the disk again. inodes_lock
+// comes before the database's lock, so it is looked up before the section
+// that removes the name. An open since then has taken its reference to the
+// inode and counted itself in fs->opened, or it will find the entry gone and
+// look again (fakefs_opened).
+struct removal {
+    inode_t inode;
+    uint64_t opened;
+    bool in_use;
+};
+
+static struct removal removal_begin(struct mount *mount, const char *path) {
+    struct fakefs_db *fs = &mount->fakefs;
+    struct removal removal;
+    db_begin_read(fs);
+    removal.inode = path_get_inode(fs, path);
+    removal.opened = fs->opened;
+    db_commit(fs);
+    removal.in_use = removal.inode == 0 || inode_in_use(mount, removal.inode);
+    return removal;
+}
+
+// In the section, once the name of inode is gone. Whether nothing is left to
+// be done about the entry after it.
+static bool removal_finish(struct fakefs_db *fs, const struct removal *removal, inode_t inode) {
+    if (inode == 0)
+        return true;
+    if (inode != removal->inode || removal->in_use || fs->opened != removal->opened)
+        return false;
+    inode_try_cleanup(fs, inode); // unless it has another name
+    return true;
+}
+
 static int fakefs_unlink(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_bind_mount_point(path, false))
@@ -1039,6 +1075,7 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
     /* Auto-create entry if under bind mount so path_unlink won't die */
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
+    struct removal removal = removal_begin(mount, path);
     db_begin_write(fs);
     int denied = name_change_check(fs, path, false, true);
     if (denied < 0) {
@@ -1051,8 +1088,10 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
         return err;
     }
     ino_t ino = path_unlink(fs, path);
+    bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
-    inode_check_orphaned(mount, ino);
+    if (!finished)
+        inode_check_orphaned(mount, ino);
     return 0;
 }
 
@@ -1065,6 +1104,7 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     /* Auto-create entry if under bind mount so path_unlink won't die */
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
+    struct removal removal = removal_begin(mount, path);
     db_begin_write(fs);
     int denied = name_change_check(fs, path, false, true);
     if (denied < 0) {
@@ -1078,8 +1118,10 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     }
     fake_db_places_changed(fs);
     ino_t ino = path_unlink(fs, path);
+    bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
-    inode_check_orphaned(mount, ino);
+    if (!finished)
+        inode_check_orphaned(mount, ino);
     return 0;
 }
 
@@ -1100,6 +1142,7 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
      * tree. Linux answers EXDEV across mounts, and mv copies instead. */
     if (bind_mount_slot(src) != bind_mount_slot(dst))
         return _EXDEV;
+    struct removal removal = removal_begin(mount, dst);
     db_begin_write(fs);
     int denied = name_change_check(fs, src, false, true);
     if (denied == 0)
@@ -1130,8 +1173,9 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         db_rollback(fs);
         return err;
     }
+    bool finished = removal_finish(fs, &removal, replaced);
     db_commit(fs);
-    if (replaced != 0)
+    if (!finished)
         inode_check_orphaned(mount, replaced);
     return 0;
 }

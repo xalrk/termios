@@ -33,6 +33,7 @@ struct fakefs_db {
         sqlite3_stmt *xattr_remove;
     } stmt;
     sqlite3_mutex *lock;
+    uint64_t opened; // how many opens there were (fs/fake.c); with lock held
     uint64_t last_inode; // the last number given to a new file; with lock held
     // Metadata cache (fs/fake-db.c); NULL when it is turned off. The fields
     // below it describe the current locked section and are used with lock

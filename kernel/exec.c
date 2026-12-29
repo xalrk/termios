@@ -53,8 +53,8 @@ static size_t exec_args_limit(void) {
 }
 
 static inline addr_t align_stack(addr_t sp);
-static inline ssize_t user_strlen(addr_t p);
-static inline int user_memset(addr_t start, byte_t val, dword_t len);
+static int user_clear(addr_t start, dword_t len);
+static addr_t put_pointers(addr_t p, addr_t strings, struct exec_args args);
 static inline addr_t copy_string(addr_t sp, const char *string);
 static inline addr_t args_copy(addr_t sp, struct exec_args args);
 static size_t args_size(struct exec_args args);
@@ -178,7 +178,7 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
             // Unlock and lock the mem because the user functions must be
             // called without locking mem.
             write_wrunlock(&current->mem->lock);
-            user_memset(file_end, 0, tail_size);
+            user_clear(file_end, tail_size);
             write_wrlock(&current->mem->lock);
         }
         if (tail_size > bss_size)
@@ -571,23 +571,11 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     {uint64_t argc64 = argv.count; if (user_put(p, argc64)) goto out_free_interp;}
     p += ELF_PTR_SIZE;
 
-    // argv
-    size_t argc = argv.count;
-    while (argc-- > 0) {
-        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) goto out_free_interp;}
-        argv_addr += user_strlen(argv_addr) + 1;
-        p += ELF_PTR_SIZE;
-    }
-    p += ELF_PTR_SIZE; // null terminator
-
-    // envp
-    size_t envc = envp.count;
-    while (envc-- > 0) {
-        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) goto out_free_interp;}
-        envp_addr += user_strlen(envp_addr) + 1;
-        p += ELF_PTR_SIZE;
-    }
-    p += ELF_PTR_SIZE; // null terminator
+    p = put_pointers(p, argv_addr, argv);
+    if (p != 0)
+        p = put_pointers(p, envp_addr, envp);
+    if (p == 0)
+        goto out_free_interp;
 
     // copy auxv
     current->mm->auxv_start = p;
@@ -674,8 +662,9 @@ static inline addr_t align_stack(addr_t sp) {
 }
 
 static inline addr_t copy_string(addr_t sp, const char *string) {
-    sp -= strlen(string) + 1;
-    if (user_write_string(sp, string))
+    size_t size = strlen(string) + 1;
+    sp -= size;
+    if (user_write(sp, string, size))
         return 0;
     return sp;
 }
@@ -688,22 +677,30 @@ static inline addr_t args_copy(addr_t sp, struct exec_args args) {
     return sp;
 }
 
-static inline ssize_t user_strlen(addr_t p) {
-    size_t i = 0;
-    char c;
-    do {
-        if (user_get(p + i, c))
-            return -1;
-        i++;
-    } while (c != '\0');
-    return i - 1;
+// Writes the pointers to the strings, which are in the program's memory from
+// strings on, and a null one after them, to p. Returns what follows, or 0.
+static addr_t put_pointers(addr_t p, addr_t strings, struct exec_args args) {
+    uint64_t pointers[64];
+    size_t n = 0;
+    const char *string = args.args;
+    for (size_t i = 0; i <= args.count; i++) {
+        pointers[n++] = i < args.count ? strings + (string - args.args) : 0;
+        if (i < args.count)
+            string += strlen(string) + 1;
+        if (n == sizeof(pointers) / sizeof(pointers[0]) || i == args.count) {
+            if (user_write(p, pointers, n * sizeof(pointers[0])))
+                return 0;
+            p += n * sizeof(pointers[0]);
+            n = 0;
+        }
+    }
+    return p;
 }
 
-static inline int user_memset(addr_t start, byte_t val, dword_t len) {
-    while (len--)
-        if (user_put(start++, val))
-            return 1;
-    return 0;
+// len is less than a page.
+static int user_clear(addr_t start, dword_t len) {
+    static const char zeros[PAGE_SIZE];
+    return user_write(start, zeros, len);
 }
 
 static int format_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
@@ -962,15 +959,27 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max, size_t
         if (str_addr == 0)
             break;
         size_t str_p = 0;
-        for (;;) {
+        for (bool ended = false; !ended; ) {
             if (p >= max || str_p >= ARG_STRLEN_MAX)
                 return _E2BIG;
-            if (user_get(str_addr + str_p, buf[p]))
+            // Some bytes at a time, never past the page the string is on:
+            // the next one need not be there.
+            addr_t from = str_addr + str_p;
+            size_t chunk = PAGE_SIZE - PGOFFSET(from);
+            if (chunk > 256)
+                chunk = 256;
+            if (chunk > max - p)
+                chunk = max - p;
+            if (chunk > ARG_STRLEN_MAX - str_p)
+                chunk = ARG_STRLEN_MAX - str_p;
+            if (user_read(from, buf + p, chunk))
                 return _EFAULT;
-            str_p++;
-            p++;
-            if (buf[p - 1] == '\0')
-                break;
+            const char *end = memchr(buf + p, '\0', chunk);
+            ended = end != NULL;
+            if (ended)
+                chunk = end - (buf + p) + 1;
+            str_p += chunk;
+            p += chunk;
         }
         i++;
     }
