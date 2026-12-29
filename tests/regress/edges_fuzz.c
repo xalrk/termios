@@ -340,6 +340,78 @@ static void terminal_of_a_thread(void) {
     CHECK(status_in_time(pid) == 0, "the terminal that a second thread opened");
 }
 
+// A child that takes away all access to a shared segment and gives back reading
+// changes its own view of it. Written by a call, a page that the host could not
+// write any more ended the kernel.
+static void store_in_a_segment(void) {
+    int id = shmget(IPC_PRIVATE, 4096, 0600), two[2];
+    char *seen = shmat(id, NULL, 0);
+    CHECK(id >= 0 && seen != (void *) -1 && pipe(two) == 0, "shmget, shmat, and pipe");
+    shmctl(id, IPC_RMID, NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (mprotect(seen, 4096, PROT_NONE) < 0 || mprotect(seen, 4096, PROT_READ) < 0)
+            _exit(1);
+        _exit(seen[0] != 0);
+    }
+    CHECK(status_in_time(pid) == 0, "mprotect of a segment in a child");
+    CHECK(write(two[1], "xy", 2) == 2 && read(two[0], seen, 2) == 2 && seen[1] == 'y', "a read into the segment after that");
+    seen[2] = 'z';
+    CHECK(seen[2] == 'z', "a store in the segment after that");
+    close(two[0]), close(two[1]);
+    shmdt(seen);
+}
+
+// New settings for a pty, made on its master while others poll both ends and
+// write to them: this stopped the whole kernel.
+static int pty_ends[2];
+static volatile int pty_done;
+static void *poll_ends(void *arg) {
+    (void) arg;
+    while (!pty_done) {
+        struct pollfd both[2] = {{pty_ends[0], POLLIN | POLLOUT, 0}, {pty_ends[1], POLLIN | POLLPRI, 0}};
+        poll(both, 2, 1);
+    }
+    return NULL;
+}
+static void *write_ends(void *arg) {
+    char text[300];
+    memset(text, 'a', sizeof(text));
+    while (!pty_done) {
+        (void) !write(pty_ends[(intptr_t) arg], text, sizeof(text));
+        (void) !read(pty_ends[1 - (intptr_t) arg], text, sizeof(text));
+        memset(text, 'a', sizeof(text));
+    }
+    return NULL;
+}
+static void settings_under_poll(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        pty_ends[0] = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        char *name = pty_ends[0] < 0 || grantpt(pty_ends[0]) < 0 || unlockpt(pty_ends[0]) < 0 ? NULL : ptsname(pty_ends[0]);
+        if (name == NULL || (pty_ends[1] = open(name, O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0)
+            _exit(1);
+        pthread_t threads[5];
+        for (int i = 0; i < 5; i++)
+            if (pthread_create(&threads[i], NULL, i < 3 ? poll_ends : write_ends, (void *) (intptr_t) (i % 2)) != 0)
+                _exit(2);
+        struct termios how;
+        for (int i = 0; i < 6000; i++) {
+            if (tcgetattr(pty_ends[0], &how) < 0)
+                _exit(3);
+            how.c_lflag ^= ICANON;
+            if (tcsetattr(pty_ends[0], TCSANOW, &how) < 0)
+                _exit(4);
+        }
+        pty_done = 1;
+        for (int i = 0; i < 5; i++)
+            pthread_join(threads[i], NULL);
+        _exit(0);
+    }
+    CHECK(status_in_time(pid) == 0, "settings of a pty that is polled");
+}
+
 int main(void) {
     bound_sockets();
     strange_exit_signal();
@@ -352,6 +424,8 @@ int main(void) {
     ended_input();
     stopped_waits();
     attachments();
+    store_in_a_segment();
+    settings_under_poll();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
     return failures != 0;
