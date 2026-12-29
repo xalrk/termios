@@ -955,9 +955,6 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
     if (verdict == BIND_META_SAME)
         return;
 
-    char real[MAX_PATH], host_abs[PATH_MAX];
-    bool known = verdict >= BIND_META_CONTENT && bind_mount_translate_path(path, host_abs, sizeof(host_abs)) &&
-        bind_host_path(path, host_abs, real, sizeof(real));
     inode_t old_inode = *inode, new_inode = *inode;
     db_begin_write(fs);
     if (path_get_inode(fs, path) != old_inode || !bind_host_is(mount, path, id)) {
@@ -971,6 +968,9 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
         verdict = bind_names_agree_locked(fs, old_inode, path, id) ? BIND_META_RECORD : BIND_META_OTHER;
     struct stat host;
     if (verdict == BIND_META_OTHER && realfs_host_lstat(mount, path, &host) == 0) {
+        char real[MAX_PATH], host_abs[PATH_MAX];
+        bool known = bind_mount_translate_path(path, host_abs, sizeof(host_abs)) &&
+            bind_host_path(path, host_abs, real, sizeof(real));
         path_unlink(fs, path);
         new_inode = bind_entry_new_locked(fs, old_inode, path, known ? real : NULL, id, &host);
     } else if (verdict == BIND_META_RECORD) {
