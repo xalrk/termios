@@ -2056,7 +2056,7 @@ static bool bind_point_settled(struct fakefs_db *fs, const char *path, bool sett
 
 /* Gives the mount point at linux_path, whose entry is *point, to the login
  * user, unless it is at no place of theirs (for_owner; nothing is recorded
- * then, so that other places can be added later), that was done before, 
+ * then, so that other places can be added later), that was done before,
  * or the entry is no longer what mounting itself wrote: root's, with one of its four modes. Returns whether *point
  * changed. In a database transaction. */
 static bool bind_point_own(struct fakefs_db *fs, const char *linux_path, bool for_owner, struct ish_stat *point) {
