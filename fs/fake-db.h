@@ -41,6 +41,15 @@ struct fakefs_db {
     struct fakefs_cache *cache;
     bool txn_open;  // BEGIN has run in this section
     bool txn_dirty; // the section changed the database
+    // The errno of a change this section could not make for want of space, or
+    // 0. The rest of its changes are skipped, and it ends as a rollback.
+    int failed;
+    // Room for the write-ahead log (fs/fake-db.c); with lock held.
+    int wal_fd;            // -1 without
+    int wal_page_size;
+    uint64_t wal_used;     // bytes, after the last commit
+    uint64_t wal_reserved; // bytes of the file that have their blocks
+    bool no_room;          // new names are refused
 };
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd);
@@ -56,8 +65,13 @@ void fake_db_undo(struct fakefs_db *fs);
 // called inside one.
 void db_begin_read(struct fakefs_db *fs);
 void db_begin_write(struct fakefs_db *fs);
-void db_commit(struct fakefs_db *fs);
+// Returns 0, or an errno when the database took none of the section's changes
+// for want of space. Who changed the host's files then changes them back.
+int db_commit(struct fakefs_db *fs);
 void db_rollback(struct fakefs_db *fs);
+// Whether there is room for the entry of a new name. Call in a write section,
+// before the host's file is made; ENOSPC is the answer to the guest if not.
+bool fake_db_has_room(struct fakefs_db *fs);
 // Starts the SQL transaction of a read section now. Read sections start it
 // only when a statement runs, as a cache hit needs none; code that steps its
 // own statements calls this first.
@@ -97,6 +111,7 @@ typedef uint64_t inode_t;
 
 inode_t path_get_inode(struct fakefs_db *fs, const char *path);
 bool path_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *stat, uint64_t *inode);
+// 0 when there was no space for it: db_commit then tells the error.
 inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *stat);
 
 bool inode_read_stat_if_exist(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat);

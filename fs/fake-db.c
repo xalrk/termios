@@ -1,17 +1,34 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE // fallocate
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include "kernel/errno.h"
 #include "debug.h"
 #include "misc.h"
 #include "fs/fake-db.h"
 
+// A guest can fill the disk, so an error for want of space is an answer to it:
+// the section is marked and ends as a rollback. What is left for the end of the
+// app are a damaged database and mistakes of our own.
 static void db_check_error(struct fakefs_db *fs) {
     int errcode = sqlite3_errcode(fs->db);
+    int host = sqlite3_system_errno(fs->db);
+    if (errcode == SQLITE_FULL || ((errcode & 0xff) == SQLITE_IOERR && (host == ENOSPC || host == EDQUOT))) {
+        if (fs->failed == 0)
+            printk("fakefs: no space for a change of the database\n");
+        fs->failed = _ENOSPC;
+        return;
+    }
     switch (errcode) {
         case SQLITE_OK:
         case SQLITE_ROW:
@@ -30,6 +47,10 @@ static void db_check_error(struct fakefs_db *fs) {
 // Returns SQLITE_ROW or SQLITE_DONE, or SQLITE_BUSY once the retries are
 // used up. A result the cache may keep needs ROW or DONE.
 static int db_step_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+    // SQLite may have rolled the transaction back with the change that failed.
+    // Another one would be committed by itself: half of what the section does.
+    if (fs->failed != 0 && !sqlite3_stmt_readonly(stmt))
+        return SQLITE_FULL;
     for (int attempt = 0; attempt < DB_RETRY_MAX; attempt++) {
         int err = sqlite3_step(stmt);
         if (err == SQLITE_ROW || err == SQLITE_DONE || err == SQLITE_OK)
@@ -563,8 +584,105 @@ void db_ensure_txn(struct fakefs_db *fs) {
     }
 }
 
+/* ===== Room for the write-ahead log =====
+ *
+ * A commit appends the pages it changed to the log (meta.db-wal). On a full
+ * disk that fails, and SQLite rolls the transaction back as part of the failed
+ * COMMIT (only after SQLITE_BUSY can a COMMIT be tried again), while the host's
+ * file has its new name already. So the log has blocks past its end that are
+ * its own: allocated without changing the file's size, they are seen by no one,
+ * neither in the guest nor in a copy, and no other program can take them. SQLite
+ * writes over them, and keeps the file, with its blocks, when it starts the log
+ * anew after a checkpoint. It deletes the file when the last connection closes.
+ *
+ * Each write section starts by looking whether WAL_ROOM_LOW is left, and
+ * allocates up to WAL_ROOM more when it is not. On a disk without space for
+ * that new names are refused (fake_db_has_room), which leaves the rest to
+ * removals, renames, and changes of mode. On a full disk the log cannot be
+ * copied into a database that has to grow, so it is not started anew, and these
+ * can use up the rest too: then a section fails as a whole (fs->failed).
+ *
+ * Where the host's file system cannot allocate, nothing is refused. */
+#define WAL_ROOM (4 << 20)
+#define WAL_ROOM_LOW (2 << 20)
+#define WAL_ROOM_LEAVE (4 << 20) // stays free on the disk
+#define WAL_CHECKPOINT_PAGES 1000 // as SQLite's own hook, which this replaces
+
+static int wal_committed(void *data, sqlite3 *db, const char *name, int pages) {
+    struct fakefs_db *fs = data;
+    // sqlite.org/walformat.html: a header of 32 bytes, and 24 for each page.
+    fs->wal_used = 32 + (uint64_t) pages * (fs->wal_page_size + 24);
+    if (pages >= WAL_CHECKPOINT_PAGES)
+        sqlite3_wal_checkpoint(db, name);
+    return SQLITE_OK;
+}
+
+// 0, _ENOSPC, or another error where it cannot be done.
+static int wal_allocate(int fd, uint64_t end) {
+#ifdef __APPLE__
+    struct stat stat;
+    if (fstat(fd, &stat) < 0)
+        return errno_map();
+    uint64_t have = (uint64_t) stat.st_blocks * 512;
+    if (have >= end)
+        return 0;
+    fstore_t store = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = (off_t) (end - have)};
+    return fcntl(fd, F_PREALLOCATE, &store) < 0 ? errno_map() : 0;
+#else
+    // FALLOC_FL_KEEP_SIZE
+    return fallocate(fd, 1, 0, (off_t) end) < 0 ? errno_map() : 0;
+#endif
+}
+
+static void wal_make_room(struct fakefs_db *fs) {
+    if (fs->wal_fd < 0)
+        return;
+    if (fs->wal_reserved >= fs->wal_used + WAL_ROOM_LOW) {
+        fs->no_room = false;
+        return;
+    }
+    uint64_t end = fs->wal_used + WAL_ROOM;
+    uint64_t more = end - (fs->wal_reserved < fs->wal_used ? fs->wal_used : fs->wal_reserved);
+    struct statvfs disk;
+    int err = _ENOSPC;
+    if (fstatvfs(fs->wal_fd, &disk) < 0 || (uint64_t) disk.f_bavail * disk.f_frsize >= more + WAL_ROOM_LEAVE)
+        err = wal_allocate(fs->wal_fd, end);
+    if (err == 0)
+        fs->wal_reserved = end;
+    else if (err != _ENOSPC && err != _EDQUOT) {
+        close(fs->wal_fd);
+        fs->wal_fd = -1;
+    }
+    fs->no_room = err == _ENOSPC || err == _EDQUOT;
+}
+
+static void wal_room_init(struct fakefs_db *fs, const char *db_path) {
+    char path[PATH_MAX];
+    struct stat stat;
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(fs->db, "pragma page_size", -1, &stmt, NULL) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+        fs->wal_page_size = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    if (fs->wal_page_size == 0 || snprintf(path, sizeof(path), "%s-wal", db_path) >= (int) sizeof(path))
+        return;
+    // SQLite has its locks on the other two files, so that closing this one
+    // takes none away.
+    fs->wal_fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fs->wal_fd < 0)
+        return;
+    if (fstat(fs->wal_fd, &stat) == 0)
+        fs->wal_used = (uint64_t) stat.st_size;
+    sqlite3_wal_hook(fs->db, wal_committed, fs);
+    wal_make_room(fs);
+}
+
+bool fake_db_has_room(struct fakefs_db *fs) {
+    return !fs->no_room && fs->failed == 0;
+}
+
 void db_begin_read(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
+    fs->failed = 0;
     fs->txn_dirty = false;
     fs->txn_open = false;
     if (fs->cache == NULL)
@@ -576,7 +694,9 @@ void db_begin_read(struct fakefs_db *fs) {
 }
 void db_begin_write(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
+    fs->failed = 0;
     fs->txn_dirty = false;
+    wal_make_room(fs);
     db_exec_reset(fs, fs->stmt.begin_immediate);
     fs->txn_open = true;
     // The transaction has the write lock: what the header says now holds
@@ -588,22 +708,29 @@ void db_begin_write(struct fakefs_db *fs) {
         fs->cache->changes = sqlite3_total_changes(fs->db);
     }
 }
-void db_commit(struct fakefs_db *fs) {
-    if (fs->txn_open)
+int db_commit(struct fakefs_db *fs) {
+    // Not after a change that failed: the others alone are not the section's.
+    if (fs->txn_open && fs->failed == 0)
         db_exec_reset(fs, fs->stmt.commit);
+    int err = fs->failed;
+    if (err != 0)
+        fake_db_undo(fs);
     // A commit that did not finish leaves the transaction open; what it
     // read and wrote may never reach the database.
-    if (fs->cache != NULL && !sqlite3_get_autocommit(fs->db))
+    if (fs->cache != NULL && (err != 0 || !sqlite3_get_autocommit(fs->db)))
         cache_forget_all(fs->cache);
     else if (fs->cache != NULL && fs->txn_dirty)
         wal_note_commit(fs);
     fs->txn_open = false;
     sqlite3_mutex_leave(fs->lock);
+    return err;
 }
 void db_rollback(struct fakefs_db *fs) {
-    if (fs->txn_open)
+    if (fs->failed != 0)
+        fake_db_undo(fs);
+    else if (fs->txn_open)
         db_exec_reset(fs, fs->stmt.rollback);
-    if (fs->cache != NULL && (fs->txn_dirty || !sqlite3_get_autocommit(fs->db)))
+    if (fs->cache != NULL && (fs->txn_dirty || fs->failed != 0 || !sqlite3_get_autocommit(fs->db)))
         cache_forget_all(fs->cache);
     fs->txn_open = false;
     sqlite3_mutex_leave(fs->lock);
@@ -701,6 +828,9 @@ inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *sta
     sqlite3_bind_int64(fs->stmt.path_create_stat, 1, (sqlite3_int64) fs->last_inode);
     sqlite3_bind_blob(fs->stmt.path_create_stat, 2, stat, sizeof(*stat), SQLITE_TRANSIENT);
     bool done = sql_change(fs, fs->stmt.path_create_stat);
+    // The last number is another file's.
+    if (fs->failed != 0)
+        return 0;
     inode_t inode = sqlite3_last_insert_rowid(fs->db);
     fs->last_inode = inode;
     // insert or replace into paths values (?, last_insert_rowid())
@@ -976,6 +1106,8 @@ int inode_xattr_remove(struct fakefs_db *fs, inode_t inode, const char *name) {
 }
 
 ssize_t db_finish(struct fakefs_db *fs, ssize_t res) {
+    if (res >= 0 && fs->failed != 0)
+        res = fs->failed;
     bool forget = res < 0 && fs->txn_dirty;
     if (res >= 0 && fs->txn_open) {
         int rc = xattr_step(fs, fs->stmt.commit);
@@ -1029,6 +1161,11 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->opened = 0;
     fs->txn_open = false;
     fs->txn_dirty = false;
+    fs->failed = 0;
+    fs->wal_fd = -1;
+    fs->wal_page_size = 0;
+    fs->wal_used = fs->wal_reserved = 0;
+    fs->no_room = false;
     memset(&fs->stmt, 0, sizeof(fs->stmt));
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
     if (err != SQLITE_OK) {
@@ -1159,6 +1296,7 @@ prepared:
     // Without memory for the cache the mount works as it did without one.
     if (fake_db_cache_enabled())
         fs->cache = cache_new();
+    wal_room_init(fs, db_path);
     return 0;
 
 init_fail:
@@ -1199,6 +1337,9 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.xattr_remove);
         cache_free(fs->cache);
         fs->cache = NULL;
+        if (fs->wal_fd >= 0)
+            close(fs->wal_fd);
+        fs->wal_fd = -1;
         return sqlite3_close(fs->db);
     }
     return SQLITE_OK;
