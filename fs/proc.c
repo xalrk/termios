@@ -288,6 +288,10 @@ static const struct fd_ops proc_mounts_fdops = {
     .close = proc_mounts_close,
 };
 
+bool proc_fd_is_mounts(struct fd *fd) {
+    return fd->ops == &proc_mounts_fdops;
+}
+
 static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char *buf, size_t bufsize) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);
