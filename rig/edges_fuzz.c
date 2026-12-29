@@ -553,6 +553,38 @@ static void endless_line(void) {
     close(slave), close(master);
 }
 
+// What a process has the kernel look at when it ends may lie past the end of a
+// mapped file: that ended the kernel.
+static void *wait_forever(void *unused) {
+    (void) unused;
+    for (;;)
+        pause();
+    return NULL;
+}
+static void ends_past_a_file(void) {
+    char name[] = "past-XXXXXX";
+    int fd = mkstemp(name);
+    CHECK(fd >= 0 && write(fd, "short", 5) == 5, "a short file");
+    for (int kind = 0; kind < 6; kind++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *memory = mmap(NULL, 0x10000, PROT_READ | PROT_WRITE, kind & 1 ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+            pthread_t thread;
+            if (memory == MAP_FAILED || (kind >= 2 && pthread_create(&thread, NULL, wait_forever, NULL) != 0))
+                _exit(1);
+            syscall(SYS_set_robust_list, memory + 0x8000, 24);
+            syscall(SYS_set_tid_address, memory + 0x9000);
+            if (kind >= 4)
+                kill(getpid(), SIGKILL);
+            _exit(0);
+        }
+        int status = status_in_time(pid);
+        CHECK(status == (kind >= 4 ? SIGKILL : 0), "the end of a process with its lists past a file");
+    }
+    unlink(name);
+    close(fd);
+}
+
 // A set of signals has eight bytes.
 static void sizes_of_signal_sets(void) {
     static const size_t sizes[] = {0, 4, 7, 9, 16, 128, 0x7ffffff8};
@@ -570,7 +602,7 @@ static void sizes_of_signal_sets(void) {
         CHECK(size > 8 ? result == -1 && errno == EINVAL : result == 0, "rt_sigpending with another size");
         for (size_t at = size > 8 ? 0 : size; at < sizeof(set); at++)
             if (((unsigned char *) set)[at] != 0xff) {
-                CHECK(false, "rt_sigpending wrote more than asked for");
+                CHECK(0, "rt_sigpending wrote more than asked for");
                 break;
             }
         memset(set, 0, sizeof(set));
@@ -686,6 +718,7 @@ int main(void) {
     access_taken_while_read();
     endless_line();
     sizes_of_signal_sets();
+    ends_past_a_file();
     huge_messages();
     settings_under_poll();
     if (failures == 0)
