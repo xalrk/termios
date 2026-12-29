@@ -40,7 +40,7 @@ grep -q "sudo termios setup run-file $T/profiles/asks.sh\$" "$T/out" || fail "ru
 setup --dry-run apply asks || fail "dry run"
 grep -q 'the plan' "$T/out" || fail "dry run without a plan"
 
-# base offers the shell the user has, or else root's, and not always ash.
+# base offers root's present shell, whatever the user has.
 printf '#!/bin/sh\necho 0\n' > "$T/bin/id"
 cat > "$T/bin/awk" <<STUB
 #!/bin/sh
@@ -63,9 +63,9 @@ offers() { # ROOT'S USER'S EXPECTED
     grep -q "login shell: $3;" "$T/out" || fail "root has $1, the user $2: not $3"
 }
 offers /bin/ash /bin/ash ash
-offers /bin/sh /bin/zsh zsh
+offers /bin/sh /bin/zsh ash
 offers /bin/bash /bin/ash bash
-offers /bin/zsh /bin/bash bash
+offers /bin/zsh /bin/bash zsh
 printf '#!/bin/sh\necho 1000\n' > "$T/bin/id"
 
 # The hint at login names the command that works for that user.

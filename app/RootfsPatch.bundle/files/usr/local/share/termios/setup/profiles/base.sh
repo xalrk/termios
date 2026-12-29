@@ -23,16 +23,14 @@ base_release() {
     esac
 }
 
-# The shell offered: bash or zsh where the user has it already, or root, whose
-# shell an earlier run set; else ash. Enter then changes nothing.
+# The shell offered: root's present one, since root's is always changed. Enter
+# then leaves it as it is.
 base_current_shell() {
-    for _u in "$TS_USER" root; do
-        case $(ts_passwd_field "$_u" 7) in
-            */bash) echo bash; return ;;
-            */zsh) echo zsh; return ;;
-        esac
-    done
-    echo ash
+    case $(ts_passwd_field root 7) in
+        */bash) echo bash ;;
+        */zsh) echo zsh ;;
+        *) echo ash ;;
+    esac
 }
 
 base_questions() {
