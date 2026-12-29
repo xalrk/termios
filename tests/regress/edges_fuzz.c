@@ -10,7 +10,10 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ipc.h>
+#include <sys/mman.h>
 #include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -129,6 +132,30 @@ static void stopped_waits(void) {
     }
 }
 
+// An attachment ends with the last of its pages, and shmdt takes away those of
+// one attachment only.
+static int attached(int id) {
+    struct shmid_ds ds;
+    return shmctl(id, IPC_STAT, &ds) == 0 ? (int) ds.shm_nattch : -1;
+}
+static void attachments(void) {
+    int one = shmget(IPC_PRIVATE, 4096, 0600), five = shmget(IPC_PRIVATE, 5 * 4096, 0600);
+    char *room = mmap(NULL, 16 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(one >= 0 && five >= 0 && room != MAP_FAILED, "shmget and mmap");
+    CHECK(shmat(one, room + 2 * 4096, SHM_REMAP) == room + 2 * 4096 && attached(one) == 1, "shmat");
+    CHECK(shmat(five, room, SHM_REMAP) == room && attached(five) == 1, "shmat over an attachment");
+    CHECK(attached(one) == 0, "an attachment that another took the place of");
+    CHECK(shmdt(room + 2 * 4096) == -1 && errno == EINVAL, "shmdt of an attachment that is gone");
+    CHECK(shmat(five, room + 3 * 4096, SHM_REMAP) == room + 3 * 4096 && attached(five) == 2, "the segment a second time");
+    CHECK(shmdt(room) == 0 && attached(five) == 1, "shmdt of the first");
+    room[4 * 4096] = 'x';
+    CHECK(room[4 * 4096] == 'x' && munmap(room + 3 * 4096, 5 * 4096) == 0 && attached(five) == 0, "munmap of the second");
+    CHECK(semctl(-1, 0, SETVAL, -1) == -1 && errno == ERANGE, "SETVAL of a negative value");
+    shmctl(one, IPC_RMID, NULL);
+    shmctl(five, IPC_RMID, NULL);
+    munmap(room, 16 * 4096);
+}
+
 // POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
 // eventfds; a socket other than TCP's has POLLWRBAND too.
 static int polled(int fd, int events) {
@@ -173,6 +200,7 @@ int main(void) {
     full_fifo();
     ended_input();
     stopped_waits();
+    attachments();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
     return failures != 0;

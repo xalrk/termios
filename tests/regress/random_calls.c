@@ -518,6 +518,30 @@ static void end_children(void) {
             kill(atoi(at), SIGKILL);
 }
 
+// Those that do not end; with -d it stays, to be looked at from outside.
+static void show_children(void) {
+    char name[64], line[600];
+    printf("LEFT %llu: a process does not end after SIGKILL\n", seed);
+    snprintf(name, sizeof(name), "/proc/self/task/%d/children", getpid());
+    int file = open(name, O_RDONLY);
+    ssize_t len = file >= 0 ? read(file, line, sizeof(line) - 1) : 0;
+    close(file);
+    line[len > 0 ? len : 0] = 0;
+    printf("children (%d): %s\n", file, line);
+    char *next = line;
+    for (int pid; (pid = strtol(next, &next, 10)) > 0;) {
+        char status[600];
+        snprintf(name, sizeof(name), "/proc/%d/stat", pid);
+        file = open(name, O_RDONLY);
+        len = file >= 0 ? read(file, status, sizeof(status) - 1) : 0;
+        close(file);
+        printf("%.*s\n", (int) (len > 0 ? len : 0), status);
+    }
+    fflush(stdout);
+    while (show)
+        pause();
+}
+
 int main(int argc, char **argv) {
     int option;
     while ((option = getopt(argc, argv, "dgk:n:t")) != -1) {
@@ -590,7 +614,7 @@ int main(int argc, char **argv) {
             }
         }
         if (waits == 1000)
-            printf("LEFT %llu: a process does not end after SIGKILL\n", seed);
+            show_children();
         nftw(folder, remove_one, 20, FTW_DEPTH | FTW_PHYS | FTW_MOUNT);
         printf("done %llu at %d\n", seed, shared->made);
         fflush(stdout);

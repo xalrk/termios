@@ -27,6 +27,9 @@ class Runner:
         self.seeds = self.calls = 0
 
     def run(self, worker, arguments, limit):
+        # The calls are root's, and what they did to the file system stays.
+        if self.options.before:
+            subprocess.run(['sh', '-c', self.options.before.replace('{}', str(worker))], stdin=subprocess.DEVNULL, check=False)
         command = shlex.split(self.options.guest.replace('{}', str(worker))) + ['-g'] + [str(a) for a in arguments]
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as process:
@@ -157,6 +160,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--guest', required=True)
     parser.add_argument('--workers', type=int, default=1)
+    parser.add_argument('--before', help='shell command to run before each start of the emulator')
     parser.add_argument('--batch', type=int, default=20)
     parser.add_argument('--calls', type=int, default=200)
     parser.add_argument('--minutes', type=float, default=1)
