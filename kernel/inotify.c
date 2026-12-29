@@ -30,7 +30,7 @@ fd_t sys_inotify_init1(int_t flags) {
     struct fsnotify_group *group = fsnotify_group_new();
     if (IS_ERR(group))
         return PTR_ERR(group);
-    struct fd *fd = adhoc_fd_create(&inotify_ops);
+    struct fd *fd = adhoc_fd_create_named(&inotify_ops, "inotify");
     if (fd == NULL) {
         fsnotify_group_close(group);
         return _ENOMEM;

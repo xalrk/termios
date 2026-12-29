@@ -1115,7 +1115,7 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags) {
     if (clock_is_alarm(clockid) && !superuser())
         return _EPERM;
 
-    struct fd *fd = adhoc_fd_create(&timerfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&timerfd_ops, "[timerfd]");
     if (fd == NULL)
         return _ENOMEM;
 

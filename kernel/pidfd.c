@@ -26,7 +26,7 @@ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
     if ((flags & ~(O_NONBLOCK_)) || pid <= 0)
         return _EINVAL;
 
-    struct fd *fd = adhoc_fd_create(&pidfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&pidfd_ops, "[pidfd]");
     if (fd == NULL)
         return _ENOMEM;
     fd->pidfd.pid = pid;

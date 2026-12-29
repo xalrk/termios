@@ -352,6 +352,7 @@ struct mount *find_mount_and_trim_path(char *path);
 
 // adhoc fs
 struct fd *adhoc_fd_create(const struct fd_ops *ops);
+struct fd *adhoc_fd_create_named(const struct fd_ops *ops, const char *name);
 // this is for the "wtf is apple smoking" section
 bool is_adhoc_fd(struct fd *fd);
 

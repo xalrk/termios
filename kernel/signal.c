@@ -1988,7 +1988,7 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
         fd->data = (void *)(uintptr_t)mask;
         return fd_no;
     }
-    struct fd *fd = adhoc_fd_create(&signalfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&signalfd_ops, "[signalfd]");
     if (fd == NULL)
         return _ENOMEM;
     fd->data = (void *)(uintptr_t)mask;
