@@ -417,6 +417,8 @@ static void sock_send_unconnected(struct fd *sock) {
 static long sock_get_timeout_ms(int real_fd, int optname);
 static long monotonic_ms(void);
 static int sock_wait_for(struct fd *sock, short events, int timeout_opt);
+static bool sock_wait_over(void);
+static bool sock_listening(struct fd *sock);
 
 static bool sock_is_tcp(struct fd *sock) {
     return sock->socket.type == SOCK_STREAM_ &&
@@ -435,6 +437,80 @@ static bool sock_wait_over(void) {
     bool pending = task_signal_pending(current);
     unlock(&sighand->lock);
     return pending;
+}
+
+// One wait of sock_host_wait, with SIGUSR1 let in by waiting.
+static int sock_host_wait_once(int fd, bool writes, const struct timespec *timeout, const sigset_t *waiting) {
+#ifdef __APPLE__
+    // There is no ppoll; and descriptors go past FD_SETSIZE.
+    int32_t few[FD_SETSIZE / 32] = {0}, *set = few;
+    if (fd >= FD_SETSIZE && (set = calloc(fd / 32 + 1, sizeof(*set))) == NULL)
+        return ENOMEM;
+    set[fd / 32] |= (int32_t) (1u << (fd % 32));
+    int ready = pselect(fd + 1, writes ? NULL : (fd_set *) set, writes ? (fd_set *) set : NULL, NULL,
+            timeout, waiting);
+    int err = ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
+    if (set != few)
+        free(set);
+    return err;
+#else
+    struct pollfd wanted = {.fd = fd, .events = writes ? POLLOUT : POLLIN};
+    struct timespec left = timeout != NULL ? *timeout : (struct timespec) {0};
+    int ready = (int) syscall(SYS_ppoll, &wanted, 1, timeout != NULL ? &left : NULL, waiting, 8L);
+    return ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
+#endif
+}
+
+// Before a host call on a socket that would wait: waits until the socket is
+// ready, a signal is there, or the time of timeout_opt is over. SIGUSR1 is kept
+// back but for the wait itself: one that came between a look for signals and a
+// host call that waits was lost, and a program told to end stayed in the call.
+// Returns 0, or EINTR, EAGAIN or another error code of the host. A socket with
+// another host socket behind it now (net.listen off, or shutdown of a
+// listener, for which accepts) is ready: the call has the answer.
+static int sock_host_wait(struct fd *sock, bool writes, bool accepts, int timeout_opt) {
+    sigset_t usr1, old, waiting;
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &usr1, &old);
+    waiting = old;
+    sigdelset(&waiting, SIGUSR1);
+    long limit_ms = sock_get_timeout_ms(sock->real_fd, timeout_opt), start_ms = limit_ms > 0 ? monotonic_ms() : 0;
+    int err;
+    current->blocking = true;
+    for (;;) {
+        if (sock_wait_over()) {
+            err = EINTR;
+            break;
+        }
+        if (sock_revoked(sock) || (accepts && !sock_listening(sock))) {
+            err = 0;
+            break;
+        }
+        // Being cut off sends no signal, so such a socket is looked at again.
+        long wait_ms = sock->socket.listen_exposed ? 1000 : -1;
+        if (limit_ms > 0) {
+            long left_ms = start_ms + limit_ms - monotonic_ms();
+            if (left_ms <= 0) {
+                err = EAGAIN;
+                break;
+            }
+            if (wait_ms < 0 || left_ms < wait_ms)
+                wait_ms = left_ms;
+        }
+        struct timespec timeout = {wait_ms / 1000, wait_ms % 1000 * 1000000};
+        err = sock_host_wait_once(sock->real_fd, writes, wait_ms >= 0 ? &timeout : NULL, &waiting);
+        if (err != EAGAIN)
+            break;
+    }
+    current->blocking = false;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return err;
+}
+
+static bool sock_host_waits(struct fd *sock) {
+    int flags = fcntl(sock->real_fd, F_GETFL);
+    return flags >= 0 && !(flags & O_NONBLOCK);
 }
 
 // Darwin refuses an AF_LOCAL datagram with ENOBUFS when its receiver has no
@@ -1584,51 +1660,6 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     return err;
 }
 
-// Before a listener's accept, which may wait: until a connection is there, or
-// a signal, for which SIGUSR1 is kept back but for the wait itself (one that
-// came just before accept waited was lost). Returns 0, or a host's error code.
-static int sock_accept_wait(struct fd *sock) {
-    int fd = sock->real_fd, flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || flags & O_NONBLOCK)
-        return 0;
-    sigset_t usr1, old, waiting;
-    sigemptyset(&usr1);
-    sigaddset(&usr1, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &usr1, &old);
-    waiting = old;
-    sigdelset(&waiting, SIGUSR1);
-    int err = 0;
-    // A listener shut down meanwhile has another host socket (sys_shutdown),
-    // on which only accept has an answer.
-    if (sock_wait_over()) {
-        err = EINTR;
-    } else if (sock_listening(sock)) {
-        long timeout_ms = sock_get_timeout_ms(fd, SO_RCVTIMEO);
-        struct timespec timeout = {timeout_ms / 1000, timeout_ms % 1000 * 1000000};
-        current->blocking = true;
-#ifdef __APPLE__
-        // No ppoll; and descriptors go past FD_SETSIZE.
-        int32_t few[FD_SETSIZE / 32] = {0}, *set = few;
-        if (fd >= FD_SETSIZE)
-            set = calloc(fd / 32 + 1, sizeof(*set));
-        if (set != NULL) {
-            set[fd / 32] |= (int32_t) (1u << (fd % 32));
-            int ready = pselect(fd + 1, (fd_set *) set, NULL, NULL, timeout_ms > 0 ? &timeout : NULL, &waiting);
-            err = ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
-            if (set != few)
-                free(set);
-        }
-#else
-        struct pollfd ready = {.fd = fd, .events = POLLIN};
-        int count = (int) syscall(SYS_ppoll, &ready, 1, timeout_ms > 0 ? &timeout : NULL, &waiting, 8L);
-        err = count > 0 ? 0 : count == 0 ? EAGAIN : errno;
-#endif
-        current->blocking = false;
-    }
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return err;
-}
-
 int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1651,7 +1682,7 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     do {
         sockrestart_begin_listen_wait(sock);
         client = -1;
-        errno = sock_accept_wait(sock);
+        errno = sock_host_waits(sock) ? sock_host_wait(sock, false, true, SO_RCVTIMEO) : 0;
         if (errno == 0)
             client = accept(sock->real_fd,
                     sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
@@ -3761,13 +3792,20 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
     if (fd_is_netlink_stub(fd)) return netlink_receive(fd, buf, size, 0);
     if (sock_revoked(fd))
         return _ENETDOWN;
+    if (size == 0)
+        return 0;
     int err;
     int eintr_count = 0;
     for (;;) {
-        bool counted = receive_begins(fd);
-        ssize_t res = read(fd->real_fd, buf, size);
-        receive_ends(fd, counted);
+        ssize_t res = host_recvfrom(fd, buf, size, MSG_DONTWAIT, NULL, NULL);
         if (res >= 0) { err = (int)res; break; }
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && sock_host_waits(fd)) {
+            errno = sock_host_wait(fd, false, false, SO_RCVTIMEO);
+            if (errno == 0 && sock_revoked(fd))
+                return _ENETDOWN;
+            if (errno == 0)
+                continue;
+        }
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;
         // EINTR: only surface to guest if there is actually a pending signal

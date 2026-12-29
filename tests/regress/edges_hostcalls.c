@@ -526,8 +526,10 @@ static void signal_at_the_door(void) {
     int locked = open("lock", O_CREAT | O_RDWR, 0644);
     CHECK(flock(locked, LOCK_EX) == 0, "a lock");
     atomic_int *here = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    static const char *const calls[] = {"accept", "flock"};
-    for (int call = 0; call < 2; call++) {
+    static const char *const calls[] = {"accept", "flock", "read"};
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "a pair");
+    for (int call = 0; call < 3; call++) {
         int stuck = 0;
         for (int i = 0; i < 400 && stuck < 3; i++) {
             *here = 0;
@@ -537,8 +539,10 @@ static void signal_at_the_door(void) {
                 *here = 1;
                 if (call == 0)
                     accept(listener, NULL, NULL);
-                else
+                else if (call == 1)
                     flock(again, LOCK_EX);
+                else
+                    call = (int) read(pair[0], &again, 1);
                 _exit(1);
             }
             while (*here == 0)
@@ -562,6 +566,8 @@ static void signal_at_the_door(void) {
         }
     }
     munmap(here, 4096);
+    close(pair[0]);
+    close(pair[1]);
     close(locked);
     close(listener);
     unlink("lock");
