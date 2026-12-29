@@ -60,6 +60,13 @@ static inline bool guest_partial_record_kept(int result, bool folder_there, doub
     return age >= 0 && age < GUEST_PARTIAL_KEEP_SECONDS;
 }
 
+// Whether the user is told at the next start that an import did not finish.
+// The app deletes the copy iOS made for an import once the import is
+// complete, so when that copy is gone only the record was left behind.
+static inline bool guest_import_unfinished(bool ios_copy, bool ios_copy_there) {
+    return !ios_copy || ios_copy_there;
+}
+
 // Gives the finished item at partial the name path, in the same folder,
 // unless something has that name by now (_EEXIST): that is never replaced.
 static inline int guest_partial_publish(const char *partial, const char *path) {

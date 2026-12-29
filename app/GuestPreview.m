@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #import "GuestPolicy.h"
 #import "GuestWebNavigation.h"
 #include "PageLimits.h"
@@ -346,14 +347,18 @@ static NSString *const console_script =
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
     bool can_show = !self.closing && !self.run.closeWhenDone && self.view.window != nil &&
-            self.presentedViewController == nil && self.navigationController.presentedViewController == nil &&
+            !guest_consent_showing() && self.presentedViewController == nil &&
+            self.navigationController.presentedViewController == nil &&
             !self.navigationController.isBeingPresented && !self.navigationController.isBeingDismissed;
     // An alert that went away without a button has answered no already.
     if (_questions.showing && self.answer == nil)
         [self questionAnswered:false];
     enum page_question question = page_question_next(&_questions, CACurrentMediaTime(), can_show);
     if (question == PAGE_QUESTION_NO) {
-        completionHandler(NO);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (PAGE_QUESTION_UNSEEN_DELAY * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            completionHandler(NO);
+        });
         return;
     }
     NSString *host = frame.securityOrigin.host.length > 0 ? frame.securityOrigin.host : webView.URL.host;
@@ -377,7 +382,14 @@ static NSString *const console_script =
     add(@"OK", UIAlertActionStyleDefault, YES, false);
     if (question == PAGE_QUESTION_ASK_OR_STOP)
         add(@"Stop Questions from This Page", UIAlertActionStyleDestructive, NO, true);
-    [self presentViewController:alert animated:YES completion:nil];
+    UIAlertAction *ok = alert.actions[1];
+    ok.enabled = NO;
+    [self presentViewController:alert animated:YES completion:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (PAGE_QUESTION_OK_DELAY * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{
+            ok.enabled = YES;
+        });
+    }];
 }
 
 - (void)questionAnswered:(bool)stop {

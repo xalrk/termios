@@ -91,6 +91,9 @@ static NSString *numbered_name(NSString *name, NSUInteger number) {
 struct copy_context {
     // Retained by the caller for the whole copy.
     __unsafe_unretained bool (^cancelled)(void);
+    // Whether the caller keeps a record of the import itself, by which the
+    // user is told when it did not finish (record_imports).
+    bool recorded;
 };
 
 // Owners are never changed: what is made belongs to the current task's
@@ -254,6 +257,11 @@ static int copy_tree(NSString *host, NSString *guest, int depth, const struct co
 // made, and the record goes when the import ends. What is left of an import
 // that iOS cut short is removed at the next start, by these records alone, as
 // the user it was written as: a file a program gave such a name stays.
+//
+// The same file records each import into the Inbox from the moment it is
+// asked for, with the file's own name and the copy iOS made of it, until its
+// result is known. A record left by an earlier launch is an import nobody
+// heard of again: the user is told once a window is active.
 
 static NSString *this_launch(void) {
     static NSString *launch;
@@ -290,9 +298,11 @@ static void change_partial_records(void (^change)(NSMutableArray<NSDictionary *>
     }
 }
 
-static void record_partial(NSString *path) {
-    NSDictionary *record = @{@"path": path, @"uid": @(current->euid), @"gid": @(current->egid),
-            @"date": NSDate.date, @"launch": this_launch()};
+// name: the file's own, when no other record of the import has it.
+static void record_partial(NSString *path, NSString *name) {
+    NSMutableDictionary *record = [@{@"path": path, @"uid": @(current->euid), @"gid": @(current->egid),
+            @"date": NSDate.date, @"launch": this_launch()} mutableCopy];
+    record[@"name"] = name;
     change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
         [records addObject:record];
     });
@@ -318,7 +328,7 @@ static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *n
     char partial_name[GUEST_PARTIAL_NAME_SIZE];
     guest_partial_name(random, partial_name);
     NSString *partial = join_guest_path(guest_dir, @(partial_name));
-    record_partial(partial);
+    record_partial(partial, context->recorded ? nil : name);
     bool created = false;
     NSString *failure = nil;
     int err = copy_tree(source.path, partial, 0, context, &created, &failure);
@@ -354,8 +364,8 @@ static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *n
 }
 
 static NSString *copy_coordinated(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
-        bool (^cancelled)(void), NSString **error) {
-    struct copy_context context = {.cancelled = cancelled};
+        bool recorded, bool (^cancelled)(void), NSString **error) {
+    struct copy_context context = {.cancelled = cancelled, .recorded = recorded};
     if (!coordinate)
         return copy_into_guest(source, guest_dir, name, &context, error);
     // Reading under coordination waits for other writers and makes file
@@ -391,7 +401,7 @@ static NSString *copy_coordinated(NSURL *source, NSString *guest_dir, NSString *
 NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
         bool (^cancelled)(void), NSString **error) {
     TermiosImportTime *time = [TermiosImportTime new];
-    NSString *path = copy_coordinated(source, guest_dir, name, coordinate, cancelled, error);
+    NSString *path = copy_coordinated(source, guest_dir, name, coordinate, false, cancelled, error);
     [time end];
     return path;
 }
@@ -482,6 +492,7 @@ static dispatch_queue_t inbound_queue(void) {
 // The copy belongs to the app (Documents/Inbox or a temporary directory) and
 // is deleted once imported.
 @property BOOL owned;
+@property NSString *record; // names its record while the import is under way
 @end
 
 @implementation TermiosInboundItem
@@ -490,6 +501,41 @@ static dispatch_queue_t inbound_queue(void) {
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *warnings,
         NSArray<NSString *> *notes);
 static void record_failed_copy(NSURL *url);
+static NSURL *documents_inbox(void);
+
+// Records imports before anything is done for them (see Unfinished imports).
+// The copy iOS made is recorded by its name in Documents/Inbox, as the app's
+// folder can move with an update.
+static void record_imports(NSArray<TermiosInboundItem *> *items) {
+    NSString *inbox = documents_inbox().path;
+    NSMutableArray<NSDictionary *> *added = [NSMutableArray array];
+    for (TermiosInboundItem *item in items) {
+        item.record = NSUUID.UUID.UUIDString;
+        NSMutableDictionary *record = [@{@"import": item.record, @"launch": this_launch(), @"date": NSDate.date,
+                @"name": (item.name.length > 0 ? item.name : item.url.lastPathComponent) ?: @"a file"} mutableCopy];
+        NSURL *copy = item.owned ? item.url.URLByResolvingSymlinksInPath : nil;
+        if ([copy.URLByDeletingLastPathComponent.path isEqualToString:inbox])
+            record[@"copy"] = copy.lastPathComponent;
+        [added addObject:record];
+    }
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        [records addObjectsFromArray:added];
+    });
+}
+
+// The result of these imports is known.
+static void forget_imports(NSArray<TermiosInboundItem *> *items) {
+    NSMutableSet<NSString *> *known = [NSMutableSet set];
+    for (TermiosInboundItem *item in items)
+        [known addObject:item.record];
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSUInteger i = records.count; i > 0; i--) {
+            NSString *import = records[i - 1][@"import"];
+            if (import != nil && [known containsObject:import])
+                [records removeObjectAtIndex:i - 1];
+        }
+    });
+}
 
 static NSURL *temporary_folder(void) {
     NSURL *folder = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
@@ -614,7 +660,7 @@ static void remove_unfinished_imports(void) {
     NSMutableArray<NSDictionary *> *old = [NSMutableArray array];
     change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
         for (NSDictionary *record in records) {
-            if (![record[@"launch"] isEqual:this_launch()])
+            if (record[@"path"] != nil && ![record[@"launch"] isEqual:this_launch()])
                 [old addObject:record];
         }
     });
@@ -643,10 +689,62 @@ static void remove_unfinished_imports(void) {
         if (!kept) {
             change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
                 [records removeObject:record];
+                // The user is still to be told (tell_unfinished_imports).
+                if (record[@"name"] != nil)
+                    [records addObject:@{@"import": NSUUID.UUID.UUIDString, @"launch": record[@"launch"] ?: @"",
+                            @"date": NSDate.date, @"name": record[@"name"]}];
             });
         }
     }
     import_done(task, saved);
+}
+
+// Tells the user of imports that an earlier launch did not finish, and gives
+// the copies iOS made for them to the list of those deleted after a while.
+// On the import queue, once a window is active, so that a launch in the
+// background does not use the message up.
+static void tell_unfinished_imports(void) {
+    NSMutableArray<NSDictionary *> *old = [NSMutableArray array];
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSUInteger i = 0; i < records.count; i++) {
+            NSDictionary *record = records[i];
+            if (record[@"name"] == nil || [record[@"launch"] isEqual:this_launch()])
+                continue;
+            [old addObject:record];
+            // What it left in Linux is still to be removed.
+            if (record[@"path"] != nil) {
+                NSMutableDictionary *told = [record mutableCopy];
+                [told removeObjectForKey:@"name"];
+                records[i] = told;
+            }
+        }
+        for (NSDictionary *record in old) {
+            if (record[@"path"] == nil)
+                [records removeObject:record];
+        }
+    });
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    for (NSDictionary *record in old) {
+        NSString *name = record[@"name"], *copy_name = record[@"copy"];
+        if (![name isKindOfClass:NSString.class])
+            continue;
+        bool copied = [copy_name isKindOfClass:NSString.class] && copy_name.length > 0 &&
+                [copy_name rangeOfString:@"/"].location == NSNotFound;
+        NSURL *copy = copied ? [documents_inbox() URLByAppendingPathComponent:copy_name] : nil;
+        struct stat st;
+        bool there = copy != nil && lstat(copy.fileSystemRepresentation, &st) == 0;
+        if (!guest_import_unfinished(copied, there))
+            continue;
+        if (there)
+            record_failed_copy(copy);
+        [failures addObject:[NSString stringWithFormat:@"%@: Termios was closed before it was complete. "
+                "Import it again.", name]];
+    }
+    if (failures.count > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            show_notice(@[], failures, @[], @[]);
+        });
+    }
 }
 
 // unreadable: what could not even be read, told with the rest.
@@ -655,8 +753,9 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
         show_notice(@[], unreadable, @[], @[]);
         return;
     }
-    // From here, so that imports waiting behind another one have it too.
+    // From here, so that imports waiting behind another one have both too.
     TermiosImportTime *time = [TermiosImportTime new];
+    record_imports(items);
     NSString *user = login_user(linux_setup_launch_command());
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
@@ -703,8 +802,8 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
                     bool location = false;
                     NSURL *photo = shared_media_copy(item.url, name, &problem, &location);
                     NSString *path = photo != nil ?
-                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, nil, &error) :
-                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, nil, &error);
+                            copy_coordinated(photo, inbox, photo.lastPathComponent, false, true, nil, &error) :
+                            copy_coordinated(item.url, inbox, item.name, item.securityScoped, true, nil, &error);
                     if (photo != nil)
                         [NSFileManager.defaultManager removeItemAtURL:photo.URLByDeletingLastPathComponent error:nil];
                     if (accessing)
@@ -714,8 +813,11 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
                         [location ? warnings : notes addObject:problem];
                     if (path != nil) {
                         [landed addObject:path];
+                        // In this order: a copy that is gone tells the next
+                        // start that the import was complete.
                         if (item.owned)
                             [NSFileManager.defaultManager removeItemAtURL:item.url error:nil];
+                        forget_imports(@[item]);
                         NSString *queued_hook = nil;
                         TermiosInboxHookQueued queued = inbox_hook_arrived(path, home, &queued_hook);
                         if (queued == TermiosInboxHookWaiting) {
@@ -743,6 +845,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
             }
             import_done(importer, saved);
         }
+        forget_imports(items);
         dispatch_async(dispatch_get_main_queue(), ^{
             show_notice(landed, failures, warnings, notes);
         });
@@ -817,19 +920,29 @@ static UIWindow *foreground_window(void) {
 @interface TermiosNoticeView : UIView
 @property UILabel *label;
 @property NSString *pathToCopy;
-@property BOOL kept; // stays until it is tapped
+@property UIButton *pathButton, *closeButton; // nil for a line about the screen
+@property NSTimeInterval shownAt;
 @property (weak) UIView *above;
 @property CGFloat windowWidth; // it was laid out for
 @end
 
-static void notice_tapped_away(TermiosNoticeView *notice);
+static void notice_closed(TermiosNoticeView *notice);
 
 @implementation TermiosNoticeView
 
-- (instancetype)initWithText:(NSString *)text pathToCopy:(NSString *)pathToCopy kept:(BOOL)kept {
+- (UIButton *)addButton:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:button];
+    return button;
+}
+
+- (instancetype)initWithText:(NSString *)text pathToCopy:(NSString *)pathToCopy closes:(BOOL)closes {
     if (self = [super initWithFrame:CGRectZero]) {
         self.pathToCopy = pathToCopy;
-        self.kept = kept;
+        self.shownAt = NSProcessInfo.processInfo.systemUptime;
         self.backgroundColor = UIColor.secondarySystemBackgroundColor;
         self.layer.cornerRadius = 12;
         self.layer.borderWidth = 1;
@@ -840,34 +953,35 @@ static void notice_tapped_away(TermiosNoticeView *notice);
         self.label.textColor = UIColor.labelColor;
         self.label.text = text;
         [self addSubview:self.label];
-        self.isAccessibilityElement = YES;
-        self.accessibilityLabel = text;
         // Any change of the window's size changes this view's, and with it
         // its layout (layoutSubviews).
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin |
                 UIViewAutoresizingFlexibleRightMargin;
-        if (pathToCopy != nil || kept) {
-            self.accessibilityTraits = UIAccessibilityTraitButton;
-            self.accessibilityHint = pathToCopy == nil ? @"Closes the notice." :
-                    kept ? @"Copies the path and closes the notice." : @"Copies the path.";
-            [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
-        }
+        if (pathToCopy != nil)
+            self.pathButton = [self addButton:@"Copy Path" action:@selector(copyPath)];
+        if (closes)
+            self.closeButton = [self addButton:@"Close" action:@selector(close)];
     }
     return self;
 }
 
-- (void)tapped {
-    if (self.pathToCopy != nil)
-        [self copyPath];
-    if (self.kept)
-        notice_tapped_away(self);
+- (BOOL)takesTaps {
+    return notice_takes_taps(self.shownAt, NSProcessInfo.processInfo.systemUptime);
 }
 
 - (void)copyPath {
+    if (!self.takesTaps)
+        return;
     UIPasteboard.generalPasteboard.string = self.pathToCopy;
-    self.label.text = [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)];
-    self.accessibilityLabel = self.label.text;
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.label.text);
+    // What the notice says stays readable.
+    [self.pathButton setTitle:@"Copied" forState:UIControlStateNormal];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
+            [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)]);
+}
+
+- (void)close {
+    if (self.takesTaps)
+        notice_closed(self);
 }
 
 // The window was turned or resized: a notice that stays may live through it.
@@ -888,8 +1002,16 @@ static void notice_tapped_away(TermiosNoticeView *notice);
     CGFloat y = guest_banner_bottom(window, window.safeAreaInsets.top + 8);
     if (above.window == window)
         y = MAX(y, CGRectGetMaxY(above.frame) + 8);
-    self.frame = CGRectMake((window.bounds.size.width - width) / 2, y, width, size.height + 20);
+    // The buttons in a row of their own at the right, 44 points high.
+    CGFloat row = self.closeButton != nil ? 44 : 0, right = width - 4;
+    self.frame = CGRectMake((window.bounds.size.width - width) / 2, y, width, size.height + (row > 0 ? 10 + row : 20));
     self.label.frame = CGRectMake(12, 10, width - 24, size.height);
+    for (UIButton *button in [self.closeButton != nil ? @[self.closeButton] : @[]
+            arrayByAddingObjectsFromArray:self.pathButton != nil ? @[self.pathButton] : @[]]) {
+        CGFloat wide = MAX([button sizeThatFits:CGSizeMake(width / 2, row)].width + 16, 60);
+        button.frame = CGRectMake(right - wide, size.height + 10, wide, row);
+        right -= wide;
+    }
 }
 
 @end
@@ -898,7 +1020,7 @@ static void notice_tapped_away(TermiosNoticeView *notice);
 // here.
 static NSArray<NSString *> *waiting_landed;
 static NSMutableArray<NSString *> *waiting_failures, *waiting_warnings, *waiting_notes;
-// The notices on screen: one that stays until it is tapped, and below it one
+// The notices on screen: one that stays until it is closed, and below it one
 // that leaves by itself, whose place a new one takes.
 static __weak TermiosNoticeView *kept_notice, *brief_notice;
 
@@ -913,9 +1035,9 @@ static void take_notice_away(TermiosNoticeView *notice, double seconds) {
     });
 }
 
-static void put_notice(UIWindow *window, NSString *text, NSString *pathToCopy, BOOL kept) {
+static void put_notice(UIWindow *window, NSString *text, NSString *pathToCopy, BOOL kept, BOOL closes) {
     [(kept ? kept_notice : brief_notice) removeFromSuperview];
-    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy kept:kept];
+    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy closes:closes];
     if (kept)
         kept_notice = notice;
     else
@@ -956,31 +1078,30 @@ static void show_waiting_notice(void) {
     NSString *pathToCopy = nil;
     if (waiting_landed.count == 1) {
         pathToCopy = waiting_landed[0];
-        [lines addObject:[NSString stringWithFormat:@"Saved in Linux as %@ (tap to copy the path)",
+        [lines addObject:[NSString stringWithFormat:@"Saved in Linux as %@",
                 guest_clean_line(pathToCopy, 300)]];
     } else if (waiting_landed.count > 1) {
         pathToCopy = waiting_landed[0].stringByDeletingLastPathComponent;
-        [lines addObject:[NSString stringWithFormat:@"Saved %lu files in Linux in %@ (tap to copy the path)",
+        [lines addObject:[NSString stringWithFormat:@"Saved %lu files in Linux in %@",
                 (unsigned long) waiting_landed.count, guest_clean_line(pathToCopy, 300)]];
     }
     add_notice_lines(lines, waiting_failures, @"Not imported: %@");
     add_notice_lines(lines, waiting_warnings, @"%@");
     add_notice_lines(lines, waiting_notes, @"%@");
-    if (keep && pathToCopy == nil)
-        [lines addObject:@"Tap to close."];
     waiting_landed = nil;
     waiting_failures = waiting_warnings = waiting_notes = nil;
-    put_notice(window, [lines componentsJoinedByString:@"\n"], pathToCopy, step == NOTICE_SHOW_KEPT);
+    put_notice(window, [lines componentsJoinedByString:@"\n"], pathToCopy, step == NOTICE_SHOW_KEPT,
+            keep || pathToCopy != nil);
 }
 
-static void notice_tapped_away(TermiosNoticeView *notice) {
-    if (kept_notice != notice)
+static void notice_closed(TermiosNoticeView *notice) {
+    BOOL kept = kept_notice == notice;
+    if (kept)
+        kept_notice = nil;
+    take_notice_away(notice, 0);
+    if (!kept)
         return;
-    kept_notice = nil;
-    // Long enough to read that the path was copied.
-    take_notice_away(notice, notice.pathToCopy != nil ? 1 : 0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((notice.pathToCopy != nil ? 1.25 : 0.25) * NSEC_PER_SEC)),
-            dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         show_waiting_notice();
     });
 }
@@ -1000,7 +1121,7 @@ void inbound_files_show_notice(NSString *text) {
     UIWindow *window = foreground_window();
     if (window != nil && text.length > 0) {
         NSLog(@"inbound files: %@", text);
-        put_notice(window, guest_clean_line(text, 300), nil, NO);
+        put_notice(window, guest_clean_line(text, 300), nil, NO, NO);
         return;
     }
     show_notice(@[], @[], @[], text.length > 0 ? @[text] : @[]);
@@ -1016,6 +1137,9 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     // A few of them: the log also holds what programs were refused.
     for (NSString *failure in [failures subarrayWithRange:NSMakeRange(0, MIN(failures.count, (NSUInteger) 10))])
         guest_activity_record(@"File not received", guest_activity_escape(failure), @"failed: not imported", @"iOS", NO);
+    for (NSString *warning in [warnings subarrayWithRange:NSMakeRange(0, MIN(warnings.count, (NSUInteger) 10))])
+        guest_activity_record(@"Files received", guest_activity_escape(warning),
+                @"allowed: received with any location it holds", @"iOS", YES);
     waiting_landed = [(waiting_landed ?: @[]) arrayByAddingObjectsFromArray:landed];
     waiting_failures = with_waiting(waiting_failures, failures);
     waiting_warnings = with_waiting(waiting_warnings, warnings);
@@ -1101,8 +1225,12 @@ static void paste_dropped_text(UIView *web_view, NSString *text) {
     }
     NSURL *staging = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
             [@"termios-drop-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:nil])
+    NSError *stagingError = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:&stagingError]) {
+        show_notice(@[], @[[NSString stringWithFormat:@"what was dropped: %@",
+                stagingError.localizedDescription ?: @"no temporary folder"]], @[], @[]);
         return;
+    }
     // Until the items are staged and the import has its own.
     TermiosImportTime *time = [TermiosImportTime new];
     dispatch_group_t group = dispatch_group_create();
@@ -1332,6 +1460,7 @@ void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *co
             // Linux may not have been running when the scene connected.
             dispatch_async(inbound_queue(), ^{
                 remove_unfinished_imports();
+                tell_unfinished_imports();
             });
         }];
     });

@@ -222,6 +222,12 @@ static void test_records(void) {
     check(!guest_partial_record_kept(_ENOENT, false, -5), "a date in the future: forgotten");
 }
 
+static void test_unfinished(void) {
+    check(guest_import_unfinished(false, false), "a file read where it was: told");
+    check(guest_import_unfinished(true, true), "the copy iOS made is still there: told");
+    check(!guest_import_unfinished(true, false), "the copy iOS made is gone: the import was complete");
+}
+
 static void test_publish(void) {
     for (int plain = 0; plain < 2; plain++) {
         plain_rename_only = plain;
@@ -370,6 +376,7 @@ int main(void) {
     assert(mkdtemp(root) != NULL);
     test_names();
     test_records();
+    test_unfinished();
     test_publish();
     test_remove();
     test_replace();

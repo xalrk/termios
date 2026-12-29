@@ -4,7 +4,7 @@
 //  When the notice after an import appears and how long it stays. The result
 //  of an import waits until a window is active. A result the user has to know
 //  (something was not imported, or a photo still holds its location) stays
-//  until it is tapped, and the next one of that kind waits for the tap; any
+//  until it is closed, and the next one of that kind waits for that; any
 //  other leaves by itself. Plain C, so it can be tested without a device
 //  (tests/imports/notice_hold_test.c).
 //
@@ -23,7 +23,7 @@
 enum notice_step {
     NOTICE_WAIT,          // nothing to show, or not now
     NOTICE_SHOW_BRIEFLY,
-    NOTICE_SHOW_KEPT,     // until it is tapped
+    NOTICE_SHOW_KEPT,     // until it is closed
 };
 
 // waiting: there are results not shown yet; keep: one of them has to stay;
@@ -32,6 +32,14 @@ static inline enum notice_step notice_next(bool waiting, bool keep, bool active,
     if (!waiting || !active || (keep && kept_on_screen))
         return NOTICE_WAIT;
     return keep ? NOTICE_SHOW_KEPT : NOTICE_SHOW_BRIEFLY;
+}
+
+// The buttons of a notice do nothing this soon after it appeared, as those of
+// the app's own permission question: a tap meant for the terminal under it
+// neither closes it nor replaces what is on the clipboard.
+#define NOTICE_INERT_SECONDS 0.6
+static inline bool notice_takes_taps(double shown_at, double now) {
+    return now - shown_at >= NOTICE_INERT_SECONDS;
 }
 
 // How many of count lines are written out; the others become one more line,
