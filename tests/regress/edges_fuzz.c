@@ -156,6 +156,12 @@ static void other_names(void) {
     CHECK(polled(p[0], POLLIN | POLLRDNORM | POLLRDBAND) == (POLLIN | POLLRDNORM), "POLLIN and POLLRDNORM");
     CHECK(polled(p[0], POLLIN) == POLLIN, "POLLIN alone");
     CHECK(polled(sv[0], POLLRDNORM) == POLLRDNORM, "POLLRDNORM of a socket");
+    event.events = EPOLLIN | EPOLLOUT | EPOLLET;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, number, &event) == 0 && epoll_wait(ep, &event, 1, 0) == 1 &&
+          event.events == (EPOLLIN | EPOLLOUT), "an eventfd with EPOLLET");
+    CHECK(epoll_wait(ep, &event, 1, 0) == 0, "an eventfd with EPOLLET, again");
+    CHECK(eventfd_write(number, 1) == 0 && epoll_wait(ep, &event, 1, 0) == 1 && event.events == (EPOLLIN | EPOLLOUT),
+          "all that an eventfd is ready for after a write");
     struct pollfd two[2] = {{p[0], POLLRDNORM}, {p[0], POLLIN}};
     CHECK(poll(two, 2, 0) == 2 && two[0].revents == POLLRDNORM && two[1].revents == POLLIN, "one pipe polled for either");
     close(p[0]), close(p[1]), close(sv[0]), close(sv[1]), close(number), close(ep);

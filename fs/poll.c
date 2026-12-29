@@ -486,8 +486,10 @@ void poll_wakeup(struct fd *fd, int events) {
             unlock(&poll->lock);
             continue;
         }
-        if (poll_fd->types & POLL_EDGETRIGGERED)
-            poll_fd->triggered_types &= ~events;
+        // As on Linux, news of one kind that was asked for has the member
+        // looked at again, and told with all it is ready for.
+        if (poll_fd->types & POLL_EDGETRIGGERED && events & (poll_fd->types | POLL_ERR | POLL_HUP))
+            poll_fd->triggered_types = 0;
         poll_notify_locked(poll);
         unlock(&poll->lock);
         // An epoll in another epoll became readable. fd->poll_lock keeps this
