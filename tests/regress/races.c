@@ -497,8 +497,8 @@ int main(int argc, char **argv) {
             if (got < 0)
                 break;
             if (got == 0) {
-                int left = first_child();
-                if (left > 1)
+                int left = in_emulator && getpid() == 1 ? -1 : first_child();
+                if (left != 0 && left != 1)
                     kill(left, SIGKILL);
                 usleep(2000);
             }

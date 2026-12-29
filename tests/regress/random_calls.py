@@ -3,6 +3,8 @@
 
   random_calls.py --guest CMD [--workers N] [--minutes M] FIRST-SEED
 
+A limit on the size of files (ulimit -f) keeps the host's disk from filling up.
+
 CMD is the command line of either in the emulator, with {} for the number
 of the worker. A seed with which the emulator ends by a signal, or does not end,
 is made short by leaving out calls, and printed once for each place it fails in.
@@ -32,7 +34,7 @@ class Runner:
             subprocess.run(['sh', '-c', self.options.before.replace('{}', str(worker))], stdin=subprocess.DEVNULL, check=False)
         command = shlex.split(self.options.guest.replace('{}', str(worker))) + ['-g'] + [str(a) for a in arguments]
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              start_new_session=True) as process:
+                              start_new_session=True, restore_signals=False) as process:
             try:
                 out, err = process.communicate(timeout=limit)
                 code = process.returncode
