@@ -22,7 +22,9 @@ static int rlimit_set(struct task *task, int resource, struct rlimit_ limit) {
         return _EINVAL;
     struct tgroup *group = task->group;
     lock(&group->lock);
-    group->limits[resource] = limit;
+    // rlimit() reads the soft limit without the lock.
+    __atomic_store_n(&group->limits[resource].cur, limit.cur, __ATOMIC_RELAXED);
+    __atomic_store_n(&group->limits[resource].max, limit.max, __ATOMIC_RELAXED);
     unlock(&group->lock);
     return 0;
 }
@@ -40,11 +42,14 @@ static void cpu_limit_changed(pid_t_ pid) {
     }
 }
 
+// Takes no lock: a stack that grows asks for its limit with mem->lock held,
+// and also sighand->lock when it grows for a signal's frame. Both are taken
+// after group->lock elsewhere (fork, exit_group), which would then wait for
+// this thread while it waits for them.
 rlim_t_ rlimit(int resource) {
-    struct rlimit_ limit;
-    if (rlimit_get(current, resource, &limit) != 0)
+    if (!resource_valid(resource))
         die("invalid resource %d", resource);
-    return limit.cur;
+    return __atomic_load_n(&current->group->limits[resource].cur, __ATOMIC_RELAXED);
 }
 
 static int do_getrlimit32(int resource, struct rlimit32_ *rlimit32) {

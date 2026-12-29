@@ -951,9 +951,11 @@ struct fd_async {
     fd_t number;         // si_fd of each: the descriptor it was asked with
     fd_t directory_number;
     int watched[2];      // what the host pollers watch for
-#if HAVE_KQUEUE
     bool urgent_told;    // of the urgent byte that is waiting
+#if HAVE_KQUEUE
     int64_t after_urgent; // how much had come after it then
+#else
+    unsigned urgent_reads; // the receives done then
 #endif
     // async_due_lock
     int due;
@@ -1154,8 +1156,22 @@ static int async_watch(bool room, int fd, int types, void *data) {
     return real_poll_update(&async_polls[room], fd, types, data) < 0 ? errno_map() : 0;
 }
 
+// The host has an event for everything that arrives, with EPOLLPRI as long as
+// an urgent byte waits: the same one as before when nothing was read since.
 static int async_event_types(struct real_poll_event *event) {
-    return rpe_events(event);
+    struct fd_async *async = rpe_data(event);
+    int types = rpe_events(event);
+    if (!(types & POLL_PRI)) {
+        async->urgent_told = false;
+        return types;
+    }
+    unsigned begun = atomic_load(&async->fd->async_reads[0]);
+    unsigned done = atomic_load(&async->fd->async_reads[1]);
+    if (async->urgent_told && begun == done && done == async->urgent_reads)
+        types &= ~POLL_PRI;
+    async->urgent_told = true;
+    async->urgent_reads = done;
+    return types;
 }
 
 #elif HAVE_KQUEUE

@@ -92,7 +92,7 @@ static int file_by_fd(struct xattr_file *file, fd_t f) {
 }
 
 // Linux's xattr_permission.
-static int xattr_permission(struct xattr_file *file, const char *name, bool write) {
+static int xattr_permission(struct statbuf *stat, const char *name, bool write) {
     if (has_prefix(name, "system."))
         return 0;
     if (has_prefix(name, "security."))
@@ -100,15 +100,20 @@ static int xattr_permission(struct xattr_file *file, const char *name, bool writ
     if (has_prefix(name, "trusted."))
         return superuser() ? 0 : write ? _EPERM : _ENODATA;
     if (has_prefix(name, "user.")) {
-        mode_t_ mode = file->stat.mode;
+        mode_t_ mode = stat->mode;
         if (!S_ISREG(mode) && !S_ISDIR(mode))
             return write ? _EPERM : _ENODATA;
         // Everyone may write to a directory such as /tmp; its attributes are
         // still its owner's.
-        if (S_ISDIR(mode) && (mode & S_ISVTX) && write && !fs_superuser() && current->fsuid != file->stat.uid)
+        if (S_ISDIR(mode) && (mode & S_ISVTX) && write && !fs_superuser() && current->fsuid != stat->uid)
             return _EPERM;
     }
-    return access_check(&file->stat, write ? AC_W : AC_R);
+    return access_check(stat, write ? AC_W : AC_R);
+}
+
+int xattr_check(mode_t_ mode, uid_t_ uid, uid_t_ gid, const char *name, bool write) {
+    struct statbuf stat = {.mode = mode, .uid = uid, .gid = gid};
+    return xattr_permission(&stat, name, write);
 }
 
 // Whether the file system keeps attributes of this name: 0, or an error.
@@ -181,7 +186,7 @@ static dword_t do_setxattr(enum by by, uint64_t which, addr_t name_addr, addr_t 
     struct xattr_file file;
     err = find_file_to_change(&file, by, which);
     if (err == 0)
-        err = xattr_permission(&file, name, true);
+        err = xattr_permission(&file.stat, name, true);
     if (err == 0)
         err = strcmp(name, "security.capability") == 0 ? _ENOTSUP : xattr_supported(&file, name);
     if (err == 0)
@@ -202,7 +207,7 @@ static dword_t do_removexattr(enum by by, uint64_t which, addr_t name_addr) {
     struct xattr_file file;
     err = find_file_to_change(&file, by, which);
     if (err == 0)
-        err = xattr_permission(&file, name, true);
+        err = xattr_permission(&file.stat, name, true);
     if (err == 0)
         err = xattr_supported(&file, name);
     if (err == 0)
@@ -236,7 +241,7 @@ static dword_t do_getxattr(enum by by, uint64_t which, addr_t name_addr, addr_t 
     struct xattr_file file;
     ssize_t res = find_file(&file, by, which);
     if (res == 0)
-        res = xattr_permission(&file, name, false);
+        res = xattr_permission(&file.stat, name, false);
     if (res == 0)
         res = xattr_supported(&file, name);
     // Never set on a file system of our own; ls asks for it on every file.

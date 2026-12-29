@@ -38,6 +38,9 @@ struct fd {
     struct fd_async *_Atomic async;
     atomic_bool async_on; // O_ASYNC
     atomic_bool async_full; // a send found no room: room again is news
+    // Receives begun and done on a socket with async: an urgent byte may have
+    // been taken by one.
+    atomic_uint async_reads[2];
     _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
@@ -305,6 +308,9 @@ void fd_priv_drop(struct fd *fd);
 // Counts a descriptor as open for writing on the mount it was reached through,
 // until its last close: EROFS if that is read-only. fd_mount_put is that end.
 int fd_write_hold(struct fd *fd);
+// The same for an open regular file and its inode, which no program is started
+// from then: ETXTBSY if one runs. For a file system that counts them.
+int fd_write_hold_file(struct fd *fd);
 void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;

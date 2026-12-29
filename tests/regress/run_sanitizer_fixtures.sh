@@ -57,7 +57,7 @@ tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures &
 
 check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 check regress_user_range 'user-range: 0 failure(s)'
-check fusetest 'fusetest-summary: 4 passed, 0 failed' races /mnt/sanitizer-races /mnt/sanitizer-races-2
+check fusetest 'fusetest-summary: 5 passed, 0 failed' races /mnt/sanitizer-races /mnt/sanitizer-races-2
 check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 check regress_listen_twice 'listen-twice: 0 failure(s)'
 check regress_long_strings 'long-strings: 0 failure(s)'

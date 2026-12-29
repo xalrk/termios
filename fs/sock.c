@@ -1933,6 +1933,32 @@ static int sock_wait_for(struct fd *sock, short events, int timeout_opt) {
     }
 }
 
+// The host's receives, counted for the signals about urgent data (fs/poll.c).
+static bool receive_begins(struct fd *sock) {
+    bool counted = atomic_load_explicit(&sock->async, memory_order_relaxed) != NULL;
+    if (counted)
+        atomic_fetch_add(&sock->async_reads[0], 1);
+    return counted;
+}
+static void receive_ends(struct fd *sock, bool counted) {
+    int saved = errno;
+    if (counted)
+        atomic_fetch_add(&sock->async_reads[1], 1);
+    errno = saved;
+}
+static ssize_t host_recvfrom(struct fd *sock, void *buffer, size_t size, int flags, void *addr, socklen_t *len) {
+    bool counted = receive_begins(sock);
+    ssize_t res = recvfrom(sock->real_fd, buffer, size, flags, addr, len);
+    receive_ends(sock, counted);
+    return res;
+}
+static ssize_t host_recvmsg(struct fd *sock, struct msghdr *msg, int flags) {
+    bool counted = receive_begins(sock);
+    ssize_t res = recvmsg(sock->real_fd, msg, flags);
+    receive_ends(sock, counted);
+    return res;
+}
+
 static int sock_wait_readable(struct fd *sock) {
     return sock_wait_for(sock, POLLIN, SO_RCVTIMEO);
 }
@@ -2001,7 +2027,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     if (should_wait) {
         size_t got = 0;
         for (;;) {
-            res = recvfrom(sock->real_fd, buffer + got, len - got, real_flags | MSG_DONTWAIT,
+            res = host_recvfrom(sock, buffer + got, len - got, real_flags | MSG_DONTWAIT,
                     sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
                     sockaddr_len_addr != 0 ? &sockaddr_len : NULL);
             if (res >= 0) {
@@ -2034,7 +2060,7 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
             }
         }
     } else {
-        res = recvfrom(sock->real_fd, buffer, len, real_flags,
+        res = host_recvfrom(sock, buffer, len, real_flags,
                 sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
                 sockaddr_len_addr != 0 ? &sockaddr_len : NULL);
         if (res < 0) {
@@ -3141,7 +3167,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     int err = 0;
     if (should_wait_rm) {
         for (;;) {
-            res = recvmsg(sock->real_fd, &msg, real_flags | MSG_DONTWAIT);
+            res = host_recvmsg(sock, &msg, real_flags | MSG_DONTWAIT);
             if (res >= 0)
                 break;
             if (errno == EINTR)
@@ -3157,7 +3183,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
             }
         }
     } else {
-        res = recvmsg(sock->real_fd, &msg, real_flags);
+        res = host_recvmsg(sock, &msg, real_flags);
         if (res < 0)
             err = errno_map();
     }
@@ -3464,7 +3490,9 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
     int err;
     int eintr_count = 0;
     for (;;) {
+        bool counted = receive_begins(fd);
         ssize_t res = read(fd->real_fd, buf, size);
+        receive_ends(fd, counted);
         if (res >= 0) { err = (int)res; break; }
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;

@@ -774,7 +774,7 @@ fi
 # What Linux answers at the edges of its calls: processes, memory, files,
 # mounts, extended attributes, signals about descriptors, pipes, mappings changed by
 # many threads, and what a Darwin host does otherwise.
-for edges in process memory files mounts xattrs signals pipes speed darwin; do
+for edges in process memory files mounts xattrs signals pipes speed review darwin; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done
