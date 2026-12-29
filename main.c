@@ -146,13 +146,7 @@ static void ensure_guest_runtime_dirs(void) {
     if (err < 0 && err != _EEXIST)
         fprintf(stderr, "init: failed to create /dev: %s\n", strerror(-err));
 
-    err = generic_mkdirat(AT_PWD, "/dev/shm", 01777);
-    if (err < 0 && err != _EEXIST)
-        fprintf(stderr, "init: failed to create /dev/shm: %s\n", strerror(-err));
-
-    err = generic_setattrat(AT_PWD, "/dev/shm", make_attr(mode, 01777), true);
-    if (err < 0)
-        fprintf(stderr, "init: failed to chmod /dev/shm: %s\n", strerror(-err));
+    create_dev_links();
 }
 
 static void apply_env_bind_mounts(void) {

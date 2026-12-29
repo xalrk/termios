@@ -10,6 +10,8 @@
 //      for a later mount, any other and a rebuild fail the mount with ENOSPC
 //      and leave the database and the files as they were.
 // And without a root file system every path is missing, instead of an end.
+#define _GNU_SOURCE // RTLD_NEXT
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -225,20 +227,26 @@ static void full_disk(void) {
     stop();
 }
 
-// The database files grow by this many pages at most while a mount runs, as
-// sqlite3_auto_extension's hook sets it for the next connection.
+// The database file has at most this many pages while a mount runs (0: no
+// limit). The mount's own call of sqlite3_open_v2 comes here and sets it.
+// (sqlite3_auto_extension would do, but Apple's SQLite does not have it.)
 static long page_limit;
-static int limit_pages(sqlite3 *db, char **UNUSED(message), const struct sqlite3_api_routines *UNUSED(api)) {
-    char text[64];
-    snprintf(text, sizeof(text), "pragma max_page_count = %ld", page_limit);
-    return sqlite3_exec(db, text, NULL, NULL, NULL);
+int sqlite3_open_v2(const char *path, sqlite3 **db, int flags, const char *vfs) {
+    int (*real)(const char *, sqlite3 **, int, const char *);
+    *(void **) &real = dlsym(RTLD_NEXT, "sqlite3_open_v2");
+    int err = real(path, db, flags, vfs);
+    if (err == SQLITE_OK && page_limit != 0) {
+        char text[64];
+        snprintf(text, sizeof(text), "pragma max_page_count = %ld", page_limit);
+        err = sqlite3_exec(*db, text, NULL, NULL, NULL);
+    }
+    return err;
 }
 static int start_limited(long room) {
     page_limit = number("pragma page_count") + room;
-    sqlite3_auto_extension((void (*)(void)) limit_pages);
     memset(&fs, 0, sizeof(fs));
     int err = fake_db_init(&fs, db_path, root_fd);
-    sqlite3_reset_auto_extension();
+    page_limit = 0;
     return err;
 }
 static ino_t host_inode(const char *path) {

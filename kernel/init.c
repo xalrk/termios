@@ -138,6 +138,21 @@ void set_console_device(int major, int minor) {
     console_minor = minor;
 }
 
+void create_dev_links(void) {
+    static const char *const links[][2] = {
+        {"/proc/self/fd", "/dev/fd"},
+        {"/proc/self/fd/0", "/dev/stdin"},
+        {"/proc/self/fd/1", "/dev/stdout"},
+        {"/proc/self/fd/2", "/dev/stderr"},
+    };
+    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++)
+        generic_symlinkat(links[i][0], AT_PWD, links[i][1]);
+    // Open to everyone like /tmp: shm_open and sem_open make their files here.
+    // The mode is set apart from the umask, and only on a directory made now.
+    if (generic_mkdirat(AT_PWD, "/dev/shm", 01777) >= 0)
+        generic_setattrat(AT_PWD, "/dev/shm", make_attr(mode, 01777), false);
+}
+
 int create_stdio(const char *file, int major, int minor) {
     struct fd *fd = generic_open(file, O_RDWR_, 0);
     // fd->type, from the file system's fstat: fd->stat is filled only for

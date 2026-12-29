@@ -16,7 +16,7 @@ for name in poll-lifetime poll-deadline poll-edge; do
     if [[ "$name" == poll-lifetime ]]; then
         symbols=(epoll_wait epoll_create1 epoll_ctl pipe close malloc free user_read user_write pthread_mutex_lock pthread_mutex_unlock pthread_mutex_trylock)
     elif [[ "$name" == poll-edge ]]; then
-        symbols=(epoll_wait)
+        symbols=(epoll_wait pthread_mutex_lock pthread_cond_timedwait)
     else
         symbols=(epoll_wait clock_gettime nanosleep sockrestart_begin_listen_wait sockrestart_end_listen_wait_count pthread_mutex_lock send_signal)
     fi

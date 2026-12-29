@@ -38,6 +38,9 @@ struct fd {
     struct fd_async *_Atomic async;
     atomic_bool async_on; // O_ASYNC
     atomic_bool async_full; // a send found no room: room again is news
+    // Receives begun and done on a socket with async: an urgent byte may have
+    // been taken by one.
+    atomic_uint async_reads[2];
     _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
@@ -227,6 +230,9 @@ static inline byte_t dirent_type_from_mode(mode_t_ mode) {
 #define LSEEK_END 2
 
 struct fd_ops {
+    // Its poll knows POLLIN and POLLOUT, not POLLRDNORM and POLLWRNORM: an
+    // eventfd and its like.
+    bool poll_plain;
     // required for files
     // TODO make optional for non-files
     ssize_t (*read)(struct fd *fd, void *buf, size_t bufsize);

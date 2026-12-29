@@ -35,6 +35,10 @@ extern void (*sock_listen_refused_hook)(const char *what);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);
+
+// Whether a TCP socket has an urgent byte that has not been read, on a host
+// whose poll() does not say it (Darwin). False elsewhere.
+bool sock_urgent(struct fd *sock);
 // Releases messages in flight that only sockets in flight could receive
 // (fs/sock.c); fd_close calls it.
 void sock_scm_collect(void);

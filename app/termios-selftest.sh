@@ -398,6 +398,23 @@ c_memory() {
     f=$(facts)
     info "$(echo "$f" | json_value available | awk '{ printf "%d", $1 / 1048576 }') MiB available, footprint $(echo "$f" | json_value footprint | awk '{ printf "%d", $1 / 1048576 }') MiB, limit about $(echo "$f" | json_value limit_estimate | awk '{ printf "%d", $1 / 1048576 }') MiB of $(echo "$f" | json_value physical | awk '{ printf "%d", $1 / 1048576 }') MiB"
 }
+c_dev_links() {
+    got=$(echo in | cat /dev/stdin 2>&1)
+    [ "$got" = in ] || { fail "/dev/stdin: $got"; return; }
+    got=$( (echo out > /dev/stdout) 2>&1)
+    [ "$got" = out ] || { fail "/dev/stdout: $got"; return; }
+    got=$( (echo err > /dev/stderr) 2>&1)
+    [ "$got" = err ] || { fail "/dev/stderr: $got"; return; }
+    got=$(cat /dev/fd/7 7< /proc/self/comm 2>&1)
+    [ -n "$got" ] && [ -d /dev/fd ] || { fail "/dev/fd: $got"; return; }
+    shared=/dev/shm/termios-selftest-$$
+    if (: > "$shared") 2> /dev/null; then
+        rm -f "$shared"
+        pass "stdin, stdout, stderr, fd, and shm"
+    else
+        fail "/dev/shm: $(ls -ld /dev/shm 2>&1)"
+    fi
+}
 c_protection() {
     roots=$(facts | sed -n 's/.*"roots":\(\[[^]]*\]\).*/\1/p')
     [ -n "$roots" ] || { skip "no root filesystem found"; return; }
@@ -770,6 +787,7 @@ automatic() {
     check signature.keychain-groups 5 c_fact keychain_access_groups ""
     check signature.profile-expiry 5 c_profile_expiry
     check memory.now 5 c_memory
+    check state.dev-links 15 c_dev_links
     check state.data-protection 5 c_protection
     check state.debugger 5 c_fact debugger_attached "attached: "
     check state.thermal 5 c_fact thermal_state "thermal state "

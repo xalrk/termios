@@ -38,6 +38,23 @@ int __wrap_epoll_wait(int ep, struct epoll_event *events, int max, int ms) {
     assert(n == 1 && events[0].data.ptr == NULL && (events[0].events & EPOLLIN));
     return n;
 }
+// A waiter none of whose members has a host descriptor sleeps on a condition
+// instead. It takes that condition's lock at the same boundary: the scan was
+// empty, no lock is held, and the sleep has not begun.
+static _Thread_local bool condition_gated;
+int __real_pthread_mutex_lock(pthread_mutex_t *);
+int __wrap_pthread_mutex_lock(pthread_mutex_t *m) {
+    if (blocking_test && current->blocking && m == &current->waiting_cond_lock.m && !condition_gated) {
+        condition_gated = true;
+        barrier(&entered); barrier(&resume);
+    }
+    return __real_pthread_mutex_lock(m);
+}
+int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+int __wrap_pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until) {
+    assert(!blocking_test); // the wake that came before the sleep prevents it
+    return __real_pthread_cond_timedwait(c, m, until);
+}
 static void ctl(int ep, int op, int fd, uint32_t types, uint64_t tag) {
     struct guest_event ev = {.events = types, .data = tag};
     assert(!user_put(input, ev));
@@ -58,7 +75,7 @@ static uint64_t wait_events(int ep, int max, int expected) {
         tags |= 1ULL << events[i].data;
     }
     struct poll *p = f_get(ep)->epollfd.poll;
-    assert(!p->waiters && p->notify_pipe[0] == -1 && p->notify_pipe[1] == -1);
+    assert(!p->waiters && !p->host_waiters && !p->notified);
     assert(!current->blocking && !current->sockrestart.count && list_empty(&current->sockrestart.listen));
     return tags;
 }
@@ -164,7 +181,8 @@ static void sleeping_mod(bool socket, bool oneshot) {
     barrier(&entered);
     struct poll *p = f_get(ep)->epollfd.poll;
     lock(&p->lock);
-    assert(p->waiters == 1 && p->notify_pipe[1] >= 0 && current->blocking);
+    assert(p->waiters == 1 && p->host_waiters == socket && current->blocking);
+    assert((p->notify_pipe[1] >= 0) == socket);
     unlock(&p->lock);
     ctl(ep, EPOLL_CTL_MOD, fds[0], types, 3);
     barrier(&resume); assert(!pthread_join(t, NULL));

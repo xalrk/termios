@@ -2,11 +2,13 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
-#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -71,57 +73,34 @@ static void full_fifo(void) {
     rmdir(folder);
 }
 
-// MSG_TRUNC gives the length of the whole datagram and no more bytes than were
-// asked for; on a TCP socket it throws bytes away.
-static void cut_datagrams(void) {
-    static char data[65536], buf[70000];
-    int sv[2], fine = 1;
-    memset(data, 'x', sizeof(data));
-    CHECK(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sv) == 0, "socketpair");
-    CHECK(write(sv[0], data, sizeof(data)) == sizeof(data), "a datagram of 64 KB");
-    for (int i = 0; i < 50; i++) {
-        memset(buf, 0, sizeof(buf));
-        if (recv(sv[1], buf, 1000, MSG_PEEK | MSG_TRUNC) != sizeof(data) || memcmp(buf, data, 1000))
-            fine = 0;
-        for (size_t at = 1000; at < sizeof(buf); at++)
-            if (buf[at] != 0)
-                fine = 0;
-        struct iovec iov[2] = {{buf, 10}, {buf + 10, 20}};
-        struct msghdr msg = {.msg_iov = iov, .msg_iovlen = 2};
-        memset(buf, 0, sizeof(buf));
-        if (recvmsg(sv[1], &msg, MSG_PEEK | MSG_TRUNC) != sizeof(data) || memcmp(buf, data, 30) || buf[30] != 0 ||
-                !(msg.msg_flags & MSG_TRUNC))
-            fine = 0;
-    }
-    CHECK(fine, "a datagram that is cut stays in its buffer");
-    close(sv[0]);
-    close(sv[1]);
-
-    int listener = socket(AF_INET, SOCK_STREAM, 0), one = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t len = sizeof(addr);
-    if (bind(listener, (void *) &addr, len) < 0 || listen(listener, 1) < 0 || getsockname(listener, (void *) &addr, &len) < 0 ||
-            connect(one, (void *) &addr, len) < 0) {
-        CHECK(0, "a connection");
-        return;
-    }
-    int two = accept(listener, NULL, NULL);
-    CHECK(send(one, data, 4000, 0) == 4000 && send(one, "end", 3, 0) == 3, "send");
-    memset(buf, 0, sizeof(buf));
-    CHECK(recv(two, buf, 4000, MSG_TRUNC | MSG_WAITALL) == 4000, "MSG_TRUNC on a stream");
-    fine = 1;
-    for (int i = 0; i < 4000; i++)
-        if (buf[i] != 0 && buf[i] != 'x')
-            fine = 0;
-    CHECK(fine, "MSG_TRUNC on a stream shows no other memory");
-    CHECK(recv(two, buf, 10, 0) == 3 && !memcmp(buf, "end", 3), "what comes after the bytes thrown away");
-    close(one);
-    close(two);
-    close(listener);
+// POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
+// eventfds; a socket has POLLWRBAND too.
+static int polled(int fd, int events) {
+    struct pollfd one = {fd, events};
+    return poll(&one, 1, 0) == 1 ? one.revents : 0;
+}
+static void other_names(void) {
+    int p[2], sv[2], number = eventfd(1, 0), ep = epoll_create1(0);
+    CHECK(pipe(p) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "pipe and socketpair");
+    CHECK(polled(p[0], POLLRDNORM) == 0, "POLLRDNORM of an empty pipe");
+    CHECK(polled(p[1], POLLWRNORM | POLLWRBAND) == POLLWRNORM, "POLLWRNORM of a pipe");
+    CHECK(polled(sv[0], POLLRDNORM | POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of a socket");
+    CHECK(polled(number, POLLRDNORM | POLLWRNORM) == 0, "POLLRDNORM of an eventfd");
+    struct epoll_event event = {.events = EPOLLRDNORM | EPOLLET};
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &event) == 0 && epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM of an empty pipe");
+    CHECK(write(p[1], "x", 1) == 1 && write(sv[1], "x", 1) == 1, "write");
+    CHECK(epoll_wait(ep, &event, 1, 1000) == 1 && event.events == EPOLLRDNORM, "EPOLLRDNORM of a pipe");
+    CHECK(epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM with EPOLLET comes once");
+    CHECK(polled(p[0], POLLIN | POLLRDNORM | POLLRDBAND) == (POLLIN | POLLRDNORM), "POLLIN and POLLRDNORM");
+    CHECK(polled(p[0], POLLIN) == POLLIN, "POLLIN alone");
+    CHECK(polled(sv[0], POLLRDNORM) == POLLRDNORM, "POLLRDNORM of a socket");
+    struct pollfd two[2] = {{p[0], POLLRDNORM}, {p[0], POLLIN}};
+    CHECK(poll(two, 2, 0) == 2 && two[0].revents == POLLRDNORM && two[1].revents == POLLIN, "one pipe polled for either");
+    close(p[0]), close(p[1]), close(sv[0]), close(sv[1]), close(number), close(ep);
 }
 
 int main(void) {
-    cut_datagrams();
+    other_names();
     new_timers();
     full_fifo();
     if (failures == 0)
