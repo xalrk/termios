@@ -365,6 +365,14 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
 
     if (domain == AF_LOCAL_)
         unix_host_room(sock);
+#ifdef __APPLE__
+    // Darwin sends no datagram larger than this buffer, which holds 9216 bytes
+    // at first. The largest is 65507, and Linux's buffer holds it.
+    if (domain != AF_LOCAL_ && real_type == SOCK_DGRAM) {
+        int size = 212992;
+        setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    }
+#endif
     return sock_fd_create(sock, domain, type, protocol);
 }
 
@@ -405,6 +413,7 @@ static void sock_send_unconnected(struct fd *sock) {
 
 static long sock_get_timeout_ms(int real_fd, int optname);
 static long monotonic_ms(void);
+static int sock_wait_for(struct fd *sock, short events, int timeout_opt);
 
 // Whether a wait of the current thread must end: for a signal, or as its
 // process ends or has given it up.
@@ -1304,6 +1313,33 @@ static int sock_disconnect(struct fd *sock) {
     return 0;
 }
 
+#ifdef __APPLE__
+// connect called again for a connection that was under way. Linux waits for
+// it, or answers 0 if it has been made since, which is also how a call
+// restarted after a signal goes on. Darwin answers EALREADY or EISCONN.
+static int sock_connect_again(struct fd *sock, int error) {
+    if (error == EALREADY) {
+        int flags = fcntl(sock->real_fd, F_GETFL);
+        if (flags >= 0 && flags & O_NONBLOCK)
+            return _EALREADY;
+        int err = sock_wait_for(sock, POLLOUT, SO_SNDTIMEO);
+        if (err < 0)
+            return err == _EAGAIN ? _EINPROGRESS : err;
+        int failed = 0;
+        socklen_t len = sizeof(failed);
+        if (getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len) < 0)
+            return errno_map();
+        if (failed != 0) {
+            sock->socket.connecting = false;
+            errno = failed;
+            return errno_map();
+        }
+    }
+    sock->socket.connecting = false;
+    return 0;
+}
+#endif
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1324,6 +1360,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
     if (err < 0)
         return err;
+    // A Unix socket that lost its peer stays connected on Linux. Darwin would
+    // connect it again, and it would be on the list of pending ones twice.
+    if (sock->socket.domain == AF_LOCAL_ && sock->socket.unix_connected)
+        return _EISCONN;
     // As a firewall rule that rejects: the connection is refused at once.
     if (sock_policy_refuses(&sockaddr, sockaddr_len))
         return _ECONNREFUSED;
@@ -1346,9 +1386,14 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
         int ce = errno;
+#ifdef __APPLE__
+        if (sock->socket.connecting && (ce == EALREADY || ce == EISCONN))
+            return sock_connect_again(sock, ce);
+        sock->socket.connecting = ce == EINTR || ce == EINPROGRESS;
+#endif
         // Log connect failures except the routine nonblock in-progress case,
         // so VPN / routing issues are visible in user-shared logs.
-        if (ce != EINPROGRESS && ce != EALREADY) {
+        if (ce != EINPROGRESS && ce != EALREADY && ce != EINTR) {
             printk("NETDIAG connect(pid=%d comm=%.16s fd=%d) errno=%d\n",
                    current->pid, current->comm, sock_fd, ce);
         }
@@ -1367,6 +1412,7 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     if (sock->socket.domain == AF_LOCAL_ &&
             (sock->socket.type == SOCK_STREAM_ || sock->socket.type == SOCK_SEQPACKET_)) {
         fill_cred(&sock->socket.unix_cred);
+        sock->socket.unix_connected = true;
         assert(sock->socket.unix_peer == NULL);
         // Send our token to the other end so accept() can set up the peer
         // pointers; do not wait for it.
@@ -1462,6 +1508,13 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
         }
     }
 
+#ifdef __APPLE__
+    // On Linux an accepted socket waits, whatever its listener does.
+    int client_flags = fcntl(client, F_GETFL);
+    if (client_flags >= 0 && client_flags & O_NONBLOCK)
+        fcntl(client, F_SETFL, client_flags & ~O_NONBLOCK);
+#endif
+
     struct fd *client_fd = sock_fd_alloc(client,
             sock->socket.domain, sock->socket.type, sock->socket.protocol);
     if (IS_ERR(client_fd))
@@ -1485,17 +1538,18 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
 
     if (client_fd->socket.domain == AF_LOCAL_) {
         fill_cred(&client_fd->socket.unix_cred);
+        client_fd->socket.unix_connected = true;
         // It has the listener's name.
         client_fd->socket.unix_name_len = sock->socket.unix_name_len;
         memcpy(client_fd->socket.unix_name, sock->socket.unix_name, sock->socket.unix_name_len);
         uint64_t connect_token;
         // The client writes its token just after its host connect() returns,
-        // so it may not be here yet, and on Darwin the accepted socket
-        // inherits the listener's O_NONBLOCK: wait briefly for it rather than
-        // leave it for the guest to read as data.
+        // so it may not be here yet: wait briefly for it rather than leave it
+        // for the guest to read as data.
         struct pollfd token_poll = {.fd = client_fd->real_fd, .events = POLLIN};
         poll(&token_poll, 1, 1000);
-        ssize_t res = read(client_fd->real_fd, &connect_token, sizeof(connect_token));
+        // (Without waiting: nothing would end that wait.)
+        ssize_t res = recv(client_fd->real_fd, &connect_token, sizeof(connect_token), MSG_DONTWAIT);
         if (res == sizeof(connect_token)) {
             lock(&peer_lock);
             struct fd *peer;
@@ -1684,6 +1738,8 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
     if (domain == AF_LOCAL_) {
         fill_cred(&sock1->socket.unix_cred);
         fill_cred(&sock2->socket.unix_cred);
+        sock1->socket.unix_connected = sock2->socket.unix_connected =
+            sock1->socket.type != SOCK_DGRAM_;
         lock(&peer_lock);
         sock1->socket.unix_peer = sock2;
         sock2->socket.unix_peer = sock1;

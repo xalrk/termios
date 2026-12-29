@@ -97,6 +97,8 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
+            // A connect was interrupted or did not wait (sys_connect).
+            bool connecting;
             // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
             // is not given the option (fs/sock.c).
             uint8_t corked;
@@ -120,6 +122,7 @@ struct fd {
             bool unix_binding; // a bind() is under way (unix_bound_lock)
             struct list unix_bound_link;
             struct fd *unix_peer; // locked by peer_lock, for simplicity
+            bool unix_connected; // it had a peer once, and gets no other
             // A connect() not yet picked up by accept(): its token, sent to
             // the listener, and its link on the pending list (peer_lock).
             uint64_t unix_connect_token;
