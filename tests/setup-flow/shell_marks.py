@@ -118,7 +118,19 @@ class Session:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         os.close(self.fd)
-        shutil.rmtree(self.home)
+        # A shell that was started through another program outlives it for a
+        # moment, and writes its history as the terminal goes.
+        end = time.monotonic() + 30
+        while True:
+            try:
+                return shutil.rmtree(self.home)
+            except FileNotFoundError:
+                if not os.path.exists(self.home):
+                    return
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+            time.sleep(0.1)
 
 
 def marks(text, kind=None):
