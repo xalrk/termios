@@ -7,7 +7,6 @@ const build=resolve(process.env.BUILD_DIR || join(root,'build-arm64-native-relea
 test('production gen + real gadget differential, refusal, unit bounds and benchmark',()=>{
  mkdirSync(out,{recursive:true});
  const source=process.env.FUSION_GEN_SOURCE || join(root,'asbestos/guest-arm64/gen.c');
- const gen=readFileSync(source,'utf8');
  writeFileSync(join(out,'cpu-offsets.h'),readFileSync(join(build,'cpu-offsets.h')));
  const bodies=[['math.S','adr'],['memory.S','fused_adrp_add']] as const;
  let asm='#include "asbestos/guest-arm64/gadgets-aarch64/gadgets.h"\n.text\n';
@@ -17,7 +16,11 @@ test('production gen + real gadget differential, refusal, unit bounds and benchm
   if(start<0||end<0)throw Error('gadget boundaries');asm+=s.slice(start,end)+'\n';
  }
  writeFileSync(join(out,'gadget-bodies.S'),asm);
- const symbols=[...gen.matchAll(/extern void (gadget_\w+)\(void\);/g)].map(m=>m[1]);
+ // Preprocessed, since gen.c declares some gadgets through macros.
+ const pre=Bun.spawnSync([process.env.CC||'clang','-std=gnu11','-DGUEST_ARM64=1','-DISH_JIT=1','-I'+root,'-I'+out,'-E','-P',source],{stdout:'pipe',stderr:'pipe'});
+ if(pre.exitCode!==0 || pre.signalCode)throw Error(pre.stderr.toString());
+ const symbols=[...pre.stdout.toString().matchAll(/extern void (gadget_\w+)\(void\);/g)].map(m=>m[1]);
+ for(const name of ['gadget_adr','gadget_slot_addi_sp','gadget_slot_ldrx_imm'])expect(symbols).toContain(name);
  writeFileSync(join(out,'unused-gadgets.c'),'#include <stdlib.h>\n'+[...new Set(symbols)].filter(s=>s!=='gadget_adr'&&s!=='gadget_fused_adrp_add').map(s=>`void ${s}(void){abort();}`).join('\n'));
  for(const opt of ['-O0','-O2']) {
   const exe=join(out,'fusion'+(process.env.FUSION_WORDS||'2')+opt);
