@@ -9,8 +9,15 @@ it is made as short as it gets, by leaving out calls while the same difference
 stays, and printed as a C program with the results of both. The call that
 differed is then left out and the rest of the sequence compared, so one
 difference does not hide the next.
+
+  call_sequences.py --guest CMD --expected FILE
+
+runs the seeds listed in FILE in the emulator alone and compares what they print
+with the sum noted there, which is of what Linux printed. --record FILE writes
+such a list of the seeds in which both kernels agreed.
 """
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -54,6 +61,33 @@ def split(out):
         elif lines is not None:
             lines.append(line)
     return seeds
+
+
+def sum_of(lines):
+    return hashlib.md5('\n'.join(lines).encode()).hexdigest()[:12]
+
+
+def check_expected(guest, name, calls):
+    """Runs the seeds of the list, all of one world together."""
+    worlds, failed, count = {}, 0, 0
+    with open(name) as file:
+        for line in file:
+            if line.strip() and not line.startswith('#'):
+                world, seed, total = line.split()
+                worlds.setdefault(world, {})[int(seed)] = total
+    lane = Lane(guest, 1)
+    for world, seeds in worlds.items():
+        name, *option = world.split('/')
+        out, err, code = lane.run(0, ['-n', calls, *(['-t'] if option else []), name, ','.join(map(str, seeds))], 60 + len(seeds) * 5)
+        found = split(out)
+        for seed, total in seeds.items():
+            lines = found.get(seed, [])
+            count += 1
+            if sum_of(lines) != total:
+                failed += 1
+                print(f'FAIL {world} {seed} ({code}): not what Linux printed. The emulator:', *lines, err, sep='\n')
+    print(f'call_sequences: {count - failed} of {count} sequences as on Linux')
+    return 1 if failed else 0
 
 
 def difference(native, guest):
@@ -103,7 +137,7 @@ class Comparison:
         self.known = {}
         self.unstable = 0
         self.compared = 0
-        self.agree = []
+        self.agree = {}
         self.deadline = time.time() + options.minutes * 60
 
     def arguments(self, keep=None, seeds=1, first=0, more=()):
@@ -205,7 +239,7 @@ class Comparison:
                 self.compared += 1
                 diff = difference(native.get(seed, []), guest.get(seed, []))
                 if diff is None:
-                    self.agree.append(seed)
+                    self.agree[seed] = sum_of(native[seed])
                     continue
                 if guest.get(seed, [])[-1:] != ['== end']:
                     print(f'guest left at seed {seed}: {code}\n{err}', flush=True)
@@ -226,7 +260,10 @@ class Comparison:
                 pass
         print(f'==== {self.options.world}{" on tmpfs" if self.options.tmpfs else ""}: {self.compared} seeds, '
               f'{len(self.known)} kinds of difference, {self.unstable} unstable')
-        print('agree:', *sorted(self.agree)[:200])
+        if self.options.record:
+            with open(self.options.record, 'w') as file:
+                for seed in sorted(self.agree)[:400]:
+                    print(self.options.world + ('/tmpfs' if self.options.tmpfs else ''), seed, self.agree[seed], file=file)
         for kind, seeds in sorted(self.known.items(), key=lambda item: -len(item[1])):
             print(f'{len(seeds):5} {kind}   seeds {seeds[:6]}')
         return 1 if self.known else 0
@@ -234,7 +271,7 @@ class Comparison:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--native', required=True, help='command line; {} is the number of the worker')
+    parser.add_argument('--native', help='command line; {} is the number of the worker')
     parser.add_argument('--guest', required=True)
     parser.add_argument('--calls', type=int, default=60)
     parser.add_argument('--tmpfs', action='store_true')
@@ -243,10 +280,17 @@ def main():
     parser.add_argument('--minutes', type=float, default=1e6)
     parser.add_argument('--quick', action='store_true', help='only name the seeds that differ')
     parser.add_argument('--output', help='folder for the C programs')
-    parser.add_argument('world')
-    parser.add_argument('first', type=int)
-    parser.add_argument('seeds', type=int)
-    sys.exit(Comparison(parser.parse_args()).run())
+    parser.add_argument('--record', help='write the seeds that agree, with a sum of what they print')
+    parser.add_argument('--expected', help='only compare the emulator with this list')
+    parser.add_argument('world', nargs='?')
+    parser.add_argument('first', type=int, nargs='?', default=1)
+    parser.add_argument('seeds', type=int, nargs='?', default=1)
+    options = parser.parse_args()
+    if options.expected:
+        sys.exit(check_expected(options.guest, options.expected, options.calls))
+    if not options.native or not options.world:
+        parser.error('needs --native and a world')
+    sys.exit(Comparison(options).run())
 
 
 if __name__ == '__main__':

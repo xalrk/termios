@@ -4,6 +4,7 @@
 // calls until the shortest sequence that still differs is left.
 //
 //   call_sequences [-c] [-k LIST] [-n CALLS] [-t] WORLD FIRST-SEED [SEEDS]
+//   call_sequences ... WORLD SEED,SEED,...
 //
 // -k runs only the calls with these numbers (1,5,9-12), -c prints the calls
 // as a C program with their results as comments, and -t works in a new tmpfs.
@@ -2820,6 +2821,10 @@ int main(int argc, char **argv) {
     uint64_t count = argc - optind > 2 ? strtoull(argv[optind + 2], NULL, 0) : 1;
     for (seed = first; seed < first + count; seed++)
         run_seed(keep, calls);
+    for (char *more = strchr(argv[optind + 1], ','); more != NULL; more = strchr(more + 1, ',')) {
+        seed = strtoull(more + 1, NULL, 0);
+        run_seed(keep, calls);
+    }
     if (tmpfs && chdir("..") == 0) {
         umount("cs-tmpfs");
         rmdir("cs-tmpfs");
