@@ -1,7 +1,12 @@
 *xattr*
 open*
-creat*
-inotify*
-execve*
-truncate*
-ftruncate*
+pipe*
+splice*
+tee*
+vmsplice*
+fcntl*
+sendfile*
+poll*
+select*
+epoll*
+mq_notify*
