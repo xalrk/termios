@@ -501,6 +501,7 @@ static void neighbours(void) {
     CHECK((char *) syscall(SYS_brk, top + 3 * page) == top + 3 * page, "grow the heap");
     top[page] = 1;
     CHECK(region(top + page, &r) && strcmp(r.name, "[heap]") == 0, "the heap has its name");
+    CHECK(strcmp(r.prot, "rw-p") == 0, "it is for reading and writing");
     CHECK(region(&r, &r) && strcmp(r.name, "[stack]") == 0, "and the stack");
     CHECK((char *) syscall(SYS_brk, top) == top && !mapped(top + 2 * page), "shrink the heap");
 }

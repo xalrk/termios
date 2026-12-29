@@ -1184,7 +1184,7 @@ addr_t sys_brk(addr_t new_brk) {
             goto out;
         // pt_map_nothing owns admission and rollback, including brk growth.
         // A second caller-side charge would leak pages on subsequent shrink.
-        int err = pt_map_nothing(&mm->mem, start, size, P_WRITE);
+        int err = pt_map_nothing(&mm->mem, start, size, P_READ | P_WRITE);
         if (err < 0)
             goto out;
     } else if (new_brk < old_brk) {
