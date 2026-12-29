@@ -295,10 +295,10 @@ static void protecting(void) {
     munmap(at, 4 * page);
 
     // Pages before one that may not change do.
-    int fd = letters(1);
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-    int readable = open(path, O_RDONLY);
+    char name[] = "/tmp/edges-mem-XXXXXX";
+    int fd = mkstemp(name), readable = open(name, O_RDONLY);
+    unlink(name);
+    CHECK(readable >= 0 && ftruncate(fd, page) == 0, "a file opened for reading");
     at = room(3);
     map_at(at, 1, PROT_READ, ANON | MAP_FIXED, -1, 0);
     map_at(at + page, 1, PROT_READ, MAP_SHARED | MAP_FIXED, readable, 0);
