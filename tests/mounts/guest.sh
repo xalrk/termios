@@ -414,6 +414,24 @@ t_owner_swap_race() {
     done
     echo "nothing gained"
 }
+t_owner_private() {
+    (umask 077; echo secret > $O/private && mkdir $O/closed && echo secret > $O/closed/inner) &&
+        refused 1000 "cat $O/private"
+}
+t_owner_second_name() {
+    owned $O/private-2 0:0 600 && owned $O/inner-2 0:0 600 && refused 1000 "cat $O/private-2" &&
+        refused 1000 "echo x >> $O/inner-2" && chmod 640 $O/private-2 && owned $O/private 0:0 640
+}
+t_owner_spelling() { # on a volume that ignores case
+    D=/mnt/fat
+    (umask 077; echo secret > $D/Private.txt && mkdir $D/Closed && echo secret > $D/Closed/Inner.txt) &&
+        chmod 755 $D/Closed || return 1
+    refused 1000 "cat $D/PRIVATE.TXT" && refused 1000 "cat $D/CLOSED/inner.txt" && refused 1000 "echo x > $D/closed/new" &&
+        owned $D/PRIVATE.TXT 0:0 600 && owned $D/CLOSED 0:0 755 && owned $D/CLOSED/inner.txt 0:0 600 &&
+        chmod 640 $D/CLOSED/inner.txt && owned $D/Closed/Inner.txt 0:0 640 &&
+        rm $D/PRIVATE.TXT && test ! -e $D/Private.txt && (umask 077; echo secret > $D/Private.txt) &&
+        refused 1000 "cat $D/PRIVATE.TXT"
+}
 t_owner_point_chown() { chown 0:0 $O && owned $O 0:0 755 && refused 1000 "echo x > $O/after"; }
 t_owner_point_chown_kept() { owned $O 0:0 755 && refused 1000 "echo x > $O/after" && owned $O-ro 1000:1000 555; }
 t_owner_chown_kept() { owned $O/theirs.txt 0:0 644 && owned $O/by-root 0:0 644 && owned $O/late.txt 1000:1000 644; }
@@ -432,11 +450,12 @@ if [ "$PHASE" = owner1 ]; then
     adduser -D -u 1000 walker && adduser -D -u 1001 visitor || exit 1
     check owner_none t_owner_none
 elif [ "$PHASE" = owner2 ]; then
-    for t in point files create edit rename_delete others_refused read_only root_fs places seen_kept chown_wins swap_race point_chown; do
+    for t in point files create edit rename_delete others_refused read_only root_fs places seen_kept chown_wins swap_race private point_chown; do
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = owner3 ]; then
-    for t in point_chown_kept chown_kept hand_over; do
+    [ -d /mnt/fat ] && check owner_spelling t_owner_spelling
+    for t in point_chown_kept chown_kept second_name hand_over; do
         check "owner_$t" "t_owner_$t"
     done
 elif [ "$PHASE" = paths ]; then
