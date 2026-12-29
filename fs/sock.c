@@ -376,9 +376,22 @@ static int sock_missing(fd_t fd_no) {
     return fd == NULL || (fd->flags & O_PATH_) ? _EBADF : _ENOTSOCK;
 }
 
+// Darwin says ENOTCONN of a TCP socket without a peer, Linux EPIPE; and Darwin
+// says it of one whose connection the device's sleep has ended, which is
+// ECONNRESET (sock_translate_err).
+static void sock_send_unconnected(struct fd *sock) {
+    if (errno != ENOTCONN || sock->socket.type != SOCK_STREAM_ || sock->socket.domain == AF_LOCAL_)
+        return;
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    bool ended = getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) < 0 && errno == EINVAL;
+    errno = ended ? ECONNRESET : EPIPE;
+}
+
 // A call that sent data failed: errno_map, but the signal a broken pipe
 // brings goes only to the sender on a stream that did not turn it off.
 static int sock_send_errno(struct fd *sock, dword_t flags) {
+    sock_send_unconnected(sock);
     if (errno == EAGAIN)
         sock->async_full = true;
     if ((flags & MSG_NOSIGNAL_) || sock->socket.type == SOCK_DGRAM_)
@@ -3391,6 +3404,7 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
         ssize_t res = write(fd->real_fd, buf, size);
         if (res >= 0) { err = (int)res; break; }
         if (errno == EAGAIN) fd->async_full = true;
+        sock_send_unconnected(fd);
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;
         if (current->sighand != NULL) {
