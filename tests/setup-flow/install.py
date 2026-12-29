@@ -6,7 +6,8 @@ finished by the next session at once, a running one is never started twice,
 and a slow network is told apart from none.
 
 SETUP_SHELLS names the shells to test with, separated by commas (default:
-sh, and busybox sh where there is a busybox)."""
+sh, and busybox sh where there is a busybox whose shell looks in PATH first;
+one that runs its own id and login could not be given the stand-ins)."""
 import os
 import pty
 import re
@@ -324,10 +325,17 @@ def leftovers(box):
     check(not os.path.exists(box.path('state/applying')), 'the old lock stays')
 
 
+def looks_in_path(busybox):
+    if not shutil.which(busybox):
+        return False
+    found = subprocess.run([busybox, 'sh', '-c', 'command -v id'], stdout=subprocess.PIPE, universal_newlines=True)
+    return found.stdout.startswith('/')
+
+
 def main():
     shells = [s for s in os.environ.get('SETUP_SHELLS', '').split(',') if s]
     if not shells:
-        shells = ['sh'] + (['busybox sh'] if shutil.which('busybox') else [])
+        shells = ['sh'] + (['busybox sh'] if looks_in_path('busybox') else [])
     for shell in shells:
         for test in (cut_off, second_session, many, interrupted, slow_network, leftovers):
             box = Box(shell)

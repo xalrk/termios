@@ -67,7 +67,7 @@ jobs:
           sh tools/inbound/tests/unit.sh dash
           sh tools/inbound/tests/unit.sh 'busybox sh'
 
-      - name: Prompt marks in ash, bash, and zsh
+      - name: Prompt marks in ash, bash, and zsh, and the first installation in ash
         run: |
           sudo apt-get install -y -qq --no-install-recommends zsh
           # ash as the app ships it: the pinned minirootfs.
@@ -81,6 +81,7 @@ jobs:
             "$RUNNER_TEMP/alpine/bin/busybox" > "$RUNNER_TEMP/ash"
           chmod +x "$RUNNER_TEMP/ash"
           REQUIRE_SHELLS=1 SHELL_ASH="$RUNNER_TEMP/ash" python3 -I tests/setup-flow/shell_marks.py
+          SETUP_SHELLS="$RUNNER_TEMP/ash" python3 -I tests/setup-flow/install.py
 
       - name: Overlay bundle matches its sources
         run: python3 tools/setup/sync-overlay.py --check
