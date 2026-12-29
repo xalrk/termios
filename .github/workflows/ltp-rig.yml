@@ -148,9 +148,10 @@ jobs:
           sudo mount --rbind /dev "$work/dev"; sudo mount -t proc proc "$work/proc"
           sudo cp /etc/resolv.conf "$work/etc/resolv.conf"
           sudo chroot "$work" env DEBIAN_FRONTEND=noninteractive sh -c 'apt-get update && apt-get install -y --no-install-recommends \
-            git gcc libc6-dev make ninja-build python3 python3-venv python3-setuptools python3-wheel python3-pip libpython3-testsuite \
+            git gcc libc6-dev make ninja-build python3 python3-venv python3-setuptools python3-wheel python3-pip libpython3.13-testsuite \
             nodejs npm vim nano emacs-nox tmux less procps bsdutils openssh-client openssh-server rsync dpkg-dev apt-utils netbase \
-            cargo busybox ncurses-term file; apt-get clean' > install.log 2>&1 || { tail -40 install.log; exit 1; }
+            cargo busybox ncurses-term file && apt-get clean' > install.log 2>&1 || { tail -40 install.log; exit 1; }
+          sudo chroot "$work" sh -c 'command -v git gcc python3 node npm vim nano emacs tmux sshd rsync cargo ninja script && python3 -c "import test.test_os"'
           sudo umount "$work/proc"; sudo umount -l "$work/dev"
           sudo tar --numeric-owner -C "$work" -cf root.tar . ; sudo chmod a+r root.tar
           for i in 1 2 3; do out/fakefsify root.tar "$RUNNER_TEMP/fakefs$i"; done

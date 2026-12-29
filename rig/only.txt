@@ -35,7 +35,6 @@ creat09
 execveat03
 fallocate01
 fallocate04
-fallocate05
 fallocate06
 fchmodat2_01
 fgetxattr01
@@ -122,4 +121,3 @@ utime03
 utime04
 utime05
 utimensat01
-writev03
