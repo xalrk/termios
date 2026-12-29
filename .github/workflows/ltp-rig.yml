@@ -86,6 +86,9 @@ jobs:
           zstd -q -d --rm out/root.tar.zst
           mkdir "$RUNNER_TEMP/root"
           sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -xf out/root.tar
+          gcc -shared -fPIC -O1 -o device.so rig/device.c
+          sudo cp device.so "$RUNNER_TEMP/root/device.so"; sudo mknod "$RUNNER_TEMP/root/ltpdev" b 240 99
+          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf out/root.tar . && sudo chmod a+r out/root.tar
           out/fakefsify out/root.tar "$RUNNER_TEMP/fakefs"
           rm out/root.tar
           sudo mount --bind /dev "$RUNNER_TEMP/root/dev"

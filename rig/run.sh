@@ -4,7 +4,7 @@ set -u
 lane=$1 shard=$2 shards=$3 out=$4
 mkdir -p "$out"
 mapfile -t tests < <(python3 rig/list.py "$ROOT_SRC/opt/ltp/runtest" "$shard" "$shards")
-env_line='export LTPROOT=/opt/ltp PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin KCONFIG_SKIP_CHECK=1 LTP_COLORIZE_OUTPUT=n LTP_TIMEOUT_MUL='"${MUL:-1}"' TMPDIR=/tmp LTP_SINGLE_FS_TYPE=tmpfs HOME=/root; umask 022; [ -e /proc/self ] || mount -t proc proc /proc; [ -d /dev/shm ] || mkdir -m 1777 /dev/shm; cd /tmp;'
+env_line='export LTPROOT=/opt/ltp PATH=/opt/ltp/testcases/bin:/usr/sbin:/usr/bin:/sbin:/bin KCONFIG_SKIP_CHECK=1 LTP_COLORIZE_OUTPUT=n LTP_TIMEOUT_MUL='"${MUL:-1}"' TMPDIR=/tmp LTP_SINGLE_FS_TYPE=tmpfs LTP_DEV_FS_TYPE=tmpfs LTP_DEV=/ltpdev LD_PRELOAD=/device.so HOME=/root; umask 022; [ -e /proc/self ] || mount -t proc proc /proc; [ -d /dev/shm ] || mkdir -m 1777 /dev/shm; cd /tmp;'
 limit=${LIMIT:-75}
 : > "$out/index.txt"
 for entry in "${tests[@]}"; do
