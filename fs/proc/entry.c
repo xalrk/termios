@@ -45,6 +45,9 @@ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat) {
     unlock(&pids_lock);
 
     stat->inode = entry->meta->inode | entry->pid << 16 | (uint64_t) entry->fd << 48;
+    // Another process's directory is another file, also with the same number.
+    if (entry->meta == &proc_pid)
+        stat->inode += (uint64_t) (entry->pid_serial & 0xffff) << 32;
     return 0;
 }
 

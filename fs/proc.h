@@ -10,6 +10,9 @@ struct proc_entry {
     char **child_names;
     char *name;
     pid_t_ pid;
+    // Which holder of the number a /proc/PID directory is (struct pid), as a
+    // later process may get the same one.
+    dword_t pid_serial;
     sdword_t fd; // typedef might not have been read yet
     // The address space an open /proc/PID/mem is bound to (retained), as on
     // Linux: after the process runs a new program the descriptor no longer

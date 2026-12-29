@@ -26,28 +26,33 @@ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
     if ((flags & ~(O_NONBLOCK_)) || pid <= 0)
         return _EINVAL;
 
-    lock(&pids_lock);
-    struct task *task = pid_get_task(pid);
-    if (task == NULL) {
-        unlock(&pids_lock);
-        return _ESRCH;
-    }
-    // Linux restricts pidfd_open to thread-group leaders.
-    bool is_leader = (task->group != NULL && task->group->leader == task);
-    unlock(&pids_lock);
-    if (!is_leader)
-        return _EINVAL;
-
     struct fd *fd = adhoc_fd_create(&pidfd_ops);
     if (fd == NULL)
         return _ENOMEM;
     fd->pidfd.pid = pid;
     atomic_store_explicit(&fd->pidfd.exited, false, memory_order_relaxed);
     fd->flags = flags;
+    list_init(&fd->pidfd_links);
 
-    lock(&pidfd_lock);
-    list_add(&pidfd_list, &fd->pidfd_links);
-    unlock(&pidfd_lock);
+    // Found and registered under one hold of pids_lock, which an exit takes:
+    // an exit in between would go unseen, and the descriptor would name
+    // whatever process got the number next.
+    lock(&pids_lock);
+    struct task *task = pid_get_task(pid);
+    // Linux restricts pidfd_open to thread-group leaders.
+    int err = task == NULL ? _ESRCH :
+        task->group == NULL || task->group->leader != task ? _EINVAL : 0;
+    if (err == 0) {
+        fd->pidfd.serial = pid_get(pid)->serial;
+        lock(&pidfd_lock);
+        list_add(&pidfd_list, &fd->pidfd_links);
+        unlock(&pidfd_lock);
+    }
+    unlock(&pids_lock);
+    if (err < 0) {
+        fd_close(fd);
+        return err;
+    }
 
     // Linux always creates pidfds with O_CLOEXEC (there is no way to get a
     // non-cloexec pidfd from pidfd_open). PIDFD_NONBLOCK does not change that.
@@ -98,11 +103,10 @@ void pidfd_notify_exit(pid_t_ pid) {
 }
 
 // pidfd_send_signal(2): kill() of the process the pidfd names, or with a
-// siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The pidfd
-// holds the pid number, not the process, so the process is taken as gone
-// once its exit was seen (exited): a zombie still takes the call, as on
-// Linux, and a later process with the same number is never signalled
-// through it.
+// siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The number's
+// serial tells whether it is still that process's: a zombie takes the call,
+// as on Linux, and a later process with the same number is never signalled
+// through the descriptor.
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags) {
     STRACE("pidfd_send_signal(%d, %d, %#llx, %#x)", pidfd, sig, (unsigned long long) info_addr, flags);
     // PIDFD_SIGNAL_THREAD_GROUP is what no flag means; the thread and
@@ -136,7 +140,10 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     // and its number given to another between the check and the signal.
     int err;
     lock(&pids_lock);
-    if (!by_proc && atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)) {
+    struct pid *slot = pid_get(pid);
+    if (slot == NULL || slot->serial != (by_proc ? fd->proc.entry.pid_serial : fd->pidfd.serial)) {
+        err = _ESRCH;
+    } else if (!by_proc && atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)) {
         struct task *task = pid_get_task_zombie(pid);
         err = task != NULL && task->zombie ? 0 : _ESRCH;
     } else {
@@ -157,7 +164,12 @@ pid_t_ pidfd_get_pid(fd_t f, bool *nonblock) {
     if (fd == NULL || fd->ops != &pidfd_ops)
         return _EBADF;
     *nonblock = (fd->flags & O_NONBLOCK_) != 0;
-    return fd->pidfd.pid;
+    // A number another process has by now is not the one meant.
+    lock(&pids_lock);
+    struct pid *slot = pid_get(fd->pidfd.pid);
+    bool gone = slot == NULL || slot->serial != fd->pidfd.serial;
+    unlock(&pids_lock);
+    return gone ? _ESRCH : fd->pidfd.pid;
 }
 
 // pidfd_getfd(2): a copy of a descriptor of another process, for whoever may
@@ -206,8 +218,10 @@ int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2)
             case KCMP_FILES_: what[i] = (uintptr_t) task->files; break;
             case KCMP_FS_: what[i] = (uintptr_t) task->fs; break;
             case KCMP_SIGHAND_: what[i] = (uintptr_t) task->sighand; break;
+            // Neither is kept apart from what a new process has, which is
+            // nothing: the same, as on Linux.
             case KCMP_IO_:
-            case KCMP_SYSVSEM_: what[i] = (uintptr_t) task->group; break;
+            case KCMP_SYSVSEM_: break;
             default: err = _EINVAL;
         }
     }
