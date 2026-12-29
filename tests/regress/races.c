@@ -187,16 +187,27 @@ static void use_terminal(void) {
     }
 }
 
+// What leaves a gap stays inside one of three parts with a page between them:
+// in a larger gap a new thread's stack would find room, and be written over.
+enum { PART = (PAGES - 2) / 3 };
+static int part_page(int count) {
+    return next(3) * (PART + 1) + next(PART - count + 1);
+}
+
 static void use_memory(void) {
-    int page = next(PAGES), count = 1 + next(PAGES - page), fd;
+    int page = next(PAGES), count = 1 + next(PAGES - page), fd, what = next(11);
+    if (what == 3 || what == 5 || what == 9) {
+        count = 1 + next(PART);
+        page = part_page(count);
+    }
     char *at = arena + page * PAGE;
     size_t size = (size_t) count * PAGE;
-    switch (next(11)) {
+    switch (what) {
         case 0: case 1: mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0); break;
         case 2: mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0); break;
         case 3: munmap(at, size); break;
         case 4: mprotect(at, size, (int[]) {PROT_NONE, PROT_READ, PROT_READ | PROT_WRITE, PROT_READ | PROT_EXEC}[next(4)]); break;
-        case 5: mremap(at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, arena + next(PAGES - count + 1) * PAGE); break;
+        case 5: mremap(at, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, arena + part_page(count) * PAGE); break;
         case 6: madvise(at, size, (int[]) {MADV_DONTNEED, MADV_WILLNEED, MADV_FREE, MADV_DONTFORK}[next(4)]); break;
         case 7:
             fd = open("a", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -204,7 +215,7 @@ static void use_memory(void) {
             mmap(at, size, PROT_READ | PROT_WRITE, (next(2) ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED, fd, 0);
             close(fd);
             break;
-        case 8: shmat(segment, arena + next(PAGES - 2) * PAGE, SHM_REMAP | (next(2) ? SHM_RDONLY : 0)); break; // three pages
+        case 8: shmat(segment, arena + part_page(3) * PAGE, SHM_REMAP | (next(2) ? SHM_RDONLY : 0)); break; // three pages
         case 9: shmdt(at); break;
         // Touched through the kernel, so that no fault ends the process.
         case 10: {
