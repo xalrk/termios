@@ -11,7 +11,7 @@ int_t sys_eventfd2(uint_t initval, int_t flags) {
     if (flags & ~(O_CLOEXEC_|O_NONBLOCK_|EFD_SEMAPHORE_))
         return _EINVAL;
 
-    struct fd *fd = adhoc_fd_create(&eventfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&eventfd_ops, "[eventfd]");
     if (fd == NULL)
         return _ENOMEM;
     fd->eventfd.val = initval;

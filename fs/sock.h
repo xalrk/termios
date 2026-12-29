@@ -123,6 +123,7 @@ struct cmsghdr64_ {
 };
 #endif
 #define SCM_RIGHTS_ 1
+#define SCM_CREDENTIALS_ 2
 // copied and ported from musl
 #define CMSG_LEN_(cmsg) (((cmsg)->len + sizeof(dword_t) - 1) & ~(dword_t)(sizeof(dword_t) - 1))
 #define CMSG_NEXT_(cmsg) ((uint8_t *)(cmsg) + CMSG_LEN_(cmsg))
@@ -151,6 +152,7 @@ struct scm {
     dev_t dev;          // identity of the host descriptor that names them
     ino_t ino;
     int keep;           // the other end of that pipe, or -1
+    struct ucred_ cred; // who sent it
     unsigned num_fds;
     struct fd *fds[];
 };
@@ -291,6 +293,7 @@ static inline int sock_flags_from_real(int real) {
 #define SO_PRIORITY_ 12
 #define SO_LINGER_ 13
 #define SO_REUSEPORT_ 15
+#define SO_PASSCRED_ 16
 #define SO_PEERCRED_ 17
 #define SO_RCVLOWAT_ 18
 #define SO_SNDLOWAT_ 19
@@ -314,16 +317,35 @@ static inline int sock_flags_from_real(int real) {
 #define IP_RECVERR_ 11
 #define IP_RECVTTL_ 12
 #define IP_RECVTOS_ 13
+#define IP_FREEBIND_ 15
+#define IP_BIND_ADDRESS_NO_PORT_ 24
+#define IP_MULTICAST_IF_ 32
+#define IP_MULTICAST_TTL_ 33
+#define IP_MULTICAST_LOOP_ 34
 #define TCP_NODELAY_ 1
+#define TCP_MAXSEG_ 2
 #define TCP_CORK_ 3
 #define TCP_KEEPIDLE_ 4
 #define TCP_KEEPINTVL_ 5
 #define TCP_KEEPCNT_ 6
+#define TCP_SYNCNT_ 7
+#define TCP_LINGER2_ 8
 #define TCP_DEFER_ACCEPT_ 9
+#define TCP_WINDOW_CLAMP_ 10
 #define TCP_INFO_ 11
+#define TCP_QUICKACK_ 12
 #define TCP_CONGESTION_ 13
+#define TCP_USER_TIMEOUT_ 18
+#define TCP_FASTOPEN_ 23
+#define TCP_NOTSENT_LOWAT_ 25
+#define TCP_FASTOPEN_CONNECT_ 30
 #define IPV6_UNICAST_HOPS_ 16
+#define IPV6_MULTICAST_IF_ 17
+#define IPV6_MULTICAST_HOPS_ 18
+#define IPV6_MULTICAST_LOOP_ 19
+#define IPV6_MTU_DISCOVER_ 23
 #define IPV6_RECVERR_ 25
+#define IPV6_DONTFRAG_ 62
 #define IPV6_V6ONLY_ 26
 #define IPV6_TCLASS_ 67
 #define ICMP6_FILTER_ 1
@@ -349,7 +371,6 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_REUSEPORT_: return SO_REUSEPORT;
             case SO_DONTROUTE_: return SO_DONTROUTE;
             case SO_OOBINLINE_: return SO_OOBINLINE;
-            case SO_PRIORITY_: return 0; // no such thing on Darwin
             case SO_RCVLOWAT_: return SO_RCVLOWAT;
             case SO_SNDLOWAT_: return SO_SNDLOWAT;
         } break;
@@ -366,7 +387,8 @@ static inline int sock_opt_to_real(int fake, int level) {
 #endif
             case TCP_KEEPINTVL_: return TCP_KEEPINTVL;
             case TCP_KEEPCNT_: return TCP_KEEPCNT;
-            case TCP_DEFER_ACCEPT_: return 0; // unimplemented
+            case TCP_MAXSEG_: return TCP_MAXSEG;
+            case TCP_NOTSENT_LOWAT_: return TCP_NOTSENT_LOWAT;
 #if defined(__linux__)
             case TCP_INFO_: return TCP_INFO;
             case TCP_CONGESTION_: return TCP_CONGESTION;
@@ -384,6 +406,9 @@ static inline int sock_opt_to_real(int fake, int level) {
                 return 0;
 #endif
             case IP_RECVTTL_: return IP_RECVTTL;
+            case IP_MULTICAST_IF_: return IP_MULTICAST_IF;
+            case IP_MULTICAST_TTL_: return IP_MULTICAST_TTL;
+            case IP_MULTICAST_LOOP_: return IP_MULTICAST_LOOP;
             case IP_RECVTOS_: return IP_RECVTOS;
         } break;
         case IPPROTO_IPV6: switch (fake) {
@@ -395,6 +420,9 @@ static inline int sock_opt_to_real(int fake, int level) {
                 return 0;
 #endif
             case IPV6_TCLASS_: return IPV6_TCLASS;
+            case IPV6_MULTICAST_IF_: return IPV6_MULTICAST_IF;
+            case IPV6_MULTICAST_HOPS_: return IPV6_MULTICAST_HOPS;
+            case IPV6_MULTICAST_LOOP_: return IPV6_MULTICAST_LOOP;
             case IPV6_V6ONLY_: return IPV6_V6ONLY;
         } break;
     }

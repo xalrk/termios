@@ -111,6 +111,12 @@ static int holds(const char *path, const char *text) {
     return n == (ssize_t) strlen(text) && memcmp(got, text, n) == 0;
 }
 
+static int leads_to(const char *path, const char *name) {
+    char got[256];
+    ssize_t n = readlink(path, got, sizeof(got));
+    return n == (ssize_t) strlen(name) && memcmp(got, name, n) == 0;
+}
+
 static int status_of(pid_t pid) {
     int status = -1;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -717,6 +723,11 @@ static void loops(void) {
     FAILS(epoll_ctl(loop, EPOLL_CTL_DEL, other, &event), ENOENT, "drop what is not watched");
     close(other);
     FAILS(epoll_ctl(loop, EPOLL_CTL_ADD, 999, &event), EBADF, "watch no descriptor");
+    char link[64];
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", loop);
+    CHECK(leads_to(link, "anon_inode:[eventpoll]"), "the name of an epoll");
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", wake);
+    CHECK(leads_to(link, "anon_inode:[eventfd]"), "and of an eventfd");
     uint64_t value = 1;
     for (int i = 0; i < 3; i++) {
         CHECK(write(wake, &value, 8) == 8 && epoll_wait(loop, got, 8, 1000) == 1 && got[0].data.fd == wake &&
@@ -1142,7 +1153,12 @@ static void network(void) {
             getsockopt(client, SOL_SOCKET, SO_LINGER, &back, &size) == 0 && back.l_onoff == 1 && back.l_linger == 5, "SO_LINGER");
 
     // Bytes in pieces, a half close, and a reset.
-    char text[64];
+    char text[64], number[64];
+    struct stat st;
+    snprintf(text, sizeof(text), "/proc/self/fd/%d", client);
+    CHECK(fstat(client, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_ino != 0, "a socket's number");
+    snprintf(number, sizeof(number), "socket:[%llu]", (unsigned long long) st.st_ino);
+    CHECK(leads_to(text, number), "and name");
     int count = 0;
     struct iovec parts[2] = {{"GET ", 4}, {"/\r\n", 3}};
     CHECK(writev(client, parts, 2) == 7 && ready(peer, POLLIN, 1000) == POLLIN && ioctl(peer, FIONREAD, &count) == 0 &&

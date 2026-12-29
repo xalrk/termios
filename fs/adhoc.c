@@ -8,6 +8,28 @@
 
 static struct mount adhoc_mount;
 
+// What /proc/PID/fd calls the files of each kind, as Linux does.
+#define ADHOC_NAMES 8
+static struct {
+    const struct fd_ops *ops;
+    const char *name;
+} adhoc_names[ADHOC_NAMES];
+static lock_t adhoc_names_lock = LOCK_INITIALIZER;
+
+struct fd *adhoc_fd_create_named(const struct fd_ops *ops, const char *name) {
+    lock(&adhoc_names_lock);
+    for (int i = 0; i < ADHOC_NAMES; i++) {
+        if (adhoc_names[i].ops == NULL) {
+            adhoc_names[i].ops = ops;
+            adhoc_names[i].name = name;
+        }
+        if (adhoc_names[i].ops == ops)
+            break;
+    }
+    unlock(&adhoc_names_lock);
+    return adhoc_fd_create(ops);
+}
+
 struct fd *adhoc_fd_create(const struct fd_ops *ops) {
     struct fd *fd = fd_create(ops);
     if (fd == NULL)
@@ -52,9 +74,14 @@ static int adhoc_fsetattr(struct fd *fd, struct attr attr) {
 }
 
 static int adhoc_getpath(struct fd *fd, char *buf) {
-    const char *type = fd_pipe(fd) != NULL ? "pipe" : "unknown"; // TODO allow this to be customized
+    const char *type = fd_pipe(fd) != NULL ? "pipe" : S_ISSOCK(fd->stat.mode) ? "socket" : "[unknown]";
+    lock(&adhoc_names_lock);
+    for (int i = 0; i < ADHOC_NAMES; i++)
+        if (adhoc_names[i].ops != NULL && adhoc_names[i].ops == fd->ops)
+            type = adhoc_names[i].name;
+    unlock(&adhoc_names_lock);
     if (fd->stat.inode == 0)
-        sprintf(buf, "anon_inode:[%s]", type);
+        sprintf(buf, "anon_inode:%s", type);
     else
         sprintf(buf, "%s:[%lu]", type, (unsigned long) fd->stat.inode);
     return 0;
