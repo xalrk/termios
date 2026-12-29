@@ -1780,9 +1780,15 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     // The permission broker decides, with its own prompt.
     if (location_data_permission != NULL) {
         int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_LOCATION, "", "location data for programs");
-        if (denied == 0)
-            guest_printf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
-        return denied;
+        if (denied != 0)
+            return denied;
+        bool on = location_data_allowed();
+        guest_printf(stdout_fd, "location data for programs: %s\n", on ? "on" : "off");
+        // Allow Once was for this request, and nothing of it is left.
+        if (!on)
+            guest_printf(stderr_fd, "%s: allowed once, which does not turn location data on: each program that opens "
+                    "/dev/location asks\n", name);
+        return on ? 0 : 1;
     }
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
             void (^finish)(int)) {
