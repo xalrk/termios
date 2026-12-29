@@ -419,8 +419,12 @@ enum { SectionKeys, SectionPresets, SectionCount };
         }
         NSDictionary *updated = key(newLabel, newSends);
         if (index == NSNotFound) {
-            if (self.keys.count >= kMaximumKeys)
+            if (self.keys.count >= kMaximumKeys) {
+                [self editKeyAtIndex:index label:newLabel sends:newSends
+                             message:[NSString stringWithFormat:@"The bar holds up to %lu keys. Delete one first.",
+                                      (unsigned long) kMaximumKeys]];
                 return;
+            }
             [self.keys addObject:updated];
         } else if (index < self.keys.count) {
             self.keys[index] = updated;
