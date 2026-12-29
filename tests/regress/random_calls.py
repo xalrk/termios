@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Runs random_calls in the emulator and reports how the emulator itself ends.
+"""Runs random_calls or races in the emulator and reports how the emulator itself ends.
 
   random_calls.py --guest CMD [--workers N] [--minutes M] FIRST-SEED
 
-CMD is the command line of random_calls in the emulator, with {} for the number
+A limit on the size of files (ulimit -f) keeps the host's disk from filling up.
+
+CMD is the command line of either in the emulator, with {} for the number
 of the worker. A seed with which the emulator ends by a signal, or does not end,
 is made short by leaving out calls, and printed once for each place it fails in.
 """
@@ -32,7 +34,7 @@ class Runner:
             subprocess.run(['sh', '-c', self.options.before.replace('{}', str(worker))], stdin=subprocess.DEVNULL, check=False)
         command = shlex.split(self.options.guest.replace('{}', str(worker))) + ['-g'] + [str(a) for a in arguments]
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              start_new_session=True) as process:
+                              start_new_session=True, restore_signals=False) as process:
             try:
                 out, err = process.communicate(timeout=limit)
                 code = process.returncode
@@ -75,8 +77,9 @@ class Runner:
 
     def kind(self, out, err, code):
         code, names, said = self.place(err, code)
-        if 'LEFT' in out:
-            return 'a process does not end after SIGKILL'
+        left = re.search(r'^LEFT \d+: (.*)$', out, re.M)
+        if left:
+            return left[1]
         # The first is the handler that prints them.
         return f'{code}: ' + (re.sub(r'0x[0-9a-f]+|(?<==)\d+|\bpid \d+', 'N', said)[:160] or ' < '.join(re.sub(r' .*', '', n) for n in names[1:4]) or 'nothing said')
 
@@ -85,7 +88,7 @@ class Runner:
 
     def one(self, worker, seed):
         base = self.base()
-        out, err, code = self.run(worker, [*base, seed], 60)
+        out, err, code = self.run(worker, [*base, seed], 90)
         if not self.bad(out, code, 1):
             return False
         kind = self.kind(out, err, code)
@@ -95,7 +98,7 @@ class Runner:
         if not fresh:
             return True
         keep = [n + first for first in ([0, 10000, 20000] if self.options.threads else [0]) for n in range(1, self.options.calls + 1)]
-        size, until = len(keep) // 2, time.time() + 150
+        size, until = 0 if self.options.whole else len(keep) // 2, time.time() + 150
         while size and time.time() < until:
             at = 0
             while at < len(keep) and time.time() < until:
@@ -107,7 +110,10 @@ class Runner:
                     at += size
             size //= 2
         keys = ','.join(map(str, keep))
-        out, err, code = self.run(worker, [*base, '-d', '-k', keys, seed], 60)
+        if self.options.whole:
+            keys = 'all'
+        else:
+            out, err, code = self.run(worker, [*base, '-d', '-k', keys, seed], 60)
         names = self.place(err, code)[1]
         with self.lock:
             print(f'######## {kind}\nseed {seed}, calls {keys}: {code}\n{out[-300:]}\n{err[-6000:]}\n' + '\n'.join(names), flush=True)
@@ -165,6 +171,7 @@ def main():
     parser.add_argument('--calls', type=int, default=200)
     parser.add_argument('--minutes', type=float, default=1)
     parser.add_argument('--debugger', action='store_true', help='show with gdb where an emulator hangs')
+    parser.add_argument('--whole', action='store_true', help='leave out no calls (for races)')
     parser.add_argument('--threads', action='store_true', help='three threads make calls at once')
     parser.add_argument('first', type=int)
     sys.exit(Runner(parser.parse_args()).main())

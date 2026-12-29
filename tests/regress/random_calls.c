@@ -437,6 +437,9 @@ static void one_call(int number) {
         fprintf(stderr, "%d %s(%#lx, %#lx, %#lx, %#lx, %#lx, %#lx)\n", number, calls[which].name, arg[0], arg[1], arg[2], arg[3], arg[4], arg[5]);
     if (harmless)
         return;
+    // Not the limits of the process that looks after this one.
+    if (nr == 261 && arg[0] == 1)
+        arg[0] = 0;
     long result = syscall(nr, arg[0], arg[1], arg[2], arg[3], arg[4], arg[5]);
     // The new process or thread has done its part.
     if (result == 0 && (nr == 220 || nr == 435))
@@ -507,6 +510,11 @@ static int remove_one(const char *name, const struct stat *st, int type, struct 
 }
 
 static void end_children(void) {
+    // The first process of the emulator, which may have lost its /proc.
+    if (!harmless && getpid() == 1) {
+        kill(-1, SIGKILL);
+        return;
+    }
     char list[256], task[64];
     snprintf(task, sizeof(task), "/proc/self/task/%d/children", getpid());
     int file = open(task, O_RDONLY);
