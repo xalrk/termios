@@ -89,9 +89,9 @@ GADGET_TEXT
     ldr x12, [_tlb, #(-TLB_entries + TLB_dirty_page)]
     cmp x11, x12
     b.eq \miss
-    // x9 = block_cache[((ip ^ (ip >> 12)) >> 2) & (FIBER_CACHE_SIZE - 1)]
+    // x9 = block_cache[(ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1)]
     eor x11, x10, x10, lsr #12
-    ubfx x11, x11, #2, #14
+    and x11, x11, #0xfff
     add x13, _tlb, #((((TLB_block_cache - TLB_entries) >> 12) & 0xfff)), lsl #12
     add x13, x13, #((TLB_block_cache - TLB_entries) & 0xfff)
     ldr x9, [x13, x11, lsl #3]
@@ -1359,12 +1359,15 @@ csneg_store:
 
 /*
  * Conditional branches on operand slots (see the end of math.S), alone or
- * with the comparison in front of them. The branch picks one of the two
- * targets without a branch of its own and goes on from there, so every
- * gadget has its own indirect branch for the host to predict.
+ * with the comparison in front of them. Each gadget has its own way on for
+ * either side, so that the host can predict each of them. The branch is a
+ * real one: choosing the target with CSEL would make everything after it wait
+ * for the comparison.
  * Code stream: [gadget addr][operands][target][fallthrough]; the plain
  * B.cond has no operands.
  */
+slot_unchained_next:
+    mov x9, x10
 slot_unchained:
     and x11, x9, #0xffffffffffff
     str x11, [_cpu, #CPU_pc]
@@ -1372,8 +1375,9 @@ slot_unchained:
     b fiber_ret_chain
 
 .macro branch_if cond
-    csel x9, x9, x10, \cond
-    inline_chain x9, slot_unchained
+    b.\cond 5f
+    inline_chain x10, slot_unchained_next
+5:  inline_chain x9, slot_unchained
 .endm
 
 // Rn against Rm (reg = 1) or a constant of 24 bits, then B.cond. With
