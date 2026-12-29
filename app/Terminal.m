@@ -10,6 +10,7 @@
 #import "TerminalOutputBuffer.h"
 #import "TerminalArgs.h"
 #import "TerminalPaste.h"
+#import "TerminalPageRetry.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -50,6 +51,10 @@ typedef struct linux_tty *tty_t;
     // The line mode last put in the output (see sendOutput:length:lineMode:),
     // or -1 when the page has not been told.
     int _lineModeSent;
+    // The same for the process group that writes in the foreground, 0 when the
+    // page has not been told, and the token that marks the app's own word.
+    int _writerGroupSent;
+    NSString *_writerToken;
 #endif
     BOOL _onScreen;
     CFAbsoluteTime _lastOutputTime;
@@ -97,6 +102,11 @@ typedef struct linux_tty *tty_t;
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
 @property (nonatomic) NSUInteger loadWatch;
+// Pages in a row that ended soon after they were loaded, when the last load
+// began (systemUptime), and whether the next waits because this is hidden.
+@property (nonatomic) unsigned pageFailures;
+@property (nonatomic) NSTimeInterval pageLoadUptime;
+@property (nonatomic) BOOL hiddenPageWaits;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -306,6 +316,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #if !ISH_LINUX
             lock_init(&_dataLock);
             _lineModeSent = -1;
+            _writerToken = [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
             cond_init(&_dataConsumed);
 #endif
 
@@ -480,6 +491,7 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)loadTerminalPage {
+    self.pageLoadUptime = NSProcessInfo.processInfo.systemUptime;
     [Terminal loadTerminalPageInto:_webView];
     [self watchGuestPage];
 }
@@ -501,13 +513,37 @@ static CFAbsoluteTime spareCreated;
 
 // iOS ends the web content process under memory pressure, most often while
 // the app is in the background, which leaves the terminal blank. Load the
-// page again and replay recent output into it.
+// page again and replay recent output into it; later each time while memory
+// stays short, so that the loads do not add to it (TerminalPageRetry.h).
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    NSLog(@"terminal web content process terminated, reloading");
-    [self reloadPage];
+    if (NSProcessInfo.processInfo.systemUptime - self.pageLoadUptime > TERMINAL_PAGE_LASTED)
+        self.pageFailures = 0;
+    BOOL visible = self.onScreen;
+    double delay = terminal_page_retry_delay(self.pageFailures++, visible);
+    NSLog(@"terminal web content process terminated, reloading in %.0f s", delay);
+    if (delay <= 0) {
+        [self reloadPage];
+        return;
+    }
+    [self forgetPage];
+    self.hiddenPageWaits = !visible;
+    __weak Terminal *weakSelf = self;
+    NSUInteger watch = ++self.loadWatch;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakSelf.loadWatch == watch)
+            [weakSelf reloadPage];
+    });
 }
 
 - (void)reloadPage {
+    [self forgetPage];
+    [self loadTerminalPage];
+    // This load can stall too, as the first one can.
+    [self watchForLoad:2];
+}
+
+- (void)forgetPage {
+    self.hiddenPageWaits = NO;
     self.loaded = NO;
     self.needsReplay = YES;
     self.outputGeneration++;
@@ -520,9 +556,6 @@ static CFAbsoluteTime spareCreated;
         _outputInProgress = NO;
     }
 #endif
-    [self loadTerminalPage];
-    // This load can stall too, as the first one can.
-    [self watchForLoad:2];
 }
 
 - (void)rememberOutput:(NSData *)data {
@@ -624,7 +657,10 @@ static CFAbsoluteTime spareCreated;
         // A new page starts without the line mode; the next output tells it.
         lock(&_dataLock);
         _lineModeSent = -1;
+        _writerGroupSent = 0;
         unlock(&_dataLock);
+        [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.setWriterToken?.('%@')", _writerToken]
+                       completionHandler:nil];
 #endif
         [self showSnapshot];
         if (self.needsReplay) {
@@ -920,19 +956,25 @@ static CFAbsoluteTime spareCreated;
             });
     }
 #endif
+    if (onScreen && self.hiddenPageWaits)
+        [self reloadPage];
     [self.refreshTask schedule];
 }
 
 - (int)sendOutput:(const void *)buf length:(int)len {
 #if !ISH_LINUX
-    return [self sendOutput:buf length:len lineMode:-1];
+    return [self sendOutput:buf length:len lineMode:-1 writerGroup:0 session:0];
 }
 
 // lineMode: 1 while the program reads whole lines with echo (canonical mode,
 // as a shell runs its commands), 0 otherwise, -1 if not known. A change is
 // put in the output where it happens, as OSC 6974, for the page's word wrap
 // (xterm-term-bridge.js): only such output is wrapped at words.
-- (int)sendOutput:(const void *)buf length:(int)len lineMode:(int)lineMode {
+// writerGroup: the writer's process group when it is the foreground one,
+// otherwise 0; session: the terminal's session, whose number is the group of
+// its shell. A change goes in the output too, as OSC 6975: the page then ends
+// the paste, mouse, and keyboard modes that programs left on.
+- (int)sendOutput:(const void *)buf length:(int)len lineMode:(int)lineMode writerGroup:(int)writerGroup session:(int)session {
     lock(&_dataLock);
     if (!NSThread.isMainThread) {
         // The main thread is the only one that can unblock this, so sleeping here would be a deadlock.
@@ -942,13 +984,26 @@ static CFAbsoluteTime spareCreated;
         while (terminal_output_writer_must_wait(&_output, _onScreen, BUF_SIZE))
             wait_for_ignore_signals(&_dataConsumed, &_dataLock, NULL);
     }
+    unsigned long long dropped = _output.dropped;
     if (lineMode >= 0 && lineMode != _lineModeSent) {
         char mode[16];
         int length = snprintf(mode, sizeof(mode), "\x1b]6974;%d\a", lineMode);
         if (terminal_output_append(&_output, mode, (size_t) length, !_onScreen))
             _lineModeSent = lineMode;
     }
+    if (writerGroup > 0 && writerGroup != _writerGroupSent) {
+        char writer[80];
+        int length = snprintf(writer, sizeof(writer), "\x1b]6975;%s;%d;%d\a", _writerToken.UTF8String,
+                              writerGroup, session);
+        if (terminal_output_append(&_output, writer, (size_t) length, !_onScreen))
+            _writerGroupSent = writerGroup;
+    }
     terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
+    if (_output.dropped != dropped) {
+        // The notes above can be in what was skipped: write them again.
+        _lineModeSent = -1;
+        _writerGroupSent = 0;
+    }
     _lastOutputTime = CFAbsoluteTimeGetCurrent();
     [self.refreshTask schedule];
     unlock(&_dataLock);
@@ -1234,7 +1289,9 @@ static CFAbsoluteTime spareCreated;
 #endif
     }
     @synchronized (Terminal.class) {
-        [terminals removeObjectForKey:self.terminalsKey];
+        // Another terminal can have the number by now.
+        if ([terminals objectForKey:self.terminalsKey] == self)
+            [terminals removeObjectForKey:self.terminalsKey];
     }
 }
 
@@ -1283,7 +1340,17 @@ static int ios_tty_init(struct tty *tty) {
 static int ios_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
     Terminal *terminal = (__bridge Terminal *) tty->data;
     bool lines = (tty->termios.lflags & (ICANON_ | ECHO_)) == (ICANON_ | ECHO_);
-    return [terminal sendOutput:buf length:(int) len lineMode:lines];
+    // An echo runs on the thread of the input, which is the app's main one:
+    // no program wrote it.
+    int writer = 0, session = 0;
+    if (!NSThread.isMainThread && current != NULL) {
+        lock(&tty->lock);
+        if (current->group->pgid == tty->fg_group)
+            writer = tty->fg_group;
+        session = tty->session;
+        unlock(&tty->lock);
+    }
+    return [terminal sendOutput:buf length:(int) len lineMode:lines writerGroup:writer session:session];
 }
 
 static void ios_tty_cleanup(struct tty *tty) {

@@ -1386,7 +1386,11 @@ int fiber_enter(struct fiber_block *block, struct fiber_frame *frame, struct tlb
 static int cpu_single_step(struct cpu_state *cpu, struct tlb *tlb);
 
 static inline size_t fiber_cache_hash(addr_t ip) {
+#ifdef GUEST_ARM64
+    return ((ip ^ (ip >> 12)) >> 2) & (FIBER_CACHE_SIZE - 1); // an instruction has four bytes
+#else
     return (ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1);
+#endif
 }
 
 static inline unsigned asbestos_invalidate_gen_load(struct asbestos *asbestos) {

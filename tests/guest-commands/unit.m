@@ -443,6 +443,10 @@ static void test_run_requests(void) {
     check(!termios_run_check(request, &timeout, &error), "run: line break in the working directory");
     request.workingDirectory = @"/root/my src";
     check(termios_run_check(request, &timeout, &error), "run: absolute working directory with a space");
+    NSArray<NSString *> *there = termios_run_argv(request);
+    check(there.count == 8 && ![there[2] containsString:@"my src"] && [there[4] isEqualToString:@"/root/my src"] &&
+            [[there subarrayWithRange:NSMakeRange(5, 3)] isEqualToArray:@[@"/bin/sh", @"-c", @"pwd"]],
+            "run: the new process changes to the working directory, outside the shell text");
     request.standardInput = [NSMutableData dataWithLength:TERMIOS_RUN_INPUT_LIMIT + 1];
     check(!termios_run_check(request, &timeout, &error), "run: input over 16 MiB");
     check(termios_run_input_size_error(0) == nil && termios_run_input_size_error(16 << 20) == nil &&

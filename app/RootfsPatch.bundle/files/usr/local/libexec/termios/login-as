@@ -8,7 +8,7 @@
 #      SHA-512 crypt hash, never in clear), the first time;
 #   2. installs the tools chosen on the setup screen, with visible progress,
 #      when they are still pending and the network answers;
-#   3. logs USER in.
+#   3. logs USER in, with ash when their login shell cannot be run.
 # Run by anyone else it only logs in.
 
 # The app starts this with no PATH of its own: a fixed one, so that the
@@ -36,7 +36,7 @@ tl_user_exists() {
 # Reads KEY=VALUE lines of the request file into TL_R_USER, TL_R_HASH and
 # TL_R_PROFILES. Values are data: nothing in them is run.
 tl_read_request() {
-    TL_R_USER= TL_R_HASH= TL_R_PROFILES=
+    TL_R_USER='' TL_R_HASH='' TL_R_PROFILES=''
     while IFS= read -r _line || [ -n "$_line" ]; do
         case $_line in
             user=*) TL_R_USER=${_line#user=} ;;
@@ -100,46 +100,188 @@ tl_create_user() {
     return 0
 }
 
+# Asks the package server for its list of packages, for at most TL_WAIT
+# seconds. Returns 0 when it answers, 2 when the time ran out, and 1 when
+# there was no connection or no usable answer.
 tl_online() {
     if [ -n "${TERMIOS_LOGIN_ONLINE:-}" ]; then
         [ "$TERMIOS_LOGIN_ONLINE" = 1 ]
         return
     fi
-    # Bounded: on a network that does not answer, a new session waits at
-    # most this long before it logs in.
-    if command -v timeout >/dev/null 2>&1; then
-        timeout "${TERMIOS_LOGIN_ONLINE_WAIT:-10}" apk update --quiet >/dev/null 2>&1
-    else
+    if ! command -v timeout >/dev/null 2>&1; then
         apk update --quiet >/dev/null 2>&1
+        return
     fi
+    # Without the lock (9): the process that counts the time can outlive apk
+    # by a second.
+    timeout "$TL_WAIT" apk update --quiet >/dev/null 2>&1 9>&-
+    case $? in
+        0) return 0 ;;
+        124|137|143) return 2 ;; # timeout's own status, or apk ended by it
+        *) return 1 ;;
+    esac
 }
 
-# Installs pending tools, once, in the first session that gets there.
+# Seconds since FILE was written; fails when there is none, and when it is
+# dated ahead of a clock that was set back.
+tl_age() {
+    _made=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    _age=$(($(date +%s) - _made))
+    [ "$_age" -ge 0 ] && printf '%s\n' "$_age"
+}
+
+# Installs pending tools, in the first session that gets there.
+#
+# One session at a time, by a lock that ends with the processes that hold it.
+# iOS can end Termios at any instant, a tab can be closed, and Ctrl-C can be
+# pressed: each time the kernel drops the lock, and the next session goes on
+# at once. Nothing stays behind whose age or process id would have to be
+# judged, and two sessions can never both take it. The programs that install
+# inherit the lock, so it also holds while one of them outlives this script.
+#
+# The lock is on a FIFO, whose locks Termios keeps in its own memory. One on
+# a regular file would be a lock on the device's file, and iOS may end an app
+# that is suspended while it holds such a lock in a shared folder.
 tl_apply_pending() {
-    _pending=$TL_STATE/pending-profiles
-    [ -s "$_pending" ] || return 0
-    # A lock left by a session that ended half way lapses after an hour.
-    find "$TL_STATE/applying" -maxdepth 0 -mmin +60 -exec rmdir {} \; 2>/dev/null
-    mkdir "$TL_STATE/applying" 2>/dev/null || return 0
-    _profiles=$(cat "$_pending")
-    tl_valid_profiles "$_profiles" || _profiles=base
-    if ! tl_online; then
-        tl_say "no network: the chosen tools ($_profiles) install at the next session start with network"
-        rmdir "$TL_STATE/applying"
+    TL_PENDING=$TL_STATE/pending-profiles
+    [ -s "$TL_PENDING" ] || return 0
+    _lock=$TL_STATE/install.lock
+    [ -p "$_lock" ] || mkfifo -m 600 "$_lock" 2>/dev/null
+    if [ ! -p "$_lock" ]; then
+        tl_say "the chosen tools are not installed: $_lock cannot be made"
         return 0
     fi
-    tl_say "installing the chosen tools: $_profiles"
+    # Ctrl-C stops the program that runs, and this script goes on to the
+    # login, which gets the default action back (exec).
+    TL_STOPPED=
+    trap 'TL_STOPPED=1' INT QUIT
+    { tl_apply_locked "$1"; } 9<>"$_lock"
+}
+
+# The installation itself, in a shell of its own that keeps the lock (9) until
+# it is over, also when the session's script is gone before that. The programs
+# it runs do not get the lock: a service or an agent they leave running would
+# hold it long after them. The exit at the end keeps that shell from turning
+# into the last program.
+tl_install() (
+    trap 'TL_STOPPED=1' INT QUIT
     if ! command -v doas >/dev/null 2>&1; then
-        apk add --quiet doas || tl_say "doas could not be installed: sudo approves on the screen only"
+        apk add --quiet doas 9>&- || [ -n "$TL_STOPPED" ] ||
+            tl_say "doas could not be installed: sudo approves on the screen only"
     fi
+    [ -z "$TL_STOPPED" ] || exit 1
     # shellcheck disable=SC2086 # one profile per word
-    if TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles; then
-        rm -f "$_pending"
-        tl_say "setup finished"
-    else
-        tl_say "some tools did not install; they are tried again at the next session start (or run: sudo termios setup apply $_profiles)"
+    TERMIOS_SETUP_TARGET_USER=$1 termios-setup apply --yes $_profiles 9>&-
+    exit $?
+)
+
+tl_apply_locked() {
+    _profiles=$(cat "$TL_PENDING" 2>/dev/null)
+    tl_valid_profiles "$_profiles" || _profiles=base
+    # A system without flock has only the lock of apk itself.
+    if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
+        tl_say "another session is installing the chosen tools ($_profiles); they appear here when it is done"
+        return 0
     fi
-    rmdir "$TL_STATE/applying"
+    # The session that held the lock until now may have done the work.
+    [ -s "$TL_PENDING" ] || return 0
+    # The lock of earlier versions, which a session that was cut off left.
+    rmdir "$TL_STATE/applying" 2>/dev/null
+    _now="or now with: sudo termios setup apply $_profiles"
+
+    # The first wait may take a minute. When that was not enough, the network
+    # is slow or something blocks it: sessions of the next ten minutes do not
+    # wait at all, and later ones only for a moment.
+    _slow=$TL_STATE/slow-network
+    TL_WAIT=${TERMIOS_LOGIN_FIRST_WAIT:-60}
+    if [ -e "$_slow" ]; then
+        TL_WAIT=${TERMIOS_LOGIN_ONLINE_WAIT:-10}
+        if _age=$(tl_age "$_slow") && [ "$_age" -lt "${TERMIOS_LOGIN_RETRY_AFTER:-600}" ]; then
+            tl_say "the chosen tools ($_profiles) are not installed yet, because the package server was too slow; they are tried again in a later session, $_now"
+            return 0
+        fi
+    fi
+    tl_say "waiting for the package server, up to $TL_WAIT seconds (Ctrl-C skips this)"
+    tl_online
+    _answer=$?
+    if [ -n "$TL_STOPPED" ]; then
+        printf '\n'
+        tl_say "skipped: the chosen tools ($_profiles) install at the next session start, $_now"
+        return 0
+    fi
+    case $_answer in
+        0) rm -f "$_slow" ;;
+        2)
+            : > "$_slow"
+            tl_say "the package server did not answer within $TL_WAIT seconds; the chosen tools ($_profiles) are tried again in a session opened ten minutes from now or later, $_now"
+            return 0 ;;
+        *)
+            tl_say "the package server cannot be reached; the chosen tools ($_profiles) install at the next session start with a connection"
+            return 0 ;;
+    esac
+
+    # An installation that was cut off is finished by doing it again: apk
+    # lists a package as installed only once its files are in place, and the
+    # lock on its database ends with it too.
+    tl_say "installing the chosen tools: $_profiles"
+    if tl_install "$1"; then
+        rm -f "$TL_PENDING"
+        tl_say "setup finished"
+    elif [ -n "$TL_STOPPED" ]; then
+        printf '\n'
+        tl_say "stopped: the installation of the chosen tools ($_profiles) goes on at the next session start, $_now"
+    else
+        tl_say "some tools did not install; they are tried again at the next session start, $_now"
+    fi
+    return 0
+}
+
+# Whether USER's login shell $2 can be run, found out by running it once with
+# --version, as USER. A file that is there and executable is not enough: its
+# loader or one of its libraries can be missing, or it can be empty. env runs
+# the file itself and never as a script of sh, so it fails where login would:
+# with 127 for a file or loader that is missing (musl's loader says the same
+# for a library), 126 for anything else. Every other end, also one by the
+# time limit, means that the shell started.
+tl_shell_runs() {
+    case $2 in
+        ''|/bin/ash|/bin/sh) return 0 ;; # login takes /bin/sh for none
+    esac
+    _limit=
+    ! command -v timeout >/dev/null 2>&1 || _limit='timeout -s KILL 5'
+    # "started" comes from su's side: without it, su is what failed. The
+    # shell's own word about a killed program goes nowhere either.
+    # shellcheck disable=SC2016,SC2086 # for the inner sh; words of a command
+    _said=$(
+        exec </dev/null 2>/dev/null
+        $_limit su -s /bin/sh -c 'echo started; exec env "$0" --version >/dev/null' "$1" "$2"
+        echo "ended $?"
+    )
+    case $_said in
+        started*'ended 126'|started*'ended 127') return 1 ;;
+    esac
+    return 0
+}
+
+# Logs USER in. With a login shell that cannot be run, login would end at
+# once and Termios would start the next session, so the user gets ash then,
+# in the same way: as USER, with a login's environment and the terminal
+# theirs. /etc/passwd stays as it is.
+tl_login() {
+    _shell=$(grep "^$1:" /etc/passwd 2>/dev/null | head -n 1)
+    _shell=${_shell##*:}
+    trap : INT QUIT # Ctrl-C ends the check only; exec takes the trap back
+    if ! tl_shell_runs "$1" "$_shell"; then
+        _other=/bin/ash
+        [ -x "$_other" ] || _other=/bin/sh
+        tl_say "the login shell $_shell cannot be run; this session starts $_other instead"
+        _tty=$(tty 2>/dev/null)
+        case $_tty in
+            /dev/*) chown "$1:" "$_tty" && chmod 600 "$_tty" ;;
+        esac
+        exec su -l -s "$_other" "$1"
+    fi
+    exec "$TL_LOGIN" -f "$1"
 }
 
 main() {
@@ -152,10 +294,10 @@ main() {
     fi
     if tl_valid_name "$_user" && tl_user_exists "$_user"; then
         tl_apply_pending "$_user"
-        exec "$TL_LOGIN" -f "$_user"
+        tl_login "$_user"
     fi
     tl_say "user ${_user:-?} does not exist on this system; the session starts as root"
-    exec "$TL_LOGIN" -f root
+    tl_login root
 }
 
 main "$@"

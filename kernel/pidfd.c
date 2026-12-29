@@ -31,6 +31,7 @@ int_t sys_pidfd_open(pid_t_ pid, uint_t flags) {
         return _ENOMEM;
     fd->pidfd.pid = pid;
     atomic_store_explicit(&fd->pidfd.exited, false, memory_order_relaxed);
+    atomic_store_explicit(&fd->pidfd.reaped, false, memory_order_relaxed);
     fd->flags = flags;
     list_init(&fd->pidfd_links);
 
@@ -66,6 +67,9 @@ static int pidfd_poll(struct fd *fd) {
     // take pids_lock here — poll_wait() calls this with poll->lock held, and
     // the exit path takes pids_lock then wakes pidfd pollers (which grabs
     // poll->lock), so a pids_lock acquisition here would close an ABBA cycle.
+    // Once it has been waited for, as on Linux, it is hung up too.
+    if (atomic_load_explicit(&fd->pidfd.reaped, memory_order_acquire))
+        return POLL_READ | POLL_HUP;
     return atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)
                ? POLL_READ : 0;
 }
@@ -104,6 +108,21 @@ void pidfd_notify_exit(pid_t_ pid) {
                 pid, matched, total);
 }
 
+// The same once it has been waited for, or needs no wait. Called with
+// pids_lock held, before the number is free for another process.
+void pidfd_notify_reaped(pid_t_ pid) {
+    lock(&pidfd_lock);
+    struct fd *fd;
+    list_for_each_entry(&pidfd_list, fd, pidfd_links) {
+        if (fd->pidfd.pid == pid && !atomic_load_explicit(&fd->pidfd.reaped, memory_order_relaxed)) {
+            atomic_store_explicit(&fd->pidfd.exited, true, memory_order_release);
+            atomic_store_explicit(&fd->pidfd.reaped, true, memory_order_release);
+            poll_wakeup(fd, POLL_READ | POLL_HUP);
+        }
+    }
+    unlock(&pidfd_lock);
+}
+
 // pidfd_send_signal(2): kill() of the process the pidfd names, or with a
 // siginfo, sigqueue() of it under the rules of rt_sigqueueinfo. The number's
 // serial tells whether it is still that process's: a zombie takes the call,
@@ -122,8 +141,6 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     bool by_proc = fd->ops == &procfs_fdops && fd->proc.entry.meta == &proc_pid;
     if (fd->ops != &pidfd_ops && !by_proc)
         return _EBADF;
-    if (sig < 0 || sig >= NUM_SIGS)
-        return _EINVAL;
     pid_t_ pid = by_proc ? fd->proc.entry.pid : fd->pidfd.pid;
     // A caller-made siginfo must name the signal sent, and may pass the
     // signal off as the kernel's or as kill()'s only to the caller itself

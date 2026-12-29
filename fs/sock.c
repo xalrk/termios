@@ -1064,18 +1064,18 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
         }
         // If the file can't be found, try to create it as a socket.
         if (err < 0) {
-            // Only in a directory the caller may write to.
-            char checked[MAX_PATH];
-            err = path_normalize(AT_PWD, path_raw, checked, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
-            if (err < 0)
-                goto out;
             mode_t_ mode = 0777;
             struct fs_info *fs = current->fs;
             lock(&fs->lock);
             mode &= ~fs->umask;
             unlock(&fs->lock);
-            // Not every file system can hold one (/proc, /dev/pts).
-            err = mount->fs->mknod != NULL ? mount->fs->mknod(mount, path, S_IFSOCK | mode, 0) : _EPERM;
+            // As mknod does it: in a directory the caller may write to, on a
+            // mount that stays writable meanwhile (EROFS), and inotify hears
+            // of it. EPERM where the file system holds none (/dev/pts).
+            err = generic_mknodat_excl(AT_PWD, path_raw, S_IFSOCK | mode, 0);
+            // On Linux a name that /proc has not is not even looked for there.
+            if (err == _EPERM && mount->fs == &procfs)
+                err = _ENOENT;
             // Made by someone else since the lookup.
             if (err == _EEXIST)
                 err = _EADDRINUSE;

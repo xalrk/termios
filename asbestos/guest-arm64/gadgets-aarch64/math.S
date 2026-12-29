@@ -129,30 +129,6 @@ GADGET_TEXT
     str x14, [x13, x9, lsl #3]
 3:  gret
 
-// MOVN - Move wide with NOT
-.gadget movn
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #2    // hw
-    ubfx x11, x8, #16, #16  // imm16
-    ubfx x12, x8, #32, #1   // sf
-
-    lsl x10, x10, #4
-    lsl x11, x11, x10
-    mvn x11, x11            // NOT
-
-    cbz x12, 1f
-    b 2f
-1:  and x11, x11, #0xffffffff
-2:
-    add x13, _cpu, #CPU_x0
-    cmp x9, #31
-    b.eq 3f
-    str x11, [x13, x9, lsl #3]
-3:  gret
-
 /*
  * ADR/ADRP - PC-relative address
  * Code stream: [gadget addr][rd(0:4) | target(8:55)]
@@ -296,349 +272,6 @@ sub_imm_store_result:
     gret
 
 /*
- * ADD/SUB register
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25]
- */
-// ADD (register, with optional shift)
-// Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25 | shift_type<<26 | imm6<<32]
-.gadget add_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #5    // rn
-    ubfx x11, x8, #16, #5   // rm
-    ubfx x12, x8, #24, #1   // sf
-    // ubfx x13, x8, #25, #1   // S (not used yet for flag setting)
-    ubfx x17, x8, #26, #2   // shift_type
-    lsr x3, x8, #32        // imm6 (shift amount)
-    and x3, x3, #0x3f
-
-    add x14, _cpu, #CPU_x0
-
-    // Load Rn (XZR if rn == 31)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load Rm
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // Apply shift to Rm
-    // For 32-bit ops (sf=0), ASR must use w-register to sign-extend correctly
-    cbz x3, 5f             // No shift if imm6 == 0
-    cmp x17, #0             // LSL
-    b.eq shift_lsl
-    cmp x17, #1             // LSR
-    b.eq shift_lsr
-    cmp x17, #2             // ASR
-    b.eq shift_asr
-    b 5f                    // ROR not valid for ADD
-shift_lsl:
-    cbz x12, add_shift_lsl32
-    lsl x16, x16, x3
-    b 5f
-add_shift_lsl32:
-    lsl w16, w16, w3
-    b 5f
-shift_lsr:
-    cbz x12, add_shift_lsr32
-    lsr x16, x16, x3
-    b 5f
-add_shift_lsr32:
-    lsr w16, w16, w3
-    b 5f
-shift_asr:
-    cbz x12, add_shift_asr32
-    asr x16, x16, x3
-    b 5f
-add_shift_asr32:
-    asr w16, w16, w3
-5:
-    // Add
-    add x17, x15, x16
-
-    // 32-bit
-    cbz x12, 6f
-    b 7f
-6:  and x17, x17, #0xffffffff
-7:
-    // Store
-    cmp x9, #31
-    b.eq 8f
-    str x17, [x14, x9, lsl #3]
-    gret
-8:  // rd == 31 (SP)
-    cbz x12, 9f
-    b 10f
-9:  and x17, x17, #0xffffffff
-10: // Mask to 48 bits before writing to SP
-    and x17, x17, #0xffffffffffff
-    str x17, [_cpu, #CPU_sp]
-    gret
-
-// SUB (register, with optional shift)
-// Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25 | shift_type<<26 | imm6<<32]
-.gadget sub_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #5    // rn
-    ubfx x11, x8, #16, #5   // rm
-    ubfx x12, x8, #24, #1   // sf
-    // ubfx x13, x8, #25, #1   // S (not used yet for flag setting)
-    ubfx x17, x8, #26, #2   // shift_type
-    lsr x3, x8, #32        // imm6 (shift amount)
-    and x3, x3, #0x3f
-
-    add x14, _cpu, #CPU_x0
-
-    // Load Rn (XZR if rn == 31)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load Rm
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // Apply shift to Rm
-    // For 32-bit ops (sf=0), ASR must use w-register to sign-extend correctly
-    cbz x3, 5f             // No shift if imm6 == 0
-    cmp x17, #0             // LSL
-    b.eq sub_shift_lsl
-    cmp x17, #1             // LSR
-    b.eq sub_shift_lsr
-    cmp x17, #2             // ASR
-    b.eq sub_shift_asr
-    b 5f                    // ROR not valid for SUB
-sub_shift_lsl:
-    cbz x12, sub_shift_lsl32
-    lsl x16, x16, x3
-    b 5f
-sub_shift_lsl32:
-    lsl w16, w16, w3
-    b 5f
-sub_shift_lsr:
-    cbz x12, sub_shift_lsr32
-    lsr x16, x16, x3
-    b 5f
-sub_shift_lsr32:
-    lsr w16, w16, w3
-    b 5f
-sub_shift_asr:
-    cbz x12, sub_shift_asr32
-    asr x16, x16, x3
-    b 5f
-sub_shift_asr32:
-    asr w16, w16, w3
-5:
-    // Subtract
-    sub x17, x15, x16
-
-    // 32-bit
-    cbz x12, 6f
-    b 7f
-6:  and x17, x17, #0xffffffff
-7:
-    // Store
-    cmp x9, #31
-    b.eq 8f
-    str x17, [x14, x9, lsl #3]
-    gret
-8:  // rd == 31 (SP)
-    cbz x12, 9f
-    b 10f
-9:  and x17, x17, #0xffffffff
-10: // Mask to 48 bits before writing to SP
-    and x17, x17, #0xffffffffffff
-    str x17, [_cpu, #CPU_sp]
-    gret
-
-/*
- * ADDS (register with shift) - sets NZCV flags
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25 | shift_type<<26 | imm6<<32]
- * Used for: ADDS, CMN (when rd=XZR)
- */
-.gadget adds_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #5    // rn
-    ubfx x11, x8, #16, #5   // rm
-    ubfx x12, x8, #24, #1   // sf
-    ubfx x17, x8, #26, #2   // shift_type
-    lsr x3, x8, #32
-    and x3, x3, #0x3f     // imm6
-
-    add x14, _cpu, #CPU_x0
-
-    // Load Rn (XZR if rn == 31, NOT SP - ADDS uses zero register)
-    // Note: For ADDS/SUBS with S flag set, x31 is XZR, not SP
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0             // XZR for ADDS (not SP)
-2:
-    // Load Rm (XZR if rm == 31)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // Apply shift
-    // For 32-bit ops (sf=0), ASR must use w-register to sign-extend correctly
-    cbz x3, 5f
-    cmp x17, #0
-    b.eq adds_shift_lsl
-    cmp x17, #1
-    b.eq adds_shift_lsr
-    cmp x17, #2
-    b.eq adds_shift_asr
-    b 5f
-adds_shift_lsl:
-    cbz x12, adds_shift_lsl32
-    lsl x16, x16, x3
-    b 5f
-adds_shift_lsl32:
-    lsl w16, w16, w3
-    b 5f
-adds_shift_lsr:
-    cbz x12, adds_shift_lsr32
-    lsr x16, x16, x3
-    b 5f
-adds_shift_lsr32:
-    lsr w16, w16, w3
-    b 5f
-adds_shift_asr:
-    cbz x12, adds_shift_asr32
-    asr x16, x16, x3
-    b 5f
-adds_shift_asr32:
-    asr w16, w16, w3
-5:
-    // Perform add and set flags - use x3 for result since store_flags clobbers x17
-    cbz x12, adds_32bit
-    // 64-bit: adds sets flags directly
-    adds x3, x15, x16
-    b adds_store_flags
-
-adds_32bit:
-    // 32-bit: need to use 32-bit operands for correct flag generation
-    adds w3, w15, w16
-    // Result is already zero-extended
-
-adds_store_flags:
-    // Store NZCV flags
-    store_flags
-
-    // Store result
-    cmp x9, #31
-    b.eq 6f
-    str x3, [x14, x9, lsl #3]
-6:  gret
-
-/*
- * SUBS (register with shift) - sets NZCV flags
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25 | shift_type<<26 | imm6<<32]
- * Used for: SUBS, CMP (when rd=XZR)
- */
-.gadget subs_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #5    // rn
-    ubfx x11, x8, #16, #5   // rm
-    ubfx x12, x8, #24, #1   // sf
-    ubfx x17, x8, #26, #2   // shift_type
-    lsr x3, x8, #32
-    and x3, x3, #0x3f     // imm6
-
-    add x14, _cpu, #CPU_x0
-
-    // Load Rn (XZR if rn == 31, NOT SP - SUBS uses zero register)
-    // Note: For SUBS/ADDS with S flag set, x31 is XZR, not SP
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0             // XZR for SUBS (not SP)
-2:
-    // Load Rm (XZR if rm == 31)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // Apply shift
-    // For 32-bit ops (sf=0), ASR must use w-register to sign-extend correctly
-    cbz x3, 5f
-    cmp x17, #0
-    b.eq subs_shift_lsl
-    cmp x17, #1
-    b.eq subs_shift_lsr
-    cmp x17, #2
-    b.eq subs_shift_asr
-    b 5f
-subs_shift_lsl:
-    cbz x12, subs_shift_lsl32
-    lsl x16, x16, x3
-    b 5f
-subs_shift_lsl32:
-    lsl w16, w16, w3
-    b 5f
-subs_shift_lsr:
-    cbz x12, subs_shift_lsr32
-    lsr x16, x16, x3
-    b 5f
-subs_shift_lsr32:
-    lsr w16, w16, w3
-    b 5f
-subs_shift_asr:
-    cbz x12, subs_shift_asr32
-    asr x16, x16, x3
-    b 5f
-subs_shift_asr32:
-    asr w16, w16, w3
-5:
-    // Perform sub and set flags - use x3 for result since store_flags clobbers x17
-    cbz x12, subs_32bit
-    // 64-bit: subs sets flags directly
-    subs x3, x15, x16
-    b subs_store_flags
-
-subs_32bit:
-    // 32-bit: need to use 32-bit operands for correct flag generation
-    subs w3, w15, w16
-    // Result is already zero-extended
-
-subs_store_flags:
-    store_flags
-
-    // Store result
-    cmp x9, #31
-    b.eq 6f
-    str x3, [x14, x9, lsl #3]
-6:  gret
-
-/*
  * ADC (register) - add with carry, optional flag update
  * Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25]
  * Used for: ADC, ADCS
@@ -761,460 +394,6 @@ sbc_store:
     str x3, [x14, x9, lsl #3]
 sbc_done:
     gret
-
-/*
- * Logical register operations
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16 | sf<<24 | S<<25]
- */
-.gadget and_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f       // rd
-    ubfx x10, x8, #8, #5    // rn
-    ubfx x11, x8, #16, #5   // rm
-    ubfx x12, x8, #24, #1   // sf
-    ubfx x13, x8, #25, #1   // S (set flags)
-    ubfx x19, x8, #26, #1   // N (invert rm for BIC)
-
-    add x14, _cpu, #CPU_x0
-
-    // Load rn (or 0 if rn==31)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load rm (or 0 if rm==31)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // If N=1 (BIC/BICS), invert rm
-    cbz x19, and_reg_no_invert
-    mvn x16, x16
-and_reg_no_invert:
-
-    // Check S flag - if set, use ands to set flags
-    cbz x13, and_reg_no_flags
-
-    // ANDS/BICS - set flags (use x3 for result since store_flags clobbers x17)
-    cbz x12, and_reg_ands_32
-    ands x3, x15, x16
-    b and_reg_store_flags
-and_reg_ands_32:
-    ands w3, w15, w16
-and_reg_store_flags:
-    store_flags
-    mov x17, x3
-    b and_reg_store_result
-
-and_reg_no_flags:
-    // AND/BIC - no flags
-    and x17, x15, x16
-    cbz x12, 5f
-    b and_reg_store_result
-5:  and x17, x17, #0xffffffff
-
-and_reg_store_result:
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
-
-// AND/ANDS (shifted register)
-// param[0]: rd(0-4), rn(8-12), rm(16-20), sf(24), S(25), N(26), shift_type(27-28)
-// param[1]: shift_amount (imm6)
-.gadget and_reg_shifted
-    ldr x8, [_pc]
-    ldr x20, [_pc, #8]       // shift_amount
-    add _pc, _pc, #16
-
-    and x9, x8, #0x1f        // rd
-    ubfx x10, x8, #8, #5     // rn
-    ubfx x11, x8, #16, #5    // rm
-    ubfx x12, x8, #24, #1    // sf
-    ubfx x13, x8, #25, #1    // S (set flags)
-    ubfx x19, x8, #26, #1    // N (invert rm for BIC)
-    ubfx x21, x8, #27, #2    // shift_type
-
-    add x14, _cpu, #CPU_x0
-
-    // Load rn (or 0 if rn==31)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load rm (or 0 if rm==31)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // If 32-bit, use W operations for shifts
-    cbz x12, and_shifted_32
-
-    // 64-bit shift
-    cbz x20, and_shifted_no_shift64
-    cmp x21, #0
-    b.eq and_shift_lsl64
-    cmp x21, #1
-    b.eq and_shift_lsr64
-    cmp x21, #2
-    b.eq and_shift_asr64
-    ror x16, x16, x20
-    b and_shifted_no_shift64
-and_shift_lsl64:
-    lsl x16, x16, x20
-    b and_shifted_no_shift64
-and_shift_lsr64:
-    lsr x16, x16, x20
-    b and_shifted_no_shift64
-and_shift_asr64:
-    asr x16, x16, x20
-
-and_shifted_no_shift64:
-    // If N=1 (BIC/BICS), invert rm
-    cbz x19, and_shifted_no_invert64
-    mvn x16, x16
-and_shifted_no_invert64:
-    cbz x13, and_shifted_no_flags64
-    ands x3, x15, x16
-    store_flags
-    mov x17, x3
-    b and_shifted_store
-and_shifted_no_flags64:
-    and x17, x15, x16
-    b and_shifted_store
-
-and_shifted_32:
-    cbz x20, and_shifted_no_shift32
-    cmp x21, #0
-    b.eq and_shift_lsl32
-    cmp x21, #1
-    b.eq and_shift_lsr32
-    cmp x21, #2
-    b.eq and_shift_asr32
-    ror w16, w16, w20
-    b and_shifted_no_shift32
-and_shift_lsl32:
-    lsl w16, w16, w20
-    b and_shifted_no_shift32
-and_shift_lsr32:
-    lsr w16, w16, w20
-    b and_shifted_no_shift32
-and_shift_asr32:
-    asr w16, w16, w20
-
-and_shifted_no_shift32:
-    cbz x19, and_shifted_no_invert32
-    mvn w16, w16
-and_shifted_no_invert32:
-    cbz x13, and_shifted_no_flags32
-    ands w3, w15, w16
-    store_flags
-    mov w17, w3
-    b and_shifted_store
-and_shifted_no_flags32:
-    and w17, w15, w16
-
-and_shifted_store:
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
-
-// ORR (shifted register)
-// param[0]: rd(0-4), rn(8-12), rm(16-20), sf(24), N(26), shift_type(27-28)
-// param[1]: shift_amount (imm6)
-.gadget orr_reg_shifted
-    ldr x8, [_pc]
-    ldr x20, [_pc, #8]       // shift_amount
-    add _pc, _pc, #16
-
-    and x9, x8, #0x1f        // rd
-    ubfx x10, x8, #8, #5     // rn
-    ubfx x11, x8, #16, #5    // rm
-    ubfx x12, x8, #24, #1    // sf
-    ubfx x19, x8, #26, #1    // N
-    ubfx x21, x8, #27, #2    // shift_type
-
-    add x14, _cpu, #CPU_x0
-
-    // Load Rn (or 0 if XZR)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load Rm (or 0 if XZR)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    cbz x12, orr_shifted_32
-
-    // 64-bit shift
-    cbz x20, orr_shifted_no_shift64
-    cmp x21, #0
-    b.eq orr_shift_lsl64
-    cmp x21, #1
-    b.eq orr_shift_lsr64
-    cmp x21, #2
-    b.eq orr_shift_asr64
-    ror x16, x16, x20
-    b orr_shifted_no_shift64
-orr_shift_lsl64:
-    lsl x16, x16, x20
-    b orr_shifted_no_shift64
-orr_shift_lsr64:
-    lsr x16, x16, x20
-    b orr_shifted_no_shift64
-orr_shift_asr64:
-    asr x16, x16, x20
-
-orr_shifted_no_shift64:
-    cbz x19, orr_shifted_no_invert64
-    mvn x16, x16
-orr_shifted_no_invert64:
-    orr x17, x15, x16
-    b orr_shifted_store
-
-orr_shifted_32:
-    cbz x20, orr_shifted_no_shift32
-    cmp x21, #0
-    b.eq orr_shift_lsl32
-    cmp x21, #1
-    b.eq orr_shift_lsr32
-    cmp x21, #2
-    b.eq orr_shift_asr32
-    ror w16, w16, w20
-    b orr_shifted_no_shift32
-orr_shift_lsl32:
-    lsl w16, w16, w20
-    b orr_shifted_no_shift32
-orr_shift_lsr32:
-    lsr w16, w16, w20
-    b orr_shifted_no_shift32
-orr_shift_asr32:
-    asr w16, w16, w20
-
-orr_shifted_no_shift32:
-    cbz x19, orr_shifted_no_invert32
-    mvn w16, w16
-orr_shifted_no_invert32:
-    orr w17, w15, w16
-
-orr_shifted_store:
-    // Store result (unless rd is XZR)
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
-
-// EOR (shifted register)
-// param[0]: rd(0-4), rn(8-12), rm(16-20), sf(24), N(26), shift_type(27-28)
-// param[1]: shift_amount (imm6)
-.gadget eor_reg_shifted
-    ldr x8, [_pc]
-    ldr x20, [_pc, #8]       // shift_amount
-    add _pc, _pc, #16
-
-    and x9, x8, #0x1f        // rd
-    ubfx x10, x8, #8, #5     // rn
-    ubfx x11, x8, #16, #5    // rm
-    ubfx x12, x8, #24, #1    // sf
-    ubfx x19, x8, #26, #1    // N (invert rm for EON)
-    ubfx x21, x8, #27, #2    // shift_type
-
-    add x14, _cpu, #CPU_x0
-
-    // Load rn (or 0 if rn==31)
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    // Load rm (or 0 if rm==31)
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    cbz x12, eor_shifted_32
-
-    // 64-bit shift
-    cbz x20, eor_shifted_no_shift64
-    cmp x21, #0
-    b.eq eor_shift_lsl64
-    cmp x21, #1
-    b.eq eor_shift_lsr64
-    cmp x21, #2
-    b.eq eor_shift_asr64
-    ror x16, x16, x20
-    b eor_shifted_no_shift64
-eor_shift_lsl64:
-    lsl x16, x16, x20
-    b eor_shifted_no_shift64
-eor_shift_lsr64:
-    lsr x16, x16, x20
-    b eor_shifted_no_shift64
-eor_shift_asr64:
-    asr x16, x16, x20
-
-eor_shifted_no_shift64:
-    cbz x19, eor_shifted_no_invert64
-    mvn x16, x16
-eor_shifted_no_invert64:
-    eor x17, x15, x16
-    b eor_shifted_store
-
-eor_shifted_32:
-    cbz x20, eor_shifted_no_shift32
-    cmp x21, #0
-    b.eq eor_shift_lsl32
-    cmp x21, #1
-    b.eq eor_shift_lsr32
-    cmp x21, #2
-    b.eq eor_shift_asr32
-    ror w16, w16, w20
-    b eor_shifted_no_shift32
-eor_shift_lsl32:
-    lsl w16, w16, w20
-    b eor_shifted_no_shift32
-eor_shift_lsr32:
-    lsr w16, w16, w20
-    b eor_shifted_no_shift32
-eor_shift_asr32:
-    asr w16, w16, w20
-
-eor_shifted_no_shift32:
-    cbz x19, eor_shifted_no_invert32
-    mvn w16, w16
-eor_shifted_no_invert32:
-    eor w17, w15, w16
-
-eor_shifted_store:
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
-
-// Legacy unshifted ORR
-.gadget orr_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #5
-    ubfx x12, x8, #24, #1
-    ubfx x19, x8, #26, #1   // N (invert rm for ORN)
-
-    add x14, _cpu, #CPU_x0
-
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // If N=1 (ORN), invert rm
-    cbz x19, orr_reg_no_invert
-    mvn x16, x16
-orr_reg_no_invert:
-    orr x17, x15, x16
-
-    cbz x12, 5f
-    b 6f
-5:  and x17, x17, #0xffffffff
-6:
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
-
-// MOV Xd, Xm (64-bit) — fast path for ORR Xd, XZR, Xm
-// gen.c guarantees rd!=31 and rm!=31, so no SP/XZR checks needed
-// Code stream: [gadget addr][rd | rm<<16]
-.gadget mov_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f          // rd
-    ubfx x11, x8, #16, #5     // rm
-    add x14, _cpu, #CPU_x0
-    ldr x16, [x14, x11, lsl #3]
-    str x16, [x14, x9, lsl #3]
-    gret
-
-// MOV Wd, Wm (32-bit) — fast path for ORR Wd, WZR, Wm
-// Code stream: [gadget addr][rd | rm<<16]
-.gadget mov_reg32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f          // rd
-    ubfx x11, x8, #16, #5     // rm
-    add x14, _cpu, #CPU_x0
-    ldr x16, [x14, x11, lsl #3]  // load full 64-bit reg
-    and x16, x16, #0xffffffff    // zero-extend 32→64
-    str x16, [x14, x9, lsl #3]
-    gret
-
-.gadget eor_reg
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #5
-    ubfx x12, x8, #24, #1
-    ubfx x19, x8, #26, #1   // N (invert rm for EON)
-
-    add x14, _cpu, #CPU_x0
-
-    cmp x10, #31
-    b.eq 1f
-    ldr x15, [x14, x10, lsl #3]
-    b 2f
-1:  mov x15, #0
-2:
-    cmp x11, #31
-    b.eq 3f
-    ldr x16, [x14, x11, lsl #3]
-    b 4f
-3:  mov x16, #0
-4:
-    // If N=1 (EON), invert rm
-    cbz x19, eor_reg_no_invert
-    mvn x16, x16
-eor_reg_no_invert:
-    eor x17, x15, x16
-
-    cbz x12, 5f
-    b 6f
-5:  and x17, x17, #0xffffffff
-6:
-    cmp x9, #31
-    b.eq 7f
-    str x17, [x14, x9, lsl #3]
-7:  gret
 
 /*
  * Logical immediate operations
@@ -1855,56 +1034,6 @@ ccmni_store_flags:
 ccmni_set_nzcv:
     lsl x12, x12, #28
     str w12, [_cpu, #CPU_nzcv]
-    gret
-
-/*
- * Fast-path variable shifts (sf=1, rd/rn/rm != 31)
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16]
- */
-
-// LSLV 64-bit fast path
-.gadget lslv_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #5
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3]
-    ldr x16, [x14, x11, lsl #3]
-    and x16, x16, #63
-    lsl x17, x15, x16
-    str x17, [x14, x9, lsl #3]
-    gret
-
-// LSRV 64-bit fast path
-.gadget lsrv_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #5
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3]
-    ldr x16, [x14, x11, lsl #3]
-    and x16, x16, #63
-    lsr x17, x15, x16
-    str x17, [x14, x9, lsl #3]
-    gret
-
-// ASRV 64-bit fast path
-.gadget asrv_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #5
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3]
-    ldr x16, [x14, x11, lsl #3]
-    and x16, x16, #63
-    asr x17, x15, x16
-    str x17, [x14, x9, lsl #3]
     gret
 
 /*
@@ -14256,318 +13385,6 @@ make_fp2_scalar fabd, fabd, fabd
     gret
 
 /*
- * ============================================================
- * Specialized ALU gadgets for common 64-bit cases
- *
- * These eliminate runtime conditional branches by handling only
- * the most common case: 64-bit, no shift, no SP, no XZR operands.
- * gen.c selects these at decode time when conditions are met;
- * all other cases fall through to the generic gadgets above.
- *
- * Param packing: rd | rn<<8 | imm12_or_rm<<16
- * ============================================================
- */
-
-// ADD (immediate, 64-bit, no flags, no SP, no LSL#12)
-// Condition: sf=1, S=0, sh=0, rd!=31, rn!=31
-.gadget add_imm_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    add x16, x15, x11
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// SUB (immediate, 64-bit, no flags, no SP, no LSL#12)
-// Condition: sf=1, S=0, sh=0, rd!=31, rn!=31
-.gadget sub_imm_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    sub x16, x15, x11
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// ADD (immediate, 64-bit, no flags, SP source, no LSL#12)
-// Condition: sf=1, S=0, sh=0, rn==31, rd!=31
-// Code stream: [gadget addr][rd | imm12<<16]
-.gadget add_imm_sp_src_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x11, x8, #16, #12      // imm12
-    ldr x15, [_cpu, #CPU_sp]     // load SP directly
-    add x16, x15, x11
-    add x14, _cpu, #CPU_x0
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// SUB (immediate, 64-bit, no flags, SP source, no LSL#12)
-// Condition: sf=1, S=0, sh=0, rn==31, rd!=31
-.gadget sub_imm_sp_src_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f
-    ubfx x11, x8, #16, #12
-    ldr x15, [_cpu, #CPU_sp]
-    sub x16, x15, x11
-    add x14, _cpu, #CPU_x0
-    str x16, [x14, x9, lsl #3]
-    gret
-
-// ADDS (immediate, 64-bit, flag-setting, no SP source, no LSL#12)
-// Condition: sf=1, S=1, sh=0, rn!=31 (rd=31 allowed for CMN)
-.gadget adds_imm_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    adds x16, x15, x11
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd
-1:  gret
-
-// SUBS (immediate, 64-bit, flag-setting, no SP source, no LSL#12)
-// Condition: sf=1, S=1, sh=0, rn!=31 (rd=31 allowed for CMP)
-.gadget subs_imm_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    subs x16, x15, x11
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd
-1:  gret
-
-// ADDS (immediate, 64-bit, flag-setting, LSL#12)
-// Condition: sf=1, S=1, sh=1, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget adds_imm_64_sh
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    lsl x11, x11, #12           // apply LSL#12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    adds x16, x15, x11
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd
-1:  gret
-
-// SUBS (immediate, 64-bit, flag-setting, LSL#12)
-// Condition: sf=1, S=1, sh=1, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget subs_imm_64_sh
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    lsl x11, x11, #12           // apply LSL#12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    subs x16, x15, x11
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd
-1:  gret
-
-// ADD (immediate, 64-bit, no flags, LSL#12)
-// Condition: sf=1, S=0, sh=1, rd!=31, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget add_imm_64_sh
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    lsl x11, x11, #12           // apply LSL#12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    add x16, x15, x11
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// SUB (immediate, 64-bit, no flags, LSL#12)
-// Condition: sf=1, S=0, sh=1, rd!=31, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget sub_imm_64_sh
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    lsl x11, x11, #12           // apply LSL#12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    sub x16, x15, x11
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// ============================================================
-// 32-bit specialized add/sub immediate gadgets (OP-10)
-// ============================================================
-
-// ADD (immediate, 32-bit, no flags, no SP, no LSL#12)
-// Condition: sf=0, S=0, sh=0, rd!=31, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget add_imm_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    add w16, w15, w11            // 32-bit add (zero-extends result)
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// SUB (immediate, 32-bit, no flags, no SP, no LSL#12)
-// Condition: sf=0, S=0, sh=0, rd!=31, rn!=31
-// Param: rd | rn<<8 | imm12<<16
-.gadget sub_imm_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    sub w16, w15, w11            // 32-bit sub (zero-extends result)
-    str x16, [x14, x9, lsl #3]  // Rd
-    gret
-
-// ADDS (immediate, 32-bit, flag-setting, no SP source, no LSL#12)
-// Condition: sf=0, S=1, sh=0, rn!=31 (rd=31 allowed for CMN)
-// Param: rd | rn<<8 | imm12<<16
-.gadget adds_imm_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    adds w16, w15, w11           // 32-bit adds (zero-extends, sets 32-bit flags)
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd (already zero-extended by w-reg op)
-1:  gret
-
-// SUBS (immediate, 32-bit, flag-setting, no SP source, no LSL#12)
-// Condition: sf=0, S=1, sh=0, rn!=31 (rd=31 allowed for CMP)
-// Param: rd | rn<<8 | imm12<<16
-.gadget subs_imm_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #12      // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    subs w16, w15, w11           // 32-bit subs (zero-extends, sets 32-bit flags)
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x16, [x14, x9, lsl #3]  // Rd (already zero-extended by w-reg op)
-1:  gret
-
-// ADDS (register, 64-bit, flag-setting, no shift, no XZR)
-// Condition: sf=1, S=1, imm6=0, rn!=31, rm!=31
-// Param: rd | rn<<8 | rm<<16 (rd=31 allowed for CMN)
-.gadget adds_reg_64_nshift
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #5       // rm
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    ldr x16, [x14, x11, lsl #3] // Rm
-    adds x3, x15, x16
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x3, [x14, x9, lsl #3]   // Rd
-1:  gret
-
-// SUBS (register, 64-bit, flag-setting, no shift, no XZR)
-// Condition: sf=1, S=1, imm6=0, rn!=31, rm!=31
-// Param: rd | rn<<8 | rm<<16 (rd=31 allowed for CMP)
-.gadget subs_reg_64_nshift
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #5       // rm
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    ldr x16, [x14, x11, lsl #3] // Rm
-    subs x3, x15, x16
-    store_flags
-    cmp x9, #31
-    b.eq 1f
-    str x3, [x14, x9, lsl #3]   // Rd
-1:  gret
-
-// ADD (register, 64-bit, no flags, no shift, no XZR/SP)
-// Condition: sf=1, S=0, imm6=0, rn!=31, rm!=31, rd!=31
-// Param: rd | rn<<8 | rm<<16
-.gadget add_reg_64_nshift
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #5       // rm
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    ldr x16, [x14, x11, lsl #3] // Rm
-    add x17, x15, x16
-    str x17, [x14, x9, lsl #3]  // Rd
-    gret
-
-// SUB (register, 64-bit, no flags, no shift, no XZR/SP)
-// Condition: sf=1, S=0, imm6=0, rn!=31, rm!=31, rd!=31
-// Param: rd | rn<<8 | rm<<16
-.gadget sub_reg_64_nshift
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    and x9, x8, #0x1f           // rd
-    ubfx x10, x8, #8, #5        // rn
-    ubfx x11, x8, #16, #5       // rm
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x10, lsl #3] // Rn
-    ldr x16, [x14, x11, lsl #3] // Rm
-    sub x17, x15, x16
-    str x17, [x14, x9, lsl #3]  // Rd
-    gret
-
-/*
  * Three-same NEON ops using native instructions (MUL, PMUL, MLA, MLS,
  * SMAX, UMAX, SMIN, UMIN).
  *
@@ -16342,3 +15159,276 @@ sx_group ushr_d64
     sx ushr d0, d1, #64
 sx_group usra_d64
     sx usra d0, d1, #64
+
+/*
+ * Integer operations on operand slots
+ *
+ * An operand is not a register number here but the place of the value in
+ * struct fiber_frame, in units of 8 bytes (SLOT in gen.c): SP, zero and a
+ * place for discarded results are slots like any other, so that no gadget
+ * tests for register 31. The destination is in bits 0-7, the sources in bits
+ * 8-15 and 16-23, and what else there is starts at bit 24. The host's own
+ * instruction does the work, flags included.
+ */
+.macro slots1
+    ldr x8, [_pc], #8
+    and x9, x8, #0xff
+    ubfx x10, x8, #8, #8
+    ldr x15, [_cpu, x10, lsl #3]
+.endm
+.macro slots2
+    ldr x8, [_pc], #8
+    and x9, x8, #0xff
+    ubfx x10, x8, #8, #8
+    ubfx x11, x8, #16, #8
+    ldr x15, [_cpu, x10, lsl #3]
+    ldr x16, [_cpu, x11, lsl #3]
+.endm
+.macro slot_result
+    str x17, [_cpu, x9, lsl #3]
+    gret
+.endm
+.macro slot_flags
+    mrs x16, nzcv
+    str w16, [_cpu, #CPU_nzcv]
+.endm
+
+// Rd = constant. Code stream: [gadget addr][rd][value]
+.gadget slot_const
+    ldp x9, x17, [_pc], #16
+    slot_result
+
+// Rd = Rm
+.gadget slot_mov_x
+    ldr x8, [_pc], #8
+    and x9, x8, #0xff
+    ubfx x10, x8, #8, #8
+    ldr x17, [_cpu, x10, lsl #3]
+    slot_result
+.gadget slot_mov_w
+    ldr x8, [_pc], #8
+    and x9, x8, #0xff
+    ubfx x10, x8, #8, #8
+    ldr x17, [_cpu, x10, lsl #3]
+    mov w17, w17
+    slot_result
+
+// ADD Rd, Rn, #imm with a signed immediate from bit 16, and ADDS and SUBS
+// with their own of 24 bits
+.gadget slot_addi_x
+    slots1
+    asr x11, x8, #16
+    add x17, x15, x11
+    slot_result
+.gadget slot_addi_w
+    slots1
+    asr x11, x8, #16
+    add w17, w15, w11
+    slot_result
+.macro slot_addsi name, insn, r
+.gadget slot_\name
+    slots1
+    ubfx x11, x8, #16, #24
+    \insn \r\()17, \r\()15, \r\()11
+    slot_flags
+    slot_result
+.endm
+slot_addsi addsi_x, adds, x
+slot_addsi addsi_w, adds, w
+slot_addsi subsi_x, subs, x
+slot_addsi subsi_w, subs, w
+// The same to SP, which holds 48 bits
+.gadget slot_addi_sp
+    slots1
+    asr x11, x8, #16
+    add x17, x15, x11
+    and x17, x17, #0xffffffffffff
+    slot_result
+
+// Rd = Rn op #imm. Code stream: [gadget addr][rd | rn<<8][imm]
+.macro slot_logic_imm name, insn, r, flags=0
+.gadget slot_\name
+    ldp x8, x16, [_pc], #16
+    and x9, x8, #0xff
+    ubfx x10, x8, #8, #8
+    ldr x15, [_cpu, x10, lsl #3]
+    \insn \r\()17, \r\()15, \r\()16
+    .if \flags
+    slot_flags
+    .endif
+    slot_result
+.endm
+.irp r, x, w
+slot_logic_imm andi_\r, and, \r
+slot_logic_imm orri_\r, orr, \r
+slot_logic_imm eori_\r, eor, \r
+slot_logic_imm andsi_\r, ands, \r, 1
+.endr
+
+// Rd = Rn op Rm, and Rd = Rn op (Rm shifted by bits 24-29)
+.macro slot_op name, insn, r, flags=0, shift
+.gadget slot_\name
+    slots2
+    .ifnb \shift
+    ubfx x12, x8, #24, #6
+    \shift \r\()16, \r\()16, \r\()12
+    .endif
+    \insn \r\()17, \r\()15, \r\()16
+    .if \flags
+    slot_flags
+    .endif
+    slot_result
+.endm
+.macro slot_op_shifts op, flags=0
+    slot_op \op\()_x, \op, x, \flags
+    slot_op \op\()_x_lsl, \op, x, \flags, lsl
+    slot_op \op\()_x_lsr, \op, x, \flags, lsr
+    slot_op \op\()_x_asr, \op, x, \flags, asr
+    slot_op \op\()_x_ror, \op, x, \flags, ror
+    slot_op \op\()_w, \op, w, \flags
+    slot_op \op\()_w_lsl, \op, w, \flags, lsl
+    slot_op \op\()_w_lsr, \op, w, \flags, lsr
+    slot_op \op\()_w_asr, \op, w, \flags, asr
+    slot_op \op\()_w_ror, \op, w, \flags, ror
+.endm
+slot_op_shifts and
+slot_op_shifts bic
+slot_op_shifts orr
+slot_op_shifts orn
+slot_op_shifts eor
+slot_op_shifts eon
+slot_op_shifts add
+slot_op_shifts sub
+slot_op_shifts ands, 1
+slot_op_shifts bics, 1
+slot_op_shifts adds, 1
+slot_op_shifts subs, 1
+.irp r, x, w
+slot_op lsl_\r, lsl, \r
+slot_op lsr_\r, lsr, \r
+slot_op asr_\r, asr, \r
+slot_op ror_\r, ror, \r
+slot_op udiv_\r, udiv, \r
+slot_op sdiv_\r, sdiv, \r
+.endr
+
+// Rd = Rn op (Rm extended and shifted): Rm goes left by bits 24-29 and then
+// right by bits 32-37, with zeros (u) or its sign (s)
+.macro slot_extended op, flags=0
+    slot_ext_op \op\()_x_u, \op, x, lsr, \flags
+    slot_ext_op \op\()_x_s, \op, x, asr, \flags
+    slot_ext_op \op\()_w_u, \op, w, lsr, \flags
+    slot_ext_op \op\()_w_s, \op, w, asr, \flags
+.endm
+.macro slot_ext_op name, insn, r, right, flags
+.gadget slot_ext_\name
+    slots2
+    ubfx x12, x8, #24, #6
+    ubfx x13, x8, #32, #6
+    lsl x16, x16, x12
+    \right x16, x16, x13
+    \insn \r\()17, \r\()15, \r\()16
+    .if \flags
+    slot_flags
+    .endif
+    slot_result
+.endm
+slot_extended add
+slot_extended sub
+slot_extended adds, 1
+slot_extended subs, 1
+
+// UBFM and SBFM: the field goes to the top (left by bits 24-29) and then to
+// its place (right by bits 32-37)
+.gadget slot_ubfm
+    slots1
+    ubfx x12, x8, #24, #6
+    ubfx x13, x8, #32, #6
+    lsl x17, x15, x12
+    lsr x17, x17, x13
+    slot_result
+.gadget slot_sbfm_x
+    slots1
+    ubfx x12, x8, #24, #6
+    ubfx x13, x8, #32, #6
+    lsl x17, x15, x12
+    asr x17, x17, x13
+    slot_result
+.gadget slot_sbfm_w
+    slots1
+    ubfx x12, x8, #24, #6
+    ubfx x13, x8, #32, #6
+    lsl x17, x15, x12
+    asr x17, x17, x13
+    mov w17, w17
+    slot_result
+// BFM: the same into the bits of Rd that the second word does not keep
+.gadget slot_bfm
+    slots1
+    ldr x14, [_pc], #8
+    ubfx x12, x8, #24, #6
+    ubfx x13, x8, #32, #6
+    ldr x16, [_cpu, x9, lsl #3]
+    lsl x17, x15, x12
+    lsr x17, x17, x13
+    and x16, x16, x14
+    orr x17, x17, x16
+    slot_result
+
+// Rd = Ra + or - Rn * Rm, with Ra in bits 24-31
+.macro slot_mul name, insn, d, n
+.gadget slot_\name
+    slots2
+    ubfx x12, x8, #24, #8
+    ldr x14, [_cpu, x12, lsl #3]
+    \insn \d\()17, \n\()15, \n\()16, \d\()14
+    slot_result
+.endm
+slot_mul madd_x, madd, x, x
+slot_mul madd_w, madd, w, w
+slot_mul msub_x, msub, x, x
+slot_mul msub_w, msub, w, w
+slot_mul smaddl, smaddl, x, w
+slot_mul smsubl, smsubl, x, w
+slot_mul umaddl, umaddl, x, w
+slot_mul umsubl, umsubl, x, w
+
+// Conditional select, and conditional compare with the flags for a false
+// condition in bits 28-31: one gadget for each condition, so that neither
+// a table nor a branch stands in the way.
+.macro slot_select insn, r, cond
+.gadget slot_\insn\()_\r\()_\cond
+    slots2
+    ldr w12, [_cpu, #CPU_nzcv]
+    msr nzcv, x12
+    \insn \r\()17, \r\()15, \r\()16, \cond
+    slot_result
+.endm
+.macro slot_ccmp name, r, cond, imm
+.gadget slot_\name\()_\r\()_\cond
+    ldr x8, [_pc], #8
+    ubfx x10, x8, #8, #8
+    ubfx x16, x8, #16, #8
+    ldr x15, [_cpu, x10, lsl #3]
+    .if \imm == 0
+    ldr x16, [_cpu, x16, lsl #3]
+    .endif
+    ldr w12, [_cpu, #CPU_nzcv]
+    and w13, w8, #0xf0000000
+    cmp \r\()15, \r\()16
+    mrs x17, nzcv
+    msr nzcv, x12
+    csel w17, w17, w13, \cond
+    str w17, [_cpu, #CPU_nzcv]
+    gret
+.endm
+.irp cond, eq, ne, cs, cc, mi, pl, vs, vc, hi, ls, ge, lt, gt, le
+.irp r, x, w
+slot_select csel, \r, \cond
+slot_select csinc, \r, \cond
+slot_select csinv, \r, \cond
+slot_select csneg, \r, \cond
+slot_ccmp ccmp, \r, \cond, 0
+slot_ccmp ccmpi, \r, \cond, 1
+.endr
+.endr

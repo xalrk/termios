@@ -15,15 +15,70 @@ static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data 
     return 0;
 }
 
+// Linux gives the time spent waiting for a disk, in interrupts, and for other
+// machines apart, which Darwin does not: they are 0 here.
+static void show_cpu(struct proc_data *buf, const struct cpu_usage *u) {
+    proc_printf(buf, " %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" 0 0 0 0 0 0\n", u->user_ticks, u->nice_ticks, u->system_ticks, u->idle_ticks);
+}
+
+static void count_threads(unsigned *running, unsigned *threads, int *last) {
+    *running = *threads = 0;
+    lock(&pids_lock);
+    for (dword_t pid = 1; pid <= MAX_PID; pid++) {
+        struct task *task = pid_get_task(pid);
+        if (task == NULL)
+            continue;
+        ++*threads;
+        if (!proc_task_waits(task))
+            ++*running;
+    }
+    *last = pid_last;
+    unlock(&pids_lock);
+    if (*running == 0)
+        *running = 1;
+}
+
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct cpu_usage usage = get_cpu_usage();
-    proc_printf(buf, "cpu  %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64"\n", usage.user_ticks, usage.nice_ticks, usage.system_ticks, usage.idle_ticks);
+    // A guest has a fixed number of processors, the host another. Each of the
+    // guest's shows the mean of the host's that fall to it, and the first line
+    // is their sum, so that every processor has as much time as has passed.
+    #define HOST_CPUS_MAX 256
+    struct cpu_usage host[HOST_CPUS_MAX], cpus[PLATFORM_GUEST_CPU_COUNT] = {}, all = {};
+    unsigned count = get_cpu_usages(host, HOST_CPUS_MAX);
+    if (count == 0) {
+        host[0] = get_cpu_usage();
+        count = 1;
+    }
+    for (unsigned i = 0; i < PLATFORM_GUEST_CPU_COUNT; i++) {
+        struct cpu_usage *cpu = &cpus[i];
+        unsigned share = 0;
+        for (unsigned j = i % count; j < count; j += PLATFORM_GUEST_CPU_COUNT, share++) {
+            cpu->user_ticks += host[j].user_ticks;
+            cpu->nice_ticks += host[j].nice_ticks;
+            cpu->system_ticks += host[j].system_ticks;
+            cpu->idle_ticks += host[j].idle_ticks;
+        }
+        all.user_ticks += cpu->user_ticks /= share;
+        all.nice_ticks += cpu->nice_ticks /= share;
+        all.system_ticks += cpu->system_ticks /= share;
+        all.idle_ticks += cpu->idle_ticks /= share;
+    }
+    proc_printf(buf, "cpu ");
+    show_cpu(buf, &all);
+    for (unsigned i = 0; i < PLATFORM_GUEST_CPU_COUNT; i++) {
+        proc_printf(buf, "cpu%u", i);
+        show_cpu(buf, &cpus[i]);
+    }
 
     // calculate btime (boot time in seconds since epoch) by subtracting uptime from current time
     struct uptime_info uptime = get_uptime();
     struct timespec uptime_ts = {.tv_sec = uptime.uptime_ticks, .tv_nsec = 0};
     struct timespec boot_time = timespec_subtract(timespec_now(CLOCK_REALTIME), uptime_ts);
     proc_printf(buf, "btime %ld\n", boot_time.tv_sec);
+    unsigned running, threads;
+    int last;
+    count_threads(&running, &threads, &last);
+    proc_printf(buf, "procs_running %u\n", running);
 
     return 0;
 }
@@ -288,19 +343,10 @@ static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data 
         uint64_t hundredths = (loads[i] * 100 + (1 << 15)) >> 16;
         proc_printf(buf, "%"PRIu64".%02"PRIu64" ", hundredths / 100, hundredths % 100);
     }
-    unsigned running = 0, threads = 0;
-    lock(&pids_lock);
-    for (dword_t pid = 1; pid <= MAX_PID; pid++) {
-        struct task *task = pid_get_task(pid);
-        if (task == NULL)
-            continue;
-        threads++;
-        if (!proc_task_waits(task))
-            running++;
-    }
-    int last = pid_last;
-    unlock(&pids_lock);
-    proc_printf(buf, "%u/%u %d\n", running != 0 ? running : 1, threads, last);
+    unsigned running, threads;
+    int last;
+    count_threads(&running, &threads, &last);
+    proc_printf(buf, "%u/%u %d\n", running, threads, last);
     return 0;
 }
 

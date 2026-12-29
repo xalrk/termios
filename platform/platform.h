@@ -14,6 +14,9 @@ struct cpu_usage {
     uint64_t nice_ticks;
 };
 struct cpu_usage get_cpu_usage(void);
+// The same of each processor of the host. Returns how many there were, at most
+// max, or 0 when the host does not tell.
+unsigned get_cpu_usages(struct cpu_usage *usages, unsigned max);
 
 struct mem_usage {
     uint64_t total;
@@ -68,6 +71,10 @@ uint64_t platform_stat_ctime_sec(const struct stat *st);
 long platform_stat_atime_nsec(const struct stat *st);
 long platform_stat_mtime_nsec(const struct stat *st);
 long platform_stat_ctime_nsec(const struct stat *st);
+// When a file was made: st is what stat said of it, and name in the directory
+// dir names it, or dir is the file when name is NULL. False where the host
+// does not know. On Linux it takes a system call of its own.
+bool platform_birth_time(const struct stat *st, int dir, const char *name, struct timespec *birth);
 int platform_get_random_bytes(char *buf, size_t len);
 // The process's temporary directory: TMPDIR (an iOS app's own), else /tmp.
 const char *platform_temp_dir(void);

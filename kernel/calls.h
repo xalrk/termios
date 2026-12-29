@@ -179,6 +179,7 @@ int_t sys_adjtimex(addr_t timex_addr);
 int_t sys_clock_adjtime(dword_t clock, addr_t timex_addr);
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags);
 void pidfd_notify_exit(pid_t_ pid);
+void pidfd_notify_reaped(pid_t_ pid);
 int_t sys_eventfd(uint_t initval);
 
 fd_t sys_inotify_init1(int_t flags);

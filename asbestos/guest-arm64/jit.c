@@ -1778,9 +1778,9 @@ static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *mis
     put(e, 0xB9400000u | (11u << 5) | 11);                                       // ldr w11, [x11]
     put(e, 0x6B0C017Fu);                                                         // cmp w11, w12
     *miss1 = e->n; put(e, 0x54000001u);                                  // b.ne miss
-    // x9 = block_cache[(ip ^ (ip >> 12)) & 4095]
+    // x9 = block_cache[((ip ^ (ip >> 12)) >> 2) & 16383]
     put(e, 0xCA4A314Bu);                                                         // eor x11, x10, x10, lsr #12
-    put(e, 0x92402D6Bu);                                                         // and x11, x11, #0xfff
+    put(e, 0xD3423D6Bu);                                                         // ubfx x11, x11, #2, #14
     emit_add_x2(e, 12, offsetof(struct tlb, block_cache) - offsetof(struct tlb, entries));
     put(e, 0xF86B7989u);                                                         // ldr x9, [x12, x11, lsl #3]
     *miss2 = e->n; put(e, 0xB4000009u);                                  // cbz x9, miss

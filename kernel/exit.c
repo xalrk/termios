@@ -170,8 +170,10 @@ static void reparent_children(struct task *task, struct task *new_parent) {
         if (new_parent->group != task->group)
             child->exit_signal = SIGCHLD_;
         // As on Linux: the parent thread is gone, whoever adopts the child.
+        // It is a kill() by the parent, which may not be allowed one any
+        // more, or not yet.
         if (child->pdeathsig != 0)
-            send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
+            kill_process_locked(child, child->pdeathsig);
         // PTRACE_O_EXITKILL: a tracee does not outlive its tracer. One held
         // in a signal-delivery stop is let go, to take the SIGKILL.
         if (child->ptrace.traced && (child->ptrace.options & PTRACE_O_EXITKILL_)) {
@@ -294,6 +296,7 @@ static int end_stuck_threads(struct tgroup *group, _Atomic bool *stop) {
 // Frees an ended process, its leader and its group (pids_lock held): what
 // reaping it leaves.
 static void release_zombie(struct task *leader) {
+    pidfd_notify_reaped(leader->pid);
     cond_destroy(&leader->group->child_exit);
     cond_destroy(&leader->group->thread_left);
     task_leave_session(leader);
@@ -984,8 +987,11 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
 
 // Whether a wait with these options is for the child (pids_lock held). As on
 // Linux, one whose end is not told with SIGCHLD is waited for with __WCLONE
-// or __WALL only, and __WNOTHREAD leaves out the other threads' children.
+// or __WALL only, and __WNOTHREAD leaves out the other threads' children. One
+// that has ended will not stop or go on any more: a wait for that alone fails.
 static bool wait_is_for(struct task *task, int options) {
+    if (task->zombie && !(options & WEXITED_))
+        return false;
     if ((options & __WNOTHREAD_) && task->parent != current)
         return false;
     if ((options & __WALL_) || task->ptrace.traced)

@@ -31,6 +31,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *displayTitle;
 // Its first process has exited, also when no window was there to notice.
 @property (readonly) BOOL ended;
+// systemUptime when it started.
+@property (readonly) NSTimeInterval startUptime;
+// It ended right after its start and only shows its screen now.
+@property BOOL startFailed;
 // The terminal's outputCount when its screen was last saved.
 @property NSUInteger savedOutputCount;
 // Why the session wants a look ("rang the bell"), while it was not on

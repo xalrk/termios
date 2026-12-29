@@ -8,12 +8,11 @@ Describe the failure and the smallest command that reproduces it.
 
 ## Environment
 
-- Termios build (source revision from `git rev-parse HEAD`, or the workflow run the package came from):
+- Termios version and build, from the bottom of Settings (if you built it yourself, also the output of `git rev-parse HEAD`):
 - Device and iOS version, or the Linux host for the command-line runtime:
-- How the app was installed (Xcode, or which sideloading tool):
-- Release or debug build:
-- Rootfs and package versions:
-- Relevant environment variables:
+- How the app was installed (SideStore, AltStore, another sideloading tool, or Xcode):
+- Linux system, if you changed it from the one Termios comes with, and the versions of the packages involved (`apk list -I NAME`):
+- Environment variables that matter, if any:
 
 ## Reproduction
 

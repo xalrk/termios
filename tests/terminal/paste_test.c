@@ -77,6 +77,19 @@ int main(void) {
         failures++;
     }
 
+    // Which insertions of a keyboard are pastes.
+    static const struct { const char *text; bool paste; } insertions[] = {
+        {"", false}, {"a", false}, {"\n", false}, {"\r", false}, {"\r\n", false}, {"\t", false}, {"\x7f", false},
+        {"\x1b", false}, {"\xc2\x9b", false}, {"hello there", false}, {"a\tb", false}, {"\xe6\xbc\xa2\xe5\xad\x97", false},
+        {"\xc3\xa9", false}, {"ls\n", true}, {"a\nb", true}, {"\n\n", true}, {"\x1b[A", true}, {"a\xc2\x9b", true},
+    };
+    for (size_t i = 0; i < sizeof(insertions) / sizeof(insertions[0]); i++) {
+        if (terminal_insertion_is_paste(insertions[i].text, strlen(insertions[i].text)) != insertions[i].paste) {
+            printf("FAIL insertion %zu\n", i);
+            failures++;
+        }
+    }
+
     // Lines, for the question before a paste.
     static const struct { const char *text; size_t lines; } counts[] = {
         {"", 0}, {"ls", 0}, {"\x1b[A", 0}, {"ls\n", 1}, {"ls\r\n", 1}, {"ls\r", 1},

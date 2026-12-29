@@ -625,9 +625,11 @@ static int request(enum guest_capability capability, const char *target, const c
             if (decision.reason == GUEST_REASON_HELD)
                 hold_logged = !guest_session_hold_refused(&session, capability, key, now());
             pthread_mutex_unlock(&policy_lock);
-            // Short rate-limit waits are waited out rather than refused.
+            // Short rate-limit waits are waited out rather than refused, except
+            // on the main thread, which must never sleep: refused there.
             bool limited = decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT;
-            if (decision.verdict != GUEST_VERDICT_DENY || !limited || decision.retry_after > RATE_WAIT_LIMIT)
+            if (decision.verdict != GUEST_VERDICT_DENY || !limited || decision.retry_after > RATE_WAIT_LIMIT ||
+                    [NSThread isMainThread])
                 break;
             if (!wait_cancellable(decision.retry_after + 0.05)) {
                 answer = GUEST_ANSWER_CANCELLED;

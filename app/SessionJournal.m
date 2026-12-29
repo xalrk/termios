@@ -409,7 +409,9 @@ void journal_start(void) {
 }
 
 void journal_set(NSString *key, id value) {
-    if (journal == nil)
+    // Each write goes through to storage, and the keep-alive sets its state
+    // twice a minute; the heartbeat keeps the time.
+    if (journal == nil || [journal[key] isEqual:value])
         return;
     journal[key] = value;
     write_journal();

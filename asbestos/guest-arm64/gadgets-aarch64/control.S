@@ -89,9 +89,9 @@ GADGET_TEXT
     ldr x12, [_tlb, #(-TLB_entries + TLB_dirty_page)]
     cmp x11, x12
     b.eq \miss
-    // x9 = block_cache[(ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1)]
+    // x9 = block_cache[((ip ^ (ip >> 12)) >> 2) & (FIBER_CACHE_SIZE - 1)]
     eor x11, x10, x10, lsr #12
-    and x11, x11, #0xfff
+    ubfx x11, x11, #2, #14
     add x13, _tlb, #((((TLB_block_cache - TLB_entries) >> 12) & 0xfff)), lsl #12
     add x13, x13, #((TLB_block_cache - TLB_entries) & 0xfff)
     ldr x9, [x13, x11, lsl #3]
@@ -291,195 +291,12 @@ ret_no_cache:
     b fiber_ret
 
 /*
- * Compare and branch if zero (CBZ)
- * Code stream: [gadget addr][rt | sf<<8 (64-bit)][fake_target (64-bit)][fake_fallthrough (64-bit)]
- */
-.gadget cbz
-    ldr x8, [_pc]           // rt | sf<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]           // target (fake_ip or chained)
-    add _pc, _pc, #8
-    ldr x10, [_pc]          // fallthrough (fake_ip or chained)
-
-    and x11, x8, #0x1f      // rt
-    ubfx x12, x8, #8, #1    // sf
-
-    // Load register value
-    add x13, _cpu, #CPU_x0
-    cmp x11, #31
-    b.eq 1f
-    ldr x14, [x13, x11, lsl #3]
-    b 2f
-1:  mov x14, #0
-2:
-    // For 32-bit, only check low 32 bits
-    cbz x12, 3f
-    b 4f
-3:  and x14, x14, #0xffffffff
-4:
-    // Check if zero and select target
-    cbz x14, cbz_taken
-    // Not zero - use fallthrough (x10)
-    inline_chain x10, cbz_nt_unchained
-cbz_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbz_taken:
-    // Zero - use target (x9)
-    inline_chain x9, cbz_t_unchained
-cbz_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-/*
- * Compare and branch if not zero (CBNZ)
- * Code stream: [gadget addr][rt | sf<<8 (64-bit)][fake_target (64-bit)][fake_fallthrough (64-bit)]
- */
-.gadget cbnz
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    ldr x9, [_pc]           // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]          // fallthrough
-
-    and x11, x8, #0x1f
-    ubfx x12, x8, #8, #1
-
-    add x13, _cpu, #CPU_x0
-    cmp x11, #31
-    b.eq 1f
-    ldr x14, [x13, x11, lsl #3]
-    b 2f
-1:  mov x14, #0
-2:
-    cbz x12, 3f
-    b 4f
-3:  and x14, x14, #0xffffffff
-4:
-    cbnz x14, cbnz_taken
-    // Zero - use fallthrough (x10)
-    inline_chain x10, cbnz_nt_unchained
-cbnz_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbnz_taken:
-    // Not zero - use target (x9)
-    inline_chain x9, cbnz_t_unchained
-cbnz_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-/*
  * Specialized CBZ/CBNZ gadgets (rt!=31, sf known at compile time)
  *
  * Saves ~8 instructions vs generic by eliminating XZR check and sf check.
  * Code stream: [gadget addr][rt (64-bit)][fake_target (64-bit)][fake_fallthrough (64-bit)]
  * gen.c emits these when rt!=31, falls back to generic gadget_cbz/gadget_cbnz for rt==31.
  */
-
-// CBZ Xt, target (64-bit, rt!=31)
-.gadget cbz_64
-    ldr x8, [_pc]              // rt
-    add _pc, _pc, #8
-    ldr x9, [_pc]              // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]             // fallthrough
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x8, lsl #3] // load 64-bit register value
-    cbz x14, cbz_64_taken
-    inline_chain x10, cbz_64_nt_unchained
-cbz_64_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbz_64_taken:
-    inline_chain x9, cbz_64_t_unchained
-cbz_64_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-// CBZ Wt, target (32-bit, rt!=31)
-.gadget cbz_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    ldr x9, [_pc]
-    add _pc, _pc, #8
-    ldr x10, [_pc]
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x8, lsl #3] // load 64-bit, check only low 32
-    cbz w14, cbz_32_taken       // w14 tests only lower 32 bits
-    inline_chain x10, cbz_32_nt_unchained
-cbz_32_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbz_32_taken:
-    inline_chain x9, cbz_32_t_unchained
-cbz_32_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-// CBNZ Xt, target (64-bit, rt!=31)
-.gadget cbnz_64
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    ldr x9, [_pc]
-    add _pc, _pc, #8
-    ldr x10, [_pc]
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x8, lsl #3]
-    cbnz x14, cbnz_64_taken
-    inline_chain x10, cbnz_64_nt_unchained
-cbnz_64_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbnz_64_taken:
-    inline_chain x9, cbnz_64_t_unchained
-cbnz_64_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-// CBNZ Wt, target (32-bit, rt!=31)
-.gadget cbnz_32
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-    ldr x9, [_pc]
-    add _pc, _pc, #8
-    ldr x10, [_pc]
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x8, lsl #3]
-    cbnz w14, cbnz_32_taken
-    inline_chain x10, cbnz_32_nt_unchained
-cbnz_32_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-cbnz_32_taken:
-    inline_chain x9, cbnz_32_t_unchained
-cbnz_32_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
 
 /*
  * CBZ/CBNZ with external taken edge and internal fallthrough edge.
@@ -1105,103 +922,6 @@ csel_store:
 7:  gret
 
 /*
- * Test bit and branch if zero (TBZ)
- * Code stream: [gadget addr][rt | bit<<8 (64-bit)][fake_target (64-bit)][fake_fallthrough (64-bit)]
- *
- * TBZ Rt, #imm, label
- * If bit[imm] of Rt is 0: branch to label
- * Otherwise: continue to next instruction
- */
-.gadget tbz
-    ldr x8, [_pc]           // rt | bit<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]           // target (fake_ip or chained)
-    add _pc, _pc, #8
-    ldr x10, [_pc]          // fallthrough (fake_ip or chained)
-
-    and x11, x8, #0x1f      // rt
-    ubfx x12, x8, #8, #6    // bit position (0-63)
-
-    // Load register value
-    add x13, _cpu, #CPU_x0
-    cmp x11, #31
-    b.eq 1f
-    ldr x14, [x13, x11, lsl #3]
-    b 2f
-1:  mov x14, #0
-2:
-    // Create mask for the bit position
-    mov x15, #1
-    lsl x15, x15, x12       // x15 = 1 << bit_position
-
-    // Test the bit
-    tst x14, x15
-    b.ne tbz_not_taken      // bit is set (1) - not zero, fall through
-    // Bit is zero - take branch (x9)
-    inline_chain x9, tbz_t_unchained
-tbz_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-tbz_not_taken:
-    // bit is set - fall through (x10)
-    inline_chain x10, tbz_nt_unchained
-tbz_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-
-/*
- * Test bit and branch if not zero (TBNZ)
- * Code stream: [gadget addr][rt | bit<<8 (64-bit)][fake_target (64-bit)][fake_fallthrough (64-bit)]
- *
- * TBNZ Rt, #imm, label
- * If bit[imm] of Rt is 1: branch to label
- * Otherwise: continue to next instruction
- */
-.gadget tbnz
-    ldr x8, [_pc]           // rt | bit<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]           // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]          // fallthrough
-
-    and x11, x8, #0x1f      // rt
-    ubfx x12, x8, #8, #6    // bit position
-
-    add x13, _cpu, #CPU_x0
-    cmp x11, #31
-    b.eq 1f
-    ldr x14, [x13, x11, lsl #3]
-    b 2f
-1:  mov x14, #0
-2:
-    mov x15, #1
-    lsl x15, x15, x12
-
-    tst x14, x15
-    b.eq tbnz_not_taken     // bit is zero - fall through
-    // Bit is set - take branch (x9)
-    inline_chain x9, tbnz_t_unchained
-tbnz_t_unchained:
-    and x11, x9, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x9
-    b fiber_ret_chain
-
-tbnz_not_taken:
-    // bit is zero - fall through (x10)
-    inline_chain x10, tbnz_nt_unchained
-tbnz_nt_unchained:
-    and x11, x10, #0xffffffffffff
-    str x11, [_cpu, #CPU_pc]
-    mov _pc, x10
-    b fiber_ret_chain
-
-/*
  * TBZ/TBNZ with external taken edge and internal fallthrough edge.
  * Code stream: [gadget addr][rt | bit<<8 | is_tbnz<<14]
  *              [fake_target][internal_continue_ptr]
@@ -1638,311 +1358,114 @@ csneg_store:
 7:  gret
 
 /*
- * ============================================================
- * Per-condition bcond gadgets
- *
- * Each gadget handles one specific condition code, eliminating the
- * indirect branch (br x11) through the jump table in the generic bcond.
- * Code stream: [gadget addr][target][fallthrough] — no condition word.
- * Reuses existing bcond_taken / bcond_not_taken shared tails.
- * ============================================================
+ * Conditional branches on operand slots (see the end of math.S), alone or
+ * with the comparison in front of them. The branch picks one of the two
+ * targets without a branch of its own and goes on from there, so every
+ * gadget has its own indirect branch for the host to predict.
+ * Code stream: [gadget addr][operands][target][fallthrough]; the plain
+ * B.cond has no operands.
  */
+slot_unchained:
+    and x11, x9, #0xffffffffffff
+    str x11, [_cpu, #CPU_pc]
+    mov _pc, x9
+    b fiber_ret_chain
 
-.macro make_bcond name, cond
-.gadget bcond_\name
-    ldr x9, [_pc]               // target (fake_ip or chained)
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough (fake_ip or chained)
+.macro branch_if cond
+    csel x9, x9, x10, \cond
+    inline_chain x9, slot_unchained
+.endm
+
+// Rn against Rm (reg = 1) or a constant of 24 bits, then B.cond. With
+// store = 1 the result goes to Rd.
+.macro slot_flags_bcond name, insn, r, reg, store, cond
+.gadget slot_\name\()_b\cond
+    ldp x8, x9, [_pc]
+    ldr x10, [_pc, #16]
+    ubfx x11, x8, #8, #8
+    ldr x15, [_cpu, x11, lsl #3]
+    .if \reg
+    ubfx x12, x8, #16, #8
+    ldr x16, [_cpu, x12, lsl #3]
+    .else
+    ubfx x16, x8, #16, #24
+    .endif
+    \insn \r\()17, \r\()15, \r\()16
+    mrs x16, nzcv
+    str w16, [_cpu, #CPU_nzcv]
+    .if \store
+    and x11, x8, #0xff
+    str x17, [_cpu, x11, lsl #3]
+    .endif
+    branch_if \cond
+.endm
+
+.irp cond, eq, ne, cs, cc, mi, pl, vs, vc, hi, ls, ge, lt, gt, le
+.gadget bcond_\cond
+    ldp x9, x10, [_pc]
     load_flags
-    b.\cond bcond_taken
-    b bcond_not_taken
-.endm
+    branch_if \cond
+slot_flags_bcond cmp_x, subs, x, 1, 0, \cond
+slot_flags_bcond cmp_w, subs, w, 1, 0, \cond
+slot_flags_bcond cmpi_x, subs, x, 0, 0, \cond
+slot_flags_bcond cmpi_w, subs, w, 0, 0, \cond
+slot_flags_bcond subsi_x, subs, x, 0, 1, \cond
+slot_flags_bcond subsi_w, subs, w, 0, 1, \cond
+slot_flags_bcond subs_x, subs, x, 1, 1, \cond
+slot_flags_bcond subs_w, subs, w, 1, 1, \cond
+.endr
 
-make_bcond eq, eq
-make_bcond ne, ne
-make_bcond cs, cs
-make_bcond cc, cc
-make_bcond mi, mi
-make_bcond pl, pl
-make_bcond vs, vs
-make_bcond vc, vc
-make_bcond hi, hi
-make_bcond ls, ls
-make_bcond ge, ge
-make_bcond lt, lt
-make_bcond gt, gt
-make_bcond le, le
-
-/*
- * ============================================================
- * Fused CMP-imm + B.cond gadgets (OP-4)
- *
- * Combines SUBS(64-bit, rd=31, no-shift) + B.cond into a single
- * gadget dispatch, eliminating 1 gret (2 host insns) per iteration
- * of compare-and-branch loops.
- *
- * Code stream: [gadget addr][rn | imm12<<8][fake_target][fake_fallthrough]
- *   rn: bits 0-4 (base register, must not be 31)
- *   imm12: bits 8-19 (12-bit unsigned immediate)
- *
- * Also handles SUBS with result register (rd != 31):
- *   Code stream: [gadget addr][rd | rn<<8 | imm12<<16][fake_target][fake_fallthrough]
- * ============================================================
- */
-
-/*
- * Fused CMP Xn, #imm + B.cond (rd=31, result discarded)
- * Only sets flags, no result stored.
- */
-.macro make_fused_cmp_bcond name, cond
-.gadget fused_cmp_bcond_\name
-    ldr x8, [_pc]               // rn | imm12<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target (fake_ip or chained)
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough (fake_ip or chained)
-    and x11, x8, #0x1f          // rn
-    ubfx x12, x8, #8, #12       // imm12
-    // Load rn value
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x11, lsl #3]
-    // Compare: SUBS with result discarded (CMP)
-    subs x15, x14, x12
-    // Store flags (N, Z, C, V from host NZCV)
+// TST and B.EQ or B.NE. The immediate form has the mask after the operands.
+.macro slot_tst r, cond
+.gadget slot_tst_\r\()_b\cond
+    ldp x8, x9, [_pc]
+    ldr x10, [_pc, #16]
+    ubfx x11, x8, #8, #8
+    ubfx x12, x8, #16, #8
+    ldr x15, [_cpu, x11, lsl #3]
+    ldr x16, [_cpu, x12, lsl #3]
+    tst \r\()15, \r\()16
     mrs x16, nzcv
     str w16, [_cpu, #CPU_nzcv]
-    // Now do conditional branch using host flags (still live)
-    b.\cond bcond_taken
-    b bcond_not_taken
-.endm
-
-make_fused_cmp_bcond eq, eq
-make_fused_cmp_bcond ne, ne
-make_fused_cmp_bcond cs, cs
-make_fused_cmp_bcond cc, cc
-make_fused_cmp_bcond mi, mi
-make_fused_cmp_bcond pl, pl
-make_fused_cmp_bcond vs, vs
-make_fused_cmp_bcond vc, vc
-make_fused_cmp_bcond hi, hi
-make_fused_cmp_bcond ls, ls
-make_fused_cmp_bcond ge, ge
-make_fused_cmp_bcond lt, lt
-make_fused_cmp_bcond gt, gt
-make_fused_cmp_bcond le, le
-
-/*
- * Fused SUBS Xd, Xn, #imm + B.cond (rd != 31, result stored)
- * Stores result AND sets flags, then conditional branch.
- * Code stream: [gadget addr][rd | rn<<8 | imm12<<16][fake_target][fake_fallthrough]
- */
-.macro make_fused_subs_bcond name, cond
-.gadget fused_subs_bcond_\name
-    ldr x8, [_pc]               // rd | rn<<8 | imm12<<16
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough
-    and x11, x8, #0x1f          // rd
-    ubfx x12, x8, #8, #5        // rn
-    lsr x13, x8, #16            // imm12
-    // Load rn value
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x12, lsl #3]
-    // SUBS: subtract and set flags
-    subs x15, x15, x13
-    // Store result to rd (before mrs clobbers flags info is preserved)
-    str x15, [x14, x11, lsl #3]
-    // Store flags (subs flags still live, mrs/str don't affect NZCV)
-    mrs x15, nzcv
-    str w15, [_cpu, #CPU_nzcv]
-    // Conditional branch using host flags (still live from subs)
-    b.\cond bcond_taken
-    b bcond_not_taken
-.endm
-
-make_fused_subs_bcond eq, eq
-make_fused_subs_bcond ne, ne
-make_fused_subs_bcond cs, cs
-make_fused_subs_bcond cc, cc
-make_fused_subs_bcond mi, mi
-make_fused_subs_bcond pl, pl
-make_fused_subs_bcond vs, vs
-make_fused_subs_bcond vc, vc
-make_fused_subs_bcond hi, hi
-make_fused_subs_bcond ls, ls
-make_fused_subs_bcond ge, ge
-make_fused_subs_bcond lt, lt
-make_fused_subs_bcond gt, gt
-make_fused_subs_bcond le, le
-
-/*
- * ============================================================
- * 32-bit Fused CMP/SUBS + B.cond gadgets (OP-9)
- *
- * Same as 64-bit versions but uses w-register (32-bit) SUBS.
- * Code stream layout is identical to 64-bit variants.
- * ============================================================
- */
-
-/*
- * Fused CMP Wn, #imm + B.cond (32-bit, rd=31, result discarded)
- * Code stream: [gadget addr][rn | imm12<<8][fake_target][fake_fallthrough]
- */
-.macro make_fused_cmp32_bcond name, cond
-.gadget fused_cmp32_bcond_\name
-    ldr x8, [_pc]               // rn | imm12<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough
-    and x11, x8, #0x1f          // rn
-    ubfx x12, x8, #8, #12       // imm12
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x11, lsl #3]
-    // 32-bit CMP
-    subs w15, w14, w12
+    branch_if \cond
+.gadget slot_tsti_\r\()_b\cond
+    ldp x8, x16, [_pc]
+    ldp x9, x10, [_pc, #16]
+    ubfx x11, x8, #8, #8
+    ldr x15, [_cpu, x11, lsl #3]
+    tst \r\()15, \r\()16
     mrs x16, nzcv
     str w16, [_cpu, #CPU_nzcv]
-    b.\cond bcond_taken
-    b bcond_not_taken
+    branch_if \cond
 .endm
+.irp cond, eq, ne
+slot_tst x, \cond
+slot_tst w, \cond
+.endr
 
-make_fused_cmp32_bcond eq, eq
-make_fused_cmp32_bcond ne, ne
-make_fused_cmp32_bcond cs, cs
-make_fused_cmp32_bcond cc, cc
-make_fused_cmp32_bcond mi, mi
-make_fused_cmp32_bcond pl, pl
-make_fused_cmp32_bcond vs, vs
-make_fused_cmp32_bcond vc, vc
-make_fused_cmp32_bcond hi, hi
-make_fused_cmp32_bcond ls, ls
-make_fused_cmp32_bcond ge, ge
-make_fused_cmp32_bcond lt, lt
-make_fused_cmp32_bcond gt, gt
-make_fused_cmp32_bcond le, le
-
-/*
- * Fused SUBS Wd, Wn, #imm + B.cond (32-bit, rd!=31, result stored)
- * Code stream: [gadget addr][rd | rn<<8 | imm12<<16][fake_target][fake_fallthrough]
- */
-.macro make_fused_subs32_bcond name, cond
-.gadget fused_subs32_bcond_\name
-    ldr x8, [_pc]               // rd | rn<<8 | imm12<<16
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough
-    and x11, x8, #0x1f          // rd
-    ubfx x12, x8, #8, #5        // rn
-    lsr x13, x8, #16            // imm12
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x12, lsl #3]
-    // 32-bit SUBS
-    subs w15, w15, w13
-    // Store zero-extended 32-bit result
-    // (w-register SUBS already zero-extends to x15)
-    str x15, [x14, x11, lsl #3]
-    mrs x15, nzcv
-    str w15, [_cpu, #CPU_nzcv]
-    b.\cond bcond_taken
-    b bcond_not_taken
+// CBZ and CBNZ: [rt]; TBZ and TBNZ: [rt | bit<<8]
+.macro slot_cb name, r, cond
+.gadget slot_\name\()_\r
+    ldp x8, x9, [_pc]
+    ldr x10, [_pc, #16]
+    ldr x14, [_cpu, x8, lsl #3]
+    cmp \r\()14, #0
+    branch_if \cond
 .endm
-
-make_fused_subs32_bcond eq, eq
-make_fused_subs32_bcond ne, ne
-make_fused_subs32_bcond cs, cs
-make_fused_subs32_bcond cc, cc
-make_fused_subs32_bcond mi, mi
-make_fused_subs32_bcond pl, pl
-make_fused_subs32_bcond vs, vs
-make_fused_subs32_bcond vc, vc
-make_fused_subs32_bcond hi, hi
-make_fused_subs32_bcond ls, ls
-make_fused_subs32_bcond ge, ge
-make_fused_subs32_bcond lt, lt
-make_fused_subs32_bcond gt, gt
-make_fused_subs32_bcond le, le
-
-/*
- * ============================================================
- * Fused CMP_reg + B.cond gadgets (64-bit, rd=31)
- *
- * Combines SUBS X31, Xn, Xm (CMP) + B.cond into a single dispatch.
- * Code stream: [gadget addr][rn | rm<<8][fake_target][fake_fallthrough]
- * ============================================================
- */
-.macro make_fused_cmp_reg_bcond name, cond
-.gadget fused_cmp_reg_bcond_\name
-    ldr x8, [_pc]               // rn | rm<<8
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough
-    and x11, x8, #0x1f          // rn
-    ubfx x12, x8, #8, #5        // rm
-    add x13, _cpu, #CPU_x0
-    ldr x14, [x13, x11, lsl #3]
-    ldr x15, [x13, x12, lsl #3]
-    subs xzr, x14, x15
-    mrs x16, nzcv
-    str w16, [_cpu, #CPU_nzcv]
-    b.\cond bcond_taken
-    b bcond_not_taken
+slot_cb cbz, x, eq
+slot_cb cbz, w, eq
+slot_cb cbnz, x, ne
+slot_cb cbnz, w, ne
+.macro slot_tb name, cond
+.gadget slot_\name
+    ldp x8, x9, [_pc]
+    ldr x10, [_pc, #16]
+    and x11, x8, #0xff
+    ubfx x12, x8, #8, #6
+    ldr x14, [_cpu, x11, lsl #3]
+    lsr x14, x14, x12
+    tst x14, #1
+    branch_if \cond
 .endm
-
-make_fused_cmp_reg_bcond eq, eq
-make_fused_cmp_reg_bcond ne, ne
-make_fused_cmp_reg_bcond cs, cs
-make_fused_cmp_reg_bcond cc, cc
-make_fused_cmp_reg_bcond mi, mi
-make_fused_cmp_reg_bcond pl, pl
-make_fused_cmp_reg_bcond vs, vs
-make_fused_cmp_reg_bcond vc, vc
-make_fused_cmp_reg_bcond hi, hi
-make_fused_cmp_reg_bcond ls, ls
-make_fused_cmp_reg_bcond ge, ge
-make_fused_cmp_reg_bcond lt, lt
-make_fused_cmp_reg_bcond gt, gt
-make_fused_cmp_reg_bcond le, le
-
-/*
- * Fused SUBS Xd, Xn, Xm + B.cond (64-bit, rd!=31, result stored)
- * Code stream: [gadget addr][rd | rn<<8 | rm<<16][fake_target][fake_fallthrough]
- */
-.macro make_fused_subs_reg_bcond name, cond
-.gadget fused_subs_reg_bcond_\name
-    ldr x8, [_pc]               // rd | rn<<8 | rm<<16
-    add _pc, _pc, #8
-    ldr x9, [_pc]               // target
-    add _pc, _pc, #8
-    ldr x10, [_pc]              // fallthrough
-    and x11, x8, #0x1f          // rd
-    ubfx x12, x8, #8, #5        // rn
-    ubfx x13, x8, #16, #5       // rm
-    add x14, _cpu, #CPU_x0
-    ldr x15, [x14, x12, lsl #3]
-    ldr x16, [x14, x13, lsl #3]
-    subs x15, x15, x16
-    str x15, [x14, x11, lsl #3]
-    mrs x15, nzcv
-    str w15, [_cpu, #CPU_nzcv]
-    b.\cond bcond_taken
-    b bcond_not_taken
-.endm
-
-make_fused_subs_reg_bcond eq, eq
-make_fused_subs_reg_bcond ne, ne
-make_fused_subs_reg_bcond cs, cs
-make_fused_subs_reg_bcond cc, cc
-make_fused_subs_reg_bcond mi, mi
-make_fused_subs_reg_bcond pl, pl
-make_fused_subs_reg_bcond vs, vs
-make_fused_subs_reg_bcond vc, vc
-make_fused_subs_reg_bcond hi, hi
-make_fused_subs_reg_bcond ls, ls
-make_fused_subs_reg_bcond ge, ge
-make_fused_subs_reg_bcond lt, lt
-make_fused_subs_reg_bcond gt, gt
-make_fused_subs_reg_bcond le, le
+slot_tb tbz, eq
+slot_tb tbnz, ne
