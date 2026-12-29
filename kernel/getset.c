@@ -276,6 +276,11 @@ uint64_t task_cap_permitted(struct task *task) {
         return 0;
     return CAP_FULL_SET_ & ~task->cap_perm_dropped;
 }
+// An ambient capability goes when it is no longer permitted and inheritable,
+// so a program without root has none.
+uint64_t task_cap_ambient(struct task *task) {
+    return task->cap_ambient & task_cap_permitted(task) & task->cap_inheritable;
+}
 uint64_t task_cap_effective(struct task *task) {
     if (task->euid != 0)
         return 0;
@@ -383,6 +388,7 @@ int_t sys_capset(addr_t header_addr, addr_t data_addr) {
     if (current->euid == 0)
         current->cap_eff_dropped = CAP_FULL_SET_ & ~effective;
     current->cap_inheritable = inheritable;
+    current->cap_ambient = task_cap_ambient(current);
     return 0;
 }
 

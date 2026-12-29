@@ -46,7 +46,7 @@ The runtime implements Linux interfaces in user space. The following classes are
 - kernel modules and direct kernel control;
 - Linux namespaces, cgroups, and the mount behaviour needed by Docker containers;
 - hardware passthrough such as GPUs and arbitrary USB devices;
-- a general seccomp, BPF, perf, or fanotify implementation;
+- a general BPF, perf, or fanotify implementation;
 - complete AIO and `io_uring` semantics;
 - every modern syscall, socket option, `procfs` field, and filesystem edge case;
 - GUI stacks such as X11 or Wayland in the supplied app.
@@ -62,6 +62,8 @@ Some calls that exist answer less than Linux does:
 - no core file is written, and the status of a crashed process never has the core dump bit;
 - `vm.max_map_count`, `vm.overcommit_memory`, and `vm.overcommit_ratio` keep what root writes and change nothing: the number of mappings is not limited, and memory is never promised beyond what the app may use. `fs.nr_open` takes at most 1048576;
 - a priority-inheritance lock (`FUTEX_LOCK_PI`) goes to the thread that waited longest, and lends its owner no priority. `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` fail with `ENOSYS`;
+- `seccomp` filters work, but a filter cannot hand a call to another process (`SECCOMP_FILTER_FLAG_NEW_LISTENER` fails with `EINVAL`), and `SECCOMP_RET_TRACE` always fails the call with `ENOSYS`. A program with a filter never runs as a built-in command of the app;
+- capabilities, ambient ones too, are reported and give nothing: what root may do depends on the user id;
 - `getrusage` and `wait4` report CPU times only, with no peak memory or fault counts;
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
 - a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;

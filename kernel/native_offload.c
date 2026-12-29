@@ -403,6 +403,8 @@ static struct offload_entry *offload_find(const char *guest_path) {
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp, bool *generic_out) {
     if (generic_out) *generic_out = false;
     if (guest_path == NULL) return NULL;
+    // What runs on the host makes no system calls that seccomp could refuse.
+    if (current != NULL && current->seccomp_mode != 0) return NULL;
     struct offload_entry *e = offload_find(guest_path);
     if (!e || !native_offload_path_allowed(e->guest_name, guest_path) ||
             native_offload_env_disabled(e->guest_name, envp))

@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "debug.h"
 #include "kernel/task.h"
+#include "kernel/seccomp.h"
 #include "fs/fd.h"
 #include "kernel/calls.h"
 #include "fs/tty.h"
@@ -206,6 +207,7 @@ static int copy_task(struct task *task, dword_t flags, addr_t stack, addr_t ptid
             task->parent_exec = current->group->leader->parent_exec;
         }
     }
+    seccomp_inherit(task);
     // Signal delivery walks the threads under the sighand lock alone.
     lock(&task->sighand->lock);
     list_add(&task->group->threads, &task->group_links);

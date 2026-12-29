@@ -42,6 +42,8 @@ struct task {
     // of what needs one. These are what capset and prctl took away or set,
     // for capget, prctl and /proc to report (task_cap_permitted).
     uint64_t cap_perm_dropped, cap_eff_dropped, cap_bset_dropped, cap_inheritable;
+    uint64_t cap_ambient; // as raised, see task_cap_ambient
+    dword_t securebits;
     bool keep_caps; // prctl(PR_SET_KEEPCAPS)
     // Scheduling attributes, per thread and inherited by fork. Reported back
     // and checked as on Linux; the host schedules all threads alike.
@@ -114,6 +116,9 @@ struct task {
     // prctl(PR_SET_NO_NEW_PRIVS): exec ignores set-user and set-group ID
     // bits; inherited by fork and kept across exec, never cleared
     bool no_new_privs;
+    // What seccomp(2) set (kernel/seccomp.c). Changed with pids_lock held.
+    int seccomp_mode;
+    struct seccomp_filter *seccomp_filter;
 
     // locked by pids_lock
     struct task *parent;
@@ -423,6 +428,7 @@ extern void (*exit_hook)(struct task *task, int code);
 #define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
 uint64_t task_cap_permitted(struct task *task);
 uint64_t task_cap_effective(struct task *task);
+uint64_t task_cap_ambient(struct task *task);
 
 // Linux's ptrace_may_access without capabilities: whether the current task
 // may read or change task's memory. Root may; otherwise the task must belong

@@ -131,6 +131,7 @@ struct siginfo_ {
         struct {
             addr_t addr;
             int_t syscall;
+            dword_t arch;
         } sigsys;
         struct {
 #if defined(GUEST_ARM64)

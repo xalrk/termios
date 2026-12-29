@@ -106,6 +106,9 @@ struct task *task_create_(struct task *parent) {
     task->sighand_release_deferred = NULL;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
+    // Taken over as the task joins its process (seccomp_inherit).
+    task->seccomp_mode = 0;
+    task->seccomp_filter = NULL;
     // Offload state belongs to one execution, never a copied/forked child.
     task->native_pid = 0;
     task->is_native_proxy = false;

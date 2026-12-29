@@ -381,6 +381,7 @@ noreturn void do_exit(int status) {
     // the same hold of pids_lock as it leaves the list of threads
     // (exit_tgroup, below), so that a process's time counts it once.
     task_end_cpu_time(current);
+    seccomp_drop(current);
     // release the sighand (may already be NULL if another thread in the group
     // exited concurrently and released it, e.g. after safety-valve SIGUSR1)
     // A sender without pids_lock (a timer thread) may be adding to the queue

@@ -588,9 +588,147 @@ static void proc_files(void) {
     close(dir);
 }
 
+// --- seccomp ---
+
+struct insn { unsigned short code; unsigned char jt, jf; unsigned k; };
+struct prog { unsigned short len; struct insn *insns; };
+#define SET_FILTER 1
+#define TSYNC 1
+#define RET_KILL 0x80000000u
+#define RET_TRAP 0x00030000u
+#define RET_ERRNO 0x00050000u
+#define RET_ALLOW 0x7fff0000u
+
+// Answers with the call nr, and lets the others pass.
+static long refuse(int nr, unsigned answer, unsigned flags) {
+    struct insn insns[] = {
+        {0x20, 0, 0, 0},               // the call's number
+        {0x15, 0, 1, (unsigned) nr},   // is it nr?
+        {0x06, 0, 0, answer},
+        {0x06, 0, 0, RET_ALLOW},
+    };
+    struct prog prog = {4, insns};
+    return syscall(SYS_seccomp, SET_FILTER, flags, &prog);
+}
+
+static int seccomp_before; // not 0 where the tests run under a filter already
+static volatile int trapped_errno, trapped_call;
+static void on_trap(int sig, siginfo_t *info, void *context) {
+    (void) sig;
+    (void) context;
+    trapped_errno = info->si_errno;
+    trapped_call = info->si_code == 1 ? info->si_syscall : -1;
+}
+
+static void *asks_group(void *arg) {
+    int *pipe_end = arg;
+    char c;
+    if (read(pipe_end[0], &c, 1) != 1)
+        return NULL;
+    errno = 0;
+    return (void *) (long) (syscall(SYS_getpgid, 0) == -1 ? errno : 0);
+}
+
+static int seccomp_child(int which, char *self) {
+    if (which != 5 && prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
+        return 1;
+    errno = 0;
+    switch (which) {
+        case 0: { // an error of the filter's choice, in a child too, and the strictest answer counts
+            if (refuse(SYS_getpgid, RET_ERRNO | 77, 0) != 0 || syscall(SYS_getpgid, 0) != -1 || errno != 77)
+                return 2;
+            if (refuse(SYS_getpgid, RET_ALLOW, 0) != 0 || syscall(SYS_getpgid, 0) != -1 || errno != 77)
+                return 3;
+            if (prctl(21, 0, 0, 0, 0) != 2)
+                return 4;
+            pid_t pid = fork();
+            if (pid == 0)
+                _exit(syscall(SYS_getpgid, 0) == -1 && errno == 77 ? 0 : 1);
+            int status;
+            waitpid(pid, &status, 0);
+            if (status != 0)
+                return 5;
+            char *argv[] = {self, "after-seccomp", NULL};
+            execv("/proc/self/exe", argv);
+            return 6;
+        }
+        case 1: { // SIGSYS that a handler takes
+            struct sigaction sa = {.sa_sigaction = on_trap, .sa_flags = SA_SIGINFO};
+            sigaction(SIGSYS, &sa, NULL);
+            if (refuse(SYS_getpgid, RET_TRAP | 5, 0) != 0)
+                return 2;
+            syscall(SYS_getpgid, 0);
+            return trapped_errno == 5 && trapped_call == SYS_getpgid ? 0 : 3;
+        }
+        case 2: // the end
+            refuse(SYS_getpgid, RET_KILL, 0);
+            syscall(SYS_getpgid, 0);
+            return 2;
+        case 3: { // every thread at once
+            int fds[2];
+            pthread_t thread;
+            void *result = NULL;
+            if (pipe(fds) < 0)
+                return 2;
+            pthread_create(&thread, NULL, asks_group, fds);
+            if (refuse(SYS_getpgid, RET_ERRNO | 78, TSYNC) != 0 || write(fds[1], "", 1) != 1)
+                return 3;
+            pthread_join(thread, &result);
+            return (long) result == 78 ? 0 : 4;
+        }
+        case 4: // strict: read, write, exit
+            if (prctl(22, 1, 0, 0, 0) != 0)
+                return 2;
+            if (write(1, "", 0) != 0)
+                return 3;
+            syscall(SYS_getpid);
+            return 4;
+        case 5: { // programs that are none
+            struct insn insns[] = {{0x20, 0, 0, 0}, {0x06, 0, 0, RET_ALLOW}};
+            struct prog prog = {2, insns};
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            insns[0].k = 64; // past the call's data
+            if (syscall(SYS_seccomp, SET_FILTER, 0, &prog) != -1 || errno != EINVAL)
+                return 2;
+            insns[0] = (struct insn) {0x05, 0, 0, 1}; // a jump past the end
+            if (syscall(SYS_seccomp, SET_FILTER, 0, &prog) != -1 || errno != EINVAL)
+                return 3;
+            insns[0] = (struct insn) {0x20, 0, 0, 0};
+            prog.len = 1; // no return
+            if (syscall(SYS_seccomp, SET_FILTER, 0, &prog) != -1 || errno != EINVAL)
+                return 4;
+            prog.len = 0;
+            if (syscall(SYS_seccomp, SET_FILTER, 0, &prog) != -1 || errno != EINVAL)
+                return 5;
+            return prctl(21, 0, 0, 0, 0) == seccomp_before ? 0 : 6;
+        }
+    }
+    return 1;
+}
+
+static void seccomp_filters(char *self) {
+    static const char *what[] = {"a filter's error", "SECCOMP_RET_TRAP", "SECCOMP_RET_KILL_PROCESS",
+        "SECCOMP_FILTER_FLAG_TSYNC", "strict mode", "filters that are refused"};
+    seccomp_before = prctl(21, 0, 0, 0, 0);
+    for (int i = 0; i < 6; i++) {
+        if (i == 4 && seccomp_before != 0)
+            continue; // strict mode is for a program without one
+        pid_t pid = fork();
+        if (pid == 0)
+            syscall(SYS_exit_group, seccomp_child(i, self));
+        int status, want = i == 2 ? SIGSYS : i == 4 ? SIGKILL : 0;
+        waitpid(pid, &status, 0);
+        CHECK(want != 0 ? WIFSIGNALED(status) && WTERMSIG(status) == want : status == 0, what[i]);
+        if (WIFEXITED(status) && status != 0)
+            printf("  exit code %d\n", WEXITSTATUS(status));
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "after-exec") == 0)
         return after_exec();
+    if (argc > 1 && strcmp(argv[1], "after-seccomp") == 0)
+        return syscall(SYS_getpgid, 0) == -1 && errno == 77 ? 0 : 7;
     alarm(100);
     setvbuf(stdout, NULL, _IONBF, 0);
     waits();
@@ -603,6 +741,7 @@ int main(int argc, char **argv) {
     vfork_and_signals();
     exit_races();
     proc_files();
+    seccomp_filters(argv[0]);
     if (failures)
         return 1;
     puts("edges_proc2: ok");

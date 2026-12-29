@@ -140,6 +140,7 @@ if get_option('kernel') == 'ish'
         'kernel/misc.c',
         'kernel/eventfd.c',
         'kernel/pidfd.c',
+        'kernel/seccomp.c',
         'kernel/inotify.c',
         'kernel/fsnotify.c',
         'kernel/xattr.c',

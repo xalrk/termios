@@ -450,6 +450,9 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     uid_t_ uid = task->uid, euid = task->euid, suid = task->suid, fsuid = task->fsuid;
     uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid, fsgid = task->fsgid;
     bool no_new_privs = task->no_new_privs;
+    int seccomp_mode = task->seccomp_mode;
+    unsigned seccomp_filters = seccomp_filter_count(task);
+    uint64_t cap_ambient = task_cap_ambient(task);
     uint64_t cap_inheritable = task->cap_inheritable, cap_permitted = task_cap_permitted(task);
     uint64_t cap_effective = task_cap_effective(task), cap_bounding = CAP_FULL_SET_ & ~task->cap_bset_dropped;
     unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
@@ -520,11 +523,10 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_print_mask(buf, "CapPrm", cap_permitted);
     proc_print_mask(buf, "CapEff", cap_effective);
     proc_print_mask(buf, "CapBnd", cap_bounding);
-    proc_print_mask(buf, "CapAmb", 0);
-    // seccomp(2) is not supported, so it is off.
+    proc_print_mask(buf, "CapAmb", cap_ambient);
     proc_printf(buf, "NoNewPrivs:\t%d\n", no_new_privs ? 1 : 0);
-    proc_printf(buf, "Seccomp:\t0\n");
-    proc_printf(buf, "Seccomp_filters:\t0\n");
+    proc_printf(buf, "Seccomp:\t%d\n", seccomp_mode);
+    proc_printf(buf, "Seccomp_filters:\t%u\n", seccomp_filters);
     unsigned cpus = PLATFORM_GUEST_CPU_COUNT;
     proc_printf(buf, "Cpus_allowed:\t");
     proc_print_cpu_mask(buf, cpus);

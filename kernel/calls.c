@@ -109,6 +109,10 @@ void handle_interrupt(int interrupt) {
         int fast_result = -1;  // -1 means fast path not taken
         bool fast_path_taken = false;
 
+        // A call seccomp refuses is over: x0 is its result.
+        if (current->seccomp_mode != 0 && !seccomp_allows(cpu))
+            goto syscall_made;
+
         // Fast path 1: fstat64 (syscall 80) - most common during Python import
         if (syscall_num == 80) {
             fast_result = fast_fstat64(cpu);
@@ -273,6 +277,7 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+syscall_made:
         current->in_syscall = false;
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
