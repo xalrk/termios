@@ -91,6 +91,9 @@ static NSString *numbered_name(NSString *name, NSUInteger number) {
 struct copy_context {
     // Retained by the caller for the whole copy.
     __unsafe_unretained bool (^cancelled)(void);
+    // Whether the caller keeps a record of the import itself, by which the
+    // user is told when it did not finish (record_imports).
+    bool recorded;
 };
 
 // Owners are never changed: what is made belongs to the current task's
@@ -254,6 +257,11 @@ static int copy_tree(NSString *host, NSString *guest, int depth, const struct co
 // made, and the record goes when the import ends. What is left of an import
 // that iOS cut short is removed at the next start, by these records alone, as
 // the user it was written as: a file a program gave such a name stays.
+//
+// The same file records each import into the Inbox from the moment it is
+// asked for, with the file's own name and the copy iOS made of it, until its
+// result is known. A record left by an earlier launch is an import nobody
+// heard of again: the user is told once a window is active.
 
 static NSString *this_launch(void) {
     static NSString *launch;
@@ -290,9 +298,11 @@ static void change_partial_records(void (^change)(NSMutableArray<NSDictionary *>
     }
 }
 
-static void record_partial(NSString *path) {
-    NSDictionary *record = @{@"path": path, @"uid": @(current->euid), @"gid": @(current->egid),
-            @"date": NSDate.date, @"launch": this_launch()};
+// name: the file's own, when no other record of the import has it.
+static void record_partial(NSString *path, NSString *name) {
+    NSMutableDictionary *record = [@{@"path": path, @"uid": @(current->euid), @"gid": @(current->egid),
+            @"date": NSDate.date, @"launch": this_launch()} mutableCopy];
+    record[@"name"] = name;
     change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
         [records addObject:record];
     });
@@ -318,7 +328,7 @@ static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *n
     char partial_name[GUEST_PARTIAL_NAME_SIZE];
     guest_partial_name(random, partial_name);
     NSString *partial = join_guest_path(guest_dir, @(partial_name));
-    record_partial(partial);
+    record_partial(partial, context->recorded ? nil : name);
     bool created = false;
     NSString *failure = nil;
     int err = copy_tree(source.path, partial, 0, context, &created, &failure);
@@ -354,8 +364,8 @@ static NSString *copy_into_guest(NSURL *source, NSString *guest_dir, NSString *n
 }
 
 static NSString *copy_coordinated(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
-        bool (^cancelled)(void), NSString **error) {
-    struct copy_context context = {.cancelled = cancelled};
+        bool recorded, bool (^cancelled)(void), NSString **error) {
+    struct copy_context context = {.cancelled = cancelled, .recorded = recorded};
     if (!coordinate)
         return copy_into_guest(source, guest_dir, name, &context, error);
     // Reading under coordination waits for other writers and makes file
@@ -391,7 +401,7 @@ static NSString *copy_coordinated(NSURL *source, NSString *guest_dir, NSString *
 NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
         bool (^cancelled)(void), NSString **error) {
     TermiosImportTime *time = [TermiosImportTime new];
-    NSString *path = copy_coordinated(source, guest_dir, name, coordinate, cancelled, error);
+    NSString *path = copy_coordinated(source, guest_dir, name, coordinate, false, cancelled, error);
     [time end];
     return path;
 }
@@ -482,6 +492,7 @@ static dispatch_queue_t inbound_queue(void) {
 // The copy belongs to the app (Documents/Inbox or a temporary directory) and
 // is deleted once imported.
 @property BOOL owned;
+@property NSString *record; // names its record while the import is under way
 @end
 
 @implementation TermiosInboundItem
@@ -490,6 +501,41 @@ static dispatch_queue_t inbound_queue(void) {
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *warnings,
         NSArray<NSString *> *notes);
 static void record_failed_copy(NSURL *url);
+static NSURL *documents_inbox(void);
+
+// Records imports before anything is done for them (see Unfinished imports).
+// The copy iOS made is recorded by its name in Documents/Inbox, as the app's
+// folder can move with an update.
+static void record_imports(NSArray<TermiosInboundItem *> *items) {
+    NSString *inbox = documents_inbox().path;
+    NSMutableArray<NSDictionary *> *added = [NSMutableArray array];
+    for (TermiosInboundItem *item in items) {
+        item.record = NSUUID.UUID.UUIDString;
+        NSMutableDictionary *record = [@{@"import": item.record, @"launch": this_launch(), @"date": NSDate.date,
+                @"name": (item.name.length > 0 ? item.name : item.url.lastPathComponent) ?: @"a file"} mutableCopy];
+        NSURL *copy = item.owned ? item.url.URLByResolvingSymlinksInPath : nil;
+        if ([copy.URLByDeletingLastPathComponent.path isEqualToString:inbox])
+            record[@"copy"] = copy.lastPathComponent;
+        [added addObject:record];
+    }
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        [records addObjectsFromArray:added];
+    });
+}
+
+// The result of these imports is known.
+static void forget_imports(NSArray<TermiosInboundItem *> *items) {
+    NSMutableSet<NSString *> *known = [NSMutableSet set];
+    for (TermiosInboundItem *item in items)
+        [known addObject:item.record];
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSUInteger i = records.count; i > 0; i--) {
+            NSString *import = records[i - 1][@"import"];
+            if (import != nil && [known containsObject:import])
+                [records removeObjectAtIndex:i - 1];
+        }
+    });
+}
 
 static NSURL *temporary_folder(void) {
     NSURL *folder = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
@@ -614,7 +660,7 @@ static void remove_unfinished_imports(void) {
     NSMutableArray<NSDictionary *> *old = [NSMutableArray array];
     change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
         for (NSDictionary *record in records) {
-            if (![record[@"launch"] isEqual:this_launch()])
+            if (record[@"path"] != nil && ![record[@"launch"] isEqual:this_launch()])
                 [old addObject:record];
         }
     });
@@ -643,10 +689,62 @@ static void remove_unfinished_imports(void) {
         if (!kept) {
             change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
                 [records removeObject:record];
+                // The user is still to be told (tell_unfinished_imports).
+                if (record[@"name"] != nil)
+                    [records addObject:@{@"import": NSUUID.UUID.UUIDString, @"launch": record[@"launch"] ?: @"",
+                            @"date": NSDate.date, @"name": record[@"name"]}];
             });
         }
     }
     import_done(task, saved);
+}
+
+// Tells the user of imports that an earlier launch did not finish, and gives
+// the copies iOS made for them to the list of those deleted after a while.
+// On the import queue, once a window is active, so that a launch in the
+// background does not use the message up.
+static void tell_unfinished_imports(void) {
+    NSMutableArray<NSDictionary *> *old = [NSMutableArray array];
+    change_partial_records(^(NSMutableArray<NSDictionary *> *records) {
+        for (NSUInteger i = 0; i < records.count; i++) {
+            NSDictionary *record = records[i];
+            if (record[@"name"] == nil || [record[@"launch"] isEqual:this_launch()])
+                continue;
+            [old addObject:record];
+            // What it left in Linux is still to be removed.
+            if (record[@"path"] != nil) {
+                NSMutableDictionary *told = [record mutableCopy];
+                [told removeObjectForKey:@"name"];
+                records[i] = told;
+            }
+        }
+        for (NSDictionary *record in old) {
+            if (record[@"path"] == nil)
+                [records removeObject:record];
+        }
+    });
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    for (NSDictionary *record in old) {
+        NSString *name = record[@"name"], *copy_name = record[@"copy"];
+        if (![name isKindOfClass:NSString.class])
+            continue;
+        bool copied = [copy_name isKindOfClass:NSString.class] && copy_name.length > 0 &&
+                [copy_name rangeOfString:@"/"].location == NSNotFound;
+        NSURL *copy = copied ? [documents_inbox() URLByAppendingPathComponent:copy_name] : nil;
+        struct stat st;
+        bool there = copy != nil && lstat(copy.fileSystemRepresentation, &st) == 0;
+        if (!guest_import_unfinished(copied, there))
+            continue;
+        if (there)
+            record_failed_copy(copy);
+        [failures addObject:[NSString stringWithFormat:@"%@: Termios was closed before it was complete. "
+                "Import it again.", name]];
+    }
+    if (failures.count > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            show_notice(@[], failures, @[], @[]);
+        });
+    }
 }
 
 // unreadable: what could not even be read, told with the rest.
@@ -655,8 +753,9 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
         show_notice(@[], unreadable, @[], @[]);
         return;
     }
-    // From here, so that imports waiting behind another one have it too.
+    // From here, so that imports waiting behind another one have both too.
     TermiosImportTime *time = [TermiosImportTime new];
+    record_imports(items);
     NSString *user = login_user(linux_setup_launch_command());
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
@@ -703,8 +802,8 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
                     bool location = false;
                     NSURL *photo = shared_media_copy(item.url, name, &problem, &location);
                     NSString *path = photo != nil ?
-                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, nil, &error) :
-                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, nil, &error);
+                            copy_coordinated(photo, inbox, photo.lastPathComponent, false, true, nil, &error) :
+                            copy_coordinated(item.url, inbox, item.name, item.securityScoped, true, nil, &error);
                     if (photo != nil)
                         [NSFileManager.defaultManager removeItemAtURL:photo.URLByDeletingLastPathComponent error:nil];
                     if (accessing)
@@ -714,8 +813,11 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
                         [location ? warnings : notes addObject:problem];
                     if (path != nil) {
                         [landed addObject:path];
+                        // In this order: a copy that is gone tells the next
+                        // start that the import was complete.
                         if (item.owned)
                             [NSFileManager.defaultManager removeItemAtURL:item.url error:nil];
+                        forget_imports(@[item]);
                         NSString *queued_hook = nil;
                         TermiosInboxHookQueued queued = inbox_hook_arrived(path, home, &queued_hook);
                         if (queued == TermiosInboxHookWaiting) {
@@ -743,6 +845,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items, NSArray<NSString 
             }
             import_done(importer, saved);
         }
+        forget_imports(items);
         dispatch_async(dispatch_get_main_queue(), ^{
             show_notice(landed, failures, warnings, notes);
         });
@@ -1332,6 +1435,7 @@ void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *co
             // Linux may not have been running when the scene connected.
             dispatch_async(inbound_queue(), ^{
                 remove_unfinished_imports();
+                tell_unfinished_imports();
             });
         }];
     });
