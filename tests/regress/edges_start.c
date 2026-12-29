@@ -518,13 +518,14 @@ struct regs { uint64_t base, first, second, pc; };
         : "+r"(x9_), "+r"(x10_), "+r"(x11_), "=r"(x13_) : : "x12", "memory", "cc"); \
     r.base = x9_, r.first = x10_, r.second = x11_, r.pc = x13_; })
 #define PLAIN(n, insn) static struct regs form_##n(struct regs r) { ACCESS("", insn, ""); return r; }
+#define INDEXED(n, index, insn) static struct regs form_##n(struct regs r) { ACCESS(index, insn, ""); return r; }
 #define ON_SP(n, insn) static struct regs form_##n(struct regs r) { \
     ACCESS("mov x12, sp\nmov sp, x9\n", insn, "mov x9, sp\nmov sp, x12\n"); return r; }
 
 // name: what is run, offset: of the access from the base, wb: the change of
 // the base, size: of one register, count: registers, kind: 'l' load, 's' load
 // with sign to 64 bits, 'h' load with sign to 32 bits, 't' store, 'z' store of
-// zero, aligned: only whole addresses.
+// zero, 'n' load to the zero register, aligned: only whole addresses.
 struct form { const char *name; struct regs (*run)(struct regs); int offset, wb, size, count; char kind; int aligned; };
 PLAIN(0, "ldur x10, [x9, #-9]")
 PLAIN(1, "ldur w10, [x9, #-7]")
@@ -595,6 +596,42 @@ PLAIN(65, "stp w10, w11, [x9, #-24]!")
 PLAIN(66, "ldp w10, w11, [x9], #8")
 PLAIN(67, "ldpsw x10, x11, [x9, #-8]")
 PLAIN(68, "ldp x10, x11, [x9, #-16]!")
+INDEXED(69, "mov x12, #-9\n", "ldr x10, [x9, x12]")
+INDEXED(70, "mov x12, #-3\n", "ldr x10, [x9, x12, lsl #3]")
+INDEXED(71, "mov x12, #5\n", "str x10, [x9, x12, lsl #3]")
+INDEXED(72, "mov x12, #-7\n", "ldr w10, [x9, x12, lsl #2]")
+INDEXED(73, "mov x12, #7\n", "str w10, [x9, x12]")
+INDEXED(74, "mov x12, #9\n", "ldrh w10, [x9, x12, lsl #1]")
+INDEXED(75, "mov x12, #-5\n", "strh w10, [x9, x12, lsl #1]")
+INDEXED(76, "mov x12, #-1\n", "ldrb w10, [x9, x12]")
+INDEXED(77, "mov x12, #3\n", "strb w10, [x9, x12]")
+INDEXED(78, "mov x12, #3\n", "ldrsw x10, [x9, x12, lsl #2]")
+INDEXED(79, "mov x12, #-3\n", "ldrsh x10, [x9, x12]")
+INDEXED(80, "mov x12, #-3\n", "ldrsh w10, [x9, x12, lsl #1]")
+INDEXED(81, "mov x12, #11\n", "ldrsb x10, [x9, x12]")
+INDEXED(82, "mov x12, #-11\n", "ldrsb w10, [x9, x12]")
+INDEXED(83, "mov w12, #13\nmovk x12, #0xdead, lsl #48\n", "ldr x10, [x9, w12, uxtw]")
+INDEXED(84, "mov w12, #13\nmovk x12, #0xdead, lsl #48\n", "ldr x10, [x9, w12, uxtw #3]")
+INDEXED(85, "mov w12, #6\nmovk x12, #0xdead, lsl #48\n", "str w10, [x9, w12, uxtw #2]")
+INDEXED(86, "mov w12, #21\nmovk x12, #0xdead, lsl #48\n", "ldrh w10, [x9, w12, uxtw]")
+INDEXED(87, "mov w12, #17\nmovk x12, #0xdead, lsl #48\n", "strb w10, [x9, w12, uxtw]")
+INDEXED(88, "mov w12, #-4\nmovk x12, #0xbeef, lsl #32\n", "ldr x10, [x9, w12, sxtw #3]")
+INDEXED(89, "mov w12, #-19\nmovk x12, #0xbeef, lsl #32\n", "str x10, [x9, w12, sxtw]")
+INDEXED(90, "mov w12, #-6\nmovk x12, #0xbeef, lsl #32\n", "ldr w10, [x9, w12, sxtw #2]")
+INDEXED(91, "mov w12, #-9\nmovk x12, #0xbeef, lsl #32\n", "ldrsw x10, [x9, w12, sxtw #2]")
+INDEXED(92, "mov w12, #8\nmovk x12, #0xbeef, lsl #32\n", "strh w10, [x9, w12, sxtw #1]")
+INDEXED(93, "mov w12, #-23\nmovk x12, #0xbeef, lsl #32\n", "ldrb w10, [x9, w12, sxtw]")
+INDEXED(94, "mov w12, #-2\nmovk x12, #0xbeef, lsl #32\n", "ldrsb w10, [x9, w12, sxtw]")
+INDEXED(95, "mov x12, #-2\n", "ldr x10, [x9, x12, sxtx #3]")
+INDEXED(96, "mov x12, #10\n", "str xzr, [x9, x12]")
+PLAIN(97, "ldrsb x10, [x9, #9]")
+PLAIN(98, "ldrsb w10, [x9], #-3")
+PLAIN(99, "ldrsh x10, [x9, #6]")
+PLAIN(100, "ldrsh w10, [x9, #10]")
+PLAIN(101, "ldrsw x10, [x9, #12]")
+PLAIN(102, "ldrsw x10, [x9, #-12]!")
+PLAIN(103, "ldr xzr, [x9], #8")
+PLAIN(104, "ldrb wzr, [x9, #1]!")
 static const struct form forms[] = {
     {"ldur x10, [x9, #-9]", form_0, -9, 0, 8, 1, 'l', 0},
     {"ldur w10, [x9, #-7]", form_1, -7, 0, 4, 1, 'l', 0},
@@ -665,6 +702,42 @@ static const struct form forms[] = {
     {"ldp w10, w11, [x9], #8", form_66, 0, 8, 4, 2, 'l', 0},
     {"ldpsw x10, x11, [x9, #-8]", form_67, -8, 0, 4, 2, 's', 0},
     {"ldp x10, x11, [x9, #-16]!", form_68, -16, -16, 8, 2, 'l', 0},
+    {"ldr x10, [x9, x12]", form_69, -9, 0, 8, 1, 'l', 0},
+    {"ldr x10, [x9, x12, lsl #3]", form_70, -24, 0, 8, 1, 'l', 0},
+    {"str x10, [x9, x12, lsl #3]", form_71, 40, 0, 8, 1, 't', 0},
+    {"ldr w10, [x9, x12, lsl #2]", form_72, -28, 0, 4, 1, 'l', 0},
+    {"str w10, [x9, x12]", form_73, 7, 0, 4, 1, 't', 0},
+    {"ldrh w10, [x9, x12, lsl #1]", form_74, 18, 0, 2, 1, 'l', 0},
+    {"strh w10, [x9, x12, lsl #1]", form_75, -10, 0, 2, 1, 't', 0},
+    {"ldrb w10, [x9, x12]", form_76, -1, 0, 1, 1, 'l', 0},
+    {"strb w10, [x9, x12]", form_77, 3, 0, 1, 1, 't', 0},
+    {"ldrsw x10, [x9, x12, lsl #2]", form_78, 12, 0, 4, 1, 's', 0},
+    {"ldrsh x10, [x9, x12]", form_79, -3, 0, 2, 1, 's', 0},
+    {"ldrsh w10, [x9, x12, lsl #1]", form_80, -6, 0, 2, 1, 'h', 0},
+    {"ldrsb x10, [x9, x12]", form_81, 11, 0, 1, 1, 's', 0},
+    {"ldrsb w10, [x9, x12]", form_82, -11, 0, 1, 1, 'h', 0},
+    {"ldr x10, [x9, w12, uxtw]", form_83, 13, 0, 8, 1, 'l', 0},
+    {"ldr x10, [x9, w12, uxtw #3]", form_84, 104, 0, 8, 1, 'l', 0},
+    {"str w10, [x9, w12, uxtw #2]", form_85, 24, 0, 4, 1, 't', 0},
+    {"ldrh w10, [x9, w12, uxtw]", form_86, 21, 0, 2, 1, 'l', 0},
+    {"strb w10, [x9, w12, uxtw]", form_87, 17, 0, 1, 1, 't', 0},
+    {"ldr x10, [x9, w12, sxtw #3]", form_88, -32, 0, 8, 1, 'l', 0},
+    {"str x10, [x9, w12, sxtw]", form_89, -19, 0, 8, 1, 't', 0},
+    {"ldr w10, [x9, w12, sxtw #2]", form_90, -24, 0, 4, 1, 'l', 0},
+    {"ldrsw x10, [x9, w12, sxtw #2]", form_91, -36, 0, 4, 1, 's', 0},
+    {"strh w10, [x9, w12, sxtw #1]", form_92, 16, 0, 2, 1, 't', 0},
+    {"ldrb w10, [x9, w12, sxtw]", form_93, -23, 0, 1, 1, 'l', 0},
+    {"ldrsb w10, [x9, w12, sxtw]", form_94, -2, 0, 1, 1, 'h', 0},
+    {"ldr x10, [x9, x12, sxtx #3]", form_95, -16, 0, 8, 1, 'l', 0},
+    {"str xzr, [x9, x12]", form_96, 10, 0, 8, 1, 'z', 0},
+    {"ldrsb x10, [x9, #9]", form_97, 9, 0, 1, 1, 's', 0},
+    {"ldrsb w10, [x9], #-3", form_98, 0, -3, 1, 1, 'h', 0},
+    {"ldrsh x10, [x9, #6]", form_99, 6, 0, 2, 1, 's', 0},
+    {"ldrsh w10, [x9, #10]", form_100, 10, 0, 2, 1, 'h', 0},
+    {"ldrsw x10, [x9, #12]", form_101, 12, 0, 4, 1, 's', 0},
+    {"ldrsw x10, [x9, #-12]!", form_102, -12, -12, 4, 1, 's', 0},
+    {"ldr xzr, [x9], #8", form_103, 0, 8, 8, 1, 'n', 0},
+    {"ldrb wzr, [x9, #1]!", form_104, 1, 1, 1, 1, 'n', 0},
 };
 
 static void access_at(const struct form *f, char *base, const char *where) {
@@ -694,6 +767,8 @@ static void access_at(const struct form *f, char *base, const char *where) {
                 value = (uint64_t) ((int64_t) (value << (64 - f->size * 8)) >> (64 - f->size * 8));
             if (f->kind == 'h')
                 value = (uint32_t) value;
+            if (f->kind == 'n')
+                value = was[i];
             CHECK(got[i] == value, what);
         } else {
             value = f->kind == 'z' ? 0 : was[i];

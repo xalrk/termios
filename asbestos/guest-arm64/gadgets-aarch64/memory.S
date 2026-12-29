@@ -173,68 +173,6 @@ GADGET_TEXT
     read_bullshit 32, load32_sx_1
 
 /*
- * Store gadgets with inline TLB lookup
- * Address should be in _addr (x7), value in _tmp (x0)
- * write_prep uses x8-x10, preserving x0 (the value) and x11+
- */
-
-/*
- * Fused load/store gadgets for unsigned-offset addressing
- *
- * These combine calc_addr_imm + load/store + store_reg/load_reg into a single
- * gadget dispatch, eliminating 2 gret calls (4 host instructions) per operation.
- *
- * Code stream: [gadget addr][rd_or_rt | rn<<8 | offset<<16]
- *   bits 0-4:   rd (load dest) or rt (store source)
- *   bits 8-12:  rn (base register)
- *   bits 16-63: signed offset in bytes (scaled by gen.c)
- *
- * Register usage:
- *   x22: packed parameter (callee-saved, survives TLB miss)
- *   x23: store value (callee-saved, survives TLB miss)
- *   x24: saved guest _addr (callee-saved, survives TLB miss)
- *   x11: _cpu + CPU_x0 (scratch, used before TLB macros)
- *   x8-x10, x12: scratch (used before TLB macros)
- */
-
-/*
- * Fast-path fused load/store gadgets (no SP/XZR checks)
- *
- * gen.c guarantees rn!=31 (not SP) and rd/rt!=31 (not XZR/WZR).
- * Saves ~4 instructions per operation by skipping the cmp+b.eq pairs.
- * Same code-stream format: [gadget addr][rd_or_rt | rn<<8 | offset<<16]
- */
-
-/*
- * SP-relative fused load/store gadgets
- *
- * For rn==31 (SP-relative) with rd/rt!=31, we skip both the rn==31 branch
- * and the rd==31 check. Directly loads SP from CPU_sp.
- * Same code-stream format: [gadget addr][rd_or_rt | rn<<8 | offset<<16]
- * (rn field is always 31, but we ignore it and load SP directly)
- */
-
-/*
- * Fused register-offset load/store gadgets
- *
- * Combine calc_addr_reg + load/store + store_reg/load_reg into a single dispatch
- * for the common case: option=3 (UXTX/LSL, no extend on index register).
- *
- * Code stream: [gadget addr][rd_or_rt | rn<<8 | rm<<16 | shift<<24]
- *   bits 0-4:   rd (load dest) or rt (store source)
- *   bits 8-12:  rn (base register)
- *   bits 16-20: rm (index register)
- *   bits 24-26: shift amount (0-4)
- *
- * Register usage:
- *   x22: packed parameter (callee-saved)
- *   x23: store value (callee-saved)
- *   x24: saved guest _addr (callee-saved)
- *   x11: scratch (base of CPU_x0), used before TLB macros
- *   x8-x10, x12-x15: scratch, used before TLB macros
- */
-
-/*
  * Atomic memory operations (LSE)
  * Address should be in _addr (x7)
  *
@@ -541,25 +479,6 @@ atomic_casp_segfault:
  * Address should be in _addr (x7)
  * Code stream: [gadget addr][rt | rt2<<8]
  * Single TLB lookup covers both values when on same page.
- */
-
-/*
- * Fused LDP/STP with signed-offset addressing (mode==2)
- *
- * Combines calc_addr_imm + ldp/stp into a single gadget dispatch.
- * Used for the most common LDP/STP encoding: signed offset mode.
- *
- * Code stream: [gadget addr][rt | rt2<<8 | rn<<16 | offset<<24]
- *   bits 0-4:   rt  (5 bits)
- *   bits 8-12:  rt2 (5 bits)
- *   bits 16-20: rn  (5 bits)
- *   bits 24-39: signed offset in bytes (16-bit, sign-extracted via sbfx)
- *
- * Register usage:
- *   x22: packed parameter (callee-saved)
- *   x23, x25: load/store values (callee-saved)
- *   x24: saved _addr (callee-saved)
- *   x8-x12: scratch
  */
 
 /*
