@@ -1552,12 +1552,20 @@ static int unix_connect_host(struct fd *sock, struct sockaddr_un *name, socklen_
 // The host's connect for a TCP socket, which may wait for long. A signal ends
 // the wait, but the connection goes on being made, so it must have begun.
 #ifdef __APPLE__
-// Darwin answers EISCONN to a connect both on a socket that is connected and on
-// one whose attempt failed, and has no more use for the latter. Returns 0 if
-// there is a connection, or the error that ended the attempt.
-static int sock_connect_failure(struct fd *sock) {
+// Darwin answers EISCONN to a connect on a socket that is connected, on one
+// that still connects, and on one whose attempt failed, and it has no more use
+// for the last. Returns 0 if there is a connection, EALREADY if it is still
+// being made, or the error that ended the attempt.
+static int sock_connect_state(struct fd *sock) {
     struct sockaddr_storage peer;
     socklen_t len = sizeof(peer);
+    if (getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) == 0)
+        return 0;
+    struct pollfd over = {.fd = sock->real_fd, .events = POLLOUT};
+    if (poll(&over, 1, 0) == 0)
+        return EALREADY;
+    // Made between the two looks.
+    len = sizeof(peer);
     if (getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) == 0)
         return 0;
     int failed = 0;
@@ -1571,6 +1579,27 @@ static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
     int flags = fcntl(sock->real_fd, F_GETFL), err;
     if (flags < 0 || flags & O_NONBLOCK)
         return connect(sock->real_fd, sockaddr, len);
+#ifdef __APPLE__
+    // A connect called again does not wait for the attempt that a signal
+    // interrupted, so the attempt is started and then waited for.
+    fcntl(sock->real_fd, F_SETFL, flags | O_NONBLOCK);
+    err = connect(sock->real_fd, sockaddr, len);
+    int error = errno;
+    fcntl(sock->real_fd, F_SETFL, flags);
+    errno = error;
+    if (err == 0 || error != EINPROGRESS)
+        return err;
+    sock->socket.connecting = true;
+    do {
+        error = sock_host_wait(sock, true, false, SO_SNDTIMEO);
+        if (error == 0)
+            error = sock_connect_state(sock);
+        else if (error == EAGAIN)
+            error = EINPROGRESS;
+    } while (error == EALREADY || (error == EINTR && !sock_wait_over()));
+    errno = error;
+    return error == 0 ? 0 : -1;
+#else
     for (;;) {
         HOST_WAIT(err, sock_wait_over(), connect(sock->real_fd, sockaddr, len));
         if (err == 0 || errno != EINTR)
@@ -1580,24 +1609,16 @@ static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
         int error = errno;
         fcntl(sock->real_fd, F_SETFL, flags);
         errno = error;
-#ifdef __APPLE__
-        if (err < 0 && error == EISCONN && (error = sock_connect_failure(sock)) != 0) {
-            errno = error;
-            return -1;
-        }
-#endif
-        if (err == 0 || error == 0 || error == EISCONN)
+        if (err == 0 || error == EISCONN)
             return 0;
         if (error != EINPROGRESS && error != EALREADY)
             return err;
-#ifdef __APPLE__
-        sock->socket.connecting = true;
-#endif
         if (sock_wait_over()) {
             errno = EINTR;
             return -1;
         }
     }
+#endif
 }
 
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
@@ -1659,8 +1680,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             (sock->socket.connecting || sock->socket.connect_failed)) {
         int refused = errno;
         if (sock->socket.connecting) {
-            int failed = sock_connect_failure(sock);
-            if (failed != 0) {
+            int failed = sock_connect_state(sock);
+            if (failed == EALREADY) {
+                refused = EALREADY;
+            } else if (failed != 0) {
                 sock->socket.connecting = false;
                 sock->socket.connect_failed = true;
                 errno = failed;
@@ -1682,6 +1705,7 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         if (sock->socket.connecting && (ce == EALREADY || ce == EISCONN))
             return sock_connect_again(sock, ce);
         sock->socket.connecting = ce == EINTR || ce == EINPROGRESS;
+        sock->socket.connection_seen = false;
         sock->socket.connect_failed = !sock->socket.connecting && ce != EISCONN && ce != EALREADY;
 #endif
         // Log connect failures except the routine nonblock in-progress case,
