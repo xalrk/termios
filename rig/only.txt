@@ -1,1 +1,14 @@
-none
+munmap04
+mmap*
+munmap*
+mremap*
+mprotect*
+madvise*
+msync*
+mincore*
+mlock*
+munlock*
+brk*
+sbrk*
+vma*
+remap_file*
