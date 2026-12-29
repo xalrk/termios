@@ -860,6 +860,20 @@ async function main() {
             await settle();
         });
 
+        await check('a layout query is answered while the program still waits', async () => {
+            const seconds = () => Math.floor(Date.now() / 1000);
+            const ask = async (query) => {
+                await clear();
+                await write(`${ESC}]6973;${query}\x07`);
+                await sleep(400);
+                return (await named('terminalReport')).length;
+            };
+            expectEqual(await ask('?'), 1, 'answers without a time');
+            expectEqual(await ask(`?;${seconds()}`), 1, 'answers to a new query');
+            expectEqual(await ask(`?;${seconds() - 20}`), 0, 'answers to a query 20 s old');
+            expectEqual(await ask('?;x'), 0, 'answers to a malformed query');
+        });
+
         await check('the settings preview keeps its selection across style updates', async () => {
             await write(`${ESC}[2J${ESC}[H# cat /proc/ish/colors\r\n`);
             await settle();
