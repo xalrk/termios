@@ -1074,7 +1074,7 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
             lock(&fs->lock);
             mode &= ~fs->umask;
             unlock(&fs->lock);
-            err = mount->fs->mknod(mount, path, S_IFSOCK | mode, 0);
+            err = mount->fs->mknod != NULL ? mount->fs->mknod(mount, path, S_IFSOCK | mode, 0) : _EPERM;
             // Made by someone else since the lookup.
             if (err == _EEXIST)
                 err = _EADDRINUSE;

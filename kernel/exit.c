@@ -508,7 +508,7 @@ noreturn void do_exit(int status) {
                 if (action.handler == SIG_IGN_)
                     exit_signal = 0;
             }
-            if (exit_signal > 0)
+            if (exit_signal > 0 && exit_signal < NUM_SIGS)
                 send_process_signal_locked(parent, exit_signal, info);
         }
 
