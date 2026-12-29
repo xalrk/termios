@@ -160,6 +160,9 @@ struct fd {
             struct proc_entry entry;
             unsigned dir_index;
             struct proc_data data;
+            // Of a table of mounts (fs/proc.c): the last change told of.
+            atomic_uint mounts_seen;
+            struct list mounts_link;
         } proc;
         struct {
             int num;
@@ -176,6 +179,8 @@ struct fd {
     struct mount *mount;
     struct mount *bind; // the bind mount it was opened through, if one
     bool writes, writes_inode; // counted as open for writing (fs/generic.c)
+    bool reads_inode; // counted as open for reading only
+    struct lease *_Atomic lease; // fcntl F_SETLEASE (fs/lock.c), under its lock
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
     DIR *dir;
     struct inode_data *inode;
@@ -228,6 +233,8 @@ static inline byte_t dirent_type_from_mode(mode_t_ mode) {
 #define LSEEK_SET 0
 #define LSEEK_CUR 1
 #define LSEEK_END 2
+#define LSEEK_DATA 3
+#define LSEEK_HOLE 4
 
 struct fd_ops {
     // required for files
@@ -254,6 +261,12 @@ struct fd_ops {
     // byte offset when a mapping first writes it. 0 or a negative errno.
     int (*charge_write)(struct fd *fd, uint64_t offset);
 
+    // fallocate(2) of a range that ends past its start, without a change of
+    // the file's size: 0 takes the room for it, FALLOC_FL_PUNCH_HOLE_ makes it
+    // a hole, FALLOC_FL_ZERO_RANGE_ zeros. EOPNOTSUPP where it cannot be done:
+    // the caller then writes zeros, or leaves the room to later.
+    int (*fallocate)(struct fd *fd, int mode, off_t_ offset, off_t_ len);
+
     // returns a bitmask of operations that won't block
     int (*poll)(struct fd *fd);
 
@@ -265,6 +278,11 @@ struct fd_ops {
 
     int (*fsync)(struct fd *fd);
     int (*close)(struct fd *fd);
+
+    // Of a descriptor that is no file (epoll, eventfd): the access mode that
+    // F_GETFL shows, and whether lseek does nothing (0) instead of ESPIPE.
+    int access;
+    bool stays;
 
     // handle F_GETFL, i.e. return open flags for this fd
     int (*getflags)(struct fd *fd);
@@ -311,6 +329,9 @@ int fd_write_hold(struct fd *fd);
 // The same for an open regular file and its inode, which no program is started
 // from then: ETXTBSY if one runs. For a file system that counts them.
 int fd_write_hold_file(struct fd *fd);
+// Counts a regular file being opened, for reading or writing, and has the
+// leases in the way given up, which may wait. For the same file systems.
+int fd_hold_file(struct fd *fd, int flags);
 void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;

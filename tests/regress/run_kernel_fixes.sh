@@ -793,6 +793,9 @@ if [ "$(uname)" = Darwin ]; then
 else
     host_check host_reader_pause reader-pause-ok
 fi
+# Names, holes, leases, handles, links, and times of files.
+build edges_files2
+LANES="native guest-fakefs" check edges_files2 "edges_files2: ok"
 # getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
 host_check host_sock_so_error sock-so-error-ok getsockopt
 

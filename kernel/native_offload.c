@@ -906,8 +906,14 @@ long long native_offload_output_stalled_ms(void) {
 static ssize_t forward_write(struct pipe_fwd *fwd, const char *buf, size_t len) {
     if (fwd->drop_priv)
         fd_priv_drop(fwd->drop_priv);
-    ssize_t w = fwd->guest_fd ? fwd->guest_fd->ops->write(fwd->guest_fd, buf, len) :
-        write(fwd->dest_fd, buf, len);
+    ssize_t w;
+    if (fwd->guest_fd && fd_rw_allowed(fwd->guest_fd, true) < 0) {
+        errno = EBADF;
+        w = -1;
+    } else {
+        w = fwd->guest_fd ? fwd->guest_fd->ops->write(fwd->guest_fd, buf, len) :
+            write(fwd->dest_fd, buf, len);
+    }
     int saved = errno;
     // Set again during the write.
     if (fwd->drop_priv)

@@ -74,6 +74,9 @@ struct proc_children {
 extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
 extern const struct fd_ops procfs_fdops;
+// Something was mounted or unmounted: tells who polls a table of mounts. No
+// locks held.
+void proc_mounts_changed(void);
 struct task;
 bool proc_task_waits(struct task *task);
 extern struct proc_dir_entry proc_pid_fdinfo; // a file of /proc/PID/fdinfo

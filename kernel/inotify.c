@@ -153,6 +153,7 @@ static int inotify_close(struct fd *fd) {
 static const struct fd_ops inotify_ops = {
     .read = inotify_read,
     .poll = inotify_poll,
+    .stays = true,
     .ioctl_size = inotify_ioctl_size,
     .ioctl = inotify_ioctl,
     .close = inotify_close,

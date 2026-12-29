@@ -211,6 +211,8 @@ void handle_interrupt(int interrupt) {
                             current->syscall_restart_untaken = true;
                             break;
                         case 29:  // ioctl (a terminal change from the background)
+                        case 45:  // truncate (a lease)
+                        case 56:  // openat (a FIFO, a lease)
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv

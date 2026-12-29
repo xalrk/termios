@@ -120,6 +120,9 @@ struct iovec64_ {
 struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count);
 // A read or write of the file through a host buffer, with the file size limit,
 // the set-user-ID bits a write clears, and (unless positional) fsnotify.
+// Whether a descriptor may be read, or written: EBADF if it was not opened for
+// that. rw_call asks it too.
+int fd_rw_allowed(struct fd *fd, bool write);
 ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off);
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size);
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count);
@@ -236,6 +239,8 @@ dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags);
 dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off, fd_t out_fd, addr_t out_off, qword_t len, uint_t flags);
 
 int_t sys_memfd_create(addr_t name_addr, uint_t flags);
+int_t sys_name_to_handle_at(fd_t at_f, addr_t path_addr, addr_t handle_addr, addr_t mount_id_addr, int_t flags);
+fd_t sys_open_by_handle_at(fd_t mount_f, addr_t handle_addr, dword_t flags);
 ssize_t sys_process_vm_readv(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 ssize_t sys_process_vm_writev(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 

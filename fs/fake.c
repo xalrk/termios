@@ -16,6 +16,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#endif
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -742,7 +745,7 @@ static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *i
         ishstat->gid = new_file_gid(dir.mode, dir.gid, &mode);
         ishstat->mode = mode;
     } else {
-        ishstat->gid = current->egid;
+        ishstat->gid = current->fsgid;
     }
 }
 
@@ -784,6 +787,49 @@ static bool opened_is_at(struct mount *mount, const char *path, struct fd *fd) {
 }
 
 // NULL if the file was replaced or removed during the open.
+// Apple's file system takes the Unicode normal forms of a name for one name, so
+// what it finds under path may be the file of another guest name. Whether the
+// host file fd is open on is called something else than path says.
+static bool host_name_differs(int fd, const char *path) {
+#ifdef __APPLE__
+    struct attrlist wanted = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_NAME};
+    struct {
+        u_int32_t length;
+        attrreference_t name;
+        char room[MAX_NAME * 3 + 4];
+    } __attribute__((aligned(4), packed)) found;
+    if (fgetattrlist(fd, &wanted, &found, sizeof(found), 0) < 0)
+        return false;
+    const char *name = (const char *) &found.name + found.name.attr_dataoffset;
+    const char *slash = strrchr(path, '/');
+    return strcmp(name, slash != NULL ? slash + 1 : path) != 0;
+#else
+    (void) fd;
+    (void) path;
+    return false;
+#endif
+}
+
+// Whether the host has the file of another guest name under path, which has no
+// entry of its own. One that is src's own, to be renamed, is not another.
+static bool host_has_other(struct mount *mount, const char *src, const char *path) {
+#ifdef __APPLE__
+    int fd = realfs_host_openat(mount, path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW, 0);
+    if (fd < 0)
+        return false;
+    struct stat found, moved;
+    bool other = host_name_differs(fd, path) && !(fstat(fd, &found) == 0 &&
+            realfs_host_lstat(mount, src, &moved) == 0 && found.st_dev == moved.st_dev && found.st_ino == moved.st_ino);
+    close(fd);
+    return other;
+#else
+    (void) mount;
+    (void) src;
+    (void) path;
+    return false;
+#endif
+}
+
 static struct fd *fakefs_open_once(struct mount *mount, const char *path, int flags, int mode) {
     struct fakefs_db *fs = &mount->fakefs;
 
@@ -877,6 +923,12 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
         struct ish_stat ishstat;
         ishstat.mode = mode | S_IFREG;
         ishstat.rdev = 0;
+        // Two names must not share one file.
+        if (fd->fake_inode == 0 && !creates && !is_under_bind_mount(path) && host_name_differs(fd->real_fd, path)) {
+            db_rollback(fs);
+            fd_close(fd);
+            return ERR_PTR(_EEXIST);
+        }
         if (fd->fake_inode == 0) {
             new_owner(fs, path, &ishstat);
             path_create(fs, path, &ishstat);
@@ -1077,6 +1129,16 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
     if ((flags & RENAME_NOREPLACE_) && replaced != 0) {
         db_rollback(fs);
         return _EEXIST;
+    }
+    // The host would replace the file of another name.
+    if (replaced == 0 && !is_under_bind_mount(dst) && host_has_other(mount, src, dst)) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
+    // Two names of one file: both stay, as POSIX has it.
+    if (!(flags & RENAME_EXCHANGE_) && replaced != 0 && replaced == path_get_inode(fs, src)) {
+        db_rollback(fs);
+        return 0;
     }
     int err;
     if (flags & RENAME_EXCHANGE_) {
@@ -1299,6 +1361,30 @@ static void fake_stat_setattr(struct ish_stat *ishstat, struct attr attr) {
     }
 }
 
+// The change time is the host file's, which a chmod to the mode it has moves.
+// A file of a mounted folder keeps its own: the change is not one to the
+// user's file, and must not look like one to iCloud or a backup.
+static void change_time_move(struct mount *mount, const char *path, struct fd *fd, bool bound) {
+    struct stat host;
+    if (bound)
+        return;
+    if (fd != NULL) {
+        if (fstat(fd->real_fd, &host) == 0)
+            fchmod(fd->real_fd, host.st_mode & 07777);
+    } else if (realfs_host_lstat(mount, path, &host) == 0) {
+        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
+    }
+}
+
+// Whether the file is in a mounted folder. fd's path is read into fd_path.
+static bool change_is_bound(struct mount *mount, const char **path, struct fd *fd, char *fd_path) {
+    if (bind_none() || mount != g_fakefs_mount)
+        return false;
+    if (fd != NULL)
+        *path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
+    return *path != NULL && is_under_bind_mount(*path);
+}
+
 static int fakefs_setattr(struct mount *mount, const char *path, struct attr attr) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
@@ -1338,6 +1424,7 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, inode, &ishstat);
     db_commit(fs);
+    change_time_move(mount, path, NULL, change_is_bound(mount, &path, NULL, NULL));
     return 0;
 }
 
@@ -1365,6 +1452,8 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, fd->fake_inode, &ishstat);
     db_commit(fs);
+    const char *name = NULL;
+    change_time_move(fd->mount, NULL, fd, change_is_bound(fd->mount, &name, fd, path));
     return 0;
 }
 
@@ -1425,33 +1514,13 @@ static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd
     return db_finish(&mount->fakefs, res);
 }
 
-// The change time is the host file's, which a chmod to the mode it has moves.
-// A file of a mounted folder keeps its own: the change is not one to the
-// user's file, and must not look like one to iCloud or a backup.
-static void xattr_changed(struct mount *mount, const char *path, struct fd *fd, bool bound) {
-    struct stat host;
-    if (bound)
-        return;
-    if (fd != NULL) {
-        if (fstat(fd->real_fd, &host) == 0)
-            fchmod(fd->real_fd, host.st_mode & 07777);
-    } else if (realfs_host_lstat(mount, path, &host) == 0) {
-        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
-    }
-}
-
 // Sets name to value, or removes it when value is NULL.
 static int xattr_change(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
         size_t size, int flags) {
-    bool bound = false;
-    if (!bind_none() && mount == g_fakefs_mount) {
-        char fd_path[MAX_PATH];
-        if (fd != NULL)
-            path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
-        bound = path != NULL && is_under_bind_mount(path);
-        if (bound && is_under_readonly_bind_mount(path))
-            return _EROFS;
-    }
+    char fd_path[MAX_PATH];
+    bool bound = change_is_bound(mount, &path, fd, fd_path);
+    if (bound && is_under_readonly_bind_mount(path))
+        return _EROFS;
     inode_t inode;
     int err = xattr_begin(mount, path, fd, name, true, &inode);
     if (err == 0)
@@ -1459,7 +1528,7 @@ static int xattr_change(struct mount *mount, const char *path, struct fd *fd, co
                 inode_xattr_remove(&mount->fakefs, inode, name);
     err = (int) db_finish(&mount->fakefs, err);
     if (err == 0)
-        xattr_changed(mount, path, fd, bound);
+        change_time_move(mount, path, fd, bound);
     return err;
 }
 
@@ -1470,6 +1539,38 @@ static int fakefs_setxattr(struct mount *mount, const char *path, struct fd *fd,
 
 static int fakefs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
     return xattr_change(mount, path, fd, name, NULL, 0, 0);
+}
+
+// The database gives an inode number again once its file is gone, and so does
+// the host: a file is known by its host file's number and birth time too.
+static int fakefs_handle_key(struct fd *fd, uint64_t *key) {
+    struct stat host;
+    if (fstat(fd->real_fd, &host) < 0)
+        return errno_map();
+    struct host_identity id;
+    host_identity(&host, fd->real_fd, NULL, &id);
+    host_identity_add_birth(fd->real_fd, NULL, &id);
+    *key = ((uint64_t) id.ino * UINT64_C(0x9e3779b97f4a7c15)) ^ (uint64_t) id.birth_ns;
+    return 0;
+}
+
+static int fakefs_handle_path(struct mount *mount, ino_t inode, char *path) {
+    struct fakefs_db *fs = &mount->fakefs;
+    db_begin_read(fs);
+    db_ensure_txn(fs);
+    sqlite3_stmt *stmt = fs->stmt.path_from_inode;
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64) inode);
+    int err = _ENOENT;
+    if (db_exec(fs, stmt)) {
+        const char *found = (const char *) sqlite3_column_text(stmt, 0);
+        if (found != NULL && strlen(found) < MAX_PATH) {
+            strcpy(path, found);
+            err = 0;
+        }
+    }
+    db_reset(fs, stmt);
+    db_commit(fs);
+    return err;
 }
 
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
@@ -1872,6 +1973,8 @@ const struct fs_ops fakefs = {
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
     .rename2 = fakefs_rename2,
+    .handle_key = fakefs_handle_key,
+    .handle_path = fakefs_handle_path,
     .symlink = fakefs_symlink,
     .mknod = fakefs_mknod,
 

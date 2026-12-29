@@ -78,6 +78,9 @@ struct fsnotify_fd_cache {
 // Not a bit inotify_add_watch takes.
 #define IN_RENAMED_WITHIN_ 0x00010000u
 #define EVENT_BITS (IN_ALL_EVENTS_ | IN_RENAMED_WITHIN_)
+// Not for a program: the event is from an open file that lost its name, which
+// IN_EXCL_UNLINK leaves out.
+#define IN_NAME_GONE_ 0x00020000u
 
 // ---------------------------------------------------------------------------
 // Data structures
@@ -515,9 +518,11 @@ static void deliver_locked(struct fsn_inode *in, uint32_t mask, uint32_t cookie,
     if (from_guest && (mask & IN_ALL_EVENTS_ & ~(IN_ACCESS_ | IN_OPEN_ | IN_CLOSE_NOWRITE_)))
         note_host_refresh(a, in, name);
     uint32_t ev = mask & EVENT_BITS;
+    bool gone = mask & IN_NAME_GONE_;
+    mask &= ~IN_NAME_GONE_;
     struct fsn_watch *w, *tmp;
     list_for_each_entry_safe(&in->watches, w, tmp, inode_link) {
-        if (!(w->mask & ev))
+        if (!(w->mask & ev) || (gone && (w->mask & IN_EXCL_UNLINK_)))
             continue;
         if (group_queue(w->group, w->wd, mask, cookie, name))
             after_wake(a, w->group);
@@ -771,6 +776,9 @@ int fsnotify_group_add_watch(struct fsnotify_group *g, struct mount *mount,
     bool keep_mount = false;
     bool want_host = false;
 
+    // Released last, so that the end of a mount unmounted meanwhile is seen
+    // after the new watch was counted.
+    mount_retain(mount);
     lock(&registry_lock);
     struct fsn_inode *in = inode_find(mount, ino);
     if (in != NULL) {
@@ -885,6 +893,7 @@ out:
             }
         }
     }
+    mount_release(mount);
     return result;
 }
 
@@ -1117,6 +1126,8 @@ void fsnotify_unlinked(const struct fsnotify_obj *before) {
     // is still open), then the entry's removal from the parent directory.
     if (before->has_ino && !before->isdir)
         deliver_common(mount, false, 0, NULL, true, before->ino, IN_ATTRIB_, 0, true);
+    if (before->has_ino && before->has_dir && !before->isdir)
+        inode_name_gone(mount, before->ino, before->dir, before->name);
     if (before->has_ino && (before->isdir || before->nlink <= 1))
         inode_dead(mount, before->ino);
     if (before->has_dir)
@@ -1142,6 +1153,8 @@ void fsnotify_renamed(const struct fsnotify_obj *src, const struct fsnotify_obj 
         deliver_common(mount, false, 0, NULL, true, dst->ino, IN_ATTRIB_ | isdir_bit(dst->isdir), 0, true);
     if (src->has_ino)
         deliver_common(mount, false, 0, NULL, true, src->ino, IN_MOVE_SELF_, 0, true);
+    if (dst->has_ino && dst->has_dir && !dst->isdir)
+        inode_name_gone(mount, dst->ino, dst->dir, dst->name);
     if (dst->has_ino && (dst->isdir || dst->nlink <= 1))
         inode_dead(mount, dst->ino);
 }
@@ -1170,14 +1183,22 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
         }
         unlock(&registry_lock);
         if (!hit) {
-            // Find the entry that names this file now. Skip the parent if
-            // the path no longer leads to this inode (unlinked or renamed).
+            // Find the entry that names this file now.
             char path[MAX_PATH + 1];
             struct statbuf st;
             if (mount->fs->getpath(fd, path) == 0 &&
                     mount->fs->stat(mount, path, &st) == 0 && st.inode == ino)
                 lookup_parent(mount, path, &obj);
             fd_cache_store(fd, gen, &obj);
+        }
+        // A file that lost its name while open is still told of under it, as
+        // on Linux.
+        struct gone_name name;
+        if (!obj.has_dir && !S_ISDIR(fd->type) && inode_gone_name(fd->inode, &name)) {
+            obj.has_dir = true;
+            obj.dir = name.dir;
+            strlcpy(obj.name, name.name, sizeof(obj.name));
+            mask |= IN_NAME_GONE_;
         }
     }
     deliver_common(mount, obj.has_dir, obj.dir, obj.name, true, ino,

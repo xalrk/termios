@@ -107,6 +107,8 @@ static void signalfd_wake(int sig) {
 static const struct fd_ops signalfd_ops = {
     .read = signalfd_read,
     .poll = signalfd_poll,
+    .access = O_RDWR_,
+    .stays = true,
     .close = signalfd_close,
     .getflags = signalfd_getflags,
     .setflags = signalfd_setflags,

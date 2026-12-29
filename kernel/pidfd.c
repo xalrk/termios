@@ -266,5 +266,6 @@ int_t sys_process_madvise(fd_t pidfd, addr_t vec_addr, qword_t vec_len, int_t ad
 
 static struct fd_ops pidfd_ops = {
     .poll = pidfd_poll,
+    .access = O_RDWR_,
     .close = pidfd_close,
 };
