@@ -242,7 +242,7 @@ dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
     struct cpu_time time;
     uint64_t resident = 0;
     if ((int_t) who != RUSAGE_CHILDREN_) {
-        resident = mm_resident_pages(current->mm);
+        resident = mm_resident_pages(current->mm, true);
         lock(&pids_lock);
         if (resident > current->group->max_resident)
             current->group->max_resident = resident;

@@ -319,6 +319,10 @@ noreturn void do_exit(int status) {
     // Claim cleanup before slow reporting/teardown. The group-exit safety
     // valve must not unlink a thread that is already releasing its resources.
     current->exiting = true;
+    bool last_thread = true;
+    struct task *thread;
+    list_for_each_entry(&current->group->threads, thread, group_links)
+        last_thread &= thread->exiting;
     unlock(&pids_lock);
 
 #ifdef ISH_JIT
@@ -351,9 +355,9 @@ noreturn void do_exit(int status) {
     current->mem = NULL;
     current->mm_release_deferred = false;
     unlock(&current->general_lock);
-    // For ru_maxrss, by the last to have it: it goes page by page next.
-    uint64_t resident = exiting_mm != NULL && atomic_load(&exiting_mm->refcount) == 1 ?
-        mm_resident_pages(exiting_mm) : 0;
+    // For ru_maxrss. Without waiting: a thread stuck in the host may have the
+    // address space locked.
+    uint64_t resident = exiting_mm != NULL && last_thread ? mm_resident_pages(exiting_mm, false) : 0;
     if (exiting_mm != NULL)
         mm_release(exiting_mm);
     if (current->files != NULL) {

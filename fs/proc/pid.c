@@ -136,8 +136,7 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
 // used again while mmu.changes has not moved: every change they follow is
 // made under the write lock and moves it (struct mem), but for first writes
 // to anonymous pages and mappings in free places, which move first_writes.
-static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
-    read_wrlock(&mem->lock);
+static void proc_vm_count_locked(struct mem *mem, struct mem_vm_counts *vm) {
     uint64_t changes = __atomic_load_n(&mem->mmu.changes, __ATOMIC_ACQUIRE);
     uint64_t first_writes = __atomic_load_n(&mem->first_writes, __ATOMIC_ACQUIRE);
     lock(&mem->vm_counts_lock);
@@ -154,12 +153,22 @@ static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
         mem->vm_counts_first_writes = first_writes;
         unlock(&mem->vm_counts_lock);
     }
+}
+
+static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
+    read_wrlock(&mem->lock);
+    proc_vm_count_locked(mem, vm);
     read_wrunlock(&mem->lock);
 }
 
-uint64_t mm_resident_pages(struct mm *mm) {
+uint64_t mm_resident_pages(struct mm *mm, bool wait) {
     struct mem_vm_counts vm;
-    proc_vm_count(&mm->mem, &vm);
+    if (wait)
+        read_wrlock(&mm->mem.lock);
+    else if (!read_wrtrylock(&mm->mem.lock))
+        return 0;
+    proc_vm_count_locked(&mm->mem, &vm);
+    read_wrunlock(&mm->mem.lock);
     return vm.resident;
 }
 

@@ -775,7 +775,8 @@ static long blocked_sigwait(void) {
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGUSR2);
-    return sigwaitinfo(&set, NULL);
+    // The C library's own begins again after EINTR.
+    return syscall(SYS_rt_sigtimedwait, &set, NULL, NULL, 8);
 }
 
 // 0 for a call that ended with EINTR, 1 for one that went on.
@@ -899,11 +900,19 @@ static void timers(void) {
     handle(SIGVTALRM, count, 0);
     setitimer(ITIMER_VIRTUAL, &virtual, NULL);
     clock_gettime(CLOCK_MONOTONIC, &before);
-    do
+    do {
+        for (volatile int i = 0; i < 100000; i = i + 1)
+            continue;
         clock_gettime(CLOCK_MONOTONIC, &after);
-    while (caught == 0 && after.tv_sec - before.tv_sec < 5);
+    } while (caught == 0 && after.tv_sec - before.tv_sec < 5);
     CHECK(caught == 1, "ITIMER_VIRTUAL");
     getitimer(ITIMER_VIRTUAL, &left);
+    if (caught != 1) {
+        struct rusage self;
+        getrusage(RUSAGE_SELF, &self);
+        printf("  caught %d, left %ld us, user %ld us, system %ld us\n", (int) caught, (long) left.it_value.tv_usec,
+                (long) self.ru_utime.tv_usec, (long) self.ru_stime.tv_usec);
+    }
     CHECK(left.it_value.tv_sec == 0 && left.it_value.tv_usec == 0, "and none left");
 
     // More signals than RLIMIT_SIGPENDING allows are refused.
