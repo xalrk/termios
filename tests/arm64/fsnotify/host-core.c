@@ -148,18 +148,30 @@ static void test_reports(void) {
     assert(wait_read(g, ev, 16, 1, 2000) == 1);
     expect(&ev[0], IN_CREATE_, "f");
 
-    // Duplicated reports: one comparison's worth of events.
+    // Duplicated reports: one comparison's worth of events. The delays are the
+    // app's here: with those of the other tests a report is due at once, as it
+    // is within the worker's slack (HOST_SLACK_MS, 25), and is not gathered.
+    atomic_store(&fsnotify_host_settle_ms, FSNOTIFY_DEFAULT_HOST_SETTLE_MS);
+    atomic_store(&fsnotify_host_max_delay_ms, FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS);
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
     unsigned long before = stat_of(&fsnotify_stats.host_comparisons);
     touch(path("a/f", NULL), "22");
     for (int i = 0; i < 50; i++)
         fsnotify_host_event(t, "f");
+    clock_gettime(CLOCK_MONOTONIC, &end);
     assert(wait_read(g, ev, 16, 1, 2000) == 1);
     expect(&ev[0], IN_MODIFY_, "f");
     msleep(100);
     assert(wait_read(g, ev, 16, 0, 0) == 0);
     unsigned long used = stat_of(&fsnotify_stats.host_comparisons) - before;
-    printf("50 duplicate reports -> %lu comparison(s)\n", used);
-    assert(used <= 2);
+    // Comparisons are 25 ms apart at least, on a machine that is busy with
+    // something else between two reports too.
+    unsigned long took = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+    printf("50 duplicate reports in %lu ms -> %lu comparison(s)\n", took, used);
+    assert(used >= 1 && used <= 2 + took / 25);
+    atomic_store(&fsnotify_host_settle_ms, 20);
+    atomic_store(&fsnotify_host_max_delay_ms, 100);
 
     // A dropped report: the change shows up with the next report.
     touch(path("a/g", NULL), NULL);    // reported nowhere
