@@ -14,6 +14,7 @@
 #include "kernel/mm.h"
 #include "kernel/memory_policy.h"
 #include "platform/platform.h"
+#include "asbestos/asbestos.h"
 
 extern struct dev_ops zero_dev;
 
@@ -140,6 +141,35 @@ void mm_release(struct mm *mm) {
     }
 }
 
+#define MMAP_GROWSDOWN 0x0100
+
+// Whether the limits on the address space and on data allow that many more
+// pages, after those of [start, end) are gone. Call with mem->lock held.
+static bool may_expand(struct mem *mem, pages_t pages, unsigned flags, page_t start, page_t end) {
+    rlim_t_ size = rlimit(RLIMIT_AS_), data = rlimit(RLIMIT_DATA_);
+    bool is_data = (flags & P_WRITE) && !(flags & (P_SHARED | P_GROWSDOWN));
+    if (size == RLIM_INFINITY_ && (data == RLIM_INFINITY_ || !is_data))
+        return true;
+    struct mem_vm_counts now, replaced;
+    mem_count_range(mem, 0, MEM_PAGES, &now);
+    mem_count_range(mem, start, end, &replaced);
+    if (size != RLIM_INFINITY_ && now.size - replaced.size + pages > size >> PAGE_BITS)
+        return false;
+    return data == RLIM_INFINITY_ || !is_data || now.data - replaced.data + pages <= data >> PAGE_BITS;
+}
+
+// Whether RLIMIT_MEMLOCK allows locking [start, end) and that many pages
+// more. Call with mem->lock held.
+static bool may_lock(struct mem *mem, page_t start, page_t end, pages_t more) {
+    rlim_t_ limit = rlimit(RLIMIT_MEMLOCK_);
+    if (limit == RLIM_INFINITY_ || superuser())
+        return true;
+    struct mem_vm_counts now, again;
+    mem_count_range(mem, 0, MEM_PAGES, &now);
+    mem_count_range(mem, start, end, &again);
+    return now.locked - again.locked + (end - start) + more <= limit >> PAGE_BITS;
+}
+
 // fd: the file to map with a reference held by the caller (NULL when the
 // descriptor does not exist), looked up before mem->lock is taken so that the
 // caller's release, which may be the last one, never runs under it.
@@ -206,8 +236,16 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
             (!pt_is_hole(current->mem, page, pages) || mem_range_has_reservation(current->mem, page, pages)))
         return _EEXIST;
 
+    if (current->mem->extent_count >= MAP_COUNT_MAX)
+        return _ENOMEM;
     if (flags & MMAP_SHARED)
         prot |= P_SHARED;
+    if ((flags & MMAP_GROWSDOWN) && ((flags & MMAP_SHARED) || !(flags & MMAP_ANONYMOUS)))
+        return _EINVAL;
+    if (flags & MMAP_GROWSDOWN)
+        prot |= P_GROWSDOWN;
+    if (!may_expand(current->mem, pages, prot, page, flags & MMAP_FIXED ? page + pages : page))
+        return _ENOMEM;
 
     // A mapping of /dev/zero is anonymous memory.
     if (fd != NULL && fd->ops == &zero_dev.fd) {
@@ -228,7 +266,7 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
                 !anon_range_can_fit(pages))
             return _ENOMEM;
 #ifdef GUEST_ARM64
-        if ((flags & MMAP_NORESERVE) && pages >= 0x10000) {
+        if ((flags & MMAP_NORESERVE) && pages >= 0x10000 && !(flags & MMAP_GROWSDOWN)) {
             if (!(flags & MMAP_FIXED)) {
                 if (!caller_hint_used) {
                     pages_t align_pages = pages;
@@ -270,6 +308,8 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
         // Reservations under the new pages are replaced too.
         if (flags & MMAP_FIXED)
             mem_remove_reservations(current->mem, page, pages);
+        if (prot & P_GROWSDOWN)
+            current->mem->grows_down = true;
     } else {
         // fd must be valid
         if (fd == NULL || (fd->flags & O_PATH_))
@@ -299,7 +339,7 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
 #define MMAP_LOCKED 0x2000
 // Every flag Linux knows; MAP_SHARED_VALIDATE refuses the others.
 #define MMAP_KNOWN_FLAGS (0x0f | MMAP_FIXED | MMAP_ANONYMOUS | MMAP_NORESERVE | MMAP_FIXED_NOREPLACE | \
-        0x0100 /* GROWSDOWN */ | 0x0800 /* DENYWRITE */ | 0x1000 /* EXECUTABLE */ | MMAP_LOCKED | \
+        MMAP_GROWSDOWN | 0x0800 /* DENYWRITE */ | 0x1000 /* EXECUTABLE */ | MMAP_LOCKED | \
         0x8000 /* POPULATE */ | 0x10000 /* NONBLOCK */ | 0x20000 /* STACK */ | 0x40000 /* HUGETLB */)
 #define MMAP_TYPE 0x0f
 #define MMAP_SHARED_VALIDATE 3
@@ -347,8 +387,9 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
 
     // The common case, private zeros wherever there is room: nothing mapped
     // is touched, so the other threads need not stop for it.
-    if ((flags & (MMAP_ANONYMOUS | MMAP_PRIVATE | MMAP_FIXED | MMAP_NORESERVE | MMAP_LOCKED)) ==
+    if ((flags & (MMAP_ANONYMOUS | MMAP_PRIVATE | MMAP_FIXED | MMAP_NORESERVE | MMAP_LOCKED | MMAP_GROWSDOWN)) ==
             (MMAP_ANONYMOUS | MMAP_PRIVATE) &&
+            rlimit(RLIMIT_AS_) == RLIM_INFINITY_ && rlimit(RLIMIT_DATA_) == RLIM_INFINITY_ &&
             !__atomic_load_n(&current->mm->lock_future, __ATOMIC_RELAXED)) {
         if (len > (USER_ADDR_MAX_PAGE << PAGE_BITS))
             return _ENOMEM;
@@ -363,12 +404,16 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
             return page;
     }
 
+    if ((flags & MMAP_LOCKED) && !superuser() && rlimit(RLIMIT_MEMLOCK_) == 0)
+        return _EPERM;
     write_wrlock(&current->mem->lock);
 #ifdef ISH_PROFILE_COUNTERS
     uint64_t held_from = prof_now_ns();
 #endif
-    addr_t res = do_mmap(addr, len, prot, flags, fd, offset);
-    if (((flags & MMAP_LOCKED) || current->mm->lock_future) && PGOFFSET(res) == 0)
+    bool locked = (flags & MMAP_LOCKED) || current->mm->lock_future;
+    addr_t res = locked && !may_lock(current->mem, 0, 0, PAGE_ROUND_UP(len)) ? (addr_t) _EAGAIN :
+        do_mmap(addr, len, prot, flags, fd, offset);
+    if (locked && PGOFFSET(res) == 0)
         pt_change_flags(current->mem, PAGE(res), PAGE_ROUND_UP(len), P_LOCKED, 0);
 #ifdef ISH_PROFILE_COUNTERS
     prof_add(PROF_MMAP_HOLD_NS, prof_now_ns() - held_from);
@@ -418,42 +463,59 @@ int_t sys_munmap(addr_t addr, addr_t len) {
     uint64_t held_from = prof_now_ns();
 #endif
     struct data *unused = NULL;
-    pt_unmap_later(current->mem, PAGE(addr), pages, &unused);
+    // A hole in a mapping makes two of it.
+    struct mem *mem = current->mem;
+    page_t start = PAGE(addr);
+    bool refused = mem->extent_count >= MAP_COUNT_MAX && start > 0 &&
+        !pt_is_hole(mem, start - 1, 1) && !pt_is_hole(mem, start, 1) && !pt_is_hole(mem, start + pages, 1);
+    if (!refused)
+        pt_unmap_later(mem, start, pages, &unused);
 #ifdef ISH_PROFILE_COUNTERS
     prof_add(PROF_MUNMAP_HOLD_NS, prof_now_ns() - held_from);
 #endif
     write_wrunlock(&current->mem->lock);
     mem_free_unused(unused);
     mem_close_unmapped_files();
-    return 0;
+    return refused ? _ENOMEM : 0;
 }
 
 #define MREMAP_MAYMOVE_ 1
 #define MREMAP_FIXED_ 2
 #define MREMAP_DONTUNMAP_ 4
 
-// Maps the pages that follow a mapping that grows: more zeros, or the next
-// part of its file. Call with mem write-locked.
-static int mremap_extend(struct pt_entry *last, page_t start, pages_t pages) {
-    unsigned flags = last->flags & (P_RWX | P_SHARED | P_GROWSDOWN | P_WIPEONFORK | P_DONTFORK);
-    struct data *data = last->data;
-    if (data->fd == NULL)
-        return pt_map_nothing(current->mem, start, pages, flags);
-    struct fd *fd = fd_retain(data->fd);
-    off_t_ offset = data->file_offset / real_page_size * real_page_size + last->offset + PAGE_SIZE;
-    int prot = flags & (P_RWX | P_SHARED);
+// The flags of a mapping that a new part of it has too.
+#define MAPPING_FLAGS (P_RWX | P_SHARED | P_GROWSDOWN | P_WIPEONFORK | P_DONTFORK | P_NEVER_WRITE | \
+        P_LOCKED | P_LOCKED_ONFAULT | P_FORKED)
+
+// Maps part of a file with the flags of a mapping. Call with mem
+// write-locked, which the file system may let go of (FUSE).
+static int map_file_part(struct fd *file, page_t start, pages_t pages, off_t_ offset, unsigned flags) {
+    if (file->ops->mmap == NULL)
+        return _ENODEV;
+    fd_retain(file);
+    int prot = flags & MAPPING_FLAGS;
     if (!(flags & P_SHARED))
         prot |= P_PRIVATE_COPY;
-    int err = fd->ops->mmap(fd, current->mem, start, pages, offset, prot,
+    int err = file->ops->mmap(file, current->mem, start, pages, offset, prot,
             flags & P_SHARED ? MMAP_SHARED : MMAP_PRIVATE);
     if (err < 0) {
-        fd_close(fd);
+        fd_close(file);
         return err;
     }
-    struct data *more = mem_pt(current->mem, start)->data;
-    more->fd = fd; // with the reference
-    more->file_offset = offset;
+    struct data *data = mem_pt(current->mem, start)->data;
+    data->fd = file; // with the reference
+    data->file_offset = offset;
     return 0;
+}
+
+// Maps the pages that follow a mapping that grows: more zeros, or the next
+// part of its file.
+static int mremap_extend(struct pt_entry *last, page_t start, pages_t pages) {
+    size_t offset;
+    struct fd *file = mem_page_file(last->data, last->offset, &offset);
+    if (file == NULL)
+        return pt_map_nothing(current->mem, start, pages, last->flags & MAPPING_FLAGS);
+    return map_file_part(file, start, pages, offset + PAGE_SIZE, last->flags);
 }
 
 static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t flags, addr_t new_addr) {
@@ -462,21 +524,29 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
     pages_t old_pages = PAGE_ROUND_UP(old_len);
     pages_t new_pages = PAGE_ROUND_UP(new_len);
     bool fixed = flags & MREMAP_FIXED_, keep_old = flags & MREMAP_DONTUNMAP_;
+    // An old size of 0 maps shared memory at a second place.
+    bool again = old_pages == 0;
 
-    if (!mem_range_is_mapped(mem, start, old_pages))
+    if (!mem_range_is_mapped(mem, start, again ? 1 : old_pages))
         return _EFAULT;
-    // One mapping has one protection. A part of it that is an untouched lazy
-    // reservation has no entries.
+    // One mapping has one protection, and one file. A part of it that is an
+    // untouched lazy reservation has no entries.
     struct pt_entry *any = NULL;
+    struct fd *file = NULL;
+    size_t file_offset = 0, offset;
     bool lazy = false;
-    for (page_t page = start; page < start + old_pages; ) {
+    for (page_t page = start; page < start + (again ? 1 : old_pages); ) {
         struct pt_entry *entry = mem_pt(mem, page);
         if (entry == NULL) {
             lazy = true;
             mem_next_page(mem, &page);
             continue;
         }
-        if (any != NULL && ((entry->flags ^ any->flags) & (P_RWX | P_SHARED)))
+        if (any == NULL)
+            file = mem_page_file(entry->data, entry->offset, &file_offset);
+        else if (((entry->flags ^ any->flags) & (P_RWX | P_SHARED)) ||
+                mem_page_file(entry->data, entry->offset, &offset) != file ||
+                (file != NULL && offset != file_offset + ((page - start) << PAGE_BITS)))
             return _EFAULT;
         any = entry;
         page++;
@@ -485,10 +555,10 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
     if (lazy && reservation == NULL)
         reservation = mem_find_reservation(mem, start + old_pages - 1);
     unsigned prot = any != NULL ? any->flags : reservation != NULL ? reservation->flags : 0;
-    if (keep_old && ((prot & P_SHARED) || (any != NULL && any->data->fd != NULL)))
+    if (again && !(prot & P_SHARED))
         return _EINVAL;
 
-    if (!fixed && !keep_old && new_pages <= old_pages) {
+    if (!fixed && !keep_old && !again && new_pages <= old_pages) {
         if (new_pages < old_pages)
             pt_unmap_always(mem, start + new_pages, old_pages - new_pages);
         return addr;
@@ -498,15 +568,27 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
 
     pages_t extra = new_pages > old_pages ? new_pages - old_pages : 0;
     page_t old_end = start + old_pages;
-    if (!fixed && !keep_old && user_range_ok(addr, new_len) && pt_is_hole(mem, old_end, extra) &&
+    page_t target = fixed ? PAGE(new_addr) : 0;
+    if (!may_expand(mem, keep_old ? new_pages : extra, prot, target, fixed ? target + new_pages : target))
+        return _ENOMEM;
+    if ((prot & P_LOCKED) && !may_lock(mem, 0, 0, extra))
+        return _EAGAIN;
+    if (!fixed && !keep_old && !again && user_range_ok(addr, new_len) && pt_is_hole(mem, old_end, extra) &&
             !mem_range_has_reservation(mem, old_end, extra)) {
         struct pt_entry *last = mem_pt(mem, old_end - 1);
         int err = last != NULL ? mremap_extend(last, old_end, extra) :
             pt_map_lazy(mem, old_end, extra, prot & P_RWX);
         return err < 0 ? (addr_t) err : addr;
     }
-    if (!(flags & MREMAP_MAYMOVE_))
+    if (!(flags & MREMAP_MAYMOVE_) || mem->extent_count >= MAP_COUNT_MAX)
         return _ENOMEM;
+    // The second place shows the same backing, which has no more pages.
+    if (again && file == NULL)
+        for (page_t i = 0; i < new_pages; i++) {
+            struct pt_entry *entry = mem_pt(mem, start + i);
+            if (entry == NULL || entry->data != any->data || entry->offset != any->offset + ((size_t) i << PAGE_BITS))
+                return _ENOMEM;
+        }
 
     page_t new_start;
     if (fixed) {
@@ -516,6 +598,19 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
         new_start = lazy ? pt_find_hole_high(mem, new_pages) : pt_find_hole(mem, new_pages);
         if (new_start == BAD_PAGE)
             return _ENOMEM;
+    }
+    if (lazy && (prot & P_SHARED) && keep_old)
+        return _ENOMEM;
+    // Held while no page shows it, or the lock is let go of (FUSE).
+    struct fd *held FD_REF = file != NULL ? fd_retain(file) : NULL;
+    (void) held;
+    // Shared memory without a file: the old place, when it stays, shows the
+    // same as the new one.
+    if ((again || (keep_old && (prot & P_SHARED))) && file == NULL)
+        return pt_map_again(mem, start, new_start, new_pages) ? new_start << PAGE_BITS : (addr_t) _ENOMEM;
+    if (again || (keep_old && (prot & P_SHARED))) {
+        int err = map_file_part(file, new_start, new_pages, file_offset, prot);
+        return err < 0 ? (addr_t) err : new_start << PAGE_BITS;
     }
     pages_t moved = old_pages < new_pages ? old_pages : new_pages;
     // What can fail comes first; the old mapping stays until then.
@@ -533,19 +628,18 @@ static addr_t do_mremap(addr_t addr, uint64_t old_len, uint64_t new_len, dword_t
             return _ENOMEM;
         }
     }
+    int err = 0;
     if (pt_move(mem, start, new_start, moved) < 0) {
         pt_unmap_always(mem, new_start, new_pages);
-        return _ENOMEM;
-    }
-    if (keep_old) {
-        int err = pt_map_nothing(mem, start, old_pages, prot & P_RWX);
-        if (err < 0)
-            return err;
+        err = _ENOMEM;
+    } else if (keep_old) {
+        err = file != NULL ? map_file_part(file, start, old_pages, file_offset, prot) :
+            pt_map_nothing(mem, start, old_pages, prot & (MAPPING_FLAGS & ~(P_LOCKED | P_LOCKED_ONFAULT)));
     } else {
         // What the smaller mapping leaves behind, and any reservation.
         pt_unmap_always(mem, start, old_pages);
     }
-    return new_start << PAGE_BITS;
+    return err < 0 ? (addr_t) err : new_start << PAGE_BITS;
 }
 
 addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, addr_t new_addr) {
@@ -555,19 +649,20 @@ addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, ad
         return _EINVAL;
     if ((flags & (MREMAP_FIXED_ | MREMAP_DONTUNMAP_)) && !(flags & MREMAP_MAYMOVE_))
         return _EINVAL;
-    if (PGOFFSET(addr) != 0 || old_len == 0 || new_len == 0)
+    if (PGOFFSET(addr) != 0 || new_len == 0)
         return _EINVAL;
     if ((flags & MREMAP_DONTUNMAP_) && PAGE_ROUND_UP(old_len) != PAGE_ROUND_UP(new_len))
         return _EINVAL;
     if (new_len > (USER_ADDR_MAX_PAGE << PAGE_BITS))
         return _EINVAL;
-    if (!user_range_ok(addr, old_len))
+    if (!user_range_ok(addr, old_len != 0 ? old_len : PAGE_SIZE))
         return _EFAULT;
     if (flags & MREMAP_FIXED_) {
         if (PGOFFSET(new_addr) != 0 || !user_range_ok(new_addr, new_len))
             return _EINVAL;
         // The two may not overlap.
-        if (new_addr < addr + BYTES_ROUND_UP(old_len) && addr < new_addr + BYTES_ROUND_UP(new_len))
+        uint64_t source_len = old_len != 0 ? old_len : new_len;
+        if (new_addr < addr + BYTES_ROUND_UP(source_len) && addr < new_addr + BYTES_ROUND_UP(new_len))
             return _EINVAL;
     }
     write_wrlock(&current->mem->lock);
@@ -577,41 +672,120 @@ addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, ad
     return result;
 }
 
+// Shows other pages of its file in part of a shared mapping, as Linux has
+// done it since 4.0: with a mapping of its own.
+int_t sys_remap_file_pages(addr_t addr, addr_t size, dword_t prot, addr_t pgoff, dword_t UNUSED(flags)) {
+    STRACE("remap_file_pages(%#llx, %#llx, %#x, %#llx)", (unsigned long long) addr, (unsigned long long) size,
+            prot, (unsigned long long) pgoff);
+    addr = BYTES_ROUND_DOWN(addr);
+    size = BYTES_ROUND_DOWN(size);
+    pages_t pages = PAGE(size);
+    if (prot != 0 || size == 0 || !user_range_ok(addr, size) || pgoff > (INT64_MAX >> PAGE_BITS) - pages)
+        return _EINVAL;
+    struct mem *mem = current->mem;
+    write_wrlock(&mem->lock);
+    struct pt_entry *first = mem_pt(mem, PAGE(addr));
+    struct fd *file = first != NULL && (first->flags & P_SHARED) ? first->data->fd : NULL;
+    unsigned shared = file != NULL ? first->flags & MAPPING_FLAGS : 0;
+    for (page_t i = 1; i < pages && file != NULL; i++) {
+        struct pt_entry *entry = mem_pt(mem, PAGE(addr) + i);
+        if (entry == NULL || entry->data->fd != file || (entry->flags & MAPPING_FLAGS) != shared)
+            file = NULL;
+    }
+    int err = _EINVAL;
+    if (file != NULL) {
+        fd_retain(file);
+        err = map_file_part(file, PAGE(addr), pages, (off_t_) pgoff << PAGE_BITS, shared);
+    }
+    write_wrunlock(&mem->lock);
+    if (file != NULL)
+        fd_close(file);
+    mem_close_unmapped_files();
+    return err;
+}
+
+#define PROT_GROWSDOWN_ 0x01000000
+#define PROT_GROWSUP_ 0x02000000
+
+// The first page of the part of a stack that page is in and that has one
+// protection, or BAD_PAGE when it is in none.
+static page_t stack_start(struct mem *mem, page_t page) {
+    struct pt_entry *entry = mem_pt(mem, page);
+    if (entry == NULL || !(entry->flags & P_GROWSDOWN))
+        return BAD_PAGE;
+    unsigned prot = entry->flags & (P_RWX | P_GROWSDOWN);
+    while (page > 0 && (entry = mem_pt(mem, page - 1)) != NULL && (entry->flags & (P_RWX | P_GROWSDOWN)) == prot)
+        page--;
+    return page;
+}
+
 int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
     STRACE("mprotect(0x%llx, 0x%llx, 0x%x)", (unsigned long long)addr, (unsigned long long)len, prot);
-    if (PGOFFSET(addr) != 0)
+    // glibc makes its stack executable with this.
+    bool whole_stack = prot & PROT_GROWSDOWN_;
+    if (PGOFFSET(addr) != 0 || (whole_stack && (prot & PROT_GROWSUP_)))
         return _EINVAL;
-    prot &= ~PROT_SEM_;
-    if (prot & ~P_RWX)
-        return _EINVAL;
+    if (len == 0)
+        return 0;
     if (!user_range_ok(addr, len))
         return _ENOMEM;
-    pages_t pages = PAGE_ROUND_UP(len);
-    write_wrlock(&current->mem->lock);
+    prot &= ~(PROT_SEM_ | PROT_GROWSDOWN_);
+    if (prot & ~P_RWX)
+        return _EINVAL;
+    struct mem *mem = current->mem;
+    page_t start = PAGE(addr), end = start + PAGE_ROUND_UP(len);
+    write_wrlock(&mem->lock);
     int err = 0;
-    // Write access to a shared map of a file opened read-only, or running a
-    // file of a noexec mount: EACCES.
+    if (whole_stack) {
+        start = stack_start(mem, start);
+        if (start == BAD_PAGE) {
+            write_wrunlock(&mem->lock);
+            return mem_range_is_mapped(mem, PAGE(addr), 1) ? _EINVAL : _ENOMEM;
+        }
+    }
+    // As on Linux, the pages before the first that cannot change do change:
+    // before a hole (ENOMEM), a shared map of a file opened read-only that
+    // would be written, or a file of a noexec mount that would run (EACCES).
+    page_t stop = mem_mapped_end(mem, start, end);
+    if (stop < end)
+        err = _ENOMEM;
     struct data *checked = NULL;
-    for (page_t page = PAGE(addr); (prot & (P_WRITE | P_EXEC)) && err == 0 && page < PAGE(addr) + pages;
-            mem_next_present(current->mem, &page)) {
+    for (page_t page = start; (prot & (P_WRITE | P_EXEC)) && page < stop; mem_next_present(mem, &page)) {
         // Deferred pages are private and have no file.
-        struct pt_entry *pt = mem_pt_present(current->mem, page);
+        struct pt_entry *pt = mem_pt_present(mem, page);
         if (pt == NULL || pt->data == checked)
             continue;
         checked = pt->data;
-        if ((prot & P_EXEC) && pt->data->fd != NULL && pt->data->fd->mount != NULL &&
-                (fd_mount(pt->data->fd)->flags & MS_NOEXEC_))
+        size_t offset;
+        struct fd *file = mem_page_file(pt->data, pt->offset, &offset);
+        if (((prot & P_EXEC) && file != NULL && file->mount != NULL && (fd_mount(file)->flags & MS_NOEXEC_)) ||
+                ((prot & P_WRITE) && (pt->flags & P_NEVER_WRITE)) ||
+                ((prot & P_WRITE) && (pt->flags & P_SHARED) && file != NULL &&
+                    (file->flags & O_ACCMODE_) == O_RDONLY_)) {
+            stop = page;
             err = _EACCES;
-        if (!(prot & P_WRITE))
-            continue;
-        if (pt->flags & P_NEVER_WRITE)
-            err = _EACCES;
-        if ((pt->flags & P_SHARED) && pt->data->fd != NULL && (pt->data->fd->flags & O_ACCMODE_) == O_RDONLY_)
-            err = _EACCES;
+        }
     }
-    if (err == 0)
-        err = pt_set_flags(current->mem, PAGE(addr), pages, prot);
-    write_wrunlock(&current->mem->lock);
+    if (stop > start && (prot & P_WRITE) && rlimit(RLIMIT_DATA_) != RLIM_INFINITY_) {
+        // Private pages that become writable are data from then on.
+        struct mem_vm_counts all;
+        mem_count_range(mem, 0, MEM_PAGES, &all);
+        struct mem_run run;
+        pages_t more = 0;
+        for (page_t page = start; page < stop && mem_next_run(mem, page, &run) && run.start < stop; page = run.end)
+            if (!(run.flags & (P_WRITE | P_SHARED | P_GROWSDOWN)))
+                more += (run.end < stop ? run.end : stop) - run.start;
+        if (more > 0 && all.data + more > rlimit(RLIMIT_DATA_) >> PAGE_BITS) {
+            write_wrunlock(&mem->lock);
+            return _ENOMEM;
+        }
+    }
+    if (stop > start) {
+        int set = pt_set_flags(mem, start, stop - start, prot);
+        if (set < 0)
+            err = set;
+    }
+    write_wrunlock(&mem->lock);
     return err;
 }
 
@@ -636,7 +810,7 @@ static int madvise_fork(page_t start, pages_t pages, dword_t advice) {
         // Private anonymous memory only, as on Linux.
         for (page_t page = start; page < start + pages && err == 0; mem_next_present(mem, &page)) {
             struct pt_entry *entry = mem_pt_present(mem, page);
-            if (entry != NULL && ((entry->flags & P_SHARED) || entry->data->fd != NULL))
+            if (entry != NULL && ((entry->flags & P_SHARED) || !(entry->flags & P_ANONYMOUS)))
                 err = _EINVAL;
         }
     }
@@ -648,11 +822,38 @@ static int madvise_fork(page_t start, pages_t pages, dword_t advice) {
     return err;
 }
 
+// MADV_REMOVE: shared memory loses its contents, for all who map it.
+static int madvise_remove(page_t start, pages_t pages) {
+    struct mem *mem = current->mem;
+    int err = 0;
+    read_wrlock(&mem->lock);
+    if (!mem_range_is_mapped(mem, start, pages))
+        err = _ENOMEM;
+    for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL)
+            continue;
+        unsigned flags = pt_entry_flags(entry);
+        if ((flags & P_LOCKED) || !(flags & P_SHARED))
+            err = _EINVAL;
+        else if (!(flags & P_ANONYMOUS))
+            err = _EOPNOTSUPP; // no holes are made in files from here
+        else if (!(flags & P_WRITE))
+            err = _EACCES;
+        if (err < 0 && err != _ENOMEM)
+            break;
+        asbestos_invalidate_page(mem->mmu.asbestos, page);
+        memset((char *) entry->data->data + entry->offset, 0, PAGE_SIZE);
+    }
+    read_wrunlock(&mem->lock);
+    return err;
+}
+
 int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
     STRACE("madvise(0x%llx, 0x%llx, %d)", (unsigned long long)addr, (unsigned long long)len, advice);
     if (advice == MADV_HWPOISON_ || advice == MADV_SOFT_OFFLINE_)
         return superuser() ? _EINVAL : _EPERM; // no memory failure handling
-    if ((advice > MADV_DONTNEED_ && advice < MADV_FREE_) || advice == MADV_REMOVE_ || advice > MADV_COLLAPSE_)
+    if ((advice > MADV_DONTNEED_ && advice < MADV_FREE_) || advice > MADV_COLLAPSE_)
         return _EINVAL;
     if (PGOFFSET(addr) != 0)
         return _EINVAL;
@@ -662,6 +863,8 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
         return _EINVAL;
     if (!user_range_ok(addr, len))
         return _ENOMEM;
+    if (advice == MADV_REMOVE_)
+        return madvise_remove(PAGE(addr), PAGE_ROUND_UP(len));
     bool drop_locked = advice == MADV_DONTNEED_LOCKED_;
     if (drop_locked)
         advice = MADV_DONTNEED_;
@@ -681,17 +884,19 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
     // Only written anonymous pages (and writable pages without a file) can
     // hold anything that MADV_DONTNEED must drop. Untouched reservations and
     // deferred pages, which have no entries, are stepped over.
-    bool locked = false;
-    for (page_t page = start; page < end && !written && !locked; mem_next_present(current->mem, &page)) {
+    // MADV_FREE is for private anonymous memory.
+    bool refused = false;
+    for (page_t page = start; page < end && !written && !refused; mem_next_present(current->mem, &page)) {
         struct pt_entry *pt = mem_pt_present(current->mem, page);
         unsigned flags = pt != NULL ? pt_entry_flags(pt) : 0;
-        locked = (flags & P_LOCKED) && advice == MADV_DONTNEED_ && !drop_locked;
-        if (pt != NULL && (anon_page_is_charged(flags) ||
-                (!(flags & P_ANONYMOUS) && pt->data->fd == NULL)))
-            written = true;
+        if (advice == MADV_DONTNEED_)
+            refused = (flags & P_LOCKED) && !drop_locked;
+        else if (advice == MADV_FREE_)
+            refused = pt != NULL && (flags & (P_ANONYMOUS | P_SHARED)) != P_ANONYMOUS;
+        written = pt != NULL && advice == MADV_DONTNEED_ && anon_page_is_charged(flags);
     }
     read_wrunlock(&current->mem->lock);
-    if (locked)
+    if (refused)
         return _EINVAL;
 
     // MADV_FREE (8) is purely advisory: the kernel MAY reclaim the pages under
@@ -706,8 +911,7 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
 
     if (advice == MADV_DONTNEED_ && written) {
         // Anonymous private pages become zero-fill and give back their
-        // charge. File-backed private pages must retain their file contents;
-        // zeroing those corrupts mapped executables and caches. One write
+        // charge; written private pages of a file show the file again. One write
         // lock for the whole range: the uncharge must not race a write
         // through another thread's TLB. A range nobody has written skips it.
         write_wrlock(&current->mem->lock);
@@ -726,7 +930,8 @@ dword_t sys_mbind(addr_t UNUSED(addr), dword_t UNUSED(len), int_t UNUSED(mode),
 
 // Nothing the guest has is ever paged out, so locking memory only has to
 // answer as Linux does.
-static int mlock_range(addr_t addr, addr_t len, bool lock) {
+// set: P_LOCKED, with or without P_LOCKED_ONFAULT, or 0 to unlock.
+static int mlock_range(addr_t addr, addr_t len, unsigned set) {
     len += PGOFFSET(addr);
     addr -= PGOFFSET(addr);
     if (len > (addr_t) -PAGE_SIZE || addr + BYTES_ROUND_UP(len) < addr)
@@ -736,35 +941,34 @@ static int mlock_range(addr_t addr, addr_t len, bool lock) {
     if (!user_range_ok(addr, len))
         return _ENOMEM;
     write_wrlock(&current->mem->lock);
+    if (set && !may_lock(current->mem, PAGE(addr), PAGE(addr) + PAGE_ROUND_UP(len), 0)) {
+        write_wrunlock(&current->mem->lock);
+        return _ENOMEM;
+    }
     bool mapped = mem_range_is_mapped(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
-    pt_change_flags(current->mem, PAGE(addr), PAGE_ROUND_UP(len), lock ? P_LOCKED : 0, lock ? 0 : P_LOCKED);
+    pt_change_flags(current->mem, PAGE(addr), PAGE_ROUND_UP(len), set, (P_LOCKED | P_LOCKED_ONFAULT) & ~set);
     mem_changed_pub(current->mem); // the counts for /proc are made again
     write_wrunlock(&current->mem->lock);
     return mapped ? 0 : _ENOMEM;
 }
 
 int_t sys_mlock(addr_t addr, addr_t len) {
-    STRACE("mlock(%#llx, %#llx)", (unsigned long long) addr, (unsigned long long) len);
-    if (!superuser()) {
-        rlim_t_ limit = rlimit(RLIMIT_MEMLOCK_);
-        if (limit == 0)
-            return _EPERM;
-        if (limit != RLIM_INFINITY_ && len > limit)
-            return _ENOMEM;
-    }
-    return mlock_range(addr, len, true);
+    return sys_mlock2(addr, len, 0);
 }
 
 #define MLOCK_ONFAULT_ 1
 int_t sys_mlock2(addr_t addr, addr_t len, dword_t flags) {
+    STRACE("mlock2(%#llx, %#llx, %#x)", (unsigned long long) addr, (unsigned long long) len, flags);
     if (flags & ~MLOCK_ONFAULT_)
         return _EINVAL;
-    return sys_mlock(addr, len);
+    if (!superuser() && rlimit(RLIMIT_MEMLOCK_) == 0)
+        return _EPERM;
+    return mlock_range(addr, len, flags & MLOCK_ONFAULT_ ? P_LOCKED | P_LOCKED_ONFAULT : P_LOCKED);
 }
 
 int_t sys_munlock(addr_t addr, addr_t len) {
     STRACE("munlock(%#llx, %#llx)", (unsigned long long) addr, (unsigned long long) len);
-    return mlock_range(addr, len, false);
+    return mlock_range(addr, len, 0);
 }
 
 #define MCL_CURRENT_ 1
@@ -788,7 +992,9 @@ int_t sys_mlockall(dword_t flags) {
     if (fits) {
         __atomic_store_n(&current->mm->lock_future, (flags & MCL_FUTURE_) != 0, __ATOMIC_RELAXED);
         if (flags & MCL_CURRENT_) {
-            pt_change_flags(current->mem, 0, MEM_PAGES, P_LOCKED, 0);
+            pt_change_flags(current->mem, 0, MEM_PAGES,
+                flags & MCL_ONFAULT_ ? P_LOCKED | P_LOCKED_ONFAULT : P_LOCKED,
+                flags & MCL_ONFAULT_ ? 0 : P_LOCKED_ONFAULT);
             mem_changed_pub(current->mem);
         }
     }
@@ -800,7 +1006,7 @@ int_t sys_munlockall(void) {
     STRACE("munlockall()");
     write_wrlock(&current->mem->lock);
     __atomic_store_n(&current->mm->lock_future, false, __ATOMIC_RELAXED);
-    pt_change_flags(current->mem, 0, MEM_PAGES, 0, P_LOCKED);
+    pt_change_flags(current->mem, 0, MEM_PAGES, 0, P_LOCKED | P_LOCKED_ONFAULT);
     mem_changed_pub(current->mem);
     write_wrunlock(&current->mem->lock);
     return 0;
@@ -855,6 +1061,19 @@ int_t sys_msync(addr_t addr, addr_t len, dword_t flags) {
     return err;
 }
 
+// Whether the host has a page of shared memory: which pages of it any of its
+// processes has used is not recorded.
+static bool host_page_in_memory(const struct pt_entry *entry) {
+    uintptr_t host = ((uintptr_t) entry->data->data + entry->offset) & ~(uintptr_t) (real_page_size - 1);
+    // One byte is written for each host page.
+#ifdef __APPLE__
+    char in = 0;
+#else
+    unsigned char in = 0;
+#endif
+    return mincore((void *) host, real_page_size, &in) < 0 || (in & 1);
+}
+
 // A page is in memory when it was written, or comes from a file.
 int_t sys_mincore(addr_t addr, size_t len, addr_t vec_addr) {
     STRACE("mincore(%#llx, %#llx, %#llx)", (unsigned long long) addr, (unsigned long long) len, (unsigned long long) vec_addr);
@@ -871,7 +1090,10 @@ int_t sys_mincore(addr_t addr, size_t len, addr_t vec_addr) {
         for (pages_t i = 0; i < n && mapped; i++) {
             struct pt_entry *entry = mem_pt(current->mem, PAGE(addr) + done + i);
             unsigned flags = entry != NULL ? pt_entry_flags(entry) : P_ANONYMOUS;
-            vec[i] = !(flags & P_ANONYMOUS) || (flags & P_LOCKED) || anon_page_is_charged(flags);
+            vec[i] = page_in_memory(flags);
+            if (entry != NULL && (flags & (P_ANONYMOUS | P_SHARED)) == (P_ANONYMOUS | P_SHARED) &&
+                    (flags & (P_LOCKED | P_LOCKED_ONFAULT)) != P_LOCKED)
+                vec[i] = host_page_in_memory(entry);
         }
         read_wrunlock(&current->mem->lock);
         if (!mapped)
@@ -897,7 +1119,8 @@ addr_t sys_brk(addr_t new_brk) {
         // if the brk is 0x2000, page 0x2000 shouldn't be mapped, but it should be if the brk is 0x2001.
         page_t start = PAGE_ROUND_UP(old_brk);
         pages_t size = PAGE_ROUND_UP(new_brk) - PAGE_ROUND_UP(old_brk);
-        if (!pt_is_hole(&mm->mem, start, size) || !anon_range_can_fit(size))
+        if (!user_range_ok(old_brk, new_brk - old_brk) || !pt_is_hole(&mm->mem, start, size) ||
+                !anon_range_can_fit(size) || !may_expand(&mm->mem, size, P_WRITE, 0, 0))
             goto out;
         // pt_map_nothing owns admission and rollback, including brk growth.
         // A second caller-side charge would leak pages on subsequent shrink.

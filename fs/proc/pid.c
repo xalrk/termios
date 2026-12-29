@@ -112,7 +112,7 @@ static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
         // Pages mapped inside a reservation are counted with it above.
         if (pt != NULL) {
             unsigned flags = pt_entry_flags(pt);
-            if (!(flags & P_ANONYMOUS) || (flags & (P_CHARGED | P_LOCKED)))
+            if (page_in_memory(flags))
                 vm->resident++;
             if (flags & P_LOCKED)
                 vm->locked++;
@@ -740,91 +740,102 @@ static int proc_pid_limits_show(struct proc_entry *entry, struct proc_data *buf)
 // root: the reader's root (current_root_path), from which file paths are
 // shown; "" shows them from the root of all mounts.
 // smaps adds the size of each region and what of it is in memory.
+// What a region of /proc/PID/maps has in common, besides its file.
+#define REGION_FLAGS (P_RWX | P_SHARED | P_GROWSDOWN | P_WIPEONFORK | P_DONTFORK | \
+        P_LOCKED | P_LOCKED_ONFAULT | P_FORKED)
+
+// Whether b goes on where a ends: what Linux keeps as one mapping.
+static bool proc_same_region(const struct mem_run *a, const struct mem_run *b) {
+    if (b->start != a->end || ((a->flags ^ b->flags) & REGION_FLAGS))
+        return false;
+    size_t offset_a, offset_b, size = (size_t) (a->end - a->start) << PAGE_BITS;
+    struct fd *file_a = mem_page_file(a->data, a->offset, &offset_a);
+    struct fd *file_b = mem_page_file(b->data, b->offset, &offset_b);
+    if (file_a != NULL || file_b != NULL)
+        return file_a == file_b && offset_b == offset_a + size;
+    const char *name_a = a->data != NULL ? a->data->name : NULL, *name_b = b->data != NULL ? b->data->name : NULL;
+    if (name_a != name_b)
+        return false;
+    // Private zeros are all alike; shared memory is one mapping by its place
+    // in one backing.
+    return !(a->flags & P_SHARED) || (a->data == b->data && b->offset == a->offset + size);
+}
+
 static void proc_maps_dump_from(struct mem *mem, struct proc_data *buf, const char *root, bool smaps) {
     if (mem == NULL)
         return;
+    struct mm *mm = container_of(mem, struct mm, mem);
 
     read_wrlock(&mem->lock);
-    page_t page = 0;
-    while (page < MEM_PAGES) {
-        // find a region
-        while (page < MEM_PAGES && mem_pt(mem, page) == NULL) {
-            mem_next_page(mem, &page);
-        }
-        if (page >= MEM_PAGES)
-            break;
-        page_t start = page;
-        struct pt_entry *start_pt = mem_pt(mem, start);
-        struct data *data = start_pt->data;
-        unsigned start_flags = pt_entry_flags(start_pt);
-
-        // find the end of said region
+    struct mem_run region, run;
+    bool more = mem_next_run(mem, 0, &run);
+    while (more) {
+        region = run;
         pages_t resident = 0, charged = 0;
-        while (page < MEM_PAGES) {
-            struct pt_entry *pt = mem_pt(mem, page);
-            if (pt == NULL)
-                break;
-            unsigned flags = pt_entry_flags(pt);
-            if ((flags & (P_RWX | P_SHARED | P_LOCKED)) != (start_flags & (P_RWX | P_SHARED | P_LOCKED)))
-                break;
-            // region continues if data is the same or both are anonymous
-            if (!(pt->data == data || (flags & P_ANONYMOUS && start_flags & P_ANONYMOUS)))
-                break;
-            if (!(flags & P_ANONYMOUS) || (flags & (P_CHARGED | P_LOCKED)))
-                resident++;
-            if (flags & P_CHARGED)
-                charged++;
-            mem_next_page(mem, &page);
-        }
-        page_t end = page;
+        do {
+            region.end = run.end;
+            pages_t pages = run.end - run.start;
+            if (run.data != NULL && page_in_memory(run.flags))
+                resident += pages;
+            if (run.data != NULL && (run.flags & P_CHARGED))
+                charged += pages;
+            more = mem_next_run(mem, run.end, &run);
+        } while (more && proc_same_region(&region, &run));
 
-        // The backing starts at the host page below the mapping's offset.
-        size_t file_offset = data->fd == NULL ? 0 :
-            data->file_offset / real_page_size * real_page_size + start_pt->offset;
+        size_t file_offset = 0;
+        struct fd *file = mem_page_file(region.data, region.offset, &file_offset);
+        unsigned flags = region.flags;
+        addr_t start = (addr_t) region.start << PAGE_BITS, end = (addr_t) region.end << PAGE_BITS;
 
         // output info
         char path[MAX_PATH] = "";
-        if (start_flags & P_GROWSDOWN) {
-            strcpy(path, "[stack]");
-        } else if (data->name != NULL) {
-            strcpy(path, data->name);
-        } else if (data->fd != NULL) {
-            if (generic_getpath(start_pt->data->fd, path) == 0)
+        unsigned long long inode = 0;
+        dev_t_ dev = 0;
+        if (region.data != NULL && region.data->name != NULL) {
+            strcpy(path, region.data->name);
+        } else if (file != NULL) {
+            if (generic_getpath(file, path) == 0)
                 path_strip_root(path, root);
+            if (file->inode != NULL) {
+                inode = file->inode->number;
+                struct mount *mount = file->inode->mount;
+                if (mount != NULL && mount->fs->dev != NULL)
+                    dev = mount->fs->dev(mount);
+            }
+        } else if (region.start <= STACK_INIT_PAGE && STACK_INIT_PAGE < region.end) {
+            strcpy(path, "[stack]");
+        } else if ((flags & (P_SHARED | P_ANONYMOUS)) == (P_SHARED | P_ANONYMOUS)) {
+            strcpy(path, "/dev/zero (deleted)");
+        } else if (!(flags & P_SHARED) && start < mm->brk && end > mm->start_brk) {
+            strcpy(path, "[heap]");
         }
-#ifdef GUEST_ARM64
-        proc_printf(buf, "%08llx-%08llx %c%c%c%c %08lx 00:00 %-10d %s\n",
-                (unsigned long long)(start << PAGE_BITS),
-                (unsigned long long)(end << PAGE_BITS),
-#else
-        proc_printf(buf, "%08x-%08x %c%c%c%c %08lx 00:00 %-10d %s\n",
-                start << PAGE_BITS, end << PAGE_BITS,
-#endif
-                start_flags & P_READ ? 'r' : '-',
-                start_flags & P_WRITE ? 'w' : '-',
-                start_flags & P_EXEC ? 'x' : '-',
-                start_flags & P_SHARED ? 's' : 'p',
-                (unsigned long) file_offset,
-                0, // inode
-                path);
+        proc_printf(buf, "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %-10llu %s\n",
+                (unsigned long long) start, (unsigned long long) end,
+                flags & P_READ ? 'r' : '-',
+                flags & P_WRITE ? 'w' : '-',
+                flags & P_EXEC ? 'x' : '-',
+                flags & P_SHARED ? 's' : 'p',
+                (unsigned long long) (file != NULL ? file_offset : 0),
+                (unsigned) dev_major(dev), (unsigned) dev_minor(dev), inode, path);
         if (!smaps)
             continue;
-        unsigned long long kb = PAGE_SIZE / 1024;
-        bool shared = start_flags & P_SHARED;
+        unsigned long long kb = PAGE_SIZE / 1024, pages = region.end - region.start;
+        bool shared = flags & P_SHARED;
         unsigned long long clean = (resident - charged) * kb, dirty = charged * kb;
-        proc_printf(buf, "Size:           %8llu kB\n", (unsigned long long) (end - start) * kb);
+        unsigned long long locked = !(flags & P_LOCKED) ? 0 : flags & P_LOCKED_ONFAULT ? resident : pages;
+        proc_printf(buf, "Size:           %8llu kB\n", pages * kb);
         proc_printf(buf, "KernelPageSize: %8llu kB\nMMUPageSize:    %8llu kB\n", kb, kb);
         proc_printf(buf, "Rss:            %8llu kB\nPss:            %8llu kB\n", clean + dirty, clean + dirty);
         proc_printf(buf, "Shared_Clean:   %8llu kB\nShared_Dirty:   %8llu kB\n", shared ? clean : 0, shared ? dirty : 0);
         proc_printf(buf, "Private_Clean:  %8llu kB\nPrivate_Dirty:  %8llu kB\n", shared ? 0 : clean, shared ? 0 : dirty);
         proc_printf(buf, "Referenced:     %8llu kB\nAnonymous:      %8llu kB\n", clean + dirty, dirty);
-        proc_printf(buf, "Swap:           %8d kB\nLocked:         %8llu kB\n", 0,
-                start_flags & P_LOCKED ? (unsigned long long) (end - start) * kb : 0);
-        proc_printf(buf, "VmFlags:%s%s%s%s%s%s%s%s\n",
-                start_flags & P_READ ? " rd" : "", start_flags & P_WRITE ? " wr" : "",
-                start_flags & P_EXEC ? " ex" : "", shared ? " sh" : "",
-                start_flags & P_GROWSDOWN ? " gd" : "", start_flags & P_DONTFORK ? " dc" : "",
-                start_flags & P_LOCKED ? " lo" : "", start_flags & P_WIPEONFORK ? " wf" : "");
+        proc_printf(buf, "Swap:           %8d kB\nLocked:         %8llu kB\n", 0, locked * kb);
+        proc_printf(buf, "VmFlags:%s%s%s%s%s%s%s%s%s\n",
+                flags & P_READ ? " rd" : "", flags & P_WRITE ? " wr" : "",
+                flags & P_EXEC ? " ex" : "", shared ? " sh" : "",
+                flags & P_GROWSDOWN ? " gd" : "", flags & P_DONTFORK ? " dc" : "",
+                flags & P_LOCKED ? " lo" : "", flags & P_LOCKED_ONFAULT ? " lf" : "",
+                flags & P_WIPEONFORK ? " wf" : "");
     }
     read_wrunlock(&mem->lock);
 }
@@ -937,6 +948,38 @@ static ssize_t proc_pid_mem_pwrite(struct proc_entry *entry, struct proc_data *b
     unlock(&task->general_lock);
     proc_put_task(task);
     return result ? -1 : buf->size;
+}
+
+// /proc/PID/pagemap: 64 bits for each page of the address space opened, with
+// bit 63 for one that is in memory and bit 61 for one of a file or shared.
+// The place in physical memory is left 0, as Linux does for all but root.
+static ssize_t proc_pid_pagemap_pread(struct proc_entry *entry, struct proc_data *buf, off_t offset) {
+    if (entry->mm == NULL)
+        return 0;
+    if (offset < 0 || offset % 8 != 0 || buf->size % 8 != 0)
+        return _EINVAL;
+    page_t page = (page_t) offset / 8;
+    if (page >= MEM_PAGES)
+        return 0;
+    pages_t pages = buf->size / 8;
+    if (pages > MEM_PAGES - page)
+        pages = MEM_PAGES - page;
+    memset(buf->data, 0, pages * 8);
+    struct mem *mem = &entry->mm->mem;
+    page_t end = page + pages;
+    struct mem_run run;
+    read_wrlock(&mem->lock);
+    for (page_t at = page; at < end && mem_next_run(mem, at, &run) && run.start < end; at = run.end) {
+        if (run.data == NULL || !page_in_memory(run.flags))
+            continue;
+        uint64_t value = (uint64_t) 1 << 63;
+        if ((run.flags & P_SHARED) || (run.data->fd != NULL && !(run.flags & P_CHARGED)))
+            value |= (uint64_t) 1 << 61;
+        for (page_t i = run.start; i < run.end && i < end; i++)
+            memcpy(buf->data + (i - page) * 8, &value, 8);
+    }
+    read_wrunlock(&mem->lock);
+    return pages * 8;
 }
 
 static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position,
@@ -1132,6 +1175,8 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
     {"mounts", .show = proc_pid_mounts_show},
     {"oom_score", .show = proc_pid_oom_score_show},
     {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_write},
+    {"pagemap", S_IFREG | 0400, .open = proc_pid_mem_open, .pread = proc_pid_pagemap_pread,
+        .seek = proc_pid_mem_seek},
     {"root", S_IFLNK, .readlink = proc_pid_root_readlink},
     {"smaps", .open = proc_pid_access_open, .show = proc_pid_smaps_show},
     {"stat", .show = proc_pid_stat_show},
@@ -1157,6 +1202,8 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
     {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show},
     {"oom_score", .show = proc_pid_oom_score_show},
     {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_write},
+    {"pagemap", S_IFREG | 0400, .open = proc_pid_mem_open, .pread = proc_pid_pagemap_pread,
+        .seek = proc_pid_mem_seek},
     {"root", S_IFLNK, .readlink = proc_pid_root_readlink},
     {"smaps", .open = proc_pid_access_open, .show = proc_pid_smaps_show},
     {"stat", .show = proc_tid_stat_show},
