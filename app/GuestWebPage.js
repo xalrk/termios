@@ -11,8 +11,27 @@
     if (!handler)
         return;
 
+    // Which document a message is from, and the host of the page it is in: a
+    // message may arrive when the next page is already shown. A page that
+    // comes back from the back-forward cache counts as a new document.
+    let page = String(Math.random()).slice(2) + String(Math.random()).slice(2);
+    window.addEventListener('pageshow', function (e) {
+        if (e.persisted)
+            page = String(Math.random()).slice(2) + String(Math.random()).slice(2);
+    });
+    let host = location.hostname;
+    try {
+        const above = location.ancestorOrigins;
+        if (above && above.length > 0)
+            host = above[above.length - 1] === 'null' ? '' : new URL(above[above.length - 1]).hostname;
+    } catch (e) {
+        host = '';
+    }
+
     function post(message) {
         try {
+            message.page = page;
+            message.host = host;
             handler.postMessage(message);
         } catch (e) {
         }

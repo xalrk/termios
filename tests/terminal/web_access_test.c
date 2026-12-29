@@ -82,6 +82,35 @@ int main(void) {
     CHECK(web_address_kind("file:///x") == WEB_ADDRESS_OTHER);
     CHECK(web_address_kind("httpx://example.com/") == WEB_ADDRESS_OTHER);
 
+    // Log messages: a page seen before keeps its document.
+    page = (struct web_page) {.document = 5};
+    CHECK(web_message_document(&page, 5, true) == 5);
+    CHECK(web_message_document(&page, 4, true) == 4);
+    CHECK(web_message_document(&page, 4, false) == 4);
+    CHECK(web_message_document(&page, WEB_DOCUMENT_NONE, true) == 5);
+    CHECK(web_message_document(&page, WEB_DOCUMENT_NONE, false) == WEB_DOCUMENT_NONE);
+
+    // Cookies: the host's own, and those of a parent that it would send.
+    CHECK(web_cookie_belongs("www.example.com", "www.example.com"));
+    CHECK(web_cookie_belongs("www.example.com", ".www.example.com"));
+    CHECK(web_cookie_belongs("WWW.example.com", ".Example.com"));
+    CHECK(web_cookie_belongs("a.b.example.co.uk", ".example.co.uk"));
+    CHECK(!web_cookie_belongs("www.example.com", "example.com"));  // for that host alone
+    CHECK(!web_cookie_belongs("example.com", ".www.example.com"));
+    CHECK(!web_cookie_belongs("example.com", "other.com"));
+    CHECK(!web_cookie_belongs("badexample.com", ".example.com"));
+    CHECK(!web_cookie_belongs("www.example.com", ".com"));
+    CHECK(!web_cookie_belongs("www.example.co.uk", ".co.uk"));
+    CHECK(!web_cookie_belongs("www.example.com.au", ".com.au"));
+    CHECK(web_cookie_belongs("localhost", "localhost"));
+    CHECK(web_cookie_belongs("127.0.0.1", "127.0.0.1"));
+    CHECK(!web_cookie_belongs("127.0.0.1", ".0.0.1"));
+    CHECK(web_cookie_belongs("::1", "::1"));
+    CHECK(!web_cookie_belongs("127.0.0.1", "example.com"));
+    CHECK(!web_cookie_belongs("", "example.com"));
+    CHECK(!web_cookie_belongs("example.com", ""));
+    CHECK(!web_cookie_belongs("example.com", "."));
+
     // confirm()
     struct web_questions questions = {0};
     CHECK(web_confirm_decide(&questions, false, false) == WEB_CONFIRM_YES);
