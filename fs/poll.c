@@ -260,8 +260,10 @@ bool poll_has_fd(struct poll *poll, struct fd *fd, int fd_no) {
 static int poll_also(struct fd *fd, int types) {
     if (fd->ops->poll_plain)
         return 0;
+    bool band = fd->ops == &socket_fdops &&
+        (fd->socket.domain == AF_LOCAL_ || (fd->socket.type & 0xf) != SOCK_STREAM_);
     return (types & POLL_READ ? POLL_RDNORM : 0) |
-        (types & POLL_WRITE ? POLL_WRNORM | (fd->ops == &socket_fdops ? POLL_WRBAND : 0) : 0);
+        (types & POLL_WRITE ? POLL_WRNORM | (band ? POLL_WRBAND : 0) : 0);
 }
 static void poll_set_types(struct poll_fd *poll_fd, int types) {
     poll_fd->asked = poll_fd->types = types;
@@ -484,8 +486,10 @@ void poll_wakeup(struct fd *fd, int events) {
             unlock(&poll->lock);
             continue;
         }
-        if (poll_fd->types & POLL_EDGETRIGGERED)
-            poll_fd->triggered_types &= ~events;
+        // As on Linux, news of one kind that was asked for has the member
+        // looked at again, and told with all it is ready for.
+        if (poll_fd->types & POLL_EDGETRIGGERED && events & (poll_fd->types | POLL_ERR | POLL_HUP))
+            poll_fd->triggered_types = 0;
         poll_notify_locked(poll);
         unlock(&poll->lock);
         // An epoll in another epoll became readable. fd->poll_lock keeps this
