@@ -326,11 +326,35 @@ static ssize_t broken_pipe(void) {
     return _EPIPE;
 }
 
+// Takes the pipe's lock for a read, a write or a poll. The other side has it
+// for less time than a sleep on it takes, unless that thread is itself not
+// running: so a few tries first, about a microsecond.
+static void pipe_lock(struct pipe *pipe) {
+    for (int i = 0; i < 40; i++) {
+        if (trylock(&pipe->lock) == 0)
+            return;
+        spin_pause();
+    }
+    lock(&pipe->lock);
+}
+
+// The first step of a wait on cond: a short one that does not sleep. The
+// caller looks again and then sleeps, as the lock was free meanwhile. The
+// signals are for that sleep to see.
+static bool wait_spin(struct pipe *pipe, cond_t *cond) {
+    unsigned long seen = __atomic_load_n(&cond->notified, __ATOMIC_RELAXED);
+    unlock(&pipe->lock);
+    spin_for_notify(cond, seen);
+    pipe_lock(pipe);
+    return true;
+}
+
 // The waits below are entered and left with the pipe's lock held. Until
 // there is something to take: 1, or 0 at the end of file. As on Linux, what
 // came together with a signal goes before the signal.
 static int wait_readable(struct pipe *pipe, bool nonblock) {
     int err = nonblock ? _EAGAIN : 0;
+    bool spun = false;
     while (pipe->taking || pipe->used == 0) {
         if (pipe->used == 0 && pipe->writers == 0)
             return 0;
@@ -339,7 +363,10 @@ static int wait_readable(struct pipe *pipe, bool nonblock) {
         if (pipe->used == 0)
             spares_trim(pipe, 1);
         pipe->readable_sleepers++;
-        err = wait_for(&pipe->readable, &pipe->lock, NULL);
+        if (!spun)
+            spun = wait_spin(pipe, &pipe->readable);
+        else
+            err = wait_for(&pipe->readable, &pipe->lock, NULL);
         pipe->readable_sleepers--;
     }
     return 1;
@@ -349,6 +376,7 @@ static int wait_readable(struct pipe *pipe, bool nonblock) {
 // once it has dropped the lock.
 static int wait_writable(struct pipe *pipe, bool nonblock) {
     int err = nonblock ? _EAGAIN : 0;
+    bool spun = false;
     for (;;) {
         if (pipe->readers == 0)
             return _EPIPE;
@@ -357,7 +385,10 @@ static int wait_writable(struct pipe *pipe, bool nonblock) {
         if (err < 0)
             return err;
         pipe->writable_sleepers++;
-        err = wait_for(&pipe->writable, &pipe->lock, NULL);
+        if (!spun)
+            spun = wait_spin(pipe, &pipe->writable);
+        else
+            err = wait_for(&pipe->writable, &pipe->lock, NULL);
         pipe->writable_sleepers--;
     }
 }
@@ -375,7 +406,7 @@ static ssize_t pipe_read(struct fd *fd, void *buf, size_t size) {
         return _EBADF;
     if (size == 0)
         return 0;
-    lock(&pipe->lock);
+    pipe_lock(pipe);
     int ready = wait_readable(pipe, fd->flags & O_NONBLOCK_);
     if (ready <= 0) {
         unlock(&pipe->lock);
@@ -416,7 +447,7 @@ static ssize_t pipe_read(struct fd *fd, void *buf, size_t size) {
     if (outs > 0) {
         for (unsigned i = 0; i < outs; i++)
             memcpy(out[i].to, out[i].page->data + out[i].offset, out[i].len);
-        lock(&pipe->lock);
+        pipe_lock(pipe);
         for (unsigned i = 0; i < outs; i++)
             page_put(pipe, out[i].page);
         unlock(&pipe->lock);
@@ -437,7 +468,7 @@ static ssize_t pipe_write(struct fd *fd, const void *buf, size_t size) {
     // Pages with the next bytes, not in the pipe yet.
     struct pipe_page *pages[PIPE_BATCH];
     unsigned filled = 0, placed = 0;
-    lock(&pipe->lock);
+    pipe_lock(pipe);
     unsigned part = size % PIPE_PAGE_;
     if (part != 0 && pipe->readers != 0 && !pipe->giving && pipe->used > 0) {
         struct pipe_slot *last = slot_at(pipe, pipe->used - 1);
@@ -483,7 +514,7 @@ static ssize_t pipe_write(struct fd *fd, const void *buf, size_t size) {
                 memcpy(pages[filled]->data, (const char *) buf + done + at, left - at < PIPE_PAGE_ ? left - at : PIPE_PAGE_);
             }
             if (unlocked)
-                lock(&pipe->lock);
+                pipe_lock(pipe);
             if (filled == 0) {
                 err = _ENOMEM;
                 break;
@@ -494,7 +525,7 @@ static ssize_t pipe_write(struct fd *fd, const void *buf, size_t size) {
             // Before the wait, or nobody would make room.
             unlock(&pipe->lock);
             news_send(pipe, &news);
-            lock(&pipe->lock);
+            pipe_lock(pipe);
             continue;
         }
         err = wait_writable(pipe, flags & O_NONBLOCK_);
@@ -514,7 +545,7 @@ static ssize_t pipe_write(struct fd *fd, const void *buf, size_t size) {
 static int pipe_poll(struct fd *fd) {
     struct pipe *pipe = fd->pipe.pipe;
     int types = 0;
-    lock(&pipe->lock);
+    pipe_lock(pipe);
     if (reads(fd)) {
         // What a splice holds cannot be read now; its end tells.
         if (pipe->used > 0 && !pipe->taking)

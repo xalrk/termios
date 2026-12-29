@@ -670,6 +670,37 @@ static int poll_host_enter(struct poll *poll) {
     return 0;
 }
 
+// An answer that comes within a few microseconds is there before a sleep has
+// begun and ended, which takes the host longer than that. So a thread looks
+// out for it before it sleeps, as long as that pays: after a look in vain the
+// next waits go to sleep at once, at first one of them, then 2, 4 and at most
+// 64. A thread whose waits are long so spends less than a fifth of a
+// microsecond on each, and one that talks to a quick partner spends the time
+// it would have needed to fall asleep and wake up.
+#define SPIN_NS 10000
+#define SPIN_SKIP_MAX 64
+bool spin_for_notify(cond_t *cond, unsigned long seen) {
+    static __thread unsigned skip, skip_next = 1;
+    if (skip > 0) {
+        skip--;
+        return false;
+    }
+    uint64_t end = poll_now_ns() + SPIN_NS;
+    do {
+        for (int i = 0; i < 16; i++) {
+            if (__atomic_load_n(&cond->notified, __ATOMIC_ACQUIRE) != seen) {
+                skip_next = 1;
+                return true;
+            }
+            spin_pause();
+        }
+    } while (poll_now_ns() < end);
+    skip = skip_next;
+    if (skip_next < SPIN_SKIP_MAX)
+        skip_next *= 2;
+    return false;
+}
+
 // Sleeps until the waiter is told of something since it had seen notifies, or
 // for ns nanoseconds.
 static void poll_sleep(struct poll_waiter *me, unsigned long seen, uint64_t ns) {
@@ -764,6 +795,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
     // of registrations (plus notify); level-ready/spurious wakes cannot spin.
     unsigned registrations = 1;
     bool harvesting = false, waited = false, have_real = false;
+    bool have_own = false, spun = false;
     // Took what the host or the pipe had to tell, and has not found since
     // that there is nothing for anyone.
     bool took = false;
@@ -790,10 +822,13 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         struct poll_fd *poll_fd, *tmp;
         struct poll_fd *last_told = NULL;
         // Members come and go while this thread sleeps.
-        have_real = false;
+        have_real = have_own = false;
         list_for_each_entry_safe(&poll_->poll_fds, poll_fd, tmp, fds) {
             struct fd *fd = poll_fd->fd;
-            have_real |= poll_fd_is_real(poll_fd);
+            if (poll_fd_is_real(poll_fd))
+                have_real = true;
+            else
+                have_own = true;
             int poll_types = poll_fd_ready_types(poll_fd);
             if (poll_types) {
                 if (callback(context, poll_types, poll_fd->info) != 1)
@@ -859,13 +894,25 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
             uint64_t now = poll_now_ns();
             uint64_t ns = timeout ? (deadline > now ? deadline - now : 0) : 1000000000ULL;
             unlock(&poll_->lock);
-            current->blocking = true;
-            poll_sleep(&me, seen, ns < 1000000000ULL ? ns : 1000000000ULL);
-            current->blocking = false;
+            if (ns < SPIN_NS || !spin_for_notify(&me.told, seen)) {
+                current->blocking = true;
+                poll_sleep(&me, seen, ns < 1000000000ULL ? ns : 1000000000ULL);
+                current->blocking = false;
+            }
             lock(&poll_->lock);
             waited = true;
             continue;
         }
+
+        // Only the kernel's own members can tell so quickly. Whether they did
+        // or not, the members have to be looked at again: the lock was free.
+        if (have_own && !spun && !harvesting && (!timeout || deadline - poll_now_ns() > SPIN_NS)) {
+            unlock(&poll_->lock);
+            spun = !spin_for_notify(&me.told, seen);
+            lock(&poll_->lock);
+            continue;
+        }
+        spun = false;
 
 wait_backend:;
         // A look at the host's events that does not sleep needs no pipe.

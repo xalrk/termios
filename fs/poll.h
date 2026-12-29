@@ -143,6 +143,18 @@ int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, unio
 void poll_wakeup(struct fd *fd, int events);
 // Wakes the waiters of poll for another look at its members. poll->lock held.
 void poll_notify_locked(struct poll *poll);
+// Between two looks at what another thread is about to change.
+static inline void spin_pause(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("isb");
+#elif defined(__x86_64__)
+    __asm__ volatile("pause");
+#endif
+}
+// Before a sleep on cond: looks for a few microseconds, if that has paid
+// lately, whether a notify comes after the seen ones (cond->notified, taken
+// before the caller last looked at what it waits for). Call it with no lock.
+bool spin_for_notify(cond_t *cond, unsigned long seen);
 // Waits for events on the fds in this poll, and calls the callback for each one found.
 // Returns the number of times the callback returned 1, or negative for error.
 typedef int (*poll_callback_t)(void *context, int types, union poll_fd_info info);
