@@ -2,7 +2,12 @@
 # login until termios setup base has been applied once.
 if [ ! -e /var/lib/termios-setup/applied/base ] && [ -x /usr/local/bin/termios-setup ]; then
     case $- in
-        *i*) echo 'New here? termios setup base sets up packages, a shell, Git and common tools (termios setup list for more).' ;;
+        *i*)
+            # Installing packages needs root.
+            termios_setup_as=sudo
+            [ "$(id -u)" = 0 ] && termios_setup_as=
+            echo "New here? ${termios_setup_as:+$termios_setup_as }termios setup base sets up packages, a shell, Git, and common tools (termios setup list shows more)."
+            unset termios_setup_as ;;
     esac
 fi
 # termios keep (docs/KEEP.md): in the first interactive shell of an app
