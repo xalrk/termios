@@ -263,7 +263,7 @@ static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     inode->stat.mode = mode;
     inode->stat.nlink = S_ISDIR(mode) ? 2 : 1;
     inode->stat.uid = current ? current->fsuid : 0;
-    inode->stat.gid = current ? current->egid : 0;
+    inode->stat.gid = current ? current->fsgid : 0;
     inode->stat.blksize = TMPFS_BLOCK;
     if (S_ISDIR(mode))
         inode->stat.size = 2 * BOGO_DIRENT_SIZE;

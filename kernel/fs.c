@@ -1106,25 +1106,38 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
     return res;
 }
 
+// The flags of preadv2 and pwritev2 that are understood. RWF_HIPRI asks for
+// nothing that can be seen.
+#define RWF_HIPRI_ 1
+#define RWF_DSYNC_ 2
+#define RWF_SYNC_ 4
+#define RWF_KNOWN_ (RWF_HIPRI_ | RWF_DSYNC_ | RWF_SYNC_)
+
 dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
     // The kernel ABI is (fd, iov, count, pos_l, pos_h, flags); on a 64-bit
     // guest pos_l is the whole offset and pos_h is ignored. Reading flags from
     // the pos_h slot rejected libc's pwritev2(..., -1, 0) (pos_h = -1).
     (void) off_high;
     STRACE("pwritev2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
-    if (flags != 0)
+    if (flags & ~RWF_KNOWN_)
         return _EOPNOTSUPP;
     // Offset -1 means the current file position, as writev (Bun writes pipes
     // and stdout this way; positional writes there failed with EINVAL).
-    if (off == -1)
-        return sys_writev(fd_no, iovec_addr, iovec_count);
-    return sys_pwritev(fd_no, iovec_addr, iovec_count, off);
+    sdword_t written = off == -1 ? sys_writev(fd_no, iovec_addr, iovec_count) :
+        sys_pwritev(fd_no, iovec_addr, iovec_count, off);
+    if (written > 0 && (flags & (RWF_DSYNC_ | RWF_SYNC_))) {
+        // Pipes and the like have nothing to write out.
+        int err = sys_fsync(fd_no);
+        if (err < 0 && err != _EINVAL)
+            return err;
+    }
+    return written;
 }
 
 dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
     (void) off_high; // see sys_pwritev2
     STRACE("preadv2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
-    if (flags != 0)
+    if (flags & ~RWF_KNOWN_)
         return _EOPNOTSUPP;
     // Offset -1 means the current file position, as readv.
     if (off == -1)

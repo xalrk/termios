@@ -184,6 +184,31 @@ static void appending(void) {
     unlink("file");
 }
 
+// preadv2 and pwritev2 with the flags for writing through to the disk.
+static void through(void) {
+    int fd = open("file", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char out[] = "text", in[8] = "";
+    struct iovec to = {out, 4}, from = {in, 4};
+    CHECK(syscall(SYS_pwritev2, fd, &to, 1, 0L, 0L, 2) == 4 && syscall(SYS_pwritev2, fd, &to, 1, -1L, -1L, 4) == 4,
+            "write with RWF_DSYNC and RWF_SYNC");
+    CHECK(syscall(SYS_preadv2, fd, &from, 1, 0L, 0L, 0) == 4 && strcmp(in, "text") == 0, "read what was written");
+    CHECK(syscall(SYS_pwritev2, fd, &to, 1, 0L, 0L, 1 << 20) == -1 && errno == EOPNOTSUPP, "an unknown flag");
+    close(fd), unlink("file");
+}
+
+// A new file has the group that setfsgid chose.
+static void grouped(void) {
+    struct stat st;
+    if (geteuid() != 0)
+        return;
+    syscall(SYS_setfsgid, 1234);
+    make("file", "");
+    mkdir("dir", 0755);
+    CHECK(stat("file", &st) == 0 && st.st_gid == 1234 && stat("dir", &st) == 0 && st.st_gid == 1234, "setfsgid");
+    syscall(SYS_setfsgid, getegid());
+    unlink("file"), rmdir("dir");
+}
+
 static void renaming(void) {
     make("a", "a"), make("b", "b");
     link("a", "a2");
@@ -839,7 +864,7 @@ static void run_in(const char *base, const char *what) {
     int tmpfs = strcmp(what, "tmpfs") == 0;
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"opening", opening}, {"appending", appending}, {"renaming", renaming}, {"unlinked", unlinked},
-        {"holes", holes}, {"reading directories", reading_directories}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
+        {"holes", holes}, {"reading directories", reading_directories}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
         {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"handles", handles},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {

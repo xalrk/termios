@@ -745,7 +745,7 @@ static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *i
         ishstat->gid = new_file_gid(dir.mode, dir.gid, &mode);
         ishstat->mode = mode;
     } else {
-        ishstat->gid = current->egid;
+        ishstat->gid = current->fsgid;
     }
 }
 
