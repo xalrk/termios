@@ -517,6 +517,15 @@ static void poll_take_edges(struct poll *poll, struct real_poll_event *events, i
     }
 }
 
+static int poll_any_ready(struct poll *poll) {
+    struct poll_fd *member;
+    list_for_each_entry(&poll->poll_fds, member, fds) {
+        if (poll_fd_ready_types(member))
+            return POLL_READ;
+    }
+    return 0;
+}
+
 int poll_nested_poll(struct fd *fd) {
     struct poll *poll = fd->epollfd.poll;
     lock(&poll->lock);
@@ -541,13 +550,23 @@ int poll_nested_poll(struct fd *fd) {
     // A waiter of this set may have slept through an edge taken here.
     if (taken)
         poll_notify_locked(poll);
-    int types = 0;
-    list_for_each_entry(&poll->poll_fds, member, fds) {
-        if (poll_fd_ready_types(member)) {
-            types = POLL_READ;
-            break;
+    int types = poll_any_ready(poll);
+#if HAVE_KQUEUE
+    // A kqueue tells the one it is in of an event only when it had none, and
+    // it keeps one that is over until somebody asks. So it has to be asked
+    // now, or the outer set would not hear of the next event.
+    if (types == 0) {
+        struct real_poll_event e[4];
+        struct timespec now = {0};
+        int count = real_poll_wait(&poll->real, e, 4, &now);
+        if (count > 0) {
+            // It has just come.
+            poll_take_edges(poll, e, count);
+            poll_notify_locked(poll);
+            types = poll_any_ready(poll);
         }
     }
+#endif
     unlock(&poll->lock);
     return types;
 }
