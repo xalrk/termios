@@ -33,7 +33,7 @@ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat) {
     // Its own descriptors stay open to the process itself.
     const char *name = entry->meta->name;
     if (task != NULL && current != NULL && task->group == current->group &&
-            (entry->meta == &proc_pid_fdinfo ||
+            (entry->meta == &proc_pid_fdinfo || entry->meta == &proc_tid_fdinfo ||
              (name != NULL && (strcmp(name, "fd") == 0 || strcmp(name, "fdinfo") == 0)))) {
         stat->uid = current->fsuid;
         stat->gid = current->fsgid;

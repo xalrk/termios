@@ -1050,6 +1050,7 @@ static int proc_pid_mem_seek(struct proc_entry *UNUSED(entry), qword_t *position
 
 
 static struct proc_dir_entry proc_pid_fd;
+static struct proc_dir_entry proc_tid_fd;
 
 
 static bool proc_pid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
@@ -1100,6 +1101,21 @@ static bool proc_pid_fdinfo_readdir(struct proc_entry *entry, unsigned long *ind
     bool any_left = proc_pid_fd_readdir(entry, index, next_entry);
     if (any_left)
         next_entry->meta = &proc_pid_fdinfo;
+    return any_left;
+}
+
+// The same directories of a thread: an entry has one parent (proc_lookup).
+static bool proc_tid_fd_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
+    bool any_left = proc_pid_fd_readdir(entry, index, next_entry);
+    if (any_left)
+        next_entry->meta = &proc_tid_fd;
+    return any_left;
+}
+
+static bool proc_tid_fdinfo_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
+    bool any_left = proc_pid_fd_readdir(entry, index, next_entry);
+    if (any_left)
+        next_entry->meta = &proc_tid_fdinfo;
     return any_left;
 }
 
@@ -1251,8 +1267,8 @@ static struct proc_children proc_tid_children = PROC_CHILDREN({
     {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
     {"environ", S_IFREG | 0400, .open = proc_pid_access_open, .show = proc_pid_environ_show},
     {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
-    {"fd", S_IFDIR | 0500, .readdir = proc_pid_fd_readdir},
-    {"fdinfo", S_IFDIR | 0500, .readdir = proc_pid_fdinfo_readdir},
+    {"fd", S_IFDIR | 0500, .readdir = proc_tid_fd_readdir},
+    {"fdinfo", S_IFDIR | 0500, .readdir = proc_tid_fdinfo_readdir},
     {"limits", .show = proc_pid_limits_show},
     {"maps", .open = proc_pid_access_open, .show = proc_pid_maps_show, .kept = true},
     {"oom_score", .show = proc_pid_oom_score_show},
@@ -1270,6 +1286,12 @@ static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
     .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
 
 struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
+    .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
+
+static struct proc_dir_entry proc_tid_fd = {NULL, S_IFLNK,
+    .getname = proc_pid_fd_getname, .readlink = proc_pid_fd_readlink};
+
+struct proc_dir_entry proc_tid_fdinfo = {NULL, S_IFREG | 0400,
     .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
 
 static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,
