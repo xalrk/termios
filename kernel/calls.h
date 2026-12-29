@@ -116,6 +116,11 @@ struct iovec64_ {
     uint64_t base;
     uint64_t len;
 };
+// Copies in a guest's vector, to be freed, or an ERR_PTR.
+struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count);
+// A read or write of the file through a host buffer, with the file size limit,
+// the set-user-ID bits a write clears, and (unless positional) fsnotify.
+ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off);
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size);
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count);
 dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off);
@@ -225,7 +230,9 @@ dword_t sys_umask(dword_t mask);
 
 dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
 dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
-dword_t sys_splice(fd_t in_fd, addr_t in_off_addr, fd_t out_fd, addr_t out_off_addr, dword_t count, dword_t flags);
+dword_t sys_splice(fd_t in_fd, addr_t in_off_addr, fd_t out_fd, addr_t out_off_addr, size_t size, dword_t flags);
+dword_t sys_tee(fd_t in_fd, fd_t out_fd, size_t size, dword_t flags);
+dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags);
 dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off, fd_t out_fd, addr_t out_off, qword_t len, uint_t flags);
 
 int_t sys_memfd_create(addr_t name_addr, uint_t flags);

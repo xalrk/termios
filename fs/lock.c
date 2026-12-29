@@ -3,6 +3,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/inode.h"
+#include "fs/pipe.h"
 
 static bool file_locks_overlap(struct file_lock *a, struct file_lock *b) {
     return a->end >= b->start && b->end >= a->start;
@@ -430,6 +431,8 @@ static struct emul_flock_key emul_flock_key(struct fd *fd) {
     struct stat host;
     if (fd->inode != NULL)
         key.object = fd->inode;
+    else if (fd_pipe(fd) != NULL)
+        key.object = fd_pipe(fd);
     else if (S_ISFIFO(fd->stat.mode) && fd->real_fd >= 0 && fstat(fd->real_fd, &host) == 0)
         key.dev = host.st_dev, key.ino = host.st_ino;
     else

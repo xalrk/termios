@@ -9,6 +9,7 @@
 #include "fs/poll.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/pipe.h"
 #include "fs/real.h"
 #include "kernel/fsnotify.h"
 
@@ -357,8 +358,11 @@ static fd_t f_install_common(struct fd *fd, int flags, struct fd_install_token *
     if (f >= 0) {
         if (flags & O_CLOEXEC_)
             bit_set(f, table->cloexec);
-        if (flags & O_NONBLOCK_)
-            fd_setflags(fd, O_NONBLOCK_);
+        // Beside the flags it was opened with: O_APPEND, a pipe's O_DIRECT.
+        if (flags & O_NONBLOCK_) {
+            int have = fd_getflags(fd);
+            fd_setflags(fd, (have > 0 ? have : 0) | O_NONBLOCK_);
+        }
         if (token) {
             // Capture and pin DURING publication, before any unlock/rebind.
             table->refcount++;
@@ -533,22 +537,23 @@ struct f_owner_ex_ {
 #define F_OWNER_PID_ 1
 #define F_OWNER_PGRP_ 2
 
-// Linux's pipe size, and the most this host gives one. Where the host cannot
-// change a pipe, one size is all there is, and it is also what
-// /proc/sys/fs/pipe-max-size says.
+// A host's pipe (a FIFO, or the app's standard input or output): Darwin gives
+// one size only.
+#define HOST_PIPE_SIZE 65536
 static int pipe_get_size(struct fd *fd) {
+    if (fd_pipe(fd) != NULL)
+        return pipe_get_capacity(fd_pipe(fd));
 #if defined(__linux__)
     int size = fcntl(fd->real_fd, 1032 /* F_GETPIPE_SZ */);
     return size < 0 ? errno_map() : size;
 #else
-    (void) fd;
-    return PIPE_SIZE_MAX_;
+    return HOST_PIPE_SIZE;
 #endif
 }
 
-_Atomic int pipe_size_max = PIPE_SIZE_MAX_;
-
 static int pipe_set_size(struct fd *fd, dword_t size) {
+    if (fd_pipe(fd) != NULL)
+        return pipe_set_capacity(fd_pipe(fd), size);
     if (size > INT_MAX)
         return _EINVAL;
     if (size > PIPE_SIZE_MAX_ || (size > (dword_t) pipe_size_max && !superuser()))
@@ -557,13 +562,12 @@ static int pipe_set_size(struct fd *fd, dword_t size) {
     int res = fcntl(fd->real_fd, 1031 /* F_SETPIPE_SZ */, (int) size);
     return res < 0 ? errno_map() : res;
 #else
-    (void) fd;
-    return PIPE_SIZE_MAX_;
+    return HOST_PIPE_SIZE;
 #endif
 }
 
 static bool fd_is_pipe(struct fd *fd) {
-    return fd->real_fd >= 0 && fd->ops == &realfs_fdops && (S_ISFIFO(fd->type) || (fd->type == 0 && S_ISFIFO(fd->stat.mode)));
+    return fd_pipe(fd) != NULL || fd_is_host_pipe(fd);
 }
 
 #ifdef GUEST_ARM64

@@ -191,6 +191,7 @@ bool proc_task_waits(struct task *task) {
         case 56: case 63: case 64: case 65: case 66: // openat, read, write, readv, writev
         case 67: case 68: case 69: case 70: // pread64, pwrite64, preadv, pwritev
         case 71: case 82: case 83: // sendfile, fsync, fdatasync
+        case 75: case 76: case 77: // vmsplice, splice, tee
         case 101: case 115: case 133: case 137: // nanosleep, clock_nanosleep, rt_sigsuspend, rt_sigtimedwait
         case 182: case 183: case 188: case 189: case 192: case 193: // message queues, semaphores
         case 202: case 203: case 206: case 207: case 211: case 212: // accept, connect, send and receive

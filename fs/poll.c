@@ -20,6 +20,7 @@
 #include "fs/sock.h"
 
 #include "fs/sockrestart.h"
+#include "fs/pipe.h"
 #include "fs/tty.h"
 #include "kernel/signal.h"
 
@@ -920,9 +921,9 @@ static void real_poll_close(struct real_poll *real) {
 //
 // A descriptor with O_ASYNC, F_NOTIFY or, on a TCP socket, an owner for
 // SIGURG has a struct fd_async; any other costs one look at a pointer. A
-// pipe or a socket is ready when the host says so: its host descriptor is in
-// two host pollers of this section's own, edge triggered, so that every
-// arrival is told once. A terminal, inotify and /dev/fuse say so themselves
+// socket or a named FIFO is ready when the host says so: its host descriptor
+// is in two host pollers of this section's own, edge triggered, so that every
+// arrival is told once. A pipe, a terminal, inotify and /dev/fuse say so
 // through poll_wakeup, and a directory through fd_async_note; those only put
 // the descriptor on a list, as they are called with all kinds of locks held.
 //
@@ -995,6 +996,14 @@ static void async_send(struct fd_async *async, bool room, int events) {
     }
     if (!fd->async_on)
         return;
+    if (fd->ops == &pipe_fdops) {
+        // Only what concerns this end is told (pipe_tell in fs/pipe.c).
+        if (events & (POLL_READ | POLL_HUP))
+            send_io_signal(&fd->owner, async->number, IO_IN_);
+        if (events & (POLL_WRITE | POLL_ERR))
+            send_io_signal(&fd->owner, async->number, IO_OUT_);
+        return;
+    }
     bool socket = fd->ops == &socket_fdops;
     if (room) {
         // A socket tells of room only to one that found none.
