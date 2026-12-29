@@ -13,17 +13,22 @@
 #include <stddef.h>
 #include <string.h>
 
-// Seconds within which a session that ends had hardly started.
+// Seconds within which a session that ends without an error had hardly started.
 #define SESSION_START_SECONDS 3.0
 
-// Whether the session ended by itself right after its start, so that a new
-// one would most likely end the same way. A shell the user typed into was
-// left on purpose. One that ends without an error gets one more try.
-// ended_before: quick ends in a row before this one.
+// Whether the session ended by itself, so that a new one would most likely end
+// the same way. A shell the user typed into was left on purpose. An error
+// counts however long it took: start files can be slow before they fail, and
+// after a long run it is still worth reading.
+static inline bool session_ended_by_itself(double seconds, int code, bool typed) {
+    return !typed && (code != 0 || seconds <= SESSION_START_SECONDS);
+}
+
+// Whether its screen stays until the user asks for a new session. One that
+// ends without an error gets one more try. ended_before: how many in a row
+// ended by themselves before this one.
 static inline bool session_start_failed(double seconds, int code, bool typed, unsigned ended_before) {
-    if (typed || seconds < 0 || seconds > SESSION_START_SECONDS)
-        return false;
-    return code != 0 || ended_before > 0;
+    return session_ended_by_itself(seconds, code, typed) && (code != 0 || ended_before > 0);
 }
 
 // The exit code a shell would show for a wait status: 128 + N for signal N.

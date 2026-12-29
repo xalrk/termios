@@ -24,9 +24,18 @@ int main(void) {
     // exit typed quickly, also after a command that failed.
     CHECK(!session_start_failed(1.5, 0, true, 0));
     CHECK(!session_start_failed(1.5, 1, true, 3));
-    // Later ends are ordinary, whatever the code.
-    CHECK(!session_start_failed(3.1, 1, false, 2));
-    CHECK(!session_start_failed(-1, 1, false, 0));
+    // An error counts after any time, as long as nothing was typed.
+    CHECK(session_start_failed(3.1, 1, false, 0));
+    CHECK(session_start_failed(20, 1, false, 0));
+    CHECK(session_start_failed(7200, 1, false, 0));
+    CHECK(!session_start_failed(20, 1, true, 2));
+    // A later end without an error is ordinary.
+    CHECK(!session_start_failed(3.1, 0, false, 2));
+    // What the count of ends in a row goes by.
+    CHECK(session_ended_by_itself(20, 1, false));
+    CHECK(session_ended_by_itself(0.2, 0, false));
+    CHECK(!session_ended_by_itself(3.1, 0, false));
+    CHECK(!session_ended_by_itself(0.2, 1, true));
     // Without an error: once more, then no further.
     CHECK(!session_start_failed(0.2, 0, false, 0));
     CHECK(session_start_failed(0.2, 0, false, 1));

@@ -97,9 +97,9 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
-// Sessions in a row that ended right after their start (SessionStart.h), and
+// Sessions in a row that ended by themselves (SessionStart.h), and
 // whether the next one runs plainShellCommand instead of the launch command.
-@property unsigned quickEnds;
+@property unsigned endsInRow;
 @property BOOL startsPlainShell;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
@@ -1395,8 +1395,8 @@ static BOOL previousRunEndedUncleanly(void) {
     NSLog(@"terminal session pid %d exited with code %d", pid, code);
     BOOL typed = session.terminal.userTyped;
     NSTimeInterval seconds = NSProcessInfo.processInfo.systemUptime - session.startUptime;
-    BOOL failed = session_start_failed(seconds, code, typed, self.quickEnds);
-    self.quickEnds = typed || seconds > SESSION_START_SECONDS ? 0 : self.quickEnds + 1;
+    BOOL failed = session_start_failed(seconds, code, typed, self.endsInRow);
+    self.endsInRow = session_ended_by_itself(seconds, code, typed) ? self.endsInRow + 1 : 0;
     [session.terminal destroy];
     if (failed)
         [self keepFailedSession:session exitCode:session_exit_code(code)];
@@ -1404,14 +1404,14 @@ static BOOL previousRunEndedUncleanly(void) {
         [self removeSession:session];
 }
 
-// Leaves the screen of a session that ended at once, with what it said, and
+// Leaves the screen of a session that ended by itself, with what it said, and
 // starts the next one only when the user asks: another would end the same way.
 - (void)keepFailedSession:(TerminalSession *)session exitCode:(int)code {
     session.startFailed = YES;
-    BOOL offersPlain = self.quickEnds > 1 && [self plainShellCommand] != nil;
+    BOOL offersPlain = self.endsInRow > 1 && [self plainShellCommand] != nil;
     // On the normal screen, with the normal keyboard.
     NSString *message = [NSString stringWithFormat:@"\x1b[?1049l\x1b[<99u\x1b[>4;0m\x1b[?25h\x1b[0m\r\n"
-                         "[The session ended at once (exit code %d). Press Enter to start it again%@.]\r\n",
+                         "[The session ended (exit code %d). Press Enter to start it again%@.]\r\n",
                          code, offersPlain ? @", or S for a plain shell (/bin/sh)" : @""];
     NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
     [session.terminal sendOutput:utf8.bytes length:(int) utf8.length];
