@@ -674,13 +674,27 @@ static bool parse_seconds(const char *text, double maximum, double *seconds) {
     return guest_parse_timeout(text, seconds) && *seconds <= maximum;
 }
 
+// The name iOS remembers for a device not seen since Termios started. Only
+// when an allowed command has turned Bluetooth on in the app already: the
+// question neither starts it nor waits for it.
+static NSString *remembered_name(NSUUID *identifier) {
+    __block NSString *name = nil;
+    on_ble(^{
+        if (identifier == nil || hub.central.state != CBManagerStatePoweredOn)
+            return;
+        note_name(identifier, [hub.central retrievePeripheralsWithIdentifiers:@[identifier]].firstObject.name);
+        name = ble_names[identifier];
+    });
+    return name;
+}
+
 // Asks for a command on one device: action is what it does, data what a write
 // sends (nil otherwise). The device is named by its identifier and by the
 // name it gave itself when it was last seen, or by the name looked for.
 static int allow_device(int stderr_fd, const char *name, NSString *action, NSData *data,
         const struct ble_device_spec *spec) {
-    NSString *known = spec->by_name ? guest_string(spec->text) :
-            last_name([[NSUUID alloc] initWithUUIDBytes:spec->identifier]);
+    NSUUID *identifier = spec->by_name ? nil : [[NSUUID alloc] initWithUUIDBytes:spec->identifier];
+    NSString *known = spec->by_name ? guest_string(spec->text) : last_name(identifier) ?: remembered_name(identifier);
     char rows[BLE_QUESTION_SIZE];
     _Static_assert(sizeof(GUEST_POLICY_ROW) == sizeof(BLE_QUESTION_ROW) &&
             GUEST_POLICY_ROW[0] == BLE_QUESTION_ROW[0], "rows are separated as GuestPolicy.h says");
