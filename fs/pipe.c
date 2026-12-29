@@ -339,9 +339,12 @@ static void pipe_lock(struct pipe *pipe) {
 }
 
 // The first step of a wait on cond: a short one that does not sleep. The
-// caller looks again and then sleeps, as the lock was free meanwhile. The
-// signals are for that sleep to see.
+// caller looks again and then sleeps, as the lock was free meanwhile. Not with
+// a signal pending: the sleep sees that and ends, but a thread whose partner
+// is quick each time would never come to it.
 static bool wait_spin(struct pipe *pipe, cond_t *cond) {
+    if (current != NULL && (current->sighand == NULL || task_signal_pending(current)))
+        return true;
     unsigned long seen = __atomic_load_n(&cond->notified, __ATOMIC_RELAXED);
     unlock(&pipe->lock);
     spin_for_notify(cond, seen);
