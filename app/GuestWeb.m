@@ -214,6 +214,12 @@ API_AVAILABLE(ios(14.0))
 @property NSUInteger consoleDropped;
 @property NSUInteger networkDropped;
 @property NSMutableDictionary<NSString *, NSMutableDictionary *> *inflight;
+// The document each page that sent a message was shown as, by the name the
+// page's script gave itself.
+@property NSMutableDictionary<NSString *, NSNumber *> *pages;
+// The response of a main page that is not shown yet: its entry is logged with
+// the document it becomes.
+@property NSMutableDictionary *arriving;
 @property CFTimeInterval lastActivity;
 @property CFTimeInterval navigationStarted;
 @property (readonly) BOOL shown;
@@ -225,7 +231,8 @@ API_AVAILABLE(ios(14.0))
 - (BOOL)hostHeadless;
 - (UINavigationController *)makeSheet;
 - (void)close;
-- (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame;
+- (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame document:(unsigned long)document;
+- (unsigned long)documentOfMessage:(NSDictionary *)body;
 - (void)navigateWith:(WKNavigation *(^)(void))start done:(void (^)(NSString *error))done;
 - (void)loggingStopped;
 - (enum web_step)stepFor:(TermiosWebApproval *)approval;
@@ -268,7 +275,7 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
             return;
         }
         if (session != nil && [message.body isKindOfClass:NSDictionary.class])
-            [session received:message.body frame:message.frameInfo];
+            [session received:message.body frame:message.frameInfo document:[session documentOfMessage:message.body]];
     }
 }
 
@@ -439,6 +446,7 @@ static NSString *script_host(NSURL *url) {
         self.console = [NSMutableArray array];
         self.network = [NSMutableArray array];
         self.inflight = [NSMutableDictionary dictionary];
+        self.pages = [NSMutableDictionary dictionary];
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
         configuration.websiteDataStore = persistent ? WKWebsiteDataStore.defaultDataStore :
                 WKWebsiteDataStore.nonPersistentDataStore;
@@ -626,7 +634,13 @@ static NSString *script_host(NSURL *url) {
 
 // --- Logs (main thread) ---
 
-- (void)append:(NSMutableDictionary *)entry to:(NSMutableArray *)queue console:(BOOL)console {
+// Every entry keeps the document it came from: only those of the page an
+// action was approved for are given back (web_log).
+- (void)append:(NSMutableDictionary *)entry to:(NSMutableArray *)queue console:(BOOL)console
+      document:(unsigned long)document {
+    if (document == WEB_DOCUMENT_NONE)
+        return;
+    entry[@"document"] = @(document);
     NSUInteger seq = console ? ++self.consoleSeq : ++self.networkSeq;
     entry[@"seq"] = @(seq);
     entry[@"time"] = @((long long) (NSDate.date.timeIntervalSince1970 * 1000));
@@ -655,11 +669,39 @@ static NSNumber *number_value(id value) {
 
 - (void)loggingStopped {
     [self append:[@{@"level": @"termios", @"message": @"console and network logging stopped: the page sent too many "
-            "messages", @"origin": @"termios", @"frame": @"main"} mutableCopy] to:self.console console:YES];
+            "messages", @"origin": @"termios", @"frame": @"main"} mutableCopy] to:self.console console:YES
+          document:_page.document];
     [self.inflight removeAllObjects];
 }
 
-- (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame {
+// A host as pages and scripts give it, against that of the shown page.
+- (BOOL)showsHost:(NSString *)host {
+    if (_page.document == 0)
+        return host.length == 0;
+    NSURL *named = host.length > 0 ? [NSURL URLWithString:[NSString stringWithFormat:@"http://%@/",
+            [host containsString:@":"] && ![host hasPrefix:@"["] ? [NSString stringWithFormat:@"[%@]", host] : host]] : nil;
+    return self.pageURLKnown && (host.length == 0 || named != nil) &&
+            [script_host(named) isEqualToString:script_host(self.pageURL)];
+}
+
+- (unsigned long)documentOfMessage:(NSDictionary *)body {
+    NSString *name = string_value(body[@"page"], 64);
+    NSNumber *seen = self.pages[name];
+    unsigned long document = web_message_document(&_page, seen != nil ? seen.unsignedLongValue : WEB_DOCUMENT_NONE,
+            [self showsHost:string_value(body[@"host"], 255)]);
+    if (seen == nil && name.length > 0 && self.pages.count < WEB_QUEUE_LIMIT)
+        self.pages[name] = @(document);
+    return document;
+}
+
+// Dialogs come from WebKit, with the frame that asks.
+- (void)receivedDialog:(NSString *)level message:(NSString *)message frame:(WKFrameInfo *)frame {
+    BOOL here = !frame.isMainFrame || [self showsHost:frame.securityOrigin.host];
+    [self received:@{@"kind": @"console", @"level": level, @"message": message ?: @""} frame:frame
+          document:web_message_document(&_page, WEB_DOCUMENT_NONE, here)];
+}
+
+- (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame document:(unsigned long)document {
     NSString *kind = string_value(body[@"kind"], 20);
     self.lastActivity = CACurrentMediaTime();
     if ([kind isEqualToString:@"console"]) {
@@ -669,8 +711,10 @@ static NSNumber *number_value(id value) {
                 [NSString stringWithFormat:@"%@://%@", origin.protocol, origin.host]) : @"null";
         [self append:[@{@"level": string_value(body[@"level"], 32), @"message": string_value(body[@"message"], 8192),
                 @"origin": originText, @"frame": frame.isMainFrame ? @"main" : @"sub"} mutableCopy]
-                  to:self.console console:YES];
+                  to:self.console console:YES document:document];
     } else if ([kind isEqualToString:@"request"]) {
+        if (document != _page.document)
+            return;
         // At the limit the oldest request is forgotten, so a page cannot
         // stop request logging or wait --idle for good.
         if (self.inflight.count >= WEB_QUEUE_LIMIT) {
@@ -701,13 +745,13 @@ static NSNumber *number_value(id value) {
         entry[@"status"] = number_value(body[@"status"]);
         entry[@"error"] = body[@"error"] != nil && body[@"error"] != [NSNull null] ? string_value(body[@"error"], 500) :
                 [NSNull null];
-        [self append:entry to:self.network console:NO];
+        [self append:entry to:self.network console:NO document:document];
     } else if ([kind isEqualToString:@"resource"]) {
         [self append:[@{@"type": string_value(body[@"type"], 20), @"method": @"GET",
                 @"url": string_value(body[@"url"], 2048),
                 @"status": number_value(body[@"status"]), @"duration_ms": number_value(body[@"duration_ms"]),
                 @"size": number_value(body[@"size"])} mutableCopy]
-                  to:self.network console:NO];
+                  to:self.network console:NO document:document];
     }
 }
 
@@ -810,13 +854,13 @@ static NSNumber *number_value(id value) {
 // Each one is logged as a console entry.
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
-    [self received:@{@"kind": @"console", @"level": @"alert", @"message": message ?: @""} frame:frame];
+    [self receivedDialog:@"alert" message:message frame:frame];
     completionHandler();
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
-    [self received:@{@"kind": @"console", @"level": @"confirm", @"message": message ?: @""} frame:frame];
+    [self receivedDialog:@"confirm" message:message frame:frame];
     enum web_confirm answer = web_confirm_decide(&_questions, self.shown, [self canAsk]);
     switch (answer) {
         case WEB_CONFIRM_YES:
@@ -841,7 +885,7 @@ static NSNumber *number_value(id value) {
 - (void)webView:(WKWebView *)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
         defaultText:(NSString *)defaultText initiatedByFrame:(WKFrameInfo *)frame
         completionHandler:(void (^)(NSString *))completionHandler {
-    [self received:@{@"kind": @"console", @"level": @"prompt", @"message": prompt ?: @""} frame:frame];
+    [self receivedDialog:@"prompt" message:prompt frame:frame];
     completionHandler(defaultText ?: @"");
 }
 
@@ -850,10 +894,9 @@ static NSNumber *number_value(id value) {
     if (response.isForMainFrame && [response.response isKindOfClass:NSHTTPURLResponse.class]) {
         NSInteger status = ((NSHTTPURLResponse *) response.response).statusCode;
         self.httpStatus = status;
-        [self append:[@{@"type": @"document", @"method": @"GET",
+        self.arriving = [@{@"type": @"document", @"method": @"GET",
                 @"url": string_value(response.response.URL.absoluteString, 2048), @"status": @(status),
-                @"duration_ms": @((long long) ((CACurrentMediaTime() - self.navigationStarted) * 1000))} mutableCopy]
-                  to:self.network console:NO];
+                @"duration_ms": @((long long) ((CACurrentMediaTime() - self.navigationStarted) * 1000))} mutableCopy];
     }
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
@@ -871,6 +914,14 @@ static NSNumber *number_value(id value) {
     // this document's is read once the load is over (stepFor:).
     self.pageURLKnown = !_page.pending;
     self.pageURL = _page.pending ? nil : webView.URL;
+    // The page just left may still send a message; older ones do not.
+    for (NSString *name in self.pages.allKeys) {
+        if (self.pages[name].unsignedLongValue + 1 < _page.document)
+            [self.pages removeObjectForKey:name];
+    }
+    if (self.arriving != nil)
+        [self append:self.arriving to:self.network console:NO document:_page.document];
+    self.arriving = nil;
     // Requests of the previous document never answer.
     [self.inflight removeAllObjects];
     [self updateLabel];
@@ -886,9 +937,14 @@ static NSNumber *number_value(id value) {
         return;
     NSString *text = self.blocked.count > 0 && error.code == NSURLErrorCancelled ? @"navigation blocked by policy" :
             [NSString stringWithFormat:@"%@ (%@ %ld)", error.localizedDescription, error.domain, (long) error.code];
+    self.arriving = nil;
+    // Logged for the page that stays, if the address is on its host.
+    NSString *address = string_value(error.userInfo[NSURLErrorFailingURLStringErrorKey], 2048);
+    BOOL here = [self showsHost:[NSURL URLWithString:address].host];
     [self append:[@{@"type": @"document", @"method": @"GET",
-            @"url": string_value(error.userInfo[NSURLErrorFailingURLStringErrorKey] ?: @"", 2048), @"status": @0,
-            @"error": text} mutableCopy] to:self.network console:NO];
+            @"url": address, @"status": @0,
+            @"error": text} mutableCopy] to:self.network console:NO
+          document:web_message_document(&_page, WEB_DOCUMENT_NONE, here)];
     [self finishNavigation:text];
 }
 
@@ -1383,6 +1439,13 @@ static int web_snapshot_one(TermiosWebSession *session, TermiosWebApproval *appr
     return 0;
 }
 
+// A host without the brackets of an IPv6 address.
+static NSString *bare_host(NSString *host) {
+    if ([host hasPrefix:@"["] && [host hasSuffix:@"]"])
+        host = [host substringWithRange:NSMakeRange(1, host.length - 2)];
+    return host ?: @"";
+}
+
 API_AVAILABLE(ios(14.0))
 static int web_log(TermiosWebSession *session, TermiosWebApproval *approval, bool console, NSUInteger since, int fd) {
     __block NSArray *entries = nil;
@@ -1393,8 +1456,12 @@ static int web_log(TermiosWebSession *session, TermiosWebApproval *approval, boo
         NSArray *queue = console ? session.console : session.network;
         NSMutableArray *selected = [NSMutableArray array];
         for (NSDictionary *entry in queue) {
-            if ([entry[@"seq"] unsignedIntegerValue] > since)
-                [selected addObject:[entry copy]];
+            if ([entry[@"seq"] unsignedIntegerValue] <= since ||
+                    [entry[@"document"] unsignedLongValue] != approval.document)
+                continue;
+            NSMutableDictionary *given = [entry mutableCopy];
+            [given removeObjectForKey:@"document"];
+            [selected addObject:given];
         }
         entries = selected;
         last = console ? session.consoleSeq : session.networkSeq;
@@ -1943,23 +2010,18 @@ static int web_action(NSString *sub, TermiosWebArguments *args, TermiosWebSessio
     }
     if ([sub isEqualToString:@"cookies"]) {
         bool clear = args.values[@"--clear"] != nil;
-        bool persistent_scope = session.persistent;
         id cookies = on_main_async(10, ^(void (^done)(id)) {
             if (![session permits:approval]) {
                 done(NSNull.null);
                 return;
             }
             WKWebsiteDataStore *store = session.webView.configuration.websiteDataStore;
-            // A persistent session shares the app's store with every site
-            // ever signed in to; only the current host's cookies are listed
-            // or cleared there.
-            NSString *host = session.pageURL.host.lowercaseString ?: @"";
-            BOOL scoped = session.persistent;
+            // The store holds the cookies of every page the session, or for
+            // a persistent one any session, has visited. Only those the
+            // approved page's host is sent are listed or cleared.
+            NSString *host = bare_host(session.pageURL.host);
             BOOL (^matches)(NSHTTPCookie *) = ^BOOL(NSHTTPCookie *cookie) {
-                NSString *domain = cookie.domain.lowercaseString;
-                if ([domain hasPrefix:@"."])
-                    domain = [domain substringFromIndex:1];
-                return !scoped || [host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]];
+                return web_cookie_belongs(host.UTF8String, bare_host(cookie.domain).UTF8String);
             };
             void (^list)(void) = ^{
                 [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
@@ -1976,10 +2038,7 @@ static int web_action(NSString *sub, TermiosWebArguments *args, TermiosWebSessio
                     done(out);
                 }];
             };
-            if (clear && !scoped) {
-                [store removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies]
-                           modifiedSince:NSDate.distantPast completionHandler:list];
-            } else if (clear) {
+            if (clear) {
                 [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
                     dispatch_group_t group = dispatch_group_create();
                     for (NSHTTPCookie *cookie in all) {
@@ -2001,7 +2060,7 @@ static int web_action(NSString *sub, TermiosWebArguments *args, TermiosWebSessio
         if (cookies == nil)
             return web_fail(stdout_fd, @"timeout", @"no answer from the cookie store", GUEST_EXIT_TIMEOUT);
         guest_print_json(stdout_fd, @{@"ok": @YES, @"session": session_name, @"cookies": cookies,
-                @"cleared": @(clear), @"scope": persistent_scope ? @"host" : @"session"});
+                @"cleared": @(clear), @"scope": @"host"});
         return 0;
     }
     if ([sub isEqualToString:@"storage"]) {

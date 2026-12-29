@@ -1,9 +1,9 @@
 //
 //  GuestWebAccess.h
 //
-//  Which document of a termios web session an answer of the user is for, and
-//  who answers a page's confirm(). Plain C so it can be tested off device
-//  (tests/terminal).
+//  Which document of a termios web session an answer of the user is for, what
+//  belongs to that document, and who answers a page's confirm(). Plain C so it
+//  can be tested off device (tests/terminal).
 //
 
 #ifndef GUEST_WEB_ACCESS_H
@@ -86,6 +86,62 @@ static inline enum web_address web_address_kind(const char *address) {
     if (strncasecmp(address, "http://", 7) == 0 || strncasecmp(address, "https://", 8) == 0)
         return WEB_ADDRESS_SITE;
     return WEB_ADDRESS_OTHER;
+}
+
+// --- What belongs to the shown page ---
+
+// The document of an entry whose own is not known; never given to anyone.
+#define WEB_DOCUMENT_NONE (~0UL)
+
+// The document a log message is from. known is the one its page was seen
+// with before, WEB_DOCUMENT_NONE for a page not seen yet: that is the shown
+// one if it has the same host, and otherwise one that is already gone.
+static inline unsigned long web_message_document(const struct web_page *page, unsigned long known, bool same_host) {
+    if (known != WEB_DOCUMENT_NONE)
+        return known;
+    return same_host ? page->document : WEB_DOCUMENT_NONE;
+}
+
+static inline bool web_host_is_address(const char *host) {
+    const char *last = strrchr(host, '.');
+    last = last != NULL ? last + 1 : host;
+    return strchr(host, ':') != NULL || (last[0] != '\0' && strspn(last, "0123456789") == strlen(last));
+}
+
+// Whether registrations are made directly under the domain. WebKit refuses
+// cookies for the whole public suffix list; this knows its common shapes,
+// "com" and "co.uk", so that a store with such a cookie gives none away.
+static inline bool web_public_suffix(const char *domain) {
+    const char *dot = strchr(domain, '.');
+    if (dot == NULL)
+        return true;
+    if (strlen(dot + 1) != 2)
+        return false;
+    static const char *const second[] = {"ac", "co", "com", "edu", "go", "gob", "gov", "ltd", "me", "mil", "ne",
+            "net", "nom", "or", "org", "plc", "sch"};
+    size_t length = (size_t) (dot - domain);
+    for (size_t i = 0; i < sizeof(second) / sizeof(second[0]); i++) {
+        if (strlen(second[i]) == length && strncasecmp(second[i], domain, length) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Whether a cookie goes to host (RFC 6265, 5.1.3 and 5.3). domain is the
+// cookie's: with a leading dot it holds for the hosts below it too, without
+// one only for the host that set it.
+static inline bool web_cookie_belongs(const char *host, const char *domain) {
+    bool below = domain[0] == '.';
+    if (below)
+        domain++;
+    size_t length = strlen(domain), whole = strlen(host);
+    if (length == 0 || whole == 0)
+        return false;
+    if (strcasecmp(host, domain) == 0)
+        return true;
+    return below && whole > length + 1 && host[whole - length - 1] == '.' &&
+            strcasecmp(host + whole - length, domain) == 0 && !web_host_is_address(host) &&
+            !web_public_suffix(domain);
 }
 
 // --- confirm() ---
