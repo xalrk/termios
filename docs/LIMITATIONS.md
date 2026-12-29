@@ -105,7 +105,7 @@ JSC_useConcurrentGC=0
 
 These settings disable Go asynchronous pre-emption, limit Go scheduler parallelism, and serialise JavaScriptCore garbage collection. Programs run with less concurrency than on native Linux unless they override the variables, and overriding them can reintroduce known signal or GC failures.
 
-Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial launcher also disables V8's exposed WebAssembly path; later `execve` launches load `/lib/wasm-polyfill.js` when the root filesystem has it. That file gives `fetch()` its parser of HTTP answers in JavaScript, because Node has the parser only as WebAssembly. It is stricter than Node's own: folded headers, a space before the colon of a header, and lines that end without a carriage return are refused. Any other WebAssembly module can be loaded, but its functions throw an error, and `new WebAssembly.Module()` throws at once.
+Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial launcher also disables V8's exposed WebAssembly path; later `execve` launches load `/lib/wasm-polyfill.js` when the root filesystem has it. That file gives `fetch()` its parser of HTTP answers in JavaScript, because Node has the parser only as WebAssembly. It is stricter than Node's own: folded headers, a space before the colon of a header, and lines that end without a carriage return are refused. Any other WebAssembly module can be loaded, but its functions throw an error, and `new WebAssembly.Module()` throws for them at once.
 
 ## Memory and code protection
 

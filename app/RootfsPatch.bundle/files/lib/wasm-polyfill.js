@@ -237,16 +237,24 @@ if (typeof globalThis.WebAssembly === 'undefined') {
   const refusal = () => new CompileError('This node runs without a JIT (--jitless), and so without WebAssembly');
   const known = new WeakSet();
 
+  // Node 22 loads the parser with compile(), and node 24 with new Module().
+  class Module {
+    constructor(data) {
+      if (!view(data).includes('llhttp_execute')) throw refusal();
+      known.add(this);
+    }
+  }
+  const view = data => ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
+
   // Many programs load a module as they start and use it later or never, and
   // would end here if that failed: it fails where the module is used. The one
   // refused at once is node's own parser of CommonJS files, as node then takes
   // the one it has in JavaScript.
   async function compile(data) {
-    const bytes = ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
+    const bytes = view(data);
+    if (bytes.includes('llhttp_execute')) return new Module(data);
     if (bytes.includes('parseCJS')) throw refusal();
-    const module = Object.create(Module.prototype);
-    if (bytes.includes('llhttp_execute')) known.add(module);
-    return module;
+    return Object.create(Module.prototype);
   }
   async function instantiate(data, imports) {
     if (data instanceof Module) return new Instance(data, imports);
@@ -255,9 +263,6 @@ if (typeof globalThis.WebAssembly === 'undefined') {
   }
   const download = async source => (await source).arrayBuffer();
 
-  class Module {
-    constructor() { throw refusal(); }
-  }
   class Instance {
     constructor(module, imports) {
       this.exports = known.has(module) ? llhttp(imports.env) : new Proxy({memory: new Memory({initial: 1})}, {
