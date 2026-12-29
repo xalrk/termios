@@ -42,6 +42,8 @@ static struct task *task;
 
 static addr_t put_sin(addr_t at, in_addr_t addr, uint16_t port) {
     struct sockaddr_in sin = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = addr};
+    // The guest's family is two bytes; a Mac has a length in the first.
+    *(uint16_t *) &sin = AF_INET_;
     assert(!user_write(at, &sin, sizeof(sin)));
     return at;
 }
