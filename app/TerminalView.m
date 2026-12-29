@@ -387,10 +387,17 @@ static BOOL towardsStart(NSInteger direction) {
             self->_keyCommands = nil;
         });
     }];
-    [prefs observe:@[@"colorScheme", @"fontFamily", @"fontSize", @"theme", @"cursorStyle", @"blinkCursor", @"accent"]
+    [prefs observe:@[@"colorScheme", @"fontFamily", @"theme", @"cursorStyle", @"blinkCursor", @"accent"]
            options:0 owner:self usingBlock:^(typeof(self) self) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self _updateStyle];
+        });
+    }];
+    // A size chosen in Settings applies to every window, also to one whose
+    // size was pinched before; it would seem to do nothing there otherwise.
+    [prefs observe:@[@"fontSize"] options:0 owner:self usingBlock:^(typeof(self) self) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.overrideFontSize = 0;
         });
     }];
 
