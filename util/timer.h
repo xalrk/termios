@@ -115,6 +115,7 @@ struct timer_spec {
     struct timespec value;
     struct timespec interval;
 };
+// _EAGAIN if the host has no thread for it: the timer is then not set.
 int timer_set(struct timer *timer, struct timer_spec spec, struct timer_spec *oldspec);
 // The same with timer->lock held: the callback runs under that lock, so a
 // caller can change what the callback works on (a timerfd's count) together
