@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs inside the guest on a Mac (tests/regress/run_darwin.sh), as root:
-# spelling.sh 1|2 FOLDER. The volume of the mounted folder takes a name in
+# spelling.sh 1|2|3 FOLDER. The volume of the mounted folder takes a name in
 # other case and in the other Unicode form for the same file, and every
 # spelling has the owner and mode of the file. The second session, a new
-# start of the kernel, asks for the other spellings first.
+# start of the kernel, asks for the other spellings first. Before the third
+# another program replaced two files, and meta.db is a copy.
 phase=$1
 M=$2
 nfc=$(printf 'caf\303\251')
@@ -73,6 +74,35 @@ if [ "$phase" = 1 ]; then
     ok 'unlink removes both' eval 'gone remove.txt && gone REMOVE.txt'
     private remove.txt
     ok 'a new file after it' closed REMOVE.txt
+
+    private old-time.txt
+    touch -d '2000-01-01 00:00:00' "$M/old-time.txt"
+    ok 'root'"'"'s file with an old time' closed old-time.txt
+    echo 'echo ran' > "$M/script.sh"
+    chmod 755 "$M/script.sh"
+    touch -d '2000-01-01 00:00:00' "$M/script.sh"
+    ok 'a script with an old time' is script.sh 0:0 755
+    mkdir "$M/old-dir" && chmod 700 "$M/old-dir" && touch -d '2000-01-01 00:00:00' "$M/old-dir"
+    ok 'a folder with an old time' is old-dir 0:0 700
+
+    mkdir "$M/Docs"
+    private Docs/plan
+    ok 'a file by its folder in other case' closed docs/plan
+    mv "$M/Docs" "$M/Old"
+    ok 'after the folder was renamed' closed Old/plan
+    ok 'and by other case' closed OLD/plan
+    echo old > "$M/pair-a" && ln "$M/pair-a" "$M/pair-b"
+    ok 'two names' is pair-b 0:0 644
+elif [ "$phase" = 3 ]; then
+    ok 'a new file at an old name' grep -q 'new text' "$M/Docs/plan"
+    ok 'is the login user'"'"'s' is Docs/plan 1000:1000 644
+    ok 'the renamed one' grep -q secret "$M/Old/plan"
+    ok 'is root'"'"'s' closed Old/plan
+    ok 'a file replaced by another' grep -q 'new text' "$M/pair-b"
+    ok 'its former other name' grep -q old "$M/pair-a"
+    others first
+    ok 'a changed file' is Change.txt 7:8 640
+    ok 'a script with an old time' is script.sh 0:0 755
 else
     fresh next
     others later

@@ -653,9 +653,14 @@ static enum bind_meta_verdict bind_meta_verdict_locked(struct fakefs_db *fs, ino
         sqlite3_int64 birth = sqlite3_column_int64(get, 4);
         bool same_file = sqlite3_column_int64(get, 0) == id->dev && sqlite3_column_int64(get, 1) == id->ino &&
                 (birth == 0 || id->birth_ns == 0 || birth == id->birth_ns);
+        // FAT numbers a file by its first block: an empty one has the number
+        // of all empty ones, and another one once something is written.
+        if (!same_file && (sqlite3_column_int64(get, 2) == 0 || id->size == 0) &&
+                sqlite3_column_int64(get, 0) == id->dev && birth == id->birth_ns)
+            same_file = true;
         bool same_content = sqlite3_column_int64(get, 2) == id->size && sqlite3_column_int64(get, 3) == id->mtime_ns;
         if (same_file)
-            verdict = same_content && birth == id->birth_ns ? BIND_META_SAME : BIND_META_RECORD;
+            verdict = same_content && birth == id->birth_ns && sqlite3_column_int64(get, 1) == id->ino ? BIND_META_SAME : BIND_META_RECORD;
         else
             verdict = same_content ? BIND_META_CONTENT : BIND_META_OTHER;
     }
@@ -795,26 +800,62 @@ static bool bind_names_agree_locked(struct fakefs_db *fs, inode_t inode, const c
     return true;
 }
 
+/* Moves the entries of what is in the folder from, a spelling that leads to
+ * it no more, to the folder's new name. What has an entry there keeps that. */
+static void bind_names_move_locked(struct fakefs_db *fs, const char *from, const char *to) {
+    static const char *const changes[] = {
+        "update or ignore paths set path = cast(?3 || substr(path, ?4) as blob) where path > ?1 and path < ?2",
+        "delete from paths where path > ?1 and path < ?2",
+    };
+    char first[MAX_PATH + 1], last[MAX_PATH + 1];
+    int len = snprintf(first, sizeof(first), "%s/", from);
+    snprintf(last, sizeof(last), "%s0", from); // '0' follows '/'
+    db_ensure_txn(fs);
+    for (int i = 0; i < 2; i++) {
+        sqlite3_stmt *change = NULL;
+        if (sqlite3_prepare_v2(fs->db, changes[i], -1, &change, NULL) == SQLITE_OK) {
+            sqlite3_bind_blob(change, 1, first, len, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(change, 2, last, len, SQLITE_TRANSIENT);
+            if (i == 0) {
+                sqlite3_bind_blob(change, 3, to, (int) strlen(to), SQLITE_TRANSIENT);
+                sqlite3_bind_int(change, 4, len);
+            }
+            sqlite3_step(change);
+        }
+        sqlite3_finalize(change);
+    }
+    fake_db_cache_forget_paths(fs);
+}
+
 /* After a name of inode is gone or leads to another file: so do its other
- * spellings, whose entries go too. id is the host file of inode. */
-static void bind_names_drop_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id) {
+ * spellings, whose entries go too. id is the host file of inode, and to its
+ * new name if it was renamed. A name the host cannot look at now stays. */
+static void bind_names_drop_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id,
+        const char *to) {
     char name[1][MAX_PATH];
     for (int i = 0; inode != 0 && inode_paths_locked(fs, inode, name, 1, i) == 1;) {
-        if (is_under_bind_mount(name[0]) && !bind_host_is(g_fakefs_mount, name[0], id))
+        struct stat host;
+        int err = is_under_bind_mount(name[0]) ? realfs_host_lstat(g_fakefs_mount, name[0], &host) : _EIO;
+        if (err == _ENOENT || err == _ENOTDIR || (err == 0 && !bind_host_is(g_fakefs_mount, name[0], id))) {
             path_unlink(fs, name[0]);
-        else
+            if (to != NULL && id->type == S_IFDIR && strcmp(name[0], to) != 0)
+                bind_names_move_locked(fs, name[0], to);
+        } else {
             i++;
+        }
     }
 }
 
 /* The file at path before a change of its name, for bind_names_drop_locked.
- * False outside bind mounts and when there is none. */
+ * False outside bind mounts, when there is none, and when the entry of path
+ * is still that of another file, whose other names have to stay. */
 static bool bind_names_begin(struct mount *mount, const char *path, struct host_identity *id) {
     struct stat host;
     if (mount != g_fakefs_mount || !is_under_bind_mount(path) || realfs_host_lstat(mount, path, &host) < 0)
         return false;
     host_identity(&host, -1, NULL, id);
-    return true;
+    inode_t inode = path_get_inode(&mount->fakefs, path);
+    return inode != 0 && bind_meta_verdict_locked(&mount->fakefs, inode, id) <= BIND_META_RECORD;
 }
 
 /* Records the host file just made at path for its new entry, so that its
@@ -834,10 +875,12 @@ static void bind_meta_made_locked(struct mount *mount, const char *path, inode_t
 /* The entry recorded for the host file id describes, other than inode's, with
  * one of its paths in found. ELSEWHERE: a path in another mount. GONE: the
  * host has nothing there any more. LIVE: the path leads to the file. The last
- * of these that is found counts. */
+ * of these that is found counts. real is the host's spelling of path if the
+ * file has one name: then an empty file is the same only if the other path is
+ * spelled so too, because on FAT all empty files have one number. */
 enum bind_match { BIND_NO_MATCH, BIND_ELSEWHERE, BIND_GONE, BIND_LIVE };
 static enum bind_match bind_meta_find_locked(struct fakefs_db *fs, inode_t inode, const char *path,
-        const struct host_identity *id, inode_t *match, char *found) {
+        const struct host_identity *id, const char *real, bool one_name, inode_t *match, char *found) {
     if (!bind_meta_ready_locked(fs))
         return BIND_NO_MATCH;
     db_ensure_txn(fs);
@@ -862,6 +905,11 @@ static enum bind_match bind_meta_find_locked(struct fakefs_db *fs, inode_t inode
             else if (bind_host_is(g_fakefs_mount, name[0], id))
                 kind = candidate_slot == slot ? BIND_LIVE : BIND_ELSEWHERE;
             if (kind <= result)
+                continue;
+            char spelled[MAX_PATH], host_abs[PATH_MAX];
+            if (kind == BIND_LIVE && one_name && id->size == 0 && id->type == S_IFREG &&
+                    (real == NULL || !bind_mount_translate_path(name[0], host_abs, sizeof(host_abs)) ||
+                    !bind_host_path(name[0], host_abs, spelled, sizeof(spelled)) || strcmp(spelled, real) != 0))
                 continue;
             result = kind;
             *match = candidate;
@@ -934,10 +982,10 @@ static inode_t bind_entry_new_locked(struct fakefs_db *fs, inode_t gone, const c
         const struct host_identity *id, const struct stat *host) {
     char other[MAX_PATH];
     inode_t inode = 0;
-    enum bind_match match = bind_meta_find_locked(fs, gone, path, id, &inode, other);
+    enum bind_match match = bind_meta_find_locked(fs, gone, path, id, real, host->st_nlink == 1, &inode, other);
     if (match == BIND_NO_MATCH && !S_ISDIR(host->st_mode) && host->st_nlink > 1) {
         bind_meta_record_all_locked(fs);
-        match = bind_meta_find_locked(fs, gone, path, id, &inode, other);
+        match = bind_meta_find_locked(fs, gone, path, id, real, host->st_nlink == 1, &inode, other);
     }
     if (match != BIND_LIVE && real != NULL && strcmp(real, path) != 0 && bind_host_is(g_fakefs_mount, real, id)) {
         // Another spelling: the entry is that of the host's own.
@@ -1514,7 +1562,7 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
     }
     ino_t ino = path_unlink(fs, path);
     if (bound)
-        bind_names_drop_locked(fs, ino, &id);
+        bind_names_drop_locked(fs, ino, &id, NULL);
     bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
     if (!finished)
@@ -1548,7 +1596,7 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     fake_db_places_changed(fs);
     ino_t ino = path_unlink(fs, path);
     if (bound)
-        bind_names_drop_locked(fs, ino, &id);
+        bind_names_drop_locked(fs, ino, &id, NULL);
     bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
     if (!finished)
@@ -1618,9 +1666,9 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         db_rollback(fs);
         return err;
     }
-    bind_names_drop_locked(fs, moved, &src_id);
+    bind_names_drop_locked(fs, moved, &src_id, dst);
     if (covered != moved)
-        bind_names_drop_locked(fs, covered, &dst_id);
+        bind_names_drop_locked(fs, covered, &dst_id, flags & RENAME_EXCHANGE_ ? src : NULL);
     bool finished = removal_finish(fs, &removal, replaced);
     db_commit(fs);
     if (!finished)
@@ -1776,8 +1824,10 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
             inode = bind_mount_ensure_inode(fs, mount, path);
             if (inode != 0) {
                 db_begin_read(fs);
-                path_read_stat(fs, path, &ishstat, &inode);
+                bool made = path_read_stat(fs, path, &ishstat, &inode);
                 db_commit(fs);
+                if (!made)
+                    return _ENOENT; // removed meanwhile
                 int err = realfs.stat(mount, path, fake_stat);
                 if (err < 0)
                     return err;
@@ -1901,7 +1951,10 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
             inode = bind_mount_ensure_inode(fs, mount, path);
             if (inode != 0) {
                 db_begin_read(fs);
-                path_read_stat(fs, path, &ishstat, &inode);
+                if (!path_read_stat(fs, path, &ishstat, &inode)) {
+                    db_rollback(fs);
+                    return _ENOENT; // removed meanwhile
+                }
                 int denied = setattr_check(ishstat.uid, ishstat.gid, &attr);
                 if (denied < 0) {
                     db_rollback(fs);

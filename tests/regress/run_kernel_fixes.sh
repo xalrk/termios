@@ -785,6 +785,8 @@ host_check host_fakefs_nobind fakefs-nobind-ok pthread_rwlock_rdlock
 host_check host_bind_mount_link bind-mount-link-ok symlinkat
 # A file of a mounted folder is the same one with an earlier time.
 host_check host_bind_times bind-times-ok statx
+# A start with a copied meta.db leaves the files of a mounted folder alone.
+host_check host_bind_rebuild bind-rebuild-ok
 # Who owns a mounted folder, and that it changes once.
 host_check host_bind_owner bind-owner-ok
 host_check host_bind_unnamed bind-owner-ok platform_fd_get_path

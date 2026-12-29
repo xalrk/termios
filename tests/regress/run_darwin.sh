@@ -230,9 +230,24 @@ mounted_names() {
     test -e "$mac/names/PLAIN" || { echo 'note the disk tells names apart by case'; return 1; }
     spec="/mnt/plain=${mac#/private}/names/plain,/mnt/private=$mac/names/private,/mnt/tools=$mac/names/tools:ro"
     echo "mounted: $spec"
-    for session in 1 2; do
+    # What the volume does with the time a file was made (fs/fake.c, bind_set_times).
+    touch "$mac/names/born"
+    echo "made at $(stat -f %B "$mac/names/born")"
+    touch -t 200001010000 "$mac/names/born"
+    echo "made at $(stat -f %B "$mac/names/born") with a change in 2000"
+    for session in 1 2 3; do
         local folder name=host
         [ "$session" = 1 ] || name=next
+        if [ "$session" = 3 ]; then
+            name=third
+            for folder in plain private; do
+                mkdir "$mac/names/$folder/Docs"
+                echo 'new text' > "$mac/names/$folder/Docs/plan"
+                echo 'new text' > "$mac/names/$folder/moved" && mv "$mac/names/$folder/moved" "$mac/names/$folder/pair-b"
+            done
+            # Another inode number, as in a copied system.
+            cp "$ROOTFS/meta.db" "$ROOTFS/meta.copy" && mv "$ROOTFS/meta.copy" "$ROOTFS/meta.db"
+        fi
         for folder in plain private; do
             echo mac > "$mac/names/$folder/$name.txt"
             echo mac > "$mac/names/$folder/$name-$(printf 'caf\303\251')"
