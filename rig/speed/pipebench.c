@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         int n = argc > 2 ? atoi(argv[2]) : 0;
         if (!strcmp(argv[1], "4k")) through("4 KiB writes", 4096, 1024u << 20);
+        if (!strcmp(argv[1], "80")) through("80 byte writes", 80, 64u << 20);
         if (!strcmp(argv[1], "clock")) printf("%.0f\n", now() * 1e3);
         if (!strcmp(argv[1], "ping")) pingpong(n, 100000);
         return 0;

@@ -171,6 +171,39 @@ jobs:
             timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench $what > /dev/null 2>&1 || true
             $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -45 || true
           done; done
+  variants:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: ref
+        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: 734a410ec24fb646038f0a8ee3e83803c3196686, path: before}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev musl-tools
+          mkdir -p root/tmp root/proc root/dev
+          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
+          bash rig/variants.sh
+          for d in before new v-*; do (cd $d && make build-arm64-linux CC=clang > build.log 2>&1 || tail -20 build.log); done
+          for round in 1 2 3; do for d in before new v-*; do
+            echo "== $d"
+            for w in 80 80 80 4k "ping 0" "ping 1"; do timeout 60 $d/build-arm64-linux/ish -r root /pipebench $w; done
+          done; done
+      - continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends linux-tools-azure > /dev/null || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2> /dev/null | head -1)
+          for d in before new; do
+            echo "== $d profile"
+            timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench 80 > /dev/null 2>&1 || true
+            $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -50 || true
+          done
   mac-programs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
