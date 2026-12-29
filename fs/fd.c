@@ -38,10 +38,14 @@ struct fd *fd_retain(struct fd *fd) {
 
 int fd_close(struct fd *fd) {
     int err = 0;
+    // Read first: once this reference is gone another thread may drop the last
+    // one and free fd. A message that takes or gives up its hold in between
+    // has a reference of its own to drop later, which looks again.
+    unsigned in_messages = fd->ops == &socket_fdops ? atomic_load(&fd->scm_refs) : 0;
     unsigned left = --fd->refcount;
     // The last reference outside descriptor-passing messages is gone: the
     // socket may now be held only in a circle of messages.
-    if (left != 0 && left == atomic_load(&fd->scm_refs) && fd->ops == &socket_fdops)
+    if (left != 0 && left <= in_messages)
         sock_scm_collect();
     if (left == 0) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
