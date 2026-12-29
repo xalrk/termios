@@ -1,0 +1,471 @@
+// Calls the kernel hands to its host, where a Darwin host has another answer
+// than Linux: folders that shrink while they are read, appends at an offset,
+// large datagrams, connections that a signal interrupts, and accepted sockets.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int failures;
+#define CHECK(ok, what) do { if (!(ok)) { printf("FAIL %s (errno %d)\n", what, errno); failures++; } } while (0)
+
+static void on_signal(int sig) {
+    (void) sig;
+}
+
+static long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int tcp_listener(struct sockaddr_in *name, int backlog) {
+    socklen_t len = sizeof(*name);
+    *name = (struct sockaddr_in) {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(bind(fd, (struct sockaddr *) name, len) == 0 && listen(fd, backlog) == 0 &&
+            getsockname(fd, (struct sockaddr *) name, &len) == 0, "a listener");
+    return fd;
+}
+
+struct entry {
+    uint64_t ino;
+    int64_t off;
+    unsigned short reclen;
+    unsigned char type;
+    char name[];
+};
+
+// Removes what each small read of a folder names before the next read, the way
+// rm -r does.
+static void shrinking_folder(int files, size_t room) {
+    char name[64];
+    CHECK(mkdir("shrink", 0755) == 0, "a folder");
+    for (int i = 0; i < files; i++) {
+        snprintf(name, sizeof(name), "shrink/a-file-with-a-name-%05d", i);
+        close(open(name, O_CREAT | O_WRONLY, 0644));
+    }
+    int fd = open("shrink", O_RDONLY | O_DIRECTORY), removed = 0, twice = 0;
+    _Alignas(8) char data[2048];
+    long n;
+    while ((n = syscall(SYS_getdents64, fd, data, room)) > 0) {
+        for (long at = 0; at < n;) {
+            struct entry *entry = (void *) (data + at);
+            at += entry->reclen;
+            if (entry->name[0] == '.')
+                continue;
+            if (unlinkat(fd, entry->name, 0) == 0)
+                removed++;
+            else
+                twice++;
+        }
+    }
+    CHECK(n == 0, "the end of the folder");
+    CHECK(removed == files && twice == 0, "every file named once while the folder shrinks");
+    if (removed != files || twice)
+        printf("  %d of %d removed, %d named again\n", removed, files, twice);
+    close(fd);
+    CHECK(rmdir("shrink") == 0, "the folder is empty");
+}
+
+// telldir, seekdir, and rewinddir of a program.
+static void folder_positions(void) {
+    char name[64], names[202][32];
+    long at[202];
+    CHECK(mkdir("seek", 0755) == 0, "a folder");
+    for (int i = 0; i < 200; i++) {
+        snprintf(name, sizeof(name), "seek/%d", i);
+        close(open(name, O_CREAT | O_WRONLY, 0644));
+    }
+    DIR *dir = opendir("seek");
+    int n = 0;
+    struct dirent *entry;
+    for (;;) {
+        long here = telldir(dir);
+        if ((entry = readdir(dir)) == NULL || n == 202)
+            break;
+        at[n] = here;
+        snprintf(names[n++], 32, "%.31s", entry->d_name);
+    }
+    CHECK(n == 202 && entry == NULL, "every entry");
+    int wrong = 0;
+    for (int i = n - 1; i >= 0; i -= 7) {
+        seekdir(dir, at[i]);
+        entry = readdir(dir);
+        wrong += entry == NULL || strcmp(entry->d_name, names[i]) != 0;
+    }
+    CHECK(wrong == 0, "seekdir");
+    close(open("seek/new", O_CREAT | O_WRONLY, 0644));
+    rewinddir(dir);
+    bool new = false;
+    for (n = 0; (entry = readdir(dir)) != NULL; n++)
+        new |= strcmp(entry->d_name, "new") == 0;
+    CHECK(n == 203 && new, "rewinddir reads the folder again");
+    closedir(dir);
+    for (int i = 0; i < 200; i++) {
+        snprintf(name, sizeof(name), "seek/%d", i);
+        unlink(name);
+    }
+    unlink("seek/new");
+    CHECK(rmdir("seek") == 0, "the folder is empty");
+}
+
+// A folder whose path is longer than 1024 bytes, which is all Darwin has.
+static void long_path(void) {
+    char part[201], top[4096], name[4096];
+    memset(part, 'p', 200);
+    part[200] = '\0';
+    CHECK(getcwd(top, sizeof(top)) != NULL, "getcwd");
+    int made = 0;
+    while (made < 12 && mkdir(part, 0755) == 0 && chdir(part) == 0)
+        made++;
+    CHECK(made == 12, "a path of 2400 bytes");
+    CHECK(getcwd(name, sizeof(name)) != NULL && strlen(name) == strlen(top) + 12 * 201, "getcwd of it");
+    close(open("file", O_CREAT | O_WRONLY, 0644));
+    DIR *dir = opendir(".");
+    int n = 0;
+    struct dirent *entry;
+    while (dir != NULL && (entry = readdir(dir)) != NULL)
+        n += strcmp(entry->d_name, "file") == 0 || strcmp(entry->d_name, "..") == 0;
+    CHECK(n == 2, "read of it");
+    if (dir != NULL)
+        closedir(dir);
+    CHECK(rename("file", "other") == 0 && unlink("other") == 0, "a file in it");
+    for (; made > 0; made--)
+        CHECK(chdir("..") == 0 && rmdir(part) == 0, "leave it");
+    CHECK(getcwd(name, sizeof(name)) != NULL && strcmp(name, top) == 0, "back at the start");
+
+    // A folder that is gone.
+    CHECK(mkdir("gone", 0755) == 0, "a folder");
+    int fd = open("gone", O_RDONLY | O_DIRECTORY);
+    CHECK(rmdir("gone") == 0, "rmdir");
+    _Alignas(8) char data[512];
+    long got = syscall(SYS_getdents64, fd, data, sizeof(data));
+    CHECK(got == 0 || (got == -1 && errno == ENOENT), "read of a folder that is gone");
+    CHECK(openat(fd, "file", O_CREAT | O_WRONLY, 0644) == -1 && errno == ENOENT, "nothing is made in it");
+    CHECK(mkdir("gone", 0755) == 0 && openat(fd, "file", O_CREAT | O_WRONLY, 0644) == -1 && errno == ENOENT,
+            "nor in another one of its name");
+    close(fd);
+    CHECK(rmdir("gone") == 0, "the other one is empty");
+}
+
+// Linux appends whatever offset pwrite names, and leaves the position.
+static void append_at_offset(void) {
+    char data[16];
+    int fd = open("append", O_CREAT | O_RDWR | O_APPEND, 0644);
+    CHECK(write(fd, "abcdef", 6) == 6 && lseek(fd, 1, SEEK_SET) == 1, "a file for appending");
+    CHECK(pwrite(fd, "XY", 2, 0) == 2, "pwrite");
+    CHECK(lseek(fd, 0, SEEK_CUR) == 1, "the position stays");
+    CHECK(pread(fd, data, sizeof(data), 0) == 8 && memcmp(data, "abcdefXY", 8) == 0, "pwrite appends");
+    close(fd);
+    unlink("append");
+}
+
+static void datagrams(void) {
+    static char out[65507], in[65507];
+    struct sockaddr_in name = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(name);
+    int to = socket(AF_INET, SOCK_DGRAM, 0), from = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(bind(to, (struct sockaddr *) &name, len) == 0 && getsockname(to, (struct sockaddr *) &name, &len) == 0,
+            "a datagram socket");
+    memset(out, 'd', sizeof(out));
+    static const int sizes[] = {9217, 32768, 65507};
+    for (int i = 0; i < 3; i++) {
+        CHECK(sendto(from, out, sizes[i], 0, (struct sockaddr *) &name, len) == sizes[i], "a large datagram");
+        struct pollfd ready = {.fd = to, .events = POLLIN};
+        CHECK(poll(&ready, 1, 2000) == 1 && recv(to, in, sizeof(in), 0) == sizes[i], "arrives");
+    }
+    close(to);
+    close(from);
+}
+
+static void accepted_socket(void) {
+    struct sockaddr_in name;
+    int listener = tcp_listener(&name, 5), client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "a listener that does not wait");
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "a connection");
+    struct pollfd ready = {.fd = listener, .events = POLLIN};
+    poll(&ready, 1, 2000);
+    int served = accept(listener, NULL, NULL);
+    CHECK(served >= 0 && !(fcntl(served, F_GETFL) & O_NONBLOCK), "an accepted socket waits");
+    close(client);
+    close(served);
+
+    // A client that is gone again before the server gets to it.
+    client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "a connection");
+    struct linger reset = {.l_onoff = 1, .l_linger = 0};
+    CHECK(setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) == 0, "SO_LINGER");
+    close(client);
+    usleep(100000);
+    struct sockaddr_in peer = {0};
+    socklen_t len = sizeof(peer);
+    served = accept(listener, (struct sockaddr *) &peer, &len);
+    CHECK(served >= 0 && len == sizeof(peer) && peer.sin_family == AF_INET, "accept names a client that has gone");
+    int on = 1;
+    CHECK(setsockopt(served, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0, "an option of a reset connection");
+    char byte;
+    CHECK(read(served, &byte, 1) == -1 && errno == ECONNRESET, "read of a reset connection");
+    close(served);
+    close(listener);
+
+    struct sockaddr_un at = {.sun_family = AF_UNIX, .sun_path = "socket"};
+    listener = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    client = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(bind(listener, (struct sockaddr *) &at, sizeof(at)) == 0 && listen(listener, 5) == 0 &&
+            connect(client, (struct sockaddr *) &at, sizeof(at)) == 0, "a connection by name");
+    served = accept(listener, NULL, NULL);
+    CHECK(served >= 0 && !(fcntl(served, F_GETFL) & O_NONBLOCK), "an accepted unix socket waits");
+    close(served);
+    close(client);
+    close(listener);
+    unlink("socket");
+}
+
+static void linger_time(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct linger set = {.l_onoff = 1, .l_linger = 7}, got = {0};
+    socklen_t len = sizeof(got);
+    CHECK(setsockopt(fd, SOL_SOCKET, SO_LINGER, &set, sizeof(set)) == 0 &&
+            getsockopt(fd, SOL_SOCKET, SO_LINGER, &got, &len) == 0 && got.l_onoff && got.l_linger == 7, "SO_LINGER");
+    close(fd);
+}
+
+struct call {
+    int fd;
+    struct sockaddr_in name;
+    int first, first_error, second, second_error;
+    atomic_int done;
+};
+
+static void *connecting(void *arg) {
+    struct call *call = arg;
+    call->first = connect(call->fd, (struct sockaddr *) &call->name, sizeof(call->name));
+    call->first_error = errno;
+    if (call->first < 0) {
+        call->second = connect(call->fd, (struct sockaddr *) &call->name, sizeof(call->name));
+        call->second_error = errno;
+    }
+    call->done = 1;
+    return NULL;
+}
+
+// A listener with a full queue lets a connect wait. A signal whose handler has
+// SA_RESTART does not end the call; after one without it, connect called again
+// waits for the same connection.
+static void interrupted_connect(bool restart) {
+    struct sockaddr_in name;
+    int listener = tcp_listener(&name, 1), waiting[8];
+    for (int i = 0; i < 8; i++) {
+        waiting[i] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        connect(waiting[i], (struct sockaddr *) &name, sizeof(name));
+    }
+    usleep(100000);
+    struct sigaction action = {.sa_handler = on_signal, .sa_flags = restart ? SA_RESTART : 0};
+    sigaction(SIGUSR1, &action, NULL);
+    struct call call = {.fd = socket(AF_INET, SOCK_STREAM, 0), .name = name};
+    pthread_t thread;
+    pthread_create(&thread, NULL, connecting, &call);
+    usleep(200000);
+    CHECK(!call.done, "connect waits for room in the queue");
+    pthread_kill(thread, SIGUSR1);
+    usleep(100000);
+    fcntl(listener, F_SETFL, O_NONBLOCK);
+    for (long end = now_ms() + 15000; !call.done && now_ms() < end; usleep(10000)) {
+        int served = accept(listener, NULL, NULL);
+        if (served >= 0)
+            close(served);
+    }
+    CHECK(call.done, "connect ends");
+    if (!call.done)
+        _exit(1);
+    pthread_join(thread, NULL);
+    if (restart) {
+        CHECK(call.first == 0, "connect goes on after a handler with SA_RESTART");
+    } else {
+        CHECK(call.first == -1 && call.first_error == EINTR, "connect is interrupted");
+        CHECK(call.second == 0, "connect called again waits for the connection");
+    }
+    if (call.first != 0 && (restart || call.second != 0))
+        printf("  first %d (errno %d), second %d (errno %d)\n", call.first, call.first_error, call.second,
+                call.second_error);
+    for (int i = 0; i < 8; i++)
+        close(waiting[i]);
+    close(call.fd);
+    close(listener);
+}
+
+// A Unix socket whose connection is over is not connected again.
+static void connected_once(void) {
+    struct sockaddr_un first = {.sun_family = AF_UNIX, .sun_path = "first"};
+    struct sockaddr_un other = {.sun_family = AF_UNIX, .sun_path = "other"};
+    int one = socket(AF_UNIX, SOCK_STREAM, 0), two = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(bind(one, (struct sockaddr *) &first, sizeof(first)) == 0 && listen(one, 5) == 0 &&
+            bind(two, (struct sockaddr *) &other, sizeof(other)) == 0 && listen(two, 5) == 0, "two listeners");
+    int client = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *) &first, sizeof(first)) == 0, "a connection never accepted");
+    close(one);
+    CHECK(connect(client, (struct sockaddr *) &other, sizeof(other)) == -1 && errno == EISCONN,
+            "connect after the listener is gone");
+    close(client);
+    client = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *) &other, sizeof(other)) == 0, "another connection");
+    close(accept(two, NULL, NULL));
+    CHECK(connect(client, (struct sockaddr *) &other, sizeof(other)) == -1 && errno == EISCONN,
+            "connect after the peer is gone");
+    close(client);
+    close(two);
+    unlink("first");
+    unlink("other");
+
+    // A TCP socket that was refused may try again.
+    struct sockaddr_in name, nobody;
+    int listener = tcp_listener(&name, 5);
+    close(tcp_listener(&nobody, 1));
+    client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *) &nobody, sizeof(nobody)) == -1 && errno == ECONNREFUSED, "a refusal");
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "connect after a refusal");
+    close(client);
+    client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int started = connect(client, (struct sockaddr *) &name, sizeof(name));
+    CHECK(started == 0 || errno == EINPROGRESS, "connect without waiting");
+    struct pollfd ready = {.fd = client, .events = POLLOUT};
+    CHECK(poll(&ready, 1, 2000) == 1, "it is made");
+    if (started != 0)
+        CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "connect says so once");
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == -1 && errno == EISCONN, "and only once");
+    close(client);
+    close(listener);
+}
+
+// More open files than the host gives one process (10240 on Darwin), in four
+// processes of the guest: calls may fail, but what is there goes on, and all of
+// it works again afterwards.
+static void host_descriptors(void) {
+    int ready[2], leave[2];
+    CHECK(pipe(ready) == 0 && pipe(leave) == 0, "pipes");
+    pid_t child[4];
+    struct rlimit limit;
+    getrlimit(RLIMIT_NOFILE, &limit);
+    limit.rlim_cur = limit.rlim_max < 4096 ? limit.rlim_max : 4096;
+    close(open("file", O_CREAT | O_WRONLY, 0644));
+    for (int i = 0; i < 4; i++) {
+        child[i] = fork();
+        if (child[i] == 0) {
+            close(leave[1]);
+            setrlimit(RLIMIT_NOFILE, &limit);
+            for (int n = 0; n < 4000 && open("file", O_RDONLY) >= 0; n++)
+                ;
+            char byte = 0;
+            _exit(write(ready[1], &byte, 1) != 1 || read(leave[0], &byte, 1) != 0);
+        }
+    }
+    close(leave[0]);
+    char byte;
+    for (int i = 0; i < 4; i++)
+        CHECK(read(ready[0], &byte, 1) == 1, "a process with many files");
+    int failed = 0;
+    for (int i = 0; i < 20; i++) {
+        failed += mkdir("full", 0755) != 0;
+        failed += rename("file", "file2") != 0;
+        failed += rename("file2", "file") != 0;
+        struct stat info;
+        failed += stat("file", &info) != 0;
+        int fd = open("new", O_CREAT | O_RDWR, 0644), made[2];
+        failed += fd < 0;
+        close(fd);
+        failed += socketpair(AF_UNIX, SOCK_STREAM, 0, made) != 0;
+        if (failed == 0) {
+            close(made[0]);
+            close(made[1]);
+        }
+        unlink("new");
+        rmdir("full");
+        pid_t pid = fork();
+        if (pid == 0) {
+            execl("/bin/true", "true", (char *) NULL);
+            _exit(1);
+        }
+        if (pid > 0)
+            waitpid(pid, NULL, 0);
+    }
+    close(leave[1]);
+    for (int i = 0; i < 4; i++) {
+        int status = -1;
+        CHECK(waitpid(child[i], &status, 0) == child[i] && status == 0, "it ends well");
+    }
+    close(ready[0]);
+    close(ready[1]);
+    rename("file2", "file");
+    unlink("new");
+    rmdir("full");
+    CHECK(mkdir("after", 0755) == 0 && rmdir("after") == 0 && unlink("file") == 0, "files work again");
+}
+
+// A timer for each of many descriptors: each fires.
+static void many_timers(void) {
+    int timers[600], n = 0;
+    for (; n < 600; n++) {
+        timers[n] = timerfd_create(CLOCK_MONOTONIC, 0);
+        struct itimerspec at = {.it_value.tv_nsec = 200000000};
+        if (timers[n] < 0 || timerfd_settime(timers[n], 0, &at, NULL) < 0)
+            break;
+    }
+    CHECK(n == 600, "timers");
+    int fired = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t count = 0;
+        struct pollfd ready = {.fd = timers[i], .events = POLLIN};
+        fired += poll(&ready, 1, 3000) == 1 && read(timers[i], &count, 8) == 8 && count == 1;
+        close(timers[i]);
+    }
+    CHECK(fired == n, "each timer fires once");
+}
+
+int main(void) {
+    alarm(120);
+    char dir[] = "/tmp/edges-hostcalls-XXXXXX";
+    if (mkdtemp(dir) == NULL || chdir(dir) < 0) {
+        perror("a folder for the test");
+        return 1;
+    }
+    shrinking_folder(200, 2048);
+    shrinking_folder(1500, 2048);
+    shrinking_folder(600, 200);
+    folder_positions();
+    long_path();
+    append_at_offset();
+    datagrams();
+    accepted_socket();
+    linger_time();
+    interrupted_connect(true);
+    interrupted_connect(false);
+    connected_once();
+    many_timers();
+    host_descriptors();
+    CHECK(chdir("/") == 0 && rmdir(dir) == 0, "nothing else left");
+    if (failures == 0)
+        puts("edges_hostcalls: ok");
+    return failures != 0;
+}
