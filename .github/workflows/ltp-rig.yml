@@ -55,16 +55,22 @@ jobs:
           mkdir -p root/tmp root/proc root/dev
           musl-gcc -O1 -static -Wall -pthread rig/call_sequences.c -o root/call_sequences
           musl-gcc -O1 -static -Wall rig/random_calls.c -o root/random_calls
+          musl-gcc -O1 -static -Wall rig/cut.c -o root/cut
+          musl-gcc -O1 -static -Wall -pthread rig/edges_fuzz.c -o root/edges_fuzz
           tar --owner=0 --group=0 --numeric-owner -C root -cf root.tar .
           for i in 0 1 2 3; do mkdir -p "native$i"; out/fakefsify root.tar "$PWD/fake$i"; done
+          for program in cut edges_fuzz; do
+            echo "== $program on Linux"; root/$program || true
+            echo "== $program in the emulator"; timeout 60 out/ish -f "$PWD/fake0" /$program || echo "exit $?"
+          done
       - if: ${{ !startsWith(matrix.world, 'random') }}
         run: |
           sudo unshare -p -f --mount-proc --kill-child python3 rig/call_sequences.py \
             --native "unshare -i sh -c 'cd $PWD/native{} && exec $PWD/root/call_sequences \"\$@\"' x" \
             --guest "$PWD/out/ish -f $PWD/fake{} /call_sequences" \
-            --workers 4 --output cases ${{ matrix.world }} > report.txt 2>&1 || true
+            --workers 4 --output cases --record expected.txt ${{ matrix.world }} > report.txt 2>&1 || true
           tail -60 report.txt
-          mkdir -p logs && mv report.txt logs/ && (sudo mv cases logs/ || true)
+          mkdir -p logs && mv report.txt logs/ && (sudo mv cases expected.txt logs/ || true)
       - if: ${{ startsWith(matrix.world, 'random') }}
         run: |
           arguments='${{ matrix.world }}'

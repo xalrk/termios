@@ -1,0 +1,109 @@
+// What random sequences of calls showed to differ from Linux.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+
+static int failures;
+#define CHECK(ok, what) do { if (!(ok)) { printf("FAIL %s (errno %d)\n", what, errno); failures++; } } while (0)
+
+// Neither has a time or a period before one is set, also where an earlier
+// timer was in memory.
+static void new_timers(void) {
+    int clean = 1;
+    for (int i = 0; i < 200; i++) {
+        struct itimerspec value = {.it_interval = {1000 + i, 5}, .it_value = {1000, 7}}, got;
+        int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+        memset(&got, 1, sizeof(got));
+        if (fd < 0 || timerfd_gettime(fd, &got) < 0 || got.it_interval.tv_sec != 0 || got.it_interval.tv_nsec != 0 ||
+                got.it_value.tv_sec != 0 || got.it_value.tv_nsec != 0)
+            clean = 0;
+        timerfd_settime(fd, 0, &value, NULL);
+        close(fd);
+        timer_t timer;
+        struct sigevent none = {.sigev_notify = SIGEV_NONE};
+        memset(&got, 1, sizeof(got));
+        if (timer_create(CLOCK_MONOTONIC, &none, &timer) < 0) {
+            clean = 0;
+            continue;
+        }
+        if (timer_gettime(timer, &got) < 0 || got.it_interval.tv_sec != 0 || got.it_value.tv_sec != 0)
+            clean = 0;
+        timer_settime(timer, 0, &value, NULL);
+        timer_delete(timer);
+    }
+    CHECK(clean, "a new timer has no time and no period");
+}
+
+// vmsplice with SPLICE_F_NONBLOCK puts into a named pipe what there is room
+// for, though the descriptor itself would wait.
+static void full_fifo(void) {
+    char folder[] = "/tmp/edges-fuzz-XXXXXX", path[64];
+    CHECK(mkdtemp(folder) != NULL, "mkdtemp");
+    snprintf(path, sizeof(path), "%s/fifo", folder);
+    CHECK(mkfifo(path, 0600) == 0, "mkfifo");
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    static char data[200000], back[200000];
+    for (size_t i = 0; i < sizeof(data); i++)
+        data[i] = i * 7 + i / 251;
+    struct iovec iov[2] = {{data, 1000}, {data + 1000, sizeof(data) - 1000}};
+    alarm(20);
+    ssize_t put = vmsplice(fd, iov, 2, SPLICE_F_NONBLOCK);
+    CHECK(put > 0 && put < (ssize_t) sizeof(data), "vmsplice of more than a named pipe holds");
+    CHECK(vmsplice(fd, iov, 2, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN, "vmsplice into a full named pipe");
+    ssize_t got = 0, n;
+    while (got < put && (n = read(fd, back + got, put - got)) > 0)
+        got += n;
+    CHECK(got == put && !memcmp(back, data, got), "what vmsplice put into a named pipe");
+    alarm(0);
+    close(fd);
+    unlink(path);
+    rmdir(folder);
+}
+
+// POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
+// eventfds; a socket has POLLWRBAND too.
+static int polled(int fd, int events) {
+    struct pollfd one = {fd, events};
+    return poll(&one, 1, 0) == 1 ? one.revents : 0;
+}
+static void other_names(void) {
+    int p[2], sv[2], number = eventfd(1, 0), ep = epoll_create1(0);
+    CHECK(pipe(p) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "pipe and socketpair");
+    CHECK(polled(p[0], POLLRDNORM) == 0, "POLLRDNORM of an empty pipe");
+    CHECK(polled(p[1], POLLWRNORM | POLLWRBAND) == POLLWRNORM, "POLLWRNORM of a pipe");
+    CHECK(polled(sv[0], POLLRDNORM | POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of a socket");
+    CHECK(polled(number, POLLRDNORM | POLLWRNORM) == 0, "POLLRDNORM of an eventfd");
+    struct epoll_event event = {.events = EPOLLRDNORM | EPOLLET};
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &event) == 0 && epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM of an empty pipe");
+    CHECK(write(p[1], "x", 1) == 1 && write(sv[1], "x", 1) == 1, "write");
+    CHECK(epoll_wait(ep, &event, 1, 1000) == 1 && event.events == EPOLLRDNORM, "EPOLLRDNORM of a pipe");
+    CHECK(epoll_wait(ep, &event, 1, 0) == 0, "EPOLLRDNORM with EPOLLET comes once");
+    CHECK(polled(p[0], POLLIN | POLLRDNORM | POLLRDBAND) == (POLLIN | POLLRDNORM), "POLLIN and POLLRDNORM");
+    CHECK(polled(p[0], POLLIN) == POLLIN, "POLLIN alone");
+    CHECK(polled(sv[0], POLLRDNORM) == POLLRDNORM, "POLLRDNORM of a socket");
+    struct pollfd two[2] = {{p[0], POLLRDNORM}, {p[0], POLLIN}};
+    CHECK(poll(two, 2, 0) == 2 && two[0].revents == POLLRDNORM && two[1].revents == POLLIN, "one pipe polled for either");
+    close(p[0]), close(p[1]), close(sv[0]), close(sv[1]), close(number), close(ep);
+}
+
+int main(void) {
+    other_names();
+    new_timers();
+    full_fifo();
+    if (failures == 0)
+        printf("edges_fuzz: ok\n");
+    return failures != 0;
+}
