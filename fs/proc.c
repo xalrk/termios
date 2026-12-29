@@ -4,6 +4,7 @@
 #include "kernel/fs.h"
 #include "fs/proc.h"
 #include "fs/path.h"
+#include "fs/poll.h"
 
 static int proc_lookup(const char *path, struct proc_entry *entry) {
     entry->meta = &proc_root;
