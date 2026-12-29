@@ -961,11 +961,6 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         unlock(&group->timers_lock);
         return _EAGAIN;
     }
-    if (user_put(timer_addr, timer_id)) {
-        unlock(&group->timers_lock);
-        return _EFAULT;
-    }
-
     struct posix_timer *timer = &group->posix_timers[timer_id];
     timer->timer_id = timer_id;
     atomic_store(&timer->missed, 0);
@@ -1000,6 +995,13 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         timer->thread_pid = sigev.tid;
     }
     unlock(&group->timers_lock);
+    // Not with the lock held: the write can wait for the address space.
+    if (user_put(timer_addr, timer_id)) {
+        lock(&group->timers_lock);
+        posix_timer_free(timer);
+        unlock(&group->timers_lock);
+        return _EFAULT;
+    }
     return 0;
 }
 

@@ -202,6 +202,7 @@ static void flush_deferred_frees(void) {
 void task_destroy(struct task *task) {
     list_remove(&task->siblings);
     pid_get(task->pid)->task = NULL;
+    seccomp_drop(task); // of one that never ran
 
     // Flush old deferred frees first — they've had time to quiesce.
     flush_deferred_frees();

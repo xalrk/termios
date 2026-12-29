@@ -337,7 +337,7 @@ struct tgroup {
     struct timer *itimer;
     struct cpu_timer *cpu_itimers[2]; // ITIMER_VIRTUAL and ITIMER_PROF
     struct cpu_timer *cpu_limit;      // RLIMIT_CPU
-#define TIMERS_MAX 16
+#define TIMERS_MAX 128
     struct posix_timer posix_timers[TIMERS_MAX];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
