@@ -432,6 +432,14 @@ static void advice(void) {
     at = anon(1, RW);
     FAILS(madvise(at, page, MADV_REMOVE), EINVAL, "private memory is not removed");
     munmap(at, page);
+    int fd = syscall(SYS_memfd_create, "removed", 0u);
+    char byte = 'r';
+    CHECK(ftruncate(fd, 2 * page) == 0 && pwrite(fd, &byte, 1, 0) == 1 && pwrite(fd, &byte, 1, page) == 1, "fill a file");
+    at = map_at(NULL, 2, RW, MAP_SHARED, fd, 0);
+    CHECK(madvise(at + page, page, MADV_REMOVE) == 0 && at[0] == 'r' && at[page] == 0 &&
+        pread(fd, &byte, 1, page) == 1 && byte == 0, "a page of a file can be removed");
+    munmap(at, 2 * page);
+    close(fd);
 }
 
 static void looking(void) {
@@ -522,14 +530,15 @@ static void stacks(void) {
     CHECK(faults(at + 530 * page, 1, SIGSEGV, SEGV_MAPERR), "and not over it");
 }
 
+// (Without stdio, whose buffer would count.)
 static size_t address_space(void) {
-    FILE *status = fopen("/proc/self/status", "r");
-    char line[256];
-    unsigned long kb = 0;
-    while (fgets(line, sizeof(line), status) != NULL && sscanf(line, "VmSize: %lu", &kb) != 1)
-        ;
-    fclose(status);
-    return kb * 1024;
+    char text[4096] = "";
+    int fd = open("/proc/self/status", O_RDONLY);
+    if (read(fd, text, sizeof(text) - 1) <= 0)
+        failures++;
+    close(fd);
+    char *size = strstr(text, "VmSize:");
+    return size != NULL ? strtoul(size + 7, NULL, 10) * 1024 : 0;
 }
 
 static void limits(void) {

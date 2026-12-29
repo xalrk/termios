@@ -14,7 +14,6 @@
 #include "kernel/mm.h"
 #include "kernel/memory_policy.h"
 #include "platform/platform.h"
-#include "asbestos/asbestos.h"
 
 extern struct dev_ops zero_dev;
 
@@ -822,7 +821,8 @@ static int madvise_fork(page_t start, pages_t pages, dword_t advice) {
     return err;
 }
 
-// MADV_REMOVE: shared memory loses its contents, for all who map it.
+// MADV_REMOVE: shared memory, or a part of a file mapped shared, loses its
+// contents for everyone. They become zeros here where Linux makes a hole.
 static int madvise_remove(page_t start, pages_t pages) {
     struct mem *mem = current->mem;
     int err = 0;
@@ -836,14 +836,18 @@ static int madvise_remove(page_t start, pages_t pages) {
         unsigned flags = pt_entry_flags(entry);
         if ((flags & P_LOCKED) || !(flags & P_SHARED))
             err = _EINVAL;
-        else if (!(flags & P_ANONYMOUS))
-            err = _EOPNOTSUPP; // no holes are made in files from here
         else if (!(flags & P_WRITE))
             err = _EACCES;
         if (err < 0 && err != _ENOMEM)
             break;
-        asbestos_invalidate_page(mem->mmu.asbestos, page);
-        memset((char *) entry->data->data + entry->offset, 0, PAGE_SIZE);
+        // Charges the page as any write does. One past the end of its file
+        // has nothing to lose.
+        static const char zeros[PAGE_SIZE];
+        void *at = mem_ptr(mem, page << PAGE_BITS, MEM_WRITE);
+        if (at != NULL)
+            host_copy_guarded(at, zeros, PAGE_SIZE);
+        else if (mem_take_charge_refusal())
+            err = _ENOMEM;
     }
     read_wrunlock(&mem->lock);
     return err;

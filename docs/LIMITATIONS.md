@@ -61,7 +61,8 @@ Some calls that exist answer less than Linux does:
 - extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. When an update of the app has no space left to add them to its database, setting one fails with `ENOSPC` until a later start of the app finds the space. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;
 - `vm.max_map_count` counts only mappings that do not touch each other, so a few more fit than on Linux;
-- `/proc/PID/pagemap` shows which pages are in memory, never where, for root too, and `MADV_REMOVE` works on shared anonymous memory only (`EOPNOTSUPP` for a file);
+- `/proc/PID/pagemap` shows which pages are in memory, never where, for root too;
+- `MADV_REMOVE` writes zeros into a file, whose storage stays;
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
 - a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
 - `EPOLLEXCLUSIVE` may wake more than one waiter.
