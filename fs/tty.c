@@ -19,7 +19,8 @@ struct tty_driver *tty_drivers[256] = {
 lock_t ttys_lock = LOCK_INITIALIZER;
 
 struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
-    struct tty *tty = malloc(sizeof(struct tty));
+    // Cleared: the packet mode of a pty master is off until it is asked for.
+    struct tty *tty = calloc(1, sizeof(struct tty));
     if (tty == NULL)
         return NULL;
 
