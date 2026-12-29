@@ -45,6 +45,13 @@ static inline bool page_message_allowed(struct page_messages *page, double now, 
 // a page that asks in a loop would otherwise keep the user from Close.
 #define PAGE_QUESTION_AGAIN_SECONDS 10
 
+// An answer given without showing the question comes this much later, so that
+// a page that asks in a loop does not keep the main thread busy.
+#define PAGE_QUESTION_UNSEEN_DELAY 0.25
+// OK works only after this long, as the buttons of the app's own permission
+// question: a tap meant for what was there before answers nothing.
+#define PAGE_QUESTION_OK_DELAY 0.6
+
 struct page_questions {
     bool showing;
     bool stopped;   // by the user, or because the sheet closed
