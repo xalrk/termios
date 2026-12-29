@@ -981,7 +981,12 @@ const TerminalBridgeHelpers = (() => {
         // ── Resizing ─────────────────────────────────────────────────────────────
         // xterm.js reflows by characters (pads included); lines printed as
         // plain output are laid out by words again.
+        let columns = term.cols;
         term.onResize(() => {
+            // Another height, as when the keyboard opens, moves no words.
+            if (term.cols === columns)
+                return;
+            columns = term.cols;
             if (state.enabled)
                 relayoutAll(true);
         });
