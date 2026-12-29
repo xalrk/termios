@@ -669,10 +669,9 @@ void pipe_set_stat(struct pipe *pipe, const struct statbuf *stat) {
 }
 
 int pipe_get_capacity(struct pipe *pipe) {
-    lock(&pipe->lock);
-    int size = (int) (pipe->limit * PIPE_PAGE_);
-    unlock(&pipe->lock);
-    return size;
+    // Without the lock: each read asks this, and would get in the way of the
+    // writer. The size may change a moment later in any case.
+    return (int) (__atomic_load_n(&pipe->limit, __ATOMIC_RELAXED) * PIPE_PAGE_);
 }
 
 int pipe_set_capacity(struct pipe *pipe, dword_t size) {
@@ -701,7 +700,7 @@ int pipe_set_capacity(struct pipe *pipe, dword_t size) {
         unlock(&pipe->lock);
         return err;
     }
-    pipe->limit = slots;
+    __atomic_store_n(&pipe->limit, slots, __ATOMIC_RELAXED);
     spares_fit(pipe);
     if (more > 0)
         notify(&pipe->writable);
