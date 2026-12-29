@@ -88,9 +88,11 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *replayData;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
-@property (nonatomic, copy) NSString *pendingSnapshot;
+// The text restored from the previous run, kept as long as all output since
+// is: a reloaded page shows it again above that output.
+@property (nonatomic, copy) NSString *snapshot;
 @property (nonatomic) TerminalMessageRelay *messageRelay;
-@property (nonatomic, copy) NSString *pendingSnapshotNote;
+@property (nonatomic, copy) NSString *snapshotNote;
 // Bumped when the web content process restarts, so a write still in flight
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
@@ -525,6 +527,9 @@ static CFAbsoluteTime spareCreated;
         NSUInteger drop = self.replayData.length - REPLAY_SIZE;
         [self.replayData replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
         self.replayTrimmed = YES;
+        // The text of the previous run came before what is gone now.
+        self.snapshot = nil;
+        self.snapshotNote = nil;
     }
 }
 
@@ -615,7 +620,7 @@ static CFAbsoluteTime spareCreated;
         _lineModeSent = -1;
         unlock(&_dataLock);
 #endif
-        [self flushPendingSnapshot];
+        [self showSnapshot];
         if (self.needsReplay) {
             self.needsReplay = NO;
             [self replayOutput];
@@ -832,19 +837,17 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
-    self.pendingSnapshot = snapshot;
-    self.pendingSnapshotNote = note;
+    self.snapshot = snapshot;
+    self.snapshotNote = note;
     if (self.loaded)
-        [self flushPendingSnapshot];
+        [self showSnapshot];
 }
 
 // Runs before the first output is sent to a newly loaded page.
-- (void)flushPendingSnapshot {
-    if (self.pendingSnapshot == nil)
+- (void)showSnapshot {
+    if (self.snapshot == nil)
         return;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.pendingSnapshot, self.pendingSnapshotNote ?: @""] options:0 error:nil];
-    self.pendingSnapshot = nil;
-    self.pendingSnapshotNote = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.snapshot, self.snapshotNote ?: @""] options:0 error:nil];
     if (json == nil)
         return;
     NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
