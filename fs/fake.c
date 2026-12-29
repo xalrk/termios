@@ -181,17 +181,43 @@ static bool host_path_within(const char *path, const char *dir) {
     return strncmp(path, dir, length) == 0 && (path[length] == '/' || path[length] == '\0');
 }
 
+/* What follows the host folder of a mount in a resolved host path, or NULL
+ * when the path is elsewhere. F_GETPATH resolves /var -> /private/var on iOS,
+ * so the path is also tried without its /private prefix. */
+static const char *bind_host_rest(const struct fakefs_bind_mount *entry, const char *resolved) {
+    if (host_path_within(resolved, entry->host_path))
+        return resolved + entry->host_path_len;
+    if (strncmp(entry->host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0 &&
+            host_path_within(resolved + 8, entry->host_path))
+        return resolved + 8 + entry->host_path_len;
+    return NULL;
+}
+
+static bool host_path_in_root(const char *resolved) {
+    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
+    return root != NULL && (host_path_within(resolved, root) ||
+            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
+            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8)));
+}
+
+bool fakefs_host_path_read_only(const char *resolved) {
+    if (bind_none() || host_path_in_root(resolved))
+        return false;
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++)
+        found = g_bind_mounts[i].active && g_bind_mounts[i].read_only &&
+            bind_host_rest(&g_bind_mounts[i], resolved) != NULL;
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
+}
+
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
     /* A host path inside the root filesystem's own data directory is a guest
      * path, also when a mounted folder contains that directory: mapping it to
      * the mount would move every guest file under the mount point, with the
      * mount's read-only flag and metadata. */
-    if (bind_none())
-        return false;
-    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    if (root != NULL && (host_path_within(resolved, root) ||
-            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
-            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8))))
+    if (bind_none() || host_path_in_root(resolved))
         return false;
     /* With nested or repeated host folders, the longest matching host path
      * names the mount the file was reached through. */
@@ -201,20 +227,11 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (!g_bind_mounts[i].active)
             continue;
-        int hlen = g_bind_mounts[i].host_path_len;
-        /* F_GETPATH resolves /var -> /private/var on iOS, so also try the
-         * resolved path without its /private prefix. */
-        const char *candidates[2] = {resolved, NULL};
-        if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0)
-            candidates[1] = resolved + 8;
-        for (int c = 0; c < 2; c++) {
-            const char *candidate = candidates[c];
-            if (candidate != NULL && hlen > best_len && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
-                    (candidate[hlen] == '/' || candidate[hlen] == '\0')) {
-                best = i;
-                best_len = hlen;
-                best_rest = candidate + hlen;
-            }
+        const char *rest = bind_host_rest(&g_bind_mounts[i], resolved);
+        if (rest != NULL && g_bind_mounts[i].host_path_len > best_len) {
+            best = i;
+            best_len = g_bind_mounts[i].host_path_len;
+            best_rest = rest;
         }
     }
     bool fits = false;
@@ -333,6 +350,10 @@ static bool is_under_readonly_bind_mount(const char *path) {
     int i = bind_find_locked(cmp_path, true);
     pthread_rwlock_unlock(&g_bind_lock);
     return i >= 0;
+}
+
+bool fakefs_path_read_only(const char *path) {
+    return is_under_readonly_bind_mount(path);
 }
 
 /* True when path is a bind mount point or, with ancestors, a directory that
