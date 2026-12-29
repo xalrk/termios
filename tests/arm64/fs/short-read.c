@@ -432,7 +432,13 @@ static void past_eof(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    buf = malloc(BIG);
+    // Low in memory: Linux refuses a count whose end lies past the top of the
+    // address space, and malloc's place can be less than 4 GiB below it.
+    buf = mmap((void *) 0x200000000, BIG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buf == MAP_FAILED) {
+        perror("a buffer");
+        return 1;
+    }
     pipes();
     sockets();
     files();
