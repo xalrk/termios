@@ -14,12 +14,25 @@ const log = (...a) => console.log(...a);
   const cat = cp.spawn('cat'); let got = 0; cat.stdout.on('data', d => got += d.length); cat.stdin.end(Buffer.alloc(3000000)); await new Promise(r => cat.on('close', r)); log(got);
   const f = cp.fork('./child.js'); f.send({n: 1}); log(await new Promise(r => f.on('message', r))); f.disconnect(); await new Promise(r => f.on('exit', r));
   const s = http.createServer((q, r) => { r.end('hi ' + q.url); }); await new Promise(r => s.listen(0, '127.0.0.1', r));
-  log(await (await fetch(`http://127.0.0.1:${s.address().port}/x`)).text()); s.closeAllConnections(); await new Promise(r => s.close(r));
+  log(await new Promise(r => http.get({port: s.address().port, path: '/x'}, m => m.on('data', b => r(String(b)))))); s.closeAllConnections(); await new Promise(r => s.close(r));
   await new Promise(r => net.connect(1, '127.0.0.1').on('error', e => { log(e.code); r(); }));
   const u = net.createServer(c => c.pipe(c)); await new Promise(r => u.listen('/tmp/n/sock', r)); const c = net.connect('/tmp/n/sock'); c.write('ping'); log(String(await new Promise(r => c.once('data', r)))); c.end(); await new Promise(r => u.close(r));
   await new Promise(r => net.createServer().listen('/no/such/dir', () => {}).on('error', e => { log(e.code); r(); }));
   const d = dgram.createSocket('udp4'); await new Promise(r => d.bind(0, '127.0.0.1', r)); d.setMulticastTTL(3); d.setTTL(9); d.setBroadcast(true); log(d.getRecvBufferSize() > 0); d.send('dg', d.address().port, '127.0.0.1'); log(String(await new Promise(r => d.once('message', r)))); d.close();
   process.on('SIGUSR2', () => log('usr2')); process.kill(process.pid, 'SIGUSR2'); await new Promise(r => setTimeout(r, 100));
+  const dg = async (type, host) => {
+    const a = dgram.createSocket({type, reuseAddr: true}), b = dgram.createSocket(type); await new Promise(r => a.bind(0, host, r)); await new Promise(r => b.bind(0, host, r));
+    const got = []; const done = new Promise(r => a.on('message', (m, i) => { got.push(m.length + ':' + i.family + ':' + (i.port === b.address().port)); if (got.length === 4) r(); }));
+    for (const m of [Buffer.alloc(0), Buffer.alloc(9000, 1), [Buffer.from('ab'), Buffer.from('cd')]]) await new Promise((r, j) => b.send(m, a.address().port, host, e => e ? j(e) : r()));
+    await new Promise(r => b.connect(a.address().port, host, r)); b.send('connected'); log(b.remoteAddress().address); await done; log(got.join());
+    b.disconnect(); log(await new Promise(r => b.send(Buffer.alloc(70000), a.address().port, host, e => r(e && e.code)))); a.setSendBufferSize(20000); log(a.getSendBufferSize() > 0); a.close(); b.close(); };
+  await dg('udp4', '127.0.0.1'); await dg('udp6', '::1');
+  const lone = dgram.createSocket('udp4'); await new Promise(r => lone.connect(9, '127.0.0.1', r)); lone.send('x'); log(await new Promise(r => { lone.on('error', e => r(e.code)); setTimeout(r, 1000, 'silence'); })); lone.close();
+  const order = []; for (const n of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGWINCH', 'SIGCONT', 'SIGUSR2', 'SIGPIPE', 'SIGALRM']) process.once(n, (w, k) => order.push(w + k)); log(process.kill(process.pid, 0));
+  for (const n of ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGWINCH', 'SIGCONT', 'SIGPIPE', 'SIGALRM']) { process.kill(process.pid, n); await new Promise(r => setTimeout(r, 30)); } log(order.join()); process.removeAllListeners('SIGUSR2');
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGKILL', 'SIGHUP', 'SIGQUIT']) { const k = cp.spawn('sleep', ['20']); k.kill(sig); log(await new Promise(r => k.on('exit', (code, by) => r(code + ' ' + by)))); }
+  const own = cp.spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => { console.log("cleaned up"); process.exit(7); }); setInterval(() => {}, 1000); console.log("ready")']); let said = ''; own.stdout.on('data', x => { said += x; if (String(x).includes('ready')) own.kill('SIGTERM'); }); log(await new Promise(r => own.on('close', (code, by) => r(code + ' ' + by))), said.trim().replace(/\n/g, ' '));
+  log(await new Promise(r => cp.exec('sleep 20', {timeout: 200}, e => r(e.killed + ' ' + e.signal)))); const st2 = cp.spawn('sleep', ['20']); st2.kill('SIGSTOP'); st2.kill('SIGCONT'); st2.kill(); log(await new Promise(r => st2.on('exit', (c, by) => r(by)))); try { process.kill(999999, 0); } catch (e) { log(e.code); }
   const {Worker} = require('worker_threads'); const wk = new Worker('require("worker_threads").parentPort.postMessage(42)', {eval: true}); log(await new Promise(r => wk.on('message', r)));
   log((await fs.promises.readFile('/proc/self/stat', 'utf8')).split(' ').length); log(os.cpus().length > 0, os.networkInterfaces().lo[0].address, os.userInfo().username);
   fs.symlinkSync('g', 'sl'); log(fs.readlinkSync('sl'), fs.realpathSync('sl')); const fd = fs.openSync('g', 'r+'); fs.ftruncateSync(fd, 2); fs.fdatasyncSync(fd); fs.futimesSync(fd, 1, 2); log(fs.fstatSync(fd).mtimeMs, fs.readFileSync('g', 'utf8')); fs.closeSync(fd);

@@ -124,6 +124,9 @@ jobs:
           sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
           sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
+      - name: New files in another group's folder, on Linux as root
+        working-directory: src
+        run: musl-gcc -static -O1 -o "$RUNNER_TEMP/ep" tests/regress/edges_programs.c && sudo "$RUNNER_TEMP/ep" groups
       - name: Fixes
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
@@ -157,6 +160,7 @@ jobs:
           for i in 1 2 3; do out/fakefsify root.tar "$RUNNER_TEMP/fakefs$i"; done
           rm root.tar; sudo mount --rbind /dev "$work/dev"; df -h /
       - name: Programs
+        env: {MODULES: "test_os test_posix test_stat test_shutil test_tempfile test_tarfile"}
         run: python3 rig/programs.py "$RUNNER_TEMP/root" "$PWD/out/ish" "$RUNNER_TEMP"/fakefs[123] -- logs | tee summary.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
