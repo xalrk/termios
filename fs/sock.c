@@ -2299,6 +2299,12 @@ static ssize_t datagram_length(struct fd *sock, int flags) {
     return 0;
 }
 
+// A TCP receive with MSG_TRUNC throws the bytes away: the guest's buffer stays
+// as it is, and a Linux host leaves ours unwritten too.
+static bool receive_discards(struct fd *sock, dword_t flags) {
+    return (flags & MSG_TRUNC_) && sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_;
+}
+
 static ssize_t host_recvfrom(struct fd *sock, void *buffer, size_t size, int flags, void *addr, socklen_t *len) {
     ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
@@ -2430,7 +2436,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     }
 
     // With MSG_TRUNC the length may be more than there was room for.
-    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res < len ? (size_t) res : len)) {
+    if (res > 0 && !receive_discards(sock, flags) &&
+            user_write(buffer_addr, buffer, (size_t) res < len ? (size_t) res : len)) {
         free(buffer);
         return _EFAULT;
     }
@@ -3580,7 +3587,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     // msg_iovec (changed)
     // copy as many bytes as were received, according to the return value
     size_t n = res;
-    if (res < 0)
+    if (res < 0 || receive_discards(sock, flags))
         n = 0;
     for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
         size_t chunk_size = msg_iov[i].iov_len;
@@ -3616,7 +3623,11 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
             if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
                 continue;
+            // Of a message that was cut, no more than what came.
+            size_t came = (size_t) ((char *) msg.msg_control + msg.msg_controllen - (char *) CMSG_DATA(cmsg));
             size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            if (count > came / sizeof(int))
+                count = came / sizeof(int);
             for (size_t i = 0; i < count; i++) {
                 int host_fd;
                 memcpy(&host_fd, CMSG_DATA(cmsg) + i * sizeof(int), sizeof(int));

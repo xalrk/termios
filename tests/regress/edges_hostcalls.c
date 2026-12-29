@@ -400,6 +400,41 @@ static void connected_once(void) {
     close(listener);
 }
 
+// On TCP, MSG_TRUNC throws the bytes away and leaves the buffer as it is. Never
+// is more written than there is room for, whichever call it is.
+static void cut_receives(void) {
+    char out[5000], in[64];
+    memset(out, 'x', sizeof(out));
+    struct sockaddr_in name;
+    int listener = tcp_listener(&name, 5), client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *) &name, sizeof(name)) == 0, "a connection");
+    int server = accept(listener, NULL, NULL);
+    CHECK(send(client, "0123456789", 10, 0) == 10, "ten bytes");
+    memset(in, '.', sizeof(in));
+    CHECK(recv(server, in, 4, MSG_TRUNC) == 4 && memcmp(in, "....", 4) == 0, "four thrown away");
+    struct iovec room = {in, 2};
+    struct msghdr message = {.msg_iov = &room, .msg_iovlen = 1};
+    CHECK(recvmsg(server, &message, MSG_TRUNC) == 2 && memcmp(in, "..", 2) == 0, "two more");
+    CHECK(recv(server, in, sizeof(in), 0) == 4 && memcmp(in, "6789.", 5) == 0, "the rest");
+    close(client);
+    close(server);
+    close(listener);
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0, "a pair");
+    for (int i = 0; i < 4; i++)
+        CHECK(send(pair[0], out, sizeof(out), 0) == sizeof(out), "a datagram");
+    memset(in, '.', sizeof(in));
+    struct iovec parts[2] = {{in, 3}, {in + 8, 2}};
+    struct mmsghdr several[2] = {{.msg_hdr = {.msg_iov = parts, .msg_iovlen = 2}},
+            {.msg_hdr = {.msg_iov = parts, .msg_iovlen = 2}}};
+    CHECK(recvmmsg(pair[1], several, 2, MSG_TRUNC, NULL) == 2 && several[0].msg_len == sizeof(out) &&
+            several[1].msg_len == sizeof(out), "recvmmsg tells the whole lengths");
+    CHECK(memcmp(in, "xxx.....xx......", 16) == 0, "and writes what there is room for");
+    CHECK(read(pair[1], in, 5) == 5 && recv(pair[1], NULL, 0, MSG_TRUNC) == sizeof(out), "read, and no room at all");
+    close(pair[0]);
+    close(pair[1]);
+}
+
 static void *slow_reader(void *arg) {
     static char data[65536];
     long total = 0;
@@ -679,6 +714,7 @@ int main(void) {
     interrupted_connect(true);
     interrupted_connect(false);
     connected_once();
+    cut_receives();
     sends();
     full_receiver();
     full_unix_queue();
