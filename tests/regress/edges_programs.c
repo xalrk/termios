@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1415,7 +1416,7 @@ static void self(void) {
     static const struct { const char *path, *part; } files[] = {
         {"/proc/filesystems", "nodev\tproc\n"}, {"/proc/self/mounts", " /proc proc "}, {"/proc/self/mountinfo", " - proc "},
         {"/proc/mounts", " / "}, {"/proc/meminfo", "SwapFree:"},
-        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "},
+        {"/proc/meminfo", "Buffers:"}, {"/proc/cpuinfo", "processor\t: 0\n"}, {"/proc/stat", "\nbtime "}, {"/proc/stat", "\ncpu0 "}, {"/proc/stat", "\nprocs_running "},
         {"/proc/version", "Linux version "}, {"/proc/uptime", "."}, {"/proc/loadavg", "/"},
         {"/proc/self/limits", "Max open files "}, {"/proc/self/limits", "Max core file size "}, {"/proc/self/cgroup", "::/"},
         {"/proc/net/dev", "    lo:"},
@@ -1437,6 +1438,21 @@ static void self(void) {
     for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
         CHECK(number(numbers[i].path) >= numbers[i].least, numbers[i].path);
     CHECK(sysconf(_SC_NPROCESSORS_ONLN) >= 1, "their number");
+    // The processors' times, which top and htop show: ten numbers in each line,
+    // and those of all together in the first.
+    unsigned long long ticks[2][11] = {{0}};
+    int shown = 0, whole = 1;
+    char *stats = strdup(slurp("/proc/stat")), *rest = NULL;
+    for (char *line = strtok_r(stats, "\n", &rest); line != NULL && strncmp(line, "cpu", 3) == 0; line = strtok_r(NULL, "\n", &rest), shown++) {
+        unsigned long long t[10];
+        whole &= sscanf(line + strcspn(line, " "), "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                t, t + 1, t + 2, t + 3, t + 4, t + 5, t + 6, t + 7, t + 8, t + 9) == 10;
+        for (int i = 0; whole && i < 10; i++)
+            ticks[shown > 0][10] += t[i];
+    }
+    free(stats);
+    CHECK(whole && shown == 1 + sysconf(_SC_NPROCESSORS_CONF) && ticks[0][10] > 0, "a line for each processor");
+    CHECK(ticks[1][10] >= ticks[0][10] * 98 / 100 && ticks[1][10] <= ticks[0][10] * 102 / 100 + 100, "which add up to the first");
     int fd = open("/proc/self/auxv", O_RDONLY);
     unsigned long pair[2], size = 0;
     while (fd >= 0 && read(fd, pair, sizeof(pair)) == sizeof(pair) && pair[0] != 0)
@@ -1454,12 +1470,25 @@ static void self(void) {
     stat("born", &a);
     CHECK(st.stx_ino == a.st_ino && st.stx_mtime.tv_sec == a.st_mtim.tv_sec && st.stx_mtime.tv_nsec == a.st_mtim.tv_nsec &&
             st.stx_ctime.tv_sec == a.st_ctim.tv_sec && st.stx_ctime.tv_nsec == a.st_ctim.tv_nsec, "as stat has it");
-    CHECK(!(st.stx_mask & 0x800) || st.stx_btime.tv_sec >= a.st_mtim.tv_sec - 2, "when it was made");
+    CHECK((st.stx_mask & 0x800) && st.stx_btime.tv_sec <= a.st_ctim.tv_sec && st.stx_btime.tv_sec >= a.st_ctim.tv_sec - 5, "when it was made");
+    struct timespec past[2] = {{.tv_sec = 1000000000}, {.tv_sec = 1000000000}};
+    WORKS(utimensat(AT_FDCWD, "born", past, 0), "an older time");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0xfff, &link) == 0 && link.stx_mtime.tv_sec == 1000000000 && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_sec == st.stx_btime.tv_sec && link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "does not change that");
+    CHECK(file_status(AT_FDCWD, "born", 0, 0x7ff, &link) == 0 && !(link.stx_mask & 0x800), "which was not asked for");
+    CHECK(file_status(AT_FDCWD, "/proc/self/status", 0, 0xfff, &link) == 0 && !(link.stx_mask & 0x800) && link.stx_btime.tv_sec == 0,
+            "a file that was never made");
+    fd = open("/dev/shm", O_TMPFILE | O_RDWR, 0600);
+    if (fd >= 0)
+        CHECK(file_status(fd, "", AT_EMPTY_PATH, 0xfff, &link) == 0 && (link.stx_mask & 0x800) &&
+                link.stx_btime.tv_sec >= st.stx_btime.tv_sec - 1, "when one in memory was made");
+    close(fd);
     WORKS(symlink("born", "alias"), "a link");
     CHECK(file_status(AT_FDCWD, "alias", AT_SYMLINK_NOFOLLOW, 0xfff, &link) == 0 && S_ISLNK(link.stx_mode) && link.stx_size == 4,
             "statx of a link");
     fd = open("born", O_RDONLY);
-    CHECK(file_status(fd, "", AT_EMPTY_PATH, 1, &link) == 0 && link.stx_ino == st.stx_ino, "statx by descriptor");
+    CHECK(file_status(fd, "", AT_EMPTY_PATH, 0x801, &link) == 0 && link.stx_ino == st.stx_ino && (link.stx_mask & 0x800) &&
+            link.stx_btime.tv_nsec == st.stx_btime.tv_nsec, "statx by descriptor");
     FAILS(file_status(fd, "", 0, 1, &link), ENOENT, "without the flag");
     FAILS(file_status(AT_FDCWD, "born", 0x100000, 1, &link), EINVAL, "an unknown flag");
     FAILS(file_status(AT_FDCWD, "born", 0, 0x80000000U, &link), EINVAL, "an unknown field");
@@ -1895,6 +1924,76 @@ static void terminals(void) {
     close(master);
 }
 
+// A new file in a folder that gives it a group its maker is not in.
+struct wanted { uint64_t flags, mode, resolve; };
+static void made(const char *dir, int way, mode_t mode, mode_t kept, const char *what) {
+    static const char *ways[] = {"creat", "openat2", "O_TMPFILE", "mknod", "mkfifo"};
+    char path[256], text[128];
+    snprintf(path, sizeof(path), "%s/new", dir);
+    int fd = -1, res = 0;
+    if (way == 0) {
+        fd = res = creat(path, mode);
+    } else if (way == 1) {
+        struct wanted how = {.flags = O_WRONLY | O_CREAT | O_EXCL, .mode = mode};
+        fd = res = syscall(437, AT_FDCWD, path, &how, sizeof(how));
+    } else if (way == 2) {
+        fd = res = open(dir, O_TMPFILE | O_RDWR, mode);
+        if (fd < 0 && errno == EOPNOTSUPP)
+            return;
+    } else {
+        res = mknod(path, (way == 3 ? S_IFREG : S_IFIFO) | mode, 0);
+    }
+    struct stat st = {0};
+    snprintf(text, sizeof(text), "%s of a file with %04o, %s", ways[way], (unsigned) mode, what);
+    CHECK(res >= 0 && (fd >= 0 ? fstat(fd, &st) : lstat(path, &st)) == 0 && (st.st_mode & 07777) == kept, text);
+    if (res >= 0 && (st.st_mode & 07777) != kept)
+        printf("  got %04o in %s\n", (unsigned) st.st_mode & 07777, dir);
+    if (fd >= 0)
+        close(fd);
+    unlink(path);
+}
+static void groups(void) {
+    if (geteuid() != 0)
+        return; // Only root can give a folder to another group.
+    static const char *places[] = {".", "/dev/shm", "/tmp"};
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        char dir[128], plain[128];
+        snprintf(dir, sizeof(dir), "%s/setgid.%d", places[i], getpid());
+        snprintf(plain, sizeof(plain), "%s/plain.%d", places[i], getpid());
+        if (mkdir(dir, 0777) != 0 || mkdir(plain, 0777) != 0)
+            continue;
+        WORKS(chown(dir, 0, 7) | chmod(dir, 02777) | chmod(plain, 0777), "a folder of another group");
+        pid_t pid = fork();
+        if (pid == 0) {
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(0, NULL) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "an ordinary user");
+            for (int way = 0; way < 5; way++) {
+                umask(0);
+                made(strrchr(dir, '/') + 1, way, 02777, 0777, "whose group is another");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which the group cannot run");
+                made(strrchr(plain, '/') + 1, way, 02777, 02777, "in the maker's own group");
+                umask(010);
+                made(strrchr(dir, '/') + 1, way, 02777, 0767, "whose umask takes the group's execution");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which had none, with that umask");
+            }
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files in a setgid folder");
+        pid = fork();
+        if (pid == 0) {
+            gid_t seven = 7;
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(1, &seven) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "a member");
+            umask(010);
+            for (int way = 0; way < 5; way++)
+                made(strrchr(dir, '/') + 1, way, 02777, 02767, "made by a member of the group");
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files of a member");
+        rmdir(dir), rmdir(plain);
+    }
+}
+
 static struct sockaddr_un unix_name(const char *path) {
     struct sockaddr_un name = {.sun_family = AF_UNIX};
     strcpy(name.sun_path, path);
@@ -2158,7 +2257,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"git", git}, {"sqlite", sqlite}, {"packages", packages}, {"processes", processes}, {"jobserver", jobserver},
         {"loops", loops}, {"watches", watches}, {"agents", agents}, {"network", network}, {"memory", memory}, {"self", self},
-        {"terminals", terminals}, {"records", records},
+        {"terminals", terminals}, {"records", records}, {"groups", groups},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (argc < 2 || strcmp(argv[1], parts[i].name) == 0)

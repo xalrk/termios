@@ -30,6 +30,9 @@ void realfs_clear_nonblock(int real_fd);
 struct stat;
 int realfs_host_openat(struct mount *mount, const char *path, int real_flags, int mode);
 int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st);
+// Fills in when the file was made, if that is wanted and known: fd is the file,
+// or -1 after realfs_host_lstat in the same thread.
+void realfs_birth_time(struct statbuf *to, const struct stat *host, int fd);
 // The host path of a guest path on a realfs or fakefs mount, for a host
 // program or service that takes paths: found with the same walk, and only
 // when the host's own name for what it opened is that path, so the path

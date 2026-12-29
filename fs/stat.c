@@ -34,6 +34,8 @@ struct stat_arm64 stat_convert_arm64(struct statbuf stat) {
     return arm64stat;
 }
 
+__thread bool stat_wants_btime;
+
 // The mount of what statx is asked for, and whether it is what is mounted.
 struct stat_mount {
     unsigned id;
@@ -167,12 +169,14 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
 
     struct statbuf stat = {};
     struct stat_mount seen = {0};
+    stat_wants_btime = (mask & STATX_BTIME_) != 0;
 
     // AT_FDCWD with "" names the working directory, which has no descriptor
     // here: it takes the path branch below as ".".
     if ((flags & AT_EMPTY_PATH_) && strcmp(path, "") == 0 && at != AT_PWD) {
         struct fd *fd = at;
         int err = fd->mount->fs->fstat(fd, &stat);
+        stat_wants_btime = false;
         if (err < 0)
             return err;
         char name[MAX_PATH + 1];
@@ -183,6 +187,7 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
         bool follow_links = !(flags & AT_SYMLINK_NOFOLLOW_);
         bool cwd = (flags & AT_EMPTY_PATH_) && path[0] == '\0';
         int err = statat(at, cwd ? "." : path, &stat, follow_links, &seen);
+        stat_wants_btime = false;
         if (err < 0)
             return err;
     }
@@ -191,6 +196,11 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
     struct statx_ statx = {};
     statx.mask = STATX_BASIC_STATS_ | STATX_MNT_ID_;
     statx.mnt_id = seen.id;
+    if ((mask & STATX_BTIME_) && stat.has_btime) {
+        statx.mask |= STATX_BTIME_;
+        statx.btime.sec = stat.btime;
+        statx.btime.nsec = stat.btime_nsec;
+    }
     statx.attributes_mask = STATX_ATTR_MOUNT_ROOT_;
     statx.attributes = seen.root ? STATX_ATTR_MOUNT_ROOT_ : 0;
     statx.blksize = stat.blksize;

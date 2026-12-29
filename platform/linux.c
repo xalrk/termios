@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/random.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -38,6 +39,21 @@ struct cpu_usage get_cpu_usage() {
     usage.system_ticks = system;
     usage.idle_ticks = idle;
     return usage;
+}
+
+unsigned get_cpu_usages(struct cpu_usage *usages, unsigned max) {
+    char line[1234];
+    unsigned count = 0;
+    FILE *f = fopen("/proc/stat", "r");
+    while (f != NULL && count < max && fgets(line, sizeof(line), f) != NULL && strncmp(line, "cpu", 3) == 0) {
+        struct cpu_usage *u = &usages[count];
+        if (sscanf(line, "cpu%*u %"SCNu64" %"SCNu64" %"SCNu64" %"SCNu64,
+                    &u->user_ticks, &u->nice_ticks, &u->system_ticks, &u->idle_ticks) == 4)
+            count++;
+    }
+    if (f != NULL)
+        fclose(f);
+    return count;
 }
 
 static uint64_t parse_proc_meminfo_kib(const char *name) {
@@ -188,4 +204,17 @@ void platform_set_thread_name(const char *name) {
 void platform_release_thread_memory_pressure(void) {
     // No portable Linux equivalent; glibc/musl release thread caches during
     // normal pthread teardown.
+}
+
+bool platform_birth_time(const struct stat *st, int dir, const char *name, struct timespec *birth) {
+#ifdef STATX_BTIME
+    struct statx found;
+    if (statx(dir, name != NULL ? name : "", AT_SYMLINK_NOFOLLOW | (name != NULL ? 0 : AT_EMPTY_PATH),
+                STATX_INO | STATX_BTIME, &found) == 0 &&
+            (found.stx_mask & STATX_BTIME) && found.stx_ino == st->st_ino && found.stx_btime.tv_sec > 0) {
+        *birth = (struct timespec) {.tv_sec = found.stx_btime.tv_sec, .tv_nsec = found.stx_btime.tv_nsec};
+        return true;
+    }
+#endif
+    return false;
 }
