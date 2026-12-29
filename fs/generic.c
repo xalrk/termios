@@ -124,6 +124,15 @@ int fd_write_hold(struct fd *fd) {
     return err;
 }
 
+int fd_write_hold_file(struct fd *fd) {
+    int err = fd_write_hold(fd);
+    if (err == 0 && !fd->writes_inode) {
+        err = inode_write_begin(fd->inode);
+        fd->writes_inode = err == 0;
+    }
+    return err;
+}
+
 void fd_mount_put(struct fd *fd) {
     if (fd->writes_inode)
         inode_write_end(fd->inode);
@@ -361,18 +370,11 @@ look_again:
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
         goto error;
     if (for_writing && S_ISREG(fd->type)) {
-        err = fd_write_hold(fd);
+        err = counts_writers(mount) ? fd_write_hold_file(fd) : fd_write_hold(fd);
+        if (err == 0 && !counts_writers(mount) && inode_is_executing(mount, stat.inode))
+            err = _ETXTBSY;
         if (err < 0)
             goto error;
-        if (counts_writers(mount)) {
-            err = inode_write_begin(fd->inode);
-            if (err < 0)
-                goto error;
-            fd->writes_inode = true;
-        } else if (inode_is_executing(mount, stat.inode)) {
-            err = _ETXTBSY;
-            goto error;
-        }
     }
     // Opened for writing by someone other than root: a set-user-ID or
     // set-group-ID program loses those bits now, before any write, mapping

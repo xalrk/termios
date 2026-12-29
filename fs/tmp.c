@@ -2429,8 +2429,6 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
         return ERR_PTR(_EROFS);
     if ((flags & O_NOATIME_) && !fs_superuser() && current->fsuid != stat.uid)
         return ERR_PTR(_EPERM);
-    if (writes && inode_is_executing(old->mount, stat.inode))
-        return ERR_PTR(_ETXTBSY);
     int err = access_check(&stat, ((flags & O_WRONLY_) ? 0 : AC_R) | (writes || (flags & O_TRUNC_) ? AC_W : 0));
     if (err < 0)
         return ERR_PTR(err);
@@ -2442,16 +2440,6 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->tmpfs.inode = tmp_inode_get(inode);
     fd->tmpfs.dir_pos = NULL;
     fd->tmpfs.flock = FLOCK_NONE;
-    if (writes && (flags & O_TRUNC_)) {
-        lock(&inode->lock);
-        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
-            err = _EPERM;
-        else
-            err = file_resize_locked(inode, 0);
-        if (err == 0)
-            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
-        unlock(&inode->lock);
-    }
     unlock(&fs->lock);
     mount_retain(old->mount);
     fd->mount = old->mount;
@@ -2463,8 +2451,22 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->flags = flags;
     inode_retain(old->inode);
     fd->inode = old->inode;
-    if (err == 0 && writes)
-        err = fd_write_hold(fd);
+    // Counted as open for writing before anything is changed: no program is
+    // started from the file from here on, and none runs from it (ETXTBSY).
+    if (writes || (flags & O_TRUNC_))
+        err = fd_write_hold_file(fd);
+    if (err == 0 && (flags & O_TRUNC_)) {
+        lock(&fs->lock);
+        lock(&inode->lock);
+        if ((inode->seals & F_SEAL_SHRINK_) && inode->stat.size != 0)
+            err = _EPERM;
+        else
+            err = file_resize_locked(inode, 0);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        unlock(&inode->lock);
+        unlock(&fs->lock);
+    }
     // As in generic_openat: opened for writing by someone other than root,
     // it loses its set-user-ID and set-group-ID bits.
     if (err == 0 && writes && !fs_superuser() && setattr_chown_mode(stat.mode) != stat.mode)
