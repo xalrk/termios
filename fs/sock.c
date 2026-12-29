@@ -563,7 +563,7 @@ static ssize_t host_sendmsg(struct fd *sock, const struct msghdr *message, int r
     assert(msg.msg_iovlen <= 1);
     msg.msg_iov = &rest;
     ssize_t done = 0;
-    long since = 0;
+    long since = 0, full_since = 0;
     for (;;) {
         ssize_t res = sendmsg(sock->real_fd, &msg, (real_flags & ~MSG_DONTWAIT) | HOST_MSG_NOW);
         if (res >= 0) {
@@ -575,6 +575,7 @@ static ssize_t host_sendmsg(struct fd *sock, const struct msghdr *message, int r
             // The control data went with the first part.
             msg.msg_control = NULL;
             msg.msg_controllen = 0;
+            full_since = 0;
             continue;
         }
         if (errno == EINTR && !sock_wait_over())
@@ -582,6 +583,19 @@ static ssize_t host_sendmsg(struct fd *sock, const struct msghdr *message, int r
         if (sock_send_again(sock, flags, &since))
             continue;
         if ((errno == EAGAIN || errno == EWOULDBLOCK) && !(flags & MSG_DONTWAIT_) && sock_host_waits(sock)) {
+            // The socket can have room when the one a datagram is for has none:
+            // the wait below is over at once then, so this makes a pause.
+            long limit = sock_get_timeout_ms(sock->real_fd, SO_SNDTIMEO), now = monotonic_ms();
+            if (full_since != 0) {
+                if (limit > 0 && now - full_since >= limit) {
+                    errno = EAGAIN;
+                    return done > 0 ? done : -1;
+                }
+                const struct timespec pause = {0, 1000000};
+                nanosleep(&pause, NULL);
+            } else {
+                full_since = now;
+            }
             errno = sock_host_wait(sock, true, false, SO_SNDTIMEO);
             if (errno == 0 && sock_revoked(sock))
                 errno = ENETDOWN;

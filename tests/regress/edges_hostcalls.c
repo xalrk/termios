@@ -449,6 +449,36 @@ static void sends(void) {
     close(pair[1]);
 }
 
+// A datagram for a receiver whose queue is full, from a socket not connected
+// to it: the wait ends with the socket's time, and does not use the processor.
+static void full_receiver(void) {
+    struct sockaddr_un name = {.sun_family = AF_UNIX, .sun_path = "full-receiver"};
+    unlink(name.sun_path);
+    int to = socket(AF_UNIX, SOCK_DGRAM, 0), from = socket(AF_UNIX, SOCK_DGRAM, 0);
+    CHECK(bind(to, (struct sockaddr *) &name, sizeof(name)) == 0, "a receiver");
+    char data[1000] = {0};
+    int sent = 0;
+    while (sent < 100000 && sendto(from, data, sizeof(data), MSG_DONTWAIT, (struct sockaddr *) &name,
+            sizeof(name)) == sizeof(data))
+        sent++;
+    CHECK(sent > 0 && errno == EAGAIN, "a full queue");
+    struct timeval limit = {.tv_usec = 300000};
+    setsockopt(from, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+    struct timespec before, after;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before);
+    long start = now_ms();
+    CHECK(sendto(from, data, sizeof(data), 0, (struct sockaddr *) &name, sizeof(name)) == -1 &&
+            errno == EAGAIN, "the time of the socket is over");
+    long took = now_ms() - start;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after);
+    long busy = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+    CHECK(took >= 250 && took < 5000, "after that time");
+    CHECK(busy < 200, "the wait is a wait");
+    close(from);
+    close(to);
+    unlink(name.sun_path);
+}
+
 static void *late_accept(void *arg) {
     usleep(300000);
     close(accept(*(int *) arg, NULL, NULL));
@@ -650,6 +680,7 @@ int main(void) {
     interrupted_connect(false);
     connected_once();
     sends();
+    full_receiver();
     full_unix_queue();
     many_timers();
     signal_at_the_door();
