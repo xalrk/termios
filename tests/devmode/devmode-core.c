@@ -311,15 +311,19 @@ static void test_tree(const char *project) {
     char *current_root = slurp(path, &length);
     CHECK(current_root != NULL);
     char *rule = strstr(current_root, "void FsRecordOverlayResult(");
+    // The iPhone build records through guest_overlay_record, which
+    // tests/imports/file_replace_test.c runs; the other build does it here.
+    CHECK(rule != NULL && strstr(rule, "guest_overlay_record(version, pending.UTF8String)") != NULL);
     char *write = strstr(current_root, "\"/ish/overlay-version\", [NSString");
     CHECK(rule != NULL && write != NULL && write > rule && strstr(write + 1, "\"/ish/overlay-version\", [NSString") == NULL);
-    char *skip = strstr(rule, "if (failedFiles.count > 0) {");
+    char *skip = strstr(rule, "if (pending != nil) {");
     CHECK(skip != NULL && skip < write && strstr(skip, "return;") < write);
-    // The overlay opens guest files only through that header.
+    // The overlay opens guest files only through that header and
+    // app/GuestFileReplace.h.
     CHECK(strstr(current_root, "generic_open(") == NULL);
     CHECK(strstr(current_root, "return guest_regular_read(path, buf, size);") != NULL);
-    CHECK(strstr(current_root, "guest_regular_write(path, buf, size, 0644, GUEST_FILE_NO_LINK)") != NULL);
-    CHECK(strstr(current_root, "guest_regular_write(path, buf, size, 0644, GUEST_FILE_REPLACE)") != NULL);
+    CHECK(strstr(current_root, "return guest_update_file_whole(path, buf, size, mode);") != NULL);
+    CHECK(strstr(current_root, "guest_regular_write(") == NULL);
     free(current_root);
     // The bundled front end is what app/terminal has.
     const char *const *lists[] = {dev_frontend_xterm_files, dev_frontend_ghostty_files, dev_frontend_fonts};

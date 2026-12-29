@@ -1887,6 +1887,10 @@ static int fakefs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     if (fstat(fd->real_fd, &host) < 0)
         return errno_map();
     stat_from_host(fake_stat, &host, fd->real_fd);
+#ifdef __APPLE__
+    if (S_ISDIR(host.st_mode) && realfs_dir_gone(fd))
+        fake_stat->nlink = 0;
+#endif
     return fakefs_fstat_entry(fd, fake_stat);
 }
 

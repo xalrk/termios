@@ -40,6 +40,9 @@
 
 static void scheduleSigningExpiryNotification(void);
 
+// Where the launch command can be changed, for messages about it.
+#define CHANGE_LAUNCH_COMMAND @"To change it, hold the Settings button for five seconds and edit Launch cmd."
+
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
 @end
@@ -97,10 +100,12 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
-// Sessions in a row that ended right after their start (SessionStart.h), and
+// Sessions in a row that ended by themselves (SessionStart.h), and
 // whether the next one runs plainShellCommand instead of the launch command.
-@property unsigned quickEnds;
+@property unsigned endsInRow;
 @property BOOL startsPlainShell;
+// The last start failed because its program could not be run.
+@property BOOL programNotRun;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -329,11 +334,29 @@ static const NSUInteger kMaximumSessions = 9;
 - (TerminalSession *)openSessionPreparing:(void (^)(TerminalSession *session))prepare {
     TerminalSession *session = nil;
     int err = [self startSession:&session preparing:prepare];
+    if (err < 0 && self.programNotRun && !self.startsPlainShell && [self plainShellCommand] != nil) {
+        // Once, so that there is a way to repair it. The same user's shell.
+        int launchError = err;
+        BOOL hadCommand = self.pendingStartCommand != nil;
+        self.startsPlainShell = YES;
+        err = [self startSession:&session preparing:^(TerminalSession *started) {
+            if (prepare)
+                prepare(started);
+            NSString *message = [NSString stringWithFormat:@"[The launch command could not be started (error %d), so this "
+                                 "is a plain shell (/bin/sh).%@ " CHANGE_LAUNCH_COMMAND "]\r\n", launchError,
+                                 hadCommand ? @" The command for this session was not run." : @""];
+            NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
+            [started.terminal sendOutput:utf8.bytes length:(int) utf8.length];
+        }];
+        self.startsPlainShell = NO;
+    }
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", err];
         if (err == _E2BIG)
             subtitle = @"The launch command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
+        else if (self.programNotRun)
+            subtitle = [NSString stringWithFormat:@"The launch command could not be started (error code %d). " CHANGE_LAUNCH_COMMAND, err];
         [self showMessage:@"could not start session" subtitle:subtitle];
         return nil;
     }
@@ -537,6 +560,7 @@ static void remember_started_pid(int pid) {
 #endif
 
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
+    self.programNotRun = NO;
     BOOL plain = self.startsPlainShell && [self plainShellCommand] != nil;
     NSArray<NSString *> *command = plain ? [self plainShellCommand] : linux_setup_launch_command();
     if (command.count == 0) {
@@ -587,12 +611,16 @@ static void remember_started_pid(int pid) {
     [envp appendBytes:"" length:1];
     err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
     if (err < 0) {
+        self.programNotRun = YES;
         discard_current_task();
         return err;
     }
     int pid = current->pid;
-    [self writeSessionStartFileForPid:pid];
+    // Only a login shell reads and removes that file.
+    if (!plain)
+        [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
+    session.plainShell = plain;
     if (prepare)
         prepare(session);
     [self.sessions addObject:session];
@@ -1395,23 +1423,26 @@ static BOOL previousRunEndedUncleanly(void) {
     NSLog(@"terminal session pid %d exited with code %d", pid, code);
     BOOL typed = session.terminal.userTyped;
     NSTimeInterval seconds = NSProcessInfo.processInfo.systemUptime - session.startUptime;
-    BOOL failed = session_start_failed(seconds, code, typed, self.quickEnds);
-    self.quickEnds = typed || seconds > SESSION_START_SECONDS ? 0 : self.quickEnds + 1;
+    BOOL failed = session_start_failed(seconds, code, typed, self.endsInRow);
+    self.endsInRow = session_ended_by_itself(seconds, code, typed) ? self.endsInRow + 1 : 0;
     [session.terminal destroy];
+    if (failed && session.plainShell)
+        [self showMessage:@"The plain shell ended too"
+                 subtitle:[NSString stringWithFormat:@"Exit code %d. " CHANGE_LAUNCH_COMMAND, session_exit_code(code)]];
     if (failed)
         [self keepFailedSession:session exitCode:session_exit_code(code)];
     else
         [self removeSession:session];
 }
 
-// Leaves the screen of a session that ended at once, with what it said, and
+// Leaves the screen of a session that ended by itself, with what it said, and
 // starts the next one only when the user asks: another would end the same way.
 - (void)keepFailedSession:(TerminalSession *)session exitCode:(int)code {
     session.startFailed = YES;
-    BOOL offersPlain = self.quickEnds > 1 && [self plainShellCommand] != nil;
+    BOOL offersPlain = self.endsInRow > 1 && [self plainShellCommand] != nil;
     // On the normal screen, with the normal keyboard.
     NSString *message = [NSString stringWithFormat:@"\x1b[?1049l\x1b[<99u\x1b[>4;0m\x1b[?25h\x1b[0m\r\n"
-                         "[The session ended at once (exit code %d). Press Enter to start it again%@.]\r\n",
+                         "[The session ended (exit code %d). Press Enter to start it again%@.]\r\n",
                          code, offersPlain ? @", or S for a plain shell (/bin/sh)" : @""];
     NSData *utf8 = [message dataUsingEncoding:NSUTF8StringEncoding];
     [session.terminal sendOutput:utf8.bytes length:(int) utf8.length];

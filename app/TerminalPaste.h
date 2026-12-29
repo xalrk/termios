@@ -79,6 +79,27 @@ static inline bool terminal_paste_needs_confirmation(const char *text, size_t le
     return false;
 }
 
+// Whether text is the sequence of one key and nothing else: Escape and a
+// character (Alt), ESC O and a letter, or ESC [ with numbers and a final
+// character, as arrows and function keys send. Never with a line break.
+static inline bool terminal_is_key_sequence(const char *text, size_t length) {
+    if (length < 2 || length > 16 || text[0] != '\x1b')
+        return false;
+    if (length == 2)
+        return text[1] >= 0x20 && text[1] <= 0x7e;
+    char final = text[length - 1];
+    if (text[1] == 'O')
+        return length == 3 && final >= 0x40 && final <= 0x7e;
+    if (text[1] != '[' || final < 0x40 || final > 0x7e)
+        return false;
+    for (size_t i = 2; i < length - 1; i++) {
+        if (!(text[i] >= '0' && text[i] <= '9') && text[i] != ';' && text[i] != ':' &&
+                !(i == 2 && length == 4 && text[i] == '['))
+            return false;
+    }
+    return true;
+}
+
 // Whether text a keyboard inserts gets the question of a paste: more than one
 // key's worth, with a line break or another control character in it. A single
 // Enter, Tab, Escape, or Delete is a key, and words are only text.
@@ -87,6 +108,8 @@ static inline bool terminal_insertion_is_paste(const char *text, size_t length) 
         return false;
     // One C1 control character alone, two bytes in UTF-8, is a key too.
     if (length == 2 && (unsigned char) text[0] == 0xc2)
+        return false;
+    if (terminal_is_key_sequence(text, length))
         return false;
     return terminal_paste_needs_confirmation(text, length);
 }

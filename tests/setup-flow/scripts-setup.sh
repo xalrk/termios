@@ -40,6 +40,34 @@ grep -q "sudo termios setup run-file $T/profiles/asks.sh\$" "$T/out" || fail "ru
 setup --dry-run apply asks || fail "dry run"
 grep -q 'the plan' "$T/out" || fail "dry run without a plan"
 
+# base offers root's present shell, whatever the user has.
+printf '#!/bin/sh\necho 0\n' > "$T/bin/id"
+cat > "$T/bin/awk" <<STUB
+#!/bin/sh
+last=
+for a in "\$@"; do last=\$a; done
+[ "\$last" != /etc/passwd ] || cd "$T"
+if [ "\$last" = /etc/passwd ]; then
+    n=\$#
+    while [ \$n -gt 1 ]; do set -- "\$@" "\$1"; shift; n=\$((n - 1)); done
+    shift
+    set -- "\$@" "$T/passwd"
+fi
+exec $(command -v awk) "\$@"
+STUB
+chmod +x "$T/bin/awk"
+offers() { # ROOT'S USER'S EXPECTED
+    printf 'root:x:0:0::/root:%s\nme:x:1000:1000::/home/me:%s\n' "$1" "$2" > "$T/passwd"
+    PATH="$T/bin:$PATH" TMPDIR="$T/tmp" TERMIOS_SETUP_TARGET_USER=me TERMIOS_SETUP_PROFILES="$SETUP/profiles" \
+        TERMIOS_SETUP_STATE_DIR="$T/state" sh "$SETUP/termios-setup" --dry-run --yes apply base > "$T/out" 2>&1 || :
+    grep -q "login shell: $3;" "$T/out" || fail "root has $1, the user $2: not $3"
+}
+offers /bin/ash /bin/ash ash
+offers /bin/sh /bin/zsh ash
+offers /bin/bash /bin/ash bash
+offers /bin/zsh /bin/bash zsh
+printf '#!/bin/sh\necho 1000\n' > "$T/bin/id"
+
 # The hint at login names the command that works for that user.
 if [ ! -e /var/lib/termios-setup/applied/base ]; then
     sed 's|/usr/local/bin/termios-setup|/bin/sh|' "$SETUP/overlay/termios-setup.sh" > "$T/hint.sh"

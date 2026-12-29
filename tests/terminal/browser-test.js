@@ -922,12 +922,6 @@ async function main() {
             const all = `${ESC}[?2004h${ESC}[?1003;1006h${ESC}[?1004h${ESC}[>1u${ESC}[>4;2m`;
             const on = JSON.stringify([true, 'any', true]), off = JSON.stringify([false, 'none', false]);
             await devtools.evaluate(`exports.setWriterToken('secret')`);
-            // Modes from before the first word are the running program's: a
-            // group it started and that ended takes nothing from it.
-            await write(`${all}${writer(300)}x${writer(400)}y${writer(300)}z`);
-            expectEqual(await modes(), on, 'the running program keeps its own');
-            await write(`${writer(100)}$ `);
-            expectEqual(await modes(), off, 'until the shell writes');
             // A program sets them all and is gone: the shell starts without.
             await write(`${writer(100)}${ESC}c$ ${writer(200)}${all}`);
             expectEqual(await modes(), on, 'set by the program');
@@ -946,6 +940,33 @@ async function main() {
             expectEqual(await modes(), JSON.stringify([true, 'none', false]), 'set at the prompt');
             await write(`${writer(200)}out${writer(100)}`);
             expectEqual(await modes(), JSON.stringify([true, 'none', false]), 'after another program ran');
+            // After a reload the restored modes belong to who wrote last.
+            const reload = async () => {
+                const prefix = await props('modePrefix');
+                await devtools.evaluate('window.__oldPage = true');
+                await devtools.send('Page.reload');
+                await waitFor('the page again', async () => await devtools.evaluate('window.__oldPage !== true && !!window.__messages').catch(() => false) &&
+                    (await named('load')).length > 0, 15000);
+                for (const key of Object.keys(last))
+                    delete last[key];
+                await devtools.evaluate(`exports.setWriterToken('secret')`);
+                await devtools.evaluate(`exports.replay('old output\\r\\n', ${JSON.stringify(prefix)})`);
+                await settle();
+            };
+            // The session's own process, as with exec tmux in ~/.profile.
+            await write(`${ESC}c${writer(100)}${all}`);
+            await reload();
+            expectEqual(await modes(), on, 'restored');
+            await write(`${writer(100)}more`);
+            expectEqual(await modes(), on, 'the session\'s own program keeps them');
+            // A program the shell started, and one that program started.
+            await write(`${ESC}c${writer(100)}$ ${writer(300)}${all}`);
+            await reload();
+            await write(`${writer(400)}y${writer(300)}z`);
+            expectEqual(await modes(), on, 'a running program keeps them');
+            await reload();
+            await write(`${writer(100)}$ `);
+            expectEqual(await modes(), off, 'the shell does not take over those of one that ended');
             await write(`${ESC}c`);
         });
 

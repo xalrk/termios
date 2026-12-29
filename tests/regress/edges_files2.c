@@ -23,6 +23,7 @@
 #include <sys/mount.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
@@ -875,15 +876,27 @@ static void names(void) {
     // Names are bytes: case, normal form and what is not UTF-8 all count.
     static const char *const all[] = {"case", "Case", "CASE", "caf\xc3\xa9", "cafe\xcc\x81", "\xff\xfe", "\xc3", "a\nb", "\\", "...", "stra\xc3\x9f" "e", "strasse"};
     enum { ALL = sizeof(all) / sizeof(all[0]) };
-    int fine = 1, found = 0;
+    int fine = 1, found = 0, kept = 0, has[ALL];
+    // The root file system of an iPhone keeps its names in APFS, which takes
+    // only UTF-8 and holds an accented letter for the same in either normal
+    // form (docs/LIMITATIONS.md). Case counts there as well.
+    struct utsname system;
+    uname(&system);
+    int apfs = strstr(system.release, "termios") != NULL && strcmp(place, "main") == 0;
     for (int i = 0; i < ALL; i++) {
         int fd = open(all[i], O_CREAT | O_EXCL | O_WRONLY, 0600);
+        has[i] = fd >= 0;
+        kept += has[i];
+        if (fd < 0 && apfs && (errno == EILSEQ ? all[i][0] == '\xff' || all[i][0] == '\xc3' : errno == EEXIST && i == 4)) {
+            printf("skip name %d: the host's file system does not keep it (%s)\n", i, strerror(errno));
+            continue;
+        }
         fine &= fd >= 0 && write(fd, all[i], strlen(all[i])) > 0;
         close(fd);
     }
     CHECK(fine, "names that differ in little");
     for (int i = 0; i < ALL; i++)
-        fine &= holds(all[i], all[i]);
+        fine &= !has[i] || holds(all[i], all[i]);
     CHECK(fine, "are different files");
     DIR *dir = opendir(".");
     struct dirent *entry;
@@ -892,11 +905,11 @@ static void names(void) {
             found += strcmp(entry->d_name, all[i]) == 0;
     }
     closedir(dir);
-    CHECK(found == ALL, "and listed as they are");
+    CHECK(found == kept, "and listed as they are");
     CHECK(rename("case", "cAse") == 0 && holds("cAse", "case") && access("case", F_OK) < 0 && holds("Case", "Case"), "renamed in case only");
     unlink("cAse");
     for (int i = 1; i < ALL; i++)
-        fine &= unlink(all[i]) == 0;
+        fine &= !has[i] || unlink(all[i]) == 0;
     CHECK(fine, "each deleted");
 }
 

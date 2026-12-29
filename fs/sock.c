@@ -2831,11 +2831,60 @@ static ssize_t host_recvfrom(struct fd *sock, void *buffer, size_t size, int fla
     receive_ends(sock, counted);
     return res >= 0 && (size_t) res == size && whole > res ? whole : res;
 }
+// MSG_TRUNC means nothing to a receive of Darwin (datagram_length).
+#ifdef __APPLE__
+#define HOST_RECEIVE_FLAGS ~MSG_TRUNC
+#else
+#define HOST_RECEIVE_FLAGS ~0
+#endif
+
+#ifdef __APPLE__
+// A read of a Unix stream ends on Linux with the bytes that descriptors were
+// sent with, and on Darwin before them if there were others in front.
+static ssize_t receive_to_descriptors(struct fd *sock, struct msghdr *msg, void *control, size_t control_len, ssize_t res) {
+    size_t got = (size_t) res;
+    while (msg->msg_controllen == 0) {
+        struct iovec rest[msg->msg_iovlen];
+        size_t skip = got, count = 0, room = 0;
+        for (size_t i = 0; i < (size_t) msg->msg_iovlen; i++) {
+            struct iovec part = msg->msg_iov[i];
+            size_t used = skip < part.iov_len ? skip : part.iov_len;
+            skip -= used;
+            if (part.iov_len == used)
+                continue;
+            rest[count++] = (struct iovec) {(char *) part.iov_base + used, part.iov_len - used};
+            room += part.iov_len - used;
+        }
+        if (room == 0)
+            break;
+        struct msghdr more = {.msg_iov = rest, .msg_iovlen = (int) count, .msg_control = control, .msg_controllen = (socklen_t) control_len};
+        ssize_t n = recvmsg(sock->real_fd, &more, MSG_DONTWAIT);
+        if (n <= 0)
+            break;
+        got += (size_t) n;
+        msg->msg_control = control;
+        msg->msg_controllen = more.msg_controllen;
+        msg->msg_flags |= more.msg_flags & MSG_CTRUNC;
+    }
+    return (ssize_t) got;
+}
+#endif
+
+// The error that Linux gives once, after the last byte, when the peer of a Unix
+// stream was closed without reading all it had been sent.
+static bool sock_take_reset(struct fd *sock) {
+    return atomic_load(&sock->socket.peer_reset) && atomic_exchange(&sock->socket.peer_reset, false);
+}
+
 static ssize_t host_recvmsg(struct fd *sock, struct msghdr *msg, int flags) {
     ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
-    ssize_t res = sock_is_records(sock) ? record_receive(sock, msg, flags) : recvmsg(sock->real_fd, msg, flags);
+    ssize_t res = sock_is_records(sock) ? record_receive(sock, msg, flags) : recvmsg(sock->real_fd, msg, flags & HOST_RECEIVE_FLAGS);
     receive_ends(sock, counted);
+#ifdef __APPLE__
+    // It gives back the flags of the call as well.
+    msg->msg_flags &= MSG_TRUNC | MSG_CTRUNC | MSG_EOR | MSG_OOB;
+#endif
     return res >= 0 && msg->msg_flags & MSG_TRUNC && whole > res ? whole : res;
 }
 
@@ -2960,6 +3009,10 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     if (res == 0 && len != 0 && sock_revoked(sock)) {
         free(buffer);
         return _ENETDOWN;
+    }
+    if (res == 0 && len != 0 && sock_take_reset(sock)) {
+        free(buffer);
+        return _ECONNRESET;
     }
 
     // With MSG_TRUNC the length may be more than there was room for.
@@ -3588,6 +3641,13 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             ret = errno_map();
             goto out;
         }
+#ifdef __APPLE__
+        // On is a bit of the socket's flags there, and 1 on Linux.
+        if (real_value_len == sizeof(dword_t) && ((level == IPPROTO_TCP && option == TCP_NODELAY_) ||
+                (level == SOL_SOCKET_ && (option == SO_REUSEADDR_ || option == SO_REUSEPORT_ || option == SO_KEEPALIVE_ ||
+                option == SO_BROADCAST_ || option == SO_OOBINLINE_ || option == SO_DONTROUTE_ || option == SO_TIMESTAMP_))))
+            *(dword_t *) value = *(dword_t *) value != 0;
+#endif
         value_len = real_value_len;
     }
 
@@ -4267,6 +4327,10 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         if (res < 0)
             err = errno_map();
     }
+#ifdef __APPLE__
+    if (res > 0 && sock->socket.domain == AF_LOCAL_ && sock->socket.type == SOCK_STREAM_ && !(flags & MSG_PEEK_))
+        res = receive_to_descriptors(sock, &msg, real_msg_control, sizeof(real_msg_control), res);
+#endif
     // The rest, for a caller who wants all of it.
     if (should_wait_rm && res > 0 && sock_waits_for_all(sock, flags)) {
         size_t skip = (size_t) res;
@@ -4290,6 +4354,10 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (res == 0 && sock_revoked(sock)) {
         res = -1;
         err = _ENETDOWN;
+    }
+    if (res == 0 && msg.msg_iovlen != 0 && msg_iov[0].iov_len != 0 && sock_take_reset(sock)) {
+        res = -1;
+        err = _ECONNRESET;
     }
     // don't return err quite yet, there are outstanding mallocs
 
@@ -4316,8 +4384,8 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         n -= chunk_size;
         free(msg_iov[i].iov_base);
     }
-    if (err < 0 && res >= 0)
-        return err;
+    // After a fault the descriptors that came are still to be released, or
+    // each such call would cost the app one of its own for good.
 
     // msg_control (changed): the guest descriptors named by the host
     // descriptors received, as many as fit; the rest are released and
@@ -4430,7 +4498,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     }
 
     // by now the iovecs and scm have been freed so we can return
-    if (res < 0)
+    if (err < 0)
         return err;
 
     // msg_name (changed)
@@ -4643,6 +4711,8 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
     // Woken by the shutdown that cut the socket off (end of file).
     if (err == 0 && size != 0 && sock_revoked(fd))
         return _ENETDOWN;
+    if (err == 0 && size != 0 && sock_take_reset(fd))
+        return _ECONNRESET;
     sock_translate_err(fd, &err);
     return err;
 }
@@ -4700,6 +4770,11 @@ static int sock_close(struct fd *fd) {
     if (sock_is_records(fd) && fd->fs_data != NULL)
         record_close(fd);
     struct fd *peer = fd->socket.unix_peer;
+#ifdef __APPLE__
+    int unread = 0;
+    if (peer != NULL && fd->socket.type == SOCK_STREAM_ && ioctl(fd->real_fd, FIONREAD, &unread) == 0 && unread > 0)
+        atomic_store(&peer->socket.peer_reset, true);
+#endif
     if (peer != NULL)
         peer->socket.unix_peer = NULL;
     if (fd->socket.unix_connect_token != 0)

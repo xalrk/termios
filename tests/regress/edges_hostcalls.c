@@ -697,6 +697,46 @@ static void signal_at_the_door(void) {
     unlink("lock");
 }
 
+// A receive into memory that is not there must not keep the descriptors that
+// came with the message. The guest cannot see one that the app holds, so this
+// makes more such calls than the app may have files open.
+static void faulting_receives(void) {
+    int end[2], pair[2], done = 0;
+    CHECK(pipe(end) == 0, "a pipe");
+    char byte = 'x';
+    union {
+        struct cmsghdr header;
+        char room[CMSG_SPACE(sizeof(int))];
+    } control;
+    for (; done < 11000; done++) {
+        struct iovec data = {&byte, 1};
+        memset(&control, 0, sizeof(control));
+        struct msghdr msg = {.msg_iov = &data, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = sizeof(control)};
+        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cmsg), &end[1], sizeof(int));
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0)
+            break;
+        bool sent = sendmsg(pair[0], &msg, 0) == 1;
+        data.iov_base = (void *) 16;
+        msg.msg_controllen = sizeof(control);
+        bool faulted = sent && recvmsg(pair[1], &msg, MSG_DONTWAIT) == -1 && errno == EFAULT;
+        close(pair[0]);
+        close(pair[1]);
+        if (!faulted)
+            break;
+    }
+    if (done != 11000)
+        printf("after %d receives:\n", done);
+    CHECK(done == 11000, "receives where there is no memory cost nothing");
+    close(end[1]);
+    struct pollfd hangup = {.fd = end[0], .events = POLLIN};
+    CHECK(poll(&hangup, 1, 3000) == 1 && read(end[0], &byte, 1) == 0, "the descriptor sent is closed");
+    close(end[0]);
+}
+
 int main(void) {
     alarm(120);
     // Every line at once, also of a run that ends early.
@@ -726,6 +766,7 @@ int main(void) {
     many_timers();
     signal_at_the_door();
     host_descriptors();
+    faulting_receives();
     CHECK(chdir("/") == 0 && rmdir(dir) == 0, "nothing else left");
     if (failures == 0)
         puts("edges_hostcalls: ok");

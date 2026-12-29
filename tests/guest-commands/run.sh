@@ -280,6 +280,11 @@ else
     contains "web press reports the cancel" '"submitted":false'
     check "web eval of a dash expression" 0 termios web --session t eval '-1+2'
     contains "web dash expression result" '"result":1'
+    check "web eval keeps strict mode" 1 termios web --session t eval '"use strict"; undeclaredName = 1;'
+    check "web eval keeps the last value" 0 termios web --session t eval 'var last = 5; last'
+    contains "web eval last value" '"result":5'
+    check "web confirm behind the terminal" 0 termios web --session t eval 'confirm("Go on?")'
+    contains "web confirm is answered with yes" '"result":true'
     check "web eval runs once" 1 termios web --session t eval '(window.n = (window.n || 0) + 1, JSON.parse("{"))'
     check "web eval counter" 0 termios web --session t eval 'window.n'
     contains "web eval ran the script once" '"result":1'
@@ -288,12 +293,29 @@ else
     check "web viewport too large refused" 2 termios web --session t viewport 4096x4096
     check "web bad session name refused" 2 termios web --session 'bad name' text
     check "web wait idle" 0 termios web --session t wait --idle -T 10
+    # The logs are those of the page shown now, which was reloaded above.
+    termios web --session t click --text Greet > /dev/null 2>&1
+    termios web --session t wait --idle -T 10 > /dev/null 2>&1
     check "web console" 0 termios web --session t console
     contains "web console has the log" 'greeted'
     check "web network" 0 termios web --session t network
     contains "web network has the fetch" '"fetch"'
     check "web storage" 0 termios web --session t storage
+    termios web --session t eval 'document.cookie = "kept=1"; 1' > /dev/null 2>&1
     check "web cookies" 0 termios web --session t cookies
+    contains "web cookies lists the page's own" '"kept"'
+    # The same server under another name is another host.
+    if termios web --session t goto "http://localhost:$PORT/index.html" > /dev/null 2>&1; then
+        check "web cookies of another host" 0 termios web --session t cookies
+        if grep -q '"kept"' "$WORK/out"; then fail "web cookies are the shown page's"; else pass "web cookies are the shown page's"; fi
+        check "web network of another host" 0 termios web --session t network
+        if grep -q '127\.0\.0\.1' "$WORK/out"; then fail "web network is the shown page's"; else pass "web network is the shown page's"; fi
+        termios web --session t goto "$URL" > /dev/null 2>&1
+    else
+        skip "web cookies and network of another host" "no page at localhost"
+    fi
+    check "web cookies clear" 0 termios web --session t cookies --clear
+    if grep -q '"kept"' "$WORK/out"; then fail "web cookies cleared"; else pass "web cookies cleared"; fi
     check "web reload" 0 termios web --session t reload
     check "web sessions" 0 termios web sessions
     contains "web sessions lists t" '"t"'

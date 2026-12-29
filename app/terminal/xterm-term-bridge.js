@@ -1251,6 +1251,7 @@ if (typeof module === 'object' && module.exports)
     const OWNED_MODES = [9, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 2004];
     let writerToken = null;
     let writerGroup = 0;
+    let writerSession = 0;
     let foregroundGroups = [];
     let keyboardOwners = TerminalBridgeHelpers.createKeyboardOwners();
     const modeOwners = new Map();
@@ -1330,20 +1331,9 @@ if (typeof module === 'object' && module.exports)
     });
 
     function writerChanged(group, session) {
-        if (foregroundGroups.length === 0 && group !== session) {
-            // The first word after the page was loaded again: the modes that
-            // were restored are those of the program that runs now.
-            const adopt = (owner) => owner || group;
-            for (const mode of OWNED_MODES)
-                modeOwners.set(mode, adopt(modeOwners.get(mode)));
-            keyboardOwners = {
-                normal: keyboardOwners.normal.map(adopt),
-                alternate: keyboardOwners.alternate.map(adopt),
-                modifyOtherKeys: adopt(keyboardOwners.modifyOtherKeys),
-            };
-        }
         const next = TerminalBridgeHelpers.writerGroups(foregroundGroups, group, session);
         writerGroup = group;
+        writerSession = session;
         foregroundGroups = next.groups;
         if (!next.returned)
             return;
@@ -2429,7 +2419,7 @@ if (typeof module === 'object' && module.exports)
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
         syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
         syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
-        syncProp('modePrefix', TerminalBridgeHelpers.modePrefix({
+        const prefix = TerminalBridgeHelpers.modePrefix({
             alternate: term.buffer.active.type === 'alternate',
             applicationCursor: modes?.applicationCursorKeysMode,
             applicationKeypad: modes?.applicationKeypadMode,
@@ -2441,7 +2431,11 @@ if (typeof module === 'object' && module.exports)
             kittyAlternate: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'alternate'),
             modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
             cursorHidden: term._core?.coreService?.isCursorHidden,
-        }));
+        });
+        // With who wrote last: after a reload the modes are that program's,
+        // also when it is the session's first process, and end with it.
+        syncProp('modePrefix', prefix && writerToken !== null && writerGroup ?
+            `\x1b]6975;${writerToken};${writerGroup};${writerSession}\x07${prefix}` : prefix);
     }
 
     // For what output can change thousands of times a second and the app only

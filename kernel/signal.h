@@ -236,6 +236,8 @@ void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info
 // Whether a signal of the POSIX timer is still queued, for the thread or its
 // process. pids_lock held.
 bool signal_timer_queued(struct task *task, int_t timer_id);
+// Takes back what the caller's process still has queued of a POSIX timer.
+void signal_timer_discard(int_t timer_id);
 // kill() of the process task belongs to with a caller-made siginfo
 // (pidfd_send_signal), permission checked, with pids_lock held. Returns
 // _EAGAIN for a real-time signal past the queue limit.

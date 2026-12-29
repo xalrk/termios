@@ -27,6 +27,7 @@
 #import "TerminalKeyBar.h"
 #import "TerminalSessions.h"
 #include "GapDetector.h"
+#include "GuestFileReplace.h"
 #include "KeepAlivePolicy.h"
 #include "LocationKeepAlive.h"
 #include "kernel/calls.h"
@@ -1780,9 +1781,15 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     // The permission broker decides, with its own prompt.
     if (location_data_permission != NULL) {
         int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_LOCATION, "", "location data for programs");
-        if (denied == 0)
-            guest_printf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
-        return denied;
+        if (denied != 0)
+            return denied;
+        bool on = location_data_allowed();
+        guest_printf(stdout_fd, "location data for programs: %s\n", on ? "on" : "off");
+        // Allow Once was for this request, and nothing of it is left.
+        if (!on)
+            guest_printf(stderr_fd, "%s: allowed once, which does not turn location data on: each program that opens "
+                    "/dev/location asks\n", name);
+        return on ? 0 : 1;
     }
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
             void (^finish)(int)) {
@@ -2029,23 +2036,14 @@ static void install_script(const char *name, const char *script) {
         const char *line = strchr(existing, '\n');
         if (line == NULL || strncmp(line + 1, marker, marker_length) != 0)
             return;
-        // Ours, out of date: replace it with a new file rather than writing
-        // through whatever the name points at.
-        if (generic_unlinkat(AT_PWD, path) < 0)
-            return;
     }
     generic_mkdirat(AT_PWD, "/usr", 0755);
     generic_mkdirat(AT_PWD, "/usr/local", 0755);
     generic_mkdirat(AT_PWD, "/usr/local/bin", 0755);
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_ | O_NONBLOCK_, 0755);
-    if (IS_ERR(fd)) {
-        NSLog(@"keep-alive: cannot write %s: %ld", path, (long) PTR_ERR(fd));
-        return;
-    }
-    if (fd->ops->write != NULL)
-        fd->ops->write(fd, script, strlen(script));
-    fd_close(fd);
-    generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = 0755}, false);
+    // One of ours that is out of date stays until the new one is complete.
+    int err = guest_update_file_whole(path, script, strlen(script), 0755);
+    if (err < 0)
+        NSLog(@"keep-alive: cannot write %s: %d", path, err);
 }
 
 void keepalive_boot(void) {

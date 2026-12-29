@@ -30,6 +30,7 @@
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#include "BleQuestion.h"
 
 _Static_assert(CBCharacteristicPropertyBroadcast == 0x01 && CBCharacteristicPropertyRead == 0x02 &&
         CBCharacteristicPropertyWriteWithoutResponse == 0x04 && CBCharacteristicPropertyWrite == 0x08 &&
@@ -94,6 +95,45 @@ static NSString *failure_text(NSError *error) {
 // cancelled.
 static bool write_all(int fd, NSData *data) {
     return guest_write_cancellable(fd, data.bytes, data.length, ^bool { return guest_cancelled(); });
+}
+
+// --- Names for the permission question ---
+//
+// The name each device gave itself when it was last seen, since Termios
+// started: a program can give a bare identifier, which tells the user
+// nothing. Only on the Bluetooth queue.
+
+#define BLE_NAMES_MAX 512
+static NSMutableDictionary<NSUUID *, NSString *> *ble_names;
+static NSMutableOrderedSet<NSUUID *> *ble_named; // the one named last at the end
+
+// name as the device gave it: the question cleans and cuts it.
+static void note_name(NSUUID *identifier, NSString *name) {
+    if (identifier == nil || ![name isKindOfClass:NSString.class] || name.length == 0 ||
+            [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > GUEST_BLE_NAME_BYTES_MAX)
+        return;
+    if ([ble_names[identifier] isEqualToString:name])
+        return;
+    if (ble_names == nil) {
+        ble_names = [NSMutableDictionary dictionary];
+        ble_named = [NSMutableOrderedSet orderedSet];
+    }
+    [ble_named removeObject:identifier];
+    [ble_named addObject:identifier];
+    ble_names[identifier] = [name copy];
+    if (ble_named.count > BLE_NAMES_MAX) {
+        [ble_names removeObjectForKey:ble_named.firstObject];
+        [ble_named removeObjectAtIndex:0];
+    }
+}
+
+// Guest threads.
+static NSString *last_name(NSUUID *identifier) {
+    __block NSString *name = nil;
+    on_ble(^{
+        name = identifier != nil ? ble_names[identifier] : nil;
+    });
+    return name;
 }
 
 // --- One command's state, kept on the Bluetooth queue ---
@@ -240,6 +280,7 @@ static bool write_all(int fd, NSData *data) {
     id name = advertisement[CBAdvertisementDataLocalNameKey];
     // Cleaned again only when it changed.
     NSString *raw = [name isKindOfClass:NSString.class] ? name : peripheral.name;
+    note_name(identifier, raw);
     if ([raw isKindOfClass:NSString.class] && ![raw isEqualToString:entry[@"raw"]]) {
         if ([raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= GUEST_BLE_NAME_BYTES_MAX)
             entry[@"raw"] = [raw copy];
@@ -332,6 +373,7 @@ static TermiosBleHub *hub; // made and used on the Bluetooth queue
     // at all, came before this.
     if (peripheral.identifier != nil)
         [self.closing removeObject:peripheral.identifier];
+    note_name(peripheral.identifier, peripheral.name);
     TermiosBleSession *session = [self sessionFor:peripheral];
     session.connected = YES;
     [session poke];
@@ -461,8 +503,9 @@ static int ended_status(enum ble_end end, int stderr_fd, const char *name, const
 // --- Starting and ending a command ---
 
 // Asks for the bluetooth capability, then for Termios in the foreground.
-static int allow(int stderr_fd, const char *name, NSString *detail) {
-    int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_BLUETOOTH, "", detail.UTF8String);
+// rows: what the question says, as ble_question_rows writes it.
+static int allow(int stderr_fd, const char *name, const char *rows) {
+    int denied = guest_policy_check_rows(stderr_fd, name, GUEST_CAP_BLUETOOTH, "", rows);
     if (denied)
         return denied;
     if (!watch_background() || !guest_foreground(3)) {
@@ -631,9 +674,19 @@ static bool parse_seconds(const char *text, double maximum, double *seconds) {
     return guest_parse_timeout(text, seconds) && *seconds <= maximum;
 }
 
-// How the device is named in a prompt.
-static NSString *device_detail(const struct ble_device_spec *spec) {
-    return guest_ble_device_detail(spec->text, spec->by_name);
+// Asks for a command on one device: action is what it does, data what a write
+// sends (nil otherwise). The device is named by its identifier and by the
+// name it gave itself when it was last seen, or by the name looked for.
+static int allow_device(int stderr_fd, const char *name, NSString *action, NSData *data,
+        const struct ble_device_spec *spec) {
+    NSString *known = spec->by_name ? guest_string(spec->text) :
+            last_name([[NSUUID alloc] initWithUUIDBytes:spec->identifier]);
+    char rows[BLE_QUESTION_SIZE];
+    _Static_assert(sizeof(GUEST_POLICY_ROW) == sizeof(BLE_QUESTION_ROW) &&
+            GUEST_POLICY_ROW[0] == BLE_QUESTION_ROW[0], "rows are separated as GuestPolicy.h says");
+    ble_question_rows(rows, action.UTF8String, data.bytes, data.length, spec->by_name ? NULL : spec->text,
+            known.UTF8String);
+    return allow(stderr_fd, name, rows);
 }
 
 // --- Reaching a device ---
@@ -917,7 +970,7 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     NSString *detail = [NSString stringWithFormat:@"scan for nearby Bluetooth devices for %g s%@", seconds,
             filter_texts.count > 0 ? [@" offering " stringByAppendingString:[filter_texts componentsJoinedByString:@", "]] :
             @""];
-    int status = allow(stderr_fd, name, detail);
+    int status = allow(stderr_fd, name, [@"Action: " stringByAppendingString:detail].UTF8String);
     if (status != 0)
         return status;
     TermiosBleSession *session = start_session();
@@ -973,8 +1026,7 @@ static int info_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    int status = allow(stderr_fd, name, [NSString stringWithFormat:@"connect to %@ and list its services",
-            device_detail(&spec)]);
+    int status = allow_device(stderr_fd, name, @"connect and list its services", nil, &spec);
     if (status != 0)
         return status;
     TermiosBleSession *session = start_session();
@@ -1061,8 +1113,8 @@ static int read_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    int status = allow(stderr_fd, name, [NSString stringWithFormat:@"read characteristic %@ of %@",
-            ble_uuid_text(&target.characteristic), device_detail(&target.device)]);
+    int status = allow_device(stderr_fd, name, [@"read characteristic " stringByAppendingString:
+            ble_uuid_text(&target.characteristic)], nil, &target.device);
     if (status != 0)
         return status;
     TermiosBleSession *session = start_session();
@@ -1179,8 +1231,9 @@ static int write_main(int argc, char **argv, int stdin_fd, int stderr_fd, const 
             return GUEST_EXIT_USAGE;
         }
     }
-    int status = allow(stderr_fd, name, [NSString stringWithFormat:@"write %lu bytes to characteristic %@ of %@",
-            (unsigned long) data.length, ble_uuid_text(&target.characteristic), device_detail(&target.device)]);
+    int status = allow_device(stderr_fd, name, [NSString stringWithFormat:@"write %lu byte%s to characteristic %@",
+            (unsigned long) data.length, data.length == 1 ? "" : "s", ble_uuid_text(&target.characteristic)], data,
+            &target.device);
     if (status != 0)
         return status;
     TermiosBleSession *session = start_session();
@@ -1333,8 +1386,8 @@ static int notify_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    int status = allow(stderr_fd, name, [NSString stringWithFormat:@"follow characteristic %@ of %@",
-            ble_uuid_text(&target.characteristic), device_detail(&target.device)]);
+    int status = allow_device(stderr_fd, name, [@"follow characteristic " stringByAppendingString:
+            ble_uuid_text(&target.characteristic)], nil, &target.device);
     if (status != 0)
         return status;
     TermiosBleSession *session = start_session();
@@ -1411,8 +1464,8 @@ static int uart_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         parse_uuid(UART_RX, &rx);
         parse_uuid(UART_TX, &tx);
     }
-    int status = allow(stderr_fd, name, [NSString stringWithFormat:@"exchange data with %@ through service %@",
-            device_detail(&spec), ble_uuid_text(&service)]);
+    int status = allow_device(stderr_fd, name, [@"exchange data through service " stringByAppendingString:
+            ble_uuid_text(&service)], nil, &spec);
     if (status != 0)
         return status;
     NSString *service_text = ble_uuid_text(&service), *rx_text = ble_uuid_text(&rx), *tx_text = ble_uuid_text(&tx);

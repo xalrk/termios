@@ -159,4 +159,70 @@ done
 with_shell "$T/shell-gone"
 [ "$(tail -n 1 "$LOG")" = "login [-f] [dev2]" ] || fail "a broken su counts as a broken shell"
 
+# 7. ~/Termios, once for each user and never in the place of something, and
+# one line, once, when files in the shared folder are root's.
+rm -f "$T/no-su" "$T/state/shared-link" "$T/state/shared-files"
+mkdir -p "$T/homes/dev2" "$T/shared" "$T/elsewhere"
+export TERMIOS_LOGIN_HOMES="$T/homes" TERMIOS_LOGIN_SHARED="$T/shared"
+link=$T/homes/dev2/Termios
+rm -rf "$T/shared"
+with_shell /bin/ash
+[ ! -L "$link" ] || fail "a link to no folder"
+mkdir "$T/shared"
+with_shell /bin/ash
+[ "$(readlink "$link")" = "$T/shared" ] || fail "no ~/Termios"
+rm "$link"
+with_shell /bin/ash
+[ ! -L "$link" ] || fail "a removed link came back"
+for there in file folder link dangling; do
+    rm -rf "$link" "$T/state/shared-link"
+    case $there in
+        file) echo mine > "$link" ;;
+        folder) mkdir "$link" ;;
+        link) ln -s "$T/elsewhere" "$link" ;;
+        dangling) ln -s "$T/nowhere" "$link" ;;
+    esac
+    before=$(ls -ld "$link")
+    with_shell /bin/ash
+    [ "$(ls -ld "$link")" = "$before" ] || fail "~/Termios: $there replaced"
+    [ -z "$(ls -A "$T/elsewhere")" ] && [ ! -e "$T/nowhere" ] || fail "~/Termios: $there followed"
+    [ "$there" != folder ] || [ -z "$(ls -A "$link")" ] || fail "~/Termios: went into the folder"
+    [ ! -s "$T/out" ] || fail "~/Termios: $there: says something"
+done
+rm -rf "$T/homes/dev2" "$T/state/shared-link"
+ln -s "$T/elsewhere" "$T/homes/dev2"
+with_shell /bin/ash
+[ -z "$(ls -A "$T/elsewhere")" ] || fail "a home that is a link was followed"
+# No test runs as root: find names root's files as the stand-in says.
+cat > "$T/bin/find" <<STUB
+#!/bin/sh
+echo "\$*" >> "$T/finds"
+[ ! -e "$T/find-waits" ] || exec sleep 30
+cat "$T/roots" 2>/dev/null
+STUB
+chmod +x "$T/bin/find"
+[ ! -e "$T/state/shared-files" ] || fail "an empty folder counts as looked at"
+echo x > "$T/shared/old.txt"
+echo "$T/shared/old.txt" > "$T/roots"
+with_shell /bin/ash
+grep -qxF "termios: older files in $T/shared still belong to root; this gives them to you: sudo chown -hR dev2: $T/shared" "$T/out" ||
+    fail "root's files: no line"
+[ "$(cat "$T/finds")" = "$T/shared -mindepth 1 -maxdepth 1 -user 0 -print -quit" ] || fail "root's files: looks at more"
+with_shell /bin/ash
+[ ! -s "$T/out" ] || fail "root's files: said twice"
+rm "$T/state/shared-files"
+: > "$T/find-waits"
+with_shell /bin/ash
+[ "$(cat "$LOG")" = "login [-f] [dev2]" ] && [ ! -s "$T/out" ] || fail "root's files: a slow folder"
+rm "$T/find-waits" "$T/state/shared-files" "$T/finds"
+# The session that makes the user leaves the files alone.
+printf 'user=dev3\nhash=%s\nprofiles=base\n' "$HASH" > "$T/run/request"
+mkdir "$T/homes/dev3"
+run dev3
+[ ! -e "$T/finds" ] || fail "root's files: looked at too early"
+[ -L "$T/homes/dev3/Termios" ] || fail "no ~/Termios for the new user"
+# Nothing of this for root.
+run nobodyhere
+[ ! -e "$T/finds" ] && [ ! -e "$T/homes/root" ] || fail "root gets a user's share"
+
 echo "setup-flow-login-ok"

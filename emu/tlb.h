@@ -39,7 +39,7 @@ struct tlb {
 
     // Persistent block cache across syscalls (avoids re-lookup after every interrupt)
     // Size defined by FIBER_CACHE_SIZE in asbestos.h
-    struct fiber_block *block_cache[1 << 14];  // must match FIBER_CACHE_SIZE
+    struct fiber_block *block_cache[1 << 12];  // must match FIBER_CACHE_SIZE
     unsigned block_cache_gen; // tracks asbestos->invalidate_gen for invalidation
 
     // Persistent fiber_frame (avoids malloc/free + ret_cache zeroing per syscall)

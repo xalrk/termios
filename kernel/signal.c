@@ -373,6 +373,31 @@ bool signal_timer_queued(struct task *task, int_t timer_id) {
     return queued;
 }
 
+static void queue_discard_timer(struct task *task, sigset_t_ *pending, struct list *queue, int_t timer_id) {
+    struct sigqueue *sigqueue, *tmp;
+    list_for_each_entry_safe(queue, sigqueue, tmp, queue) {
+        if (sigqueue->info.code != SI_TIMER_ || sigqueue->info.timer.timer != timer_id)
+            continue;
+        int sig = sigqueue->info.sig;
+        list_remove(&sigqueue->queue);
+        sigpending_recalc(pending, queue, sig);
+        sigqueue_free(task, sigqueue);
+    }
+}
+
+void signal_timer_discard(int_t timer_id) {
+    struct tgroup *group = current->group;
+    struct sighand *sighand = current->sighand;
+    lock(&sighand->lock);
+    struct task *thread;
+    list_for_each_entry(&group->threads, thread, group_links) {
+        if (thread->sighand == sighand)
+            queue_discard_timer(thread, &thread->pending, &thread->queue, timer_id);
+    }
+    queue_discard_timer(current, &group->shared_pending, &group->shared_queue, timer_id);
+    unlock(&sighand->lock);
+}
+
 // Removes every entry for a signal in set from one queue. Sighand lock held.
 static void sigqueue_discard(struct task *task, sigset_t_ *pending, struct list *queue, sigset_t_ set) {
     struct sigqueue *sigqueue, *tmp;
