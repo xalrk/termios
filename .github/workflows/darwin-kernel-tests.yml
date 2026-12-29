@@ -7,20 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - integration
-    paths:
-      - 'kernel/**'
-      - 'fs/**'
-      - 'emu/**'
-      - 'asbestos/**'
-      - 'platform/**'
-      - 'util/**'
-      - 'vdso/**'
-      - 'main.c'
-      - 'meson.build'
-      - 'tests/regress/**'
-      - 'tests/user-boundary/**'
-      - '.github/workflows/darwin-kernel-tests.yml'
+      - work/edge2-darwin-rig
 
 permissions:
   contents: read
