@@ -150,7 +150,7 @@ static void scheduleSigningExpiryNotification(void);
         NSString *message = [NSString stringWithFormat:@"could not boot"];
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", bootError];
         if (bootError == _EINVAL)
-            subtitle = [subtitle stringByAppendingString:@"\n(try reinstalling the app, see release notes for details)"];
+            subtitle = [NSString stringWithFormat:@"Linux could not start (error %d). Install the newest build over this one. Do not delete Termios: that deletes your files.", bootError];
         if (bootError == _E2BIG)
             subtitle = @"The boot command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
         if (bootError == _ENOSPC)
@@ -1367,7 +1367,7 @@ static BOOL previousRunEndedUncleanly(void) {
 #if ISH_LINUX
 - (void)kernelPanicked:(NSNotification *)notif {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"panik" message:notif.userInfo[@"message"] preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"k" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 #endif
@@ -1375,7 +1375,7 @@ static BOOL previousRunEndedUncleanly(void) {
 - (void)showMessage:(NSString *)message subtitle:(NSString *)subtitle {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:subtitle preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"k"
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
         [self presentMessage:alert tries:20];
