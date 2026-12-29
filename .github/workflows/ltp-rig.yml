@@ -235,12 +235,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new, fetch-depth: 0}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: 801244cbccfd803524245237ce78b48594e089cb, path: before}
+        with: {persist-credentials: false, ref: f89bf1e0b7aea4aaa4b55ea227ce98c1c59cc5f7, path: before}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: mac-programs}
       - env: {HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1'}
         run: |
-          git -C new -c user.name=rig -c user.email=rig@localhost merge -q -X ours -m "Both" 801244cbccfd803524245237ce78b48594e089cb
+          git -C new -c user.name=rig -c user.email=rig@localhost merge -q -X ours -m "Both" f89bf1e0b7aea4aaa4b55ea227ce98c1c59cc5f7
           tar -xzf root.tar.gz && mkdir -p root/tmp root/proc root/dev
           sh new/tools/ci/install-meson.sh
           brew install libarchive lld
