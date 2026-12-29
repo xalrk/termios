@@ -24,6 +24,17 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
     struct tty *tty = calloc(1, sizeof(struct tty));
     if (tty == NULL)
         return NULL;
+    tty->store_size = TTY_BUF_SIZE;
+    tty->room = driver == &pty_master ? TTY_MASTER_BUF_SIZE : TTY_BUF_SIZE;
+    tty->buf = tty->store = malloc(tty->store_size);
+    if (driver != &pty_master)
+        tty->buf_flag = tty->flag_store = calloc(tty->store_size, sizeof(bool));
+    if (tty->store == NULL || (tty->flag_store == NULL && driver != &pty_master)) {
+        free(tty->store);
+        free(tty->flag_store);
+        free(tty);
+        return NULL;
+    }
 
     tty->refcount = 0;
     tty->driver = driver;
@@ -54,11 +65,18 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
     lock_init(&tty->fds_lock);
     cond_init(&tty->produced);
     cond_init(&tty->consumed);
-    memset(tty->buf_flag, false, sizeof(tty->buf_flag));
     tty->bufsize = 0;
     tty->packet_flags = 0;
 
     return tty;
+}
+
+static void tty_free(struct tty *tty) {
+    cond_destroy(&tty->produced);
+    cond_destroy(&tty->consumed);
+    free(tty->store);
+    free(tty->flag_store);
+    free(tty);
 }
 
 struct tty *tty_get(struct tty_driver *driver, int type, int num) {
@@ -79,9 +97,7 @@ struct tty *tty_get(struct tty_driver *driver, int type, int num) {
             int err = driver->ops->init(tty);
             if (err < 0) {
                 unlock(&ttys_lock);
-                cond_destroy(&tty->produced);
-                cond_destroy(&tty->consumed);
-                free(tty);
+                tty_free(tty);
                 return ERR_PTR(err);
             }
         }
@@ -118,12 +134,6 @@ struct tty *tty_borrow_other(struct tty *tty) {
     }
     unlock(&ttys_lock);
     return other;
-}
-
-static void tty_free(struct tty *tty) {
-    cond_destroy(&tty->produced);
-    cond_destroy(&tty->consumed);
-    free(tty);
 }
 
 void tty_give_back(struct tty *tty) {
@@ -328,7 +338,7 @@ static bool tty_has_line(struct tty *tty) {
 // Whether the other end can write without waiting. A line that has not ended
 // never keeps it waiting: what does not fit is dropped (see tty_make_room).
 static bool tty_takes_input(struct tty *tty) {
-    if (sizeof(tty->buf) - tty->bufsize >= TTY_WAKEUP_ROOM)
+    if (tty->room - tty->bufsize >= TTY_WAKEUP_ROOM)
         return true;
     return tty->termios.lflags & ICANON_ && !tty_has_line(tty);
 }
@@ -449,11 +459,55 @@ static void tty_input_done(struct tty *tty, struct tty_echo *echo, bool wake) {
         tty_input_wakeup(tty);
 }
 
+// Makes n more bytes fit behind those that wait. The caller has seen that
+// room allows them; false if there is no memory for them.
+static bool tty_reserve(struct tty *tty, size_t n) {
+    size_t before = tty->buf - tty->store;
+    size_t need = tty->bufsize + n;
+    if (before + need <= tty->store_size)
+        return true;
+    if (need <= tty->store_size) {
+        memmove(tty->store, tty->buf, tty->bufsize);
+        if (tty->flag_store != NULL)
+            memmove(tty->flag_store, tty->buf_flag, tty->bufsize);
+        tty->buf_flag = tty->flag_store;
+        tty->buf = tty->store;
+        return true;
+    }
+    // Only a master's room is larger than what it starts with.
+    size_t size = tty->store_size;
+    while (size < need)
+        size *= 2;
+    char *store = malloc(size);
+    if (store == NULL)
+        return false;
+    memcpy(store, tty->buf, tty->bufsize);
+    free(tty->store);
+    tty->buf = tty->store = store;
+    tty->store_size = size;
+    return true;
+}
+
+// Nothing waits any more: what the output of a master took is given back.
+static void tty_emptied(struct tty *tty) {
+    tty->bufsize = 0;
+    if (tty->store_size > TTY_BUF_SIZE) {
+        char *store = malloc(TTY_BUF_SIZE);
+        if (store != NULL) {
+            free(tty->store);
+            tty->store = store;
+            tty->store_size = TTY_BUF_SIZE;
+        }
+    }
+    tty->buf = tty->store;
+    tty->buf_flag = tty->flag_store;
+}
+
 // Waits until there is room for a character. In canonical mode a line longer
 // than the buffer loses what does not fit instead, so that its end can still
 // come.
 static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking) {
-    while (tty->bufsize >= sizeof(tty->buf)) {
+    while (tty->bufsize >= tty->room) {
         if (tty->termios.lflags & ICANON_ && !tty_has_line(tty)) {
             tty->bufsize--;
             break;
@@ -462,7 +516,7 @@ static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking) 
             return _EAGAIN;
         // The readers have not been told yet of what fills the buffer.
         tty_input_done(tty, echo, true);
-        if (tty->bufsize < sizeof(tty->buf))
+        if (tty->bufsize < tty->room)
             break;
         if (tty->hung_up)
             return _EIO;
@@ -475,6 +529,7 @@ static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking) 
 }
 
 static void tty_push_char(struct tty *tty, char ch, bool flag) {
+    tty_reserve(tty, 1); // within what it has: this is no master
     tty->buf[tty->bufsize] = ch;
     tty->buf_flag[tty->bufsize++] = flag;
 }
@@ -690,11 +745,20 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
             err = tty_make_room(tty, &echo, blocking);
             if (err < 0)
                 break;
-            size_t n = sizeof(tty->buf) - tty->bufsize;
+            size_t n = tty->room - tty->bufsize;
             if (n > size - done)
                 n = size - done;
+            if (!tty_reserve(tty, n)) {
+                n = tty->store_size - tty->bufsize;
+                if (n == 0) {
+                    err = _ENOMEM;
+                    break;
+                }
+                tty_reserve(tty, n);
+            }
             memcpy(tty->buf + tty->bufsize, input + done, n);
-            memset(tty->buf_flag + tty->bufsize, false, n);
+            if (tty->buf_flag != NULL)
+                memset(tty->buf_flag + tty->bufsize, false, n);
             tty->bufsize += n;
             done += n;
             wake = true;
@@ -706,7 +770,7 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
     }
     tty_input_done(tty, &echo, wake);
     pid_t_ fg_group = tty->fg_group;
-    assert(tty->bufsize <= sizeof(tty->buf));
+    assert(tty->bufsize <= tty->room);
     unlock(&tty->lock);
     free(echo.text);
 
@@ -727,8 +791,11 @@ static void tty_read_into_buf(struct tty *tty, void *buf, size_t bufsize) {
     assert(bufsize <= tty->bufsize);
     memcpy(buf, tty->buf, bufsize);
     tty->bufsize -= bufsize;
-    memmove(tty->buf, tty->buf + bufsize, tty->bufsize); // magic!
-    memmove(tty->buf_flag, tty->buf_flag + bufsize, tty->bufsize);
+    tty->buf += bufsize;
+    if (tty->buf_flag != NULL)
+        tty->buf_flag += bufsize;
+    if (tty->bufsize == 0)
+        tty_emptied(tty);
     notify(&tty->consumed);
 }
 
@@ -888,7 +955,7 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     if (bufsize > tty->bufsize)
         bufsize = tty->bufsize;
     tty_read_into_buf(tty, buf, bufsize);
-    if (tty->bufsize > 0 && tty->buf[0] == '\0' && tty->buf_flag[0]) {
+    if (tty->bufsize > 0 && tty->buf[0] == '\0' && tty->buf_flag != NULL && tty->buf_flag[0]) {
         // remove the eof so the next read can succeed
         char dummy;
         tty_read_into_buf(tty, &dummy, 1);
@@ -970,7 +1037,7 @@ static ssize_t tty_write(struct fd *fd, const void *buf, size_t bufsize) {
         struct tty *other = blocking ? NULL : pty_other(tty);
         if (other != NULL) {
             size_t used = __atomic_load_n(&other->bufsize, __ATOMIC_RELAXED);
-            size_t left = used < sizeof(other->buf) ? sizeof(other->buf) - used : 0;
+            size_t left = used < other->room ? other->room - used : 0;
             if (left < most)
                 most = left;
         }
@@ -1037,7 +1104,7 @@ static int tty_poll(struct fd *fd) {
     }
     lock(&tty->lock);
     if (tty->driver == &pty_slave && tty->pty.other != NULL &&
-            __atomic_load_n(&tty->pty.other->bufsize, __ATOMIC_RELAXED) > TTY_BUF_SIZE - TTY_WAKEUP_ROOM)
+            __atomic_load_n(&tty->pty.other->bufsize, __ATOMIC_RELAXED) > tty->pty.other->room - TTY_WAKEUP_ROOM)
         types = 0;
     if (tty->hung_up) {
         types |= POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
@@ -1206,7 +1273,7 @@ static void tty_set_termios(struct tty *tty, const struct termios_ *termios) {
     if (!changed)
         return;
     tty->literal_next = false;
-    memset(tty->buf_flag, false, sizeof(tty->buf_flag));
+    memset(tty->buf_flag, false, tty->bufsize);
     if (tty->bufsize == 0)
         return;
     if (termios->lflags & ICANON_)
@@ -1215,7 +1282,7 @@ static void tty_set_termios(struct tty *tty, const struct termios_ *termios) {
 }
 
 static void tty_flush_input(struct tty *tty) {
-    tty->bufsize = 0;
+    tty_emptied(tty);
     notify(&tty->consumed);
 }
 

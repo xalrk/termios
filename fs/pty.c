@@ -26,6 +26,8 @@ static int pty_master_init(struct tty *tty) {
     tty->termios.lflags = 0;
 
     struct tty *slave = tty_alloc(&pty_slave, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    if (slave == NULL)
+        return _ENOMEM;
     slave->refcount = 1;
     pty_slave.ttys[tty->num] = slave;
     tty->pty.other = slave;
@@ -158,13 +160,23 @@ static int pty_reserve_next() {
     return pty_num;
 }
 
+// Of a pty that there was no memory for.
+static void pty_unreserve(int pty_num) {
+    lock(&ttys_lock);
+    if (pty_slave.ttys[pty_num] == (void *) 1)
+        pty_slave.ttys[pty_num] = NULL;
+    unlock(&ttys_lock);
+}
+
 int ptmx_open(struct fd *fd) {
     int pty_num = pty_reserve_next();
     if (pty_num == MAX_PTYS)
         return _ENOSPC;
     struct tty *master = tty_get(&pty_master, TTY_PSEUDO_MASTER_MAJOR, pty_num);
-    if (IS_ERR(master))
+    if (IS_ERR(master)) {
+        pty_unreserve(pty_num);
         return PTR_ERR(master);
+    }
     return tty_open(master, fd);
 }
 
@@ -192,8 +204,10 @@ struct tty *pty_open_fake(struct tty_driver *driver) {
     driver->limit = pty_slave.limit;
     driver->major = TTY_PSEUDO_SLAVE_MAJOR;
     struct tty *tty = tty_get(driver, TTY_PSEUDO_SLAVE_MAJOR, pty_num);
-    if (IS_ERR(tty))
+    if (IS_ERR(tty)) {
+        pty_unreserve(pty_num);
         return tty;
+    }
     pty_slave_init_inode(tty);
     return tty;
 }

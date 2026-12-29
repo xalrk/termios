@@ -162,11 +162,22 @@ struct tty {
     unsigned open_fds;
 
 #define TTY_BUF_SIZE 4096
-    char buf[TTY_BUF_SIZE];
+// What a program writes waits for the master of its pty, about as much of it
+// as on Linux: one program may hold both ends, and write a few screenfuls
+// before it reads them.
+#define TTY_MASTER_BUF_SIZE (1 << 14)
+    // The bytes that wait to be read, bufsize of them and never more than
+    // room, somewhere in the memory at store. A master's grows as it is
+    // needed, and is given back once all is read.
+    char *buf;
     // A flag is a marker indicating the end of a canonical mode input. Flags
     // are created by EOL and EOF characters. You can't backspace past a flag.
-    bool buf_flag[TTY_BUF_SIZE];
-    size_t bufsize;
+    // A master, which has no lines, has none (NULL).
+    bool *buf_flag;
+    size_t bufsize, room;
+    char *store;
+    bool *flag_store;
+    size_t store_size;
     uint8_t packet_flags;
     cond_t produced;
     cond_t consumed;
