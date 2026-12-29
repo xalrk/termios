@@ -1713,7 +1713,210 @@ static int open_pty(char *name, size_t size) {
 }
 
 // tmux, sshd, and script: a session on a terminal of its own.
+struct reads {
+    int fd;
+    size_t size;
+    ssize_t got;
+    int error;
+    char text[64];
+};
+
+static void *read_once(void *arg) {
+    struct reads *r = arg;
+    r->got = read(r->fd, r->text, r->size);
+    r->error = errno;
+    return NULL;
+}
+
+// What the settings and the end of a terminal mean for a reader that sleeps.
+static void sleeping_readers(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name)), slave = open(name, O_RDWR | O_NOCTTY);
+    struct termios lines, keys;
+    tcgetattr(slave, &lines);
+    lines.c_lflag &= ~ECHO;
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "no echo");
+    keys = lines;
+    keys.c_lflag &= ~ICANON;
+    keys.c_cc[VMIN] = 1, keys.c_cc[VTIME] = 0;
+
+    // One that waits for a line gets what was typed once keys are read.
+    pthread_t thread;
+    struct reads r = {.fd = slave, .size = 10};
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    type(master, "ab");
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &keys), "read keys");
+    pthread_join(thread, NULL);
+    CHECK(r.got == 2 && memcmp(r.text, "ab", 2) == 0, "a reader that slept as ICANON went off");
+
+    // One that slept before anything was typed goes on in the new way.
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "read lines");
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &keys), "read keys");
+    nap(50);
+    type(master, "c");
+    pthread_join(thread, NULL);
+    CHECK(r.got == 1 && r.text[0] == 'c', "a reader that slept before a key was typed");
+
+    // And back: what waits is a line then.
+    type(master, "de");
+    nap(50);
+    WORKS(tcsetattr(slave, TCSANOW, &lines), "read lines");
+    CHECK(ready(slave, POLLIN, 1000) & POLLIN && read(slave, r.text, 10) == 2 && memcmp(r.text, "de", 2) == 0,
+            "keys that waited as ICANON came on");
+
+    // A line that is too long keeps its end.
+    static char much[6000], back[6000];
+    memset(much, 'a', sizeof(much));
+    CHECK(write(master, much, sizeof(much)) == sizeof(much) && write(master, "\n", 1) == 1, "a long line");
+    CHECK(read(slave, back, sizeof(back)) == 4096 && back[4094] == 'a' && back[4095] == '\n', "as much as fits");
+
+    pthread_create(&thread, NULL, read_once, &r);
+    nap(50);
+    close(master);
+    pthread_join(thread, NULL);
+    CHECK(r.got == -1 && r.error == EIO, "a reader that slept as the master was closed");
+    CHECK(read(slave, back, 1) == 0 && read(slave, back, 0) == 0, "one after it");
+    FAILS(write(slave, "", 0), EIO, "a write of nothing");
+    FAILS(tcflow(slave, TCOON), EIO, "tcflow");
+    FAILS(ioctl(slave, 0x12345, 0), EIO, "an ioctl that is none");
+    FAILS(tcsetpgrp(slave, getpgrp()), ENOTTY, "tcsetpgrp");
+    close(slave);
+}
+
+// A program may hold both ends, and write before it reads.
+static void both_ends(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name)), slave = open(name, O_RDWR | O_NOCTTY);
+    static char out[10000], in[20000];
+    for (int round = 0; round < 3; round++) {
+        for (size_t i = 0; i < sizeof(out); i++)
+            out[i] = 'a' + (i + round) % 26;
+        CHECK(write(slave, out, 5000) == 5000, "a write of 5000 bytes that nobody reads yet");
+        CHECK(write(slave, out + 5000, 1000) == 1000, "and more");
+        size_t got = 0;
+        // In uneven pieces, with more written meanwhile.
+        for (size_t size = 1; got < 7000; size = size * 3 % 1021 + 1) {
+            if (got == 0 && size == 1)
+                CHECK(write(slave, out + 6000, 1000) == 1000, "more again");
+            ssize_t n = read(master, in + got, size);
+            if (n <= 0)
+                break;
+            got += (size_t) n;
+        }
+        CHECK(got == 7000 && memcmp(in, out, got) == 0, "all of it arrives");
+    }
+    // It ends somewhere, and there is room again after a read.
+    fcntl(slave, F_SETFL, O_NONBLOCK);
+    size_t written = 0;
+    ssize_t n;
+    while ((n = write(slave, out, sizeof(out))) > 0 && written < 1 << 20)
+        written += (size_t) n;
+    CHECK(n == -1 && errno == EAGAIN && written >= 5000 && written <= 1 << 17, "a full terminal");
+    CHECK(!(ready(slave, POLLOUT, 0) & POLLOUT), "poll of a full terminal");
+    size_t back = 0;
+    while (back < written && (n = read(master, in, sizeof(in))) > 0)
+        back += (size_t) n;
+    CHECK(back == written, "what was written");
+    CHECK(ready(slave, POLLOUT, 1000) == POLLOUT, "room again");
+    close(slave), close(master);
+}
+
+// Job control asked for at the master is about the terminal.
+static void from_the_master(void) {
+    char name[64];
+    int master = open_pty(name, sizeof(name));
+    int on = 1, off = 0, locked = -1;
+    CHECK(ioctl(master, 0x40045431, &on) == 0 && ioctl(master, 0x80045439, &locked) == 0 && locked == 1, "TIOCGPTLCK");
+    CHECK(ioctl(master, 0x40045431, &off) == 0 && ioctl(master, 0x80045439, &locked) == 0 && locked == 0, "unlocked");
+    pid_t pid = fork();
+    if (pid == 0) {
+        int before = failures;
+        char c;
+        setsid();
+        FAILS(tcsetpgrp(master, getpid()), ENOTTY, "tcsetpgrp of no terminal of this session");
+        int only = open(name, O_WRONLY | O_NOCTTY), slave = open(name, O_RDWR | O_NOCTTY);
+        if (geteuid() != 0)
+            FAILS(ioctl(only, TIOCSCTTY, 0), EPERM, "take one that cannot be read");
+        WORKS(ioctl(master, TIOCSCTTY, 0), "take the terminal by its master");
+        CHECK(tcgetsid(slave) == getpid() && foreground(slave) == getpid() && foreground(master) == getpid(), "it is this session's");
+        CHECK(open("/dev/tty", O_RDWR) >= 0, "/dev/tty");
+        // Another session cannot take it, by either end.
+        pid_t other = fork();
+        if (other == 0) {
+            setsid();
+            int bad = ioctl(master, TIOCSCTTY, 0) != -1 || ioctl(slave, TIOCSCTTY, 0) != -1;
+            bad |= tcsetpgrp(master, getpid()) != -1 || errno != ENOTTY;
+            _exit(bad);
+        }
+        CHECK(status_of(other) == 0, "another session");
+        FAILS(tcsetpgrp(master, 999999), ESRCH, "a group that is not there");
+        FAILS(tcsetpgrp(master, getppid()), EPERM, "one of another session");
+        FAILS(ioctl(master, TIOCNOTTY), ENOTTY, "TIOCNOTTY of the master");
+
+        // A process that leads no group will do.
+        pid_t child = fork();
+        if (child == 0) {
+            pause();
+            _exit(0);
+        }
+        CHECK(tcsetpgrp(slave, child) == 0 && foreground(slave) == child, "a process that leads no group");
+        signal(SIGTTOU, SIG_IGN);
+        CHECK(tcsetpgrp(master, getpid()) == 0 && foreground(slave) == getpid(), "tcsetpgrp by the master");
+        signal(SIGTTOU, SIG_DFL);
+        kill(child, SIGKILL);
+        status_of(child);
+
+        FAILS(ioctl(master, 0x40045436, SIGHUP), EINVAL, "TIOCSIG with another signal");
+        catch(SIGINT, SA_RESTART);
+        seen[SIGINT] = 0;
+        WORKS(ioctl(master, 0x40045436, SIGINT), "TIOCSIG");
+        for (int i = 0; i < 100 && seen[SIGINT] == 0; i++)
+            nap(10);
+        CHECK(seen[SIGINT] == 1, "its signal");
+
+        // A background job: what stops it and what does not.
+        for (int i = 0; i < 4; i++) {
+            child = fork();
+            if (child == 0) {
+                setpgid(0, 0);
+                signal(SIGTTOU, SIG_DFL);
+                _exit(i == 0 ? tcdrain(master) != 0 : i == 1 ? tcflow(master, TCOON) != 0 :
+                        i == 2 ? read(slave, &c, 0) != 0 : tcdrain(slave) != 0);
+            }
+            setpgid(child, child);
+            int status;
+            waitpid(child, &status, WUNTRACED);
+            CHECK(i < 2 ? status == 0 : WIFSTOPPED(status) && WSTOPSIG(status) == (i == 2 ? SIGTTIN : SIGTTOU),
+                    "a call of a background job");
+            if (WIFSTOPPED(status)) {
+                kill(child, SIGKILL);
+                status_of(child);
+            }
+        }
+
+        // The signal of a terminal that is given up comes from who gives it.
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGHUP);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        siginfo_t info;
+        struct timespec limit = {5, 0};
+        WORKS(ioctl(slave, TIOCNOTTY), "TIOCNOTTY");
+        CHECK(sigtimedwait(&set, &info, &limit) == SIGHUP && info.si_code == SI_USER && info.si_pid == getpid(), "its SIGHUP");
+        _exit(failures != before);
+    }
+    CHECK(status_of(pid) == 0, "job control from the master");
+    close(master);
+}
+
 static void terminals(void) {
+    sleeping_readers();
+    both_ends();
+    from_the_master();
     char name[64], text[256];
     int master = open_pty(name, sizeof(name));
     int slave = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC), file = open("plain", O_RDWR | O_CREAT, 0600);

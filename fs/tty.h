@@ -114,6 +114,8 @@ struct termio_ {
 #define TIOCSETD_ 0x5423
 #define TIOCGETD_ 0x5424
 #define TCSBRKP_ 0x5425
+#define TIOCSBRK_ 0x5427
+#define TIOCCBRK_ 0x5428
 #define TIOCGSID_ 0x5429
 #define TCGETS2_ 0x802c542a
 #define TCSETS2_ 0x402c542b
@@ -121,7 +123,9 @@ struct termio_ {
 #define TCSETSF2_ 0x402c542d
 #define TIOCGPTN_ 0x80045430
 #define TIOCSPTLCK_ 0x40045431
+#define TIOCSIG_ 0x40045436
 #define TIOCGPKT_ 0x80045438
+#define TIOCGPTLCK_ 0x80045439
 #define TIOCGPTPEER_ 0x5441
 
 #define TCIFLUSH_ 0

@@ -59,10 +59,12 @@ static void pty_slave_cleanup(struct tty *tty) {
 }
 
 static void pty_master_cleanup(struct tty *tty) {
-    struct tty *slave = pty_hangup_other(tty);
+    struct tty *slave = tty->pty.other;
     lock(&slave->lock);
+    // Before its readers wake, which are told of it.
     slave->pty.other = NULL;
     slave->nameless = true;
+    tty_hangup(slave);
     unlock(&slave->lock);
     tty_release(slave);
 }
@@ -97,6 +99,9 @@ static int pty_master_ioctl(struct tty *tty, int cmd, void *arg) {
     switch (cmd) {
         case TIOCSPTLCK_:
             slave->pty.locked = !!*(dword_t *) arg;
+            break;
+        case TIOCGPTLCK_:
+            *(dword_t *) arg = slave->pty.locked;
             break;
         case TIOCGPTN_:
             *(dword_t *) arg = slave->num;

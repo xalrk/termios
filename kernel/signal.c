@@ -2283,6 +2283,13 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
     return err;
 }
 
+int kill_process_group(pid_t_ pgid, int sig) {
+    lock(&pids_lock);
+    int err = kill_group(pgid, sig, kill_info(SI_USER_));
+    unlock(&pids_lock);
+    return err;
+}
+
 // Every process but init and the caller's own.
 static int kill_everything(int sig, struct siginfo_ info) {
     int err = _ESRCH;

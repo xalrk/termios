@@ -144,14 +144,6 @@ void tty_give_back(struct tty *tty) {
         tty_free(tty);
 }
 
-static struct tty *get_slave_side_tty(struct tty *tty) {
-  if (tty->type == TTY_PSEUDO_MASTER_MAJOR) {
-      return tty->pty.other;
-  } else {
-      return tty;
-  }
-}
-
 static void tty_poll_wakeup(struct tty *tty, int events) {
     unlock(&tty->lock);
     struct fd *fd;
@@ -506,12 +498,15 @@ static void tty_emptied(struct tty *tty) {
 // Waits until there is room for a character. In canonical mode a line longer
 // than the buffer loses what does not fit instead, so that its end can still
 // come.
-static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking) {
-    while (tty->bufsize >= tty->room) {
-        if (tty->termios.lflags & ICANON_ && !tty_has_line(tty)) {
-            tty->bufsize--;
+static int tty_make_room(struct tty *tty, struct tty_echo *echo, bool blocking, bool ends) {
+    for (;;) {
+        // The last place is for the end of the line.
+        if (tty->termios.lflags & ICANON_ && tty->bufsize >= tty->room - 1 && !tty_has_line(tty)) {
+            tty->bufsize = tty->room - (ends ? 1 : 2);
             break;
         }
+        if (tty->bufsize < tty->room)
+            break;
         if (!blocking)
             return _EAGAIN;
         // The readers have not been told yet of what fills the buffer.
@@ -694,7 +689,7 @@ static int tty_input_char(struct tty *tty, char ch, struct tty_echo *echo, sigse
         }
         bool eof = ch == (char) cc[VEOF_];
         if (eof || ch == '\n' || ch == (char) cc[VEOL_] || (extended && ch == (char) cc[VEOL2_])) {
-            err = tty_make_room(tty, echo, blocking);
+            err = tty_make_room(tty, echo, blocking, true);
             if (err < 0)
                 return err;
             if (ch == '\n') {
@@ -711,7 +706,7 @@ static int tty_input_char(struct tty *tty, char ch, struct tty_echo *echo, sigse
     }
 
 plain:
-    err = tty_make_room(tty, echo, blocking);
+    err = tty_make_room(tty, echo, blocking, false);
     if (err < 0)
         return err;
     tty->literal_next = false;
@@ -742,7 +737,7 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
         // way to the master of its pty.
         if (!(tty->termios.lflags & (ISIG_ | ICANON_ | ECHO_)) &&
                 !(tty->termios.iflags & (INLCR_ | IGNCR_ | ICRNL_ | ISTRIP_)) && !tty->literal_next) {
-            err = tty_make_room(tty, &echo, blocking);
+            err = tty_make_room(tty, &echo, blocking, false);
             if (err < 0)
                 break;
             size_t n = tty->room - tty->bufsize;
@@ -850,11 +845,13 @@ static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, bool o
     return _EINTR;
 }
 
-static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
-    // important because otherwise we'll block
-    if (bufsize == 0)
-        return 0;
+// What a reader that slept as the tty was hung up gets: EIO once the master is
+// closed, else the end of the file, which is all that later reads get.
+static int tty_end_of_sleep(struct tty *tty) {
+    return tty->nameless ? _EIO : 0;
+}
 
+static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     int err = 0;
     bool was_full = false;
     struct tty *tty = fd->tty;
@@ -871,7 +868,8 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     bool orphaned = pgrp_orphaned_locked(current_pgid);
     unlock(&pids_lock);
     err = tty_signal_if_background(tty, current_pgid, orphaned, SIGTTIN_);
-    if (err < 0)
+    // Nothing to read is nothing to wait for.
+    if (err < 0 || bufsize == 0)
         goto error;
 
     int bufsize_extra = 0;
@@ -891,65 +889,65 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
             goto out;
     }
 
-    // wait loop(s)
-    if (tty->termios.lflags & ICANON_) {
-        size_t canon_size;
-        while ((canon_size = tty_canon_size(tty)) == (size_t) -1) {
-            err = _EIO;
-            if (pty_is_half_closed_master(tty))
-                goto error;
-            err = 0;
-            if (tty->hung_up)
-                goto error;
-            err = _EAGAIN;
-            if (fd->flags & O_NONBLOCK_)
-                goto error;
-            err = wait_for(&tty->produced, &tty->lock, NULL);
-            if (err < 0)
-                goto error;
-        }
-        // null byte means eof was typed
-        if (tty->buf[canon_size-1] == '\0')
-            canon_size--;
+    // The least it waits for and how long, as the terminal is now: time is in
+    // tenths of a second. With a minimum it runs between bytes, from the
+    // first one; without, it is the longest wait for any byte.
+    bool lines = tty->termios.lflags & ICANON_;
+    dword_t min = lines ? 1 : tty->termios.cc[VMIN_];
+    dword_t time = lines ? 0 : tty->termios.cc[VTIME_];
+    struct timespec timeout = {.tv_sec = time / 10, .tv_nsec = (time % 10) * 100000000};
+    bool any = min == 0;
+    if (any)
+        min = 1;
+    if (min > bufsize)
+        min = bufsize;
 
-        if (bufsize > canon_size)
-            bufsize = canon_size;
-    } else {
-        dword_t min = tty->termios.cc[VMIN_];
-        dword_t time = tty->termios.cc[VTIME_];
-        // time is in tenths of a second. With a minimum it runs between
-        // bytes, from the first one; without, it is the longest wait for
-        // any byte.
-        struct timespec timeout = {.tv_sec = time / 10, .tv_nsec = (time % 10) * 100000000};
-        bool any = min == 0;
-        if (any)
-            min = 1;
-        if (min > bufsize)
-            min = bufsize;
-
-        while (tty->bufsize < min) {
-            err = _EIO;
-            if (pty_is_half_closed_master(tty))
-                goto error;
-            // Hung up while it waited: the end of the file.
-            err = 0;
-            if (tty->hung_up || (any && time == 0))
-                goto error;
-            if (fd->flags & O_NONBLOCK_) {
-                if (tty->bufsize > 0)
-                    break;
-                err = _EAGAIN;
-                goto error;
-            }
-            bool timed = time != 0 && (any || tty->bufsize > 0);
-            err = wait_for(&tty->produced, &tty->lock, timed ? &timeout : NULL);
-            if (err == _ETIMEDOUT)
+    for (;;) {
+        // Looked at each time: a program that starts to read keys, or stops,
+        // changes it under one that sleeps here.
+        lines = tty->termios.lflags & ICANON_;
+        if (lines) {
+            size_t canon_size = tty_canon_size(tty);
+            if (canon_size != (size_t) -1) {
+                // null byte means eof was typed
+                if (tty->buf[canon_size-1] == '\0')
+                    canon_size--;
+                if (bufsize > canon_size)
+                    bufsize = canon_size;
                 break;
-            if (err == _EINTR)
-                goto error;
+            }
+        } else if (tty->bufsize >= min) {
+            break;
         }
+
+        err = _EIO;
+        if (pty_is_half_closed_master(tty))
+            goto error;
+        err = tty_end_of_sleep(tty);
+        if (tty->hung_up)
+            goto error;
         err = 0;
+        if (any && time == 0)
+            goto error;
+        bool some = !lines && tty->bufsize > 0;
+        if (fd->flags & O_NONBLOCK_) {
+            if (some)
+                break;
+            err = _EAGAIN;
+            goto error;
+        }
+        bool timed = time != 0 && (any || some);
+        err = wait_for(&tty->produced, &tty->lock, timed ? &timeout : NULL);
+        if (err == _EINTR)
+            goto error;
+        if (err == _ETIMEDOUT) {
+            err = 0;
+            if (tty->termios.lflags & ICANON_)
+                goto error;
+            break;
+        }
     }
+    err = 0;
 
     was_full = !tty_takes_input(tty);
     if (bufsize > tty->bufsize)
@@ -999,6 +997,12 @@ static ssize_t tty_write(struct fd *fd, const void *buf, size_t bufsize) {
 
     bool blocking = !(fd->flags & O_NONBLOCK_);
     const char *text = buf;
+    if (bufsize == 0) {
+        lock(&tty->lock);
+        bool hung_up = tty->hung_up;
+        unlock(&tty->lock);
+        return hung_up ? _EIO : 0;
+    }
     char *changed = NULL;
     size_t done = 0, room = 0;
     int err = 0;
@@ -1138,7 +1142,7 @@ static ssize_t tty_ioctl_size(int cmd) {
         case TIOCGWINSZ_: case TIOCSWINSZ_:
             return sizeof(struct winsize_);
         case TIOCGPGRP_: case TIOCSPGRP_:
-        case TIOCSPTLCK_: case TIOCGPTN_:
+        case TIOCSPTLCK_: case TIOCGPTLCK_: case TIOCGPTN_:
         case TIOCPKT_: case TIOCGPKT_:
         case FIONREAD_: case TIOCOUTQ_: case TIOCGSID_:
         case TIOCGETD_: case TIOCSETD_:
@@ -1147,16 +1151,25 @@ static ssize_t tty_ioctl_size(int cmd) {
         case TIOCEXCL_: case TIOCNXCL_: case TIOCNOTTY_: case TIOCGPTPEER_:
             return 0;
     }
-    return -1;
+    // None there is, which tty_ioctl tells apart from a terminal that is gone.
+    return 0;
 }
 
-static int tiocsctty(struct tty *tty, int force) {
+// The terminal of a pty, which job control is about, whichever end the call is
+// made on. The master, which the caller has open, keeps it.
+static struct tty *tty_terminal(struct tty *tty) {
+    return tty->driver == &pty_master ? tty->pty.other : tty;
+}
+
+// With neither pids_lock nor tty->lock held, as the next two.
+static int tiocsctty(struct tty *tty, int force, bool readable) {
     int err = 0;
-    unlock(&tty->lock); //aaaaaaaa
-    // it's safe because literally nothing happens between that unlock and the last lock, and repulsive for the same reason
-    // locking is ***hard**
     lock(&pids_lock);
     lock(&tty->lock);
+    if (tty->hung_up) {
+        err = _EIO;
+        goto out;
+    }
     // do nothing if this is already our controlling tty
     if (current->group->sid == current->tgid && current->group->sid == tty->session)
         goto out;
@@ -1188,8 +1201,46 @@ static int tiocsctty(struct tty *tty, int force) {
         }
     }
 
+    // One that may only be written to is not taken, as on Linux.
+    if (!readable && !superuser()) {
+        err = _EPERM;
+        goto out;
+    }
     tty_set_controlling(current->group, tty);
 out:
+    unlock(&tty->lock);
+    unlock(&pids_lock);
+    return err;
+}
+
+static int tiocspgrp(struct tty *tty, pid_t_ pgid) {
+    lock(&pids_lock);
+    bool is_current = tty_is_current(tty); // which pids_lock keeps
+    lock(&tty->lock);
+    pid_t_ sid = current->group->sid;
+    int err = 0;
+    if (tty->hung_up || !is_current || sid != tty->session) {
+        err = _ENOTTY;
+        goto out;
+    }
+    // The new foreground group has to be one of this session. As on Linux,
+    // the id of a process that leads no group is taken too.
+    struct pid *pid = pgid > 0 ? pid_get(pgid) : NULL;
+    struct tgroup *group = NULL;
+    if (pid != NULL && !list_empty(&pid->pgroup))
+        group = list_first_entry(&pid->pgroup, struct tgroup, pgroup);
+    else if (pid != NULL && pid->task != NULL)
+        group = pid->task->group;
+    if (pgid < 0)
+        err = _EINVAL;
+    else if (group == NULL)
+        err = _ESRCH;
+    else if (group->sid != sid)
+        err = _EPERM;
+    else
+        tty->fg_group = pgid;
+out:
+    unlock(&tty->lock);
     unlock(&pids_lock);
     return err;
 }
@@ -1220,15 +1271,30 @@ static int tiocnotty(struct tty *tty) {
     }
     unlock(&pids_lock);
     if (fg_group != 0) {
-        send_group_signal(fg_group, SIGHUP_, SIGINFO_NIL);
-        send_group_signal(fg_group, SIGCONT_, SIGINFO_NIL);
+        // By the caller, as on Linux, and so only if it may.
+        kill_process_group(fg_group, SIGHUP_);
+        kill_process_group(fg_group, SIGCONT_);
     }
+    return 0;
+}
+
+// The signal of a key typed at the master, whether or not the terminal takes
+// such keys now.
+static int tiocsig(struct tty *master, int sig) {
+    if (sig != SIGINT_ && sig != SIGQUIT_ && sig != SIGTSTP_)
+        return _EINVAL;
+    struct tty *tty = tty_terminal(master);
+    lock(&tty->lock);
+    pid_t_ fg_group = tty->fg_group;
+    unlock(&tty->lock);
+    if (fg_group != 0)
+        send_group_signal(fg_group, sig, SIGINFO_NIL);
     return 0;
 }
 
 static int tiocgpgrp(struct tty *tty, pid_t_ *fg_group) {
     int err = 0;
-    struct tty *slave = get_slave_side_tty(tty);
+    struct tty *slave = tty_terminal(tty);
     if (slave != tty) {
         lock(&slave->lock);
     }
@@ -1357,7 +1423,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_
         }
 
         // Nothing waits to be sent, and there is no line to break.
-        case TCSBRK_: case TCSBRKP_:
+        case TCSBRK_: case TCSBRKP_: case TIOCSBRK_: case TIOCCBRK_:
         case TIOCEXCL_: case TIOCNXCL_:
             break;
         case TCXONC_:
@@ -1408,30 +1474,34 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     struct tty *tty = fd->tty;
     // Changes to the terminal from a background group, as Linux checks
     // them: the settings and the foreground group on the terminal side of
-    // a pty pair, a flush on the side named.
+    // a pty pair, the rest on the side named, which for a master is none.
     switch (cmd) {
         case TCSETS_: case TCSETSW_: case TCSETSF_: case TIOCSPGRP_:
         case TCSETA_: case TCSETAW_: case TCSETAF_:
         case TCSETS2_: case TCSETSW2_: case TCSETSF2_:
-        case TCSBRK_: case TCSBRKP_: case TIOCSETD_: case TCXONC_:
-            err = tty_check_change(tty->driver == &pty_master ? tty->pty.other : tty);
+            err = tty_check_change(tty_terminal(tty));
             break;
-        case TCFLSH_:
+        case TCSBRK_: case TCSBRKP_: case TIOCSBRK_: case TIOCCBRK_:
+        case TIOCSETD_: case TCXONC_: case TCFLSH_:
             err = tty_check_change(tty);
             break;
     }
     if (err < 0)
-        return err;
+        return cmd == TIOCSPGRP_ && err == _EIO ? _ENOTTY : err;
     // These take locks that come before the tty's.
     if (cmd == TIOCNOTTY_)
         return tiocnotty(tty);
+    if (cmd == TIOCSCTTY_)
+        return tiocsctty(tty_terminal(tty), (uintptr_t) arg, (fd->flags & O_ACCMODE_) != O_WRONLY_);
+    if (cmd == TIOCSPGRP_)
+        return tiocspgrp(tty_terminal(tty), *(pid_t_ *) arg);
+    if (cmd == TIOCSIG_ && tty->driver == &pty_master)
+        return tiocsig(tty, (int) (uintptr_t) arg);
     if (cmd == TIOCGPTPEER_)
         return tty->driver == &pty_master ? pty_open_peer(tty, (int) (uintptr_t) arg) : _ENOTTY;
     lock(&tty->lock);
     if (tty->hung_up) {
         unlock(&tty->lock);
-        if (cmd == TIOCSPGRP_)
-            return _ENOTTY;
         return _EIO;
     }
 
@@ -1452,37 +1522,8 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             };
             break;
 
-        case TIOCSCTTY_:
-            err = tiocsctty(tty, (uintptr_t) arg);
-            break;
-
         case TIOCGPGRP_:
             err = tiocgpgrp(tty, (pid_t_ *) arg);
-            break;
-
-        case TIOCSPGRP_:
-            // see "aaaaaaaa" comment above
-            unlock(&tty->lock);
-            lock(&pids_lock);
-            lock(&tty->lock);
-            pid_t_ sid = current->group->sid;
-            // The new foreground group has to be one of this session.
-            pid_t_ pgid = *(dword_t *) arg;
-            struct pid *group_pid = pgid > 0 ? pid_get(pgid) : NULL;
-            int group_err = pgid < 0 ? _EINVAL : 0;
-            if (group_err == 0 && (group_pid == NULL || list_empty(&group_pid->pgroup)))
-                group_err = _ESRCH;
-            if (group_err == 0 && list_first_entry(&group_pid->pgroup, struct tgroup, pgroup)->sid != sid)
-                group_err = _EPERM;
-            unlock(&pids_lock);
-            if (!tty_is_current(tty) || sid != tty->session) {
-                err = _ENOTTY;
-                break;
-            }
-            if ((err = group_err) < 0)
-                break;
-            tty->fg_group = pgid;
-            STRACE("tty group set to = %d\n", tty->fg_group);
             break;
 
         case FIONREAD_:
