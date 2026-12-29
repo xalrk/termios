@@ -184,16 +184,8 @@ extern void gadget_branch_link(void);
 extern void gadget_branch_reg(void);
 extern void gadget_branch_link_reg(void);
 extern void gadget_ret(void);
-extern void gadget_cbz(void);
-extern void gadget_cbnz(void);
-extern void gadget_cbz_64(void);
-extern void gadget_cbz_32(void);
-extern void gadget_cbnz_64(void);
-extern void gadget_cbnz_32(void);
 extern void gadget_cbz_fallthrough_internal(void);
 extern void gadget_cbz_taken_internal(void);
-extern void gadget_tbz(void);
-extern void gadget_tbnz(void);
 extern void gadget_tbz_fallthrough_internal(void);
 extern void gadget_tbz_taken_internal(void);
 extern void gadget_bcond(void);
@@ -248,68 +240,12 @@ extern void gadget_bcond_taken_internal(void);
 extern void gadget_internal_continue(void);
 
 // Fused CMP-imm + B.cond gadgets (rd=31, CMP only sets flags)
-extern void gadget_fused_cmp_bcond_eq(void);
-extern void gadget_fused_cmp_bcond_ne(void);
-extern void gadget_fused_cmp_bcond_cs(void);
-extern void gadget_fused_cmp_bcond_cc(void);
-extern void gadget_fused_cmp_bcond_mi(void);
-extern void gadget_fused_cmp_bcond_pl(void);
-extern void gadget_fused_cmp_bcond_vs(void);
-extern void gadget_fused_cmp_bcond_vc(void);
-extern void gadget_fused_cmp_bcond_hi(void);
-extern void gadget_fused_cmp_bcond_ls(void);
-extern void gadget_fused_cmp_bcond_ge(void);
-extern void gadget_fused_cmp_bcond_lt(void);
-extern void gadget_fused_cmp_bcond_gt(void);
-extern void gadget_fused_cmp_bcond_le(void);
 
 // Fused SUBS-imm + B.cond gadgets (rd!=31, stores result AND sets flags)
-extern void gadget_fused_subs_bcond_eq(void);
-extern void gadget_fused_subs_bcond_ne(void);
-extern void gadget_fused_subs_bcond_cs(void);
-extern void gadget_fused_subs_bcond_cc(void);
-extern void gadget_fused_subs_bcond_mi(void);
-extern void gadget_fused_subs_bcond_pl(void);
-extern void gadget_fused_subs_bcond_vs(void);
-extern void gadget_fused_subs_bcond_vc(void);
-extern void gadget_fused_subs_bcond_hi(void);
-extern void gadget_fused_subs_bcond_ls(void);
-extern void gadget_fused_subs_bcond_ge(void);
-extern void gadget_fused_subs_bcond_lt(void);
-extern void gadget_fused_subs_bcond_gt(void);
-extern void gadget_fused_subs_bcond_le(void);
 
 // 32-bit fused CMP-imm + B.cond gadgets (rd=31, 32-bit compare)
-extern void gadget_fused_cmp32_bcond_eq(void);
-extern void gadget_fused_cmp32_bcond_ne(void);
-extern void gadget_fused_cmp32_bcond_cs(void);
-extern void gadget_fused_cmp32_bcond_cc(void);
-extern void gadget_fused_cmp32_bcond_mi(void);
-extern void gadget_fused_cmp32_bcond_pl(void);
-extern void gadget_fused_cmp32_bcond_vs(void);
-extern void gadget_fused_cmp32_bcond_vc(void);
-extern void gadget_fused_cmp32_bcond_hi(void);
-extern void gadget_fused_cmp32_bcond_ls(void);
-extern void gadget_fused_cmp32_bcond_ge(void);
-extern void gadget_fused_cmp32_bcond_lt(void);
-extern void gadget_fused_cmp32_bcond_gt(void);
-extern void gadget_fused_cmp32_bcond_le(void);
 
 // 32-bit fused SUBS-imm + B.cond gadgets (rd!=31, 32-bit subtract)
-extern void gadget_fused_subs32_bcond_eq(void);
-extern void gadget_fused_subs32_bcond_ne(void);
-extern void gadget_fused_subs32_bcond_cs(void);
-extern void gadget_fused_subs32_bcond_cc(void);
-extern void gadget_fused_subs32_bcond_mi(void);
-extern void gadget_fused_subs32_bcond_pl(void);
-extern void gadget_fused_subs32_bcond_vs(void);
-extern void gadget_fused_subs32_bcond_vc(void);
-extern void gadget_fused_subs32_bcond_hi(void);
-extern void gadget_fused_subs32_bcond_ls(void);
-extern void gadget_fused_subs32_bcond_ge(void);
-extern void gadget_fused_subs32_bcond_lt(void);
-extern void gadget_fused_subs32_bcond_gt(void);
-extern void gadget_fused_subs32_bcond_le(void);
 
 // Conditional select
 extern void gadget_csel(void);
@@ -921,35 +857,7 @@ extern void gadget_store32_sp_imm(void);
 // Fused ADRP+ADD gadget
 extern void gadget_fused_adrp_add(void);
 // Fused CMP_reg + B.cond gadgets (64-bit, rd=31)
-extern void gadget_fused_cmp_reg_bcond_eq(void);
-extern void gadget_fused_cmp_reg_bcond_ne(void);
-extern void gadget_fused_cmp_reg_bcond_cs(void);
-extern void gadget_fused_cmp_reg_bcond_cc(void);
-extern void gadget_fused_cmp_reg_bcond_mi(void);
-extern void gadget_fused_cmp_reg_bcond_pl(void);
-extern void gadget_fused_cmp_reg_bcond_vs(void);
-extern void gadget_fused_cmp_reg_bcond_vc(void);
-extern void gadget_fused_cmp_reg_bcond_hi(void);
-extern void gadget_fused_cmp_reg_bcond_ls(void);
-extern void gadget_fused_cmp_reg_bcond_ge(void);
-extern void gadget_fused_cmp_reg_bcond_lt(void);
-extern void gadget_fused_cmp_reg_bcond_gt(void);
-extern void gadget_fused_cmp_reg_bcond_le(void);
 // Fused SUBS_reg + B.cond gadgets (64-bit, rd!=31)
-extern void gadget_fused_subs_reg_bcond_eq(void);
-extern void gadget_fused_subs_reg_bcond_ne(void);
-extern void gadget_fused_subs_reg_bcond_cs(void);
-extern void gadget_fused_subs_reg_bcond_cc(void);
-extern void gadget_fused_subs_reg_bcond_mi(void);
-extern void gadget_fused_subs_reg_bcond_pl(void);
-extern void gadget_fused_subs_reg_bcond_vs(void);
-extern void gadget_fused_subs_reg_bcond_vc(void);
-extern void gadget_fused_subs_reg_bcond_hi(void);
-extern void gadget_fused_subs_reg_bcond_ls(void);
-extern void gadget_fused_subs_reg_bcond_ge(void);
-extern void gadget_fused_subs_reg_bcond_lt(void);
-extern void gadget_fused_subs_reg_bcond_gt(void);
-extern void gadget_fused_subs_reg_bcond_le(void);
 
 // Integer operations on operand slots (the end of math.S). A slot is a place in
 // struct fiber_frame in units of 8 bytes; register 31 is SP, zero or nothing.
@@ -979,11 +887,17 @@ G(ext_adds_x_u) G(ext_adds_x_s) G(ext_adds_w_u) G(ext_adds_w_s)
 G(ext_subs_x_u) G(ext_subs_x_s) G(ext_subs_w_u) G(ext_subs_w_s)
 G(ubfm) G(sbfm_x) G(sbfm_w) G(bfm)
 G(madd_x) G(madd_w) G(msub_x) G(msub_w) G(smaddl) G(smsubl) G(umaddl) G(umsubl)
+#define EACH_B(M, op) M(op##eq) M(op##ne) M(op##cs) M(op##cc) M(op##mi) M(op##pl) M(op##vs) \
+    M(op##vc) M(op##hi) M(op##ls) M(op##ge) M(op##lt) M(op##gt) M(op##le)
 #define EACH_COND(M, op) M(op##_eq) M(op##_ne) M(op##_cs) M(op##_cc) M(op##_mi) M(op##_pl) M(op##_vs) \
     M(op##_vc) M(op##_hi) M(op##_ls) M(op##_ge) M(op##_lt) M(op##_gt) M(op##_le)
 EACH_COND(G, csel_x) EACH_COND(G, csel_w) EACH_COND(G, csinc_x) EACH_COND(G, csinc_w)
 EACH_COND(G, csinv_x) EACH_COND(G, csinv_w) EACH_COND(G, csneg_x) EACH_COND(G, csneg_w)
 EACH_COND(G, ccmp_x) EACH_COND(G, ccmp_w) EACH_COND(G, ccmpi_x) EACH_COND(G, ccmpi_w)
+EACH_B(G, cmp_x_b) EACH_B(G, cmp_w_b) EACH_B(G, cmpi_x_b) EACH_B(G, cmpi_w_b)
+EACH_B(G, subs_x_b) EACH_B(G, subs_w_b) EACH_B(G, subsi_x_b) EACH_B(G, subsi_w_b)
+G(tst_x_beq) G(tst_x_bne) G(tst_w_beq) G(tst_w_bne) G(tsti_x_beq) G(tsti_x_bne) G(tsti_w_beq) G(tsti_w_bne)
+G(cbz_x) G(cbz_w) G(cbnz_x) G(cbnz_w) G(tbz) G(tbnz)
 #undef G
 
 #define P(name) gadget_slot_##name,
@@ -998,6 +912,14 @@ static void (*const slot_select[4][2][14])(void) = {
 // [immediate][64 bits][condition]
 static void (*const slot_ccmp[2][2][14])(void) = {
     {{EACH_COND(P, ccmp_w)}, {EACH_COND(P, ccmp_x)}}, {{EACH_COND(P, ccmpi_w)}, {EACH_COND(P, ccmpi_x)}}};
+// Subtract and branch: [immediate][result kept][64 bits][condition]
+static void (*const slot_subs_bcond[2][2][2][14])(void) = {
+    {{{EACH_B(P, cmp_w_b)}, {EACH_B(P, cmp_x_b)}}, {{EACH_B(P, subs_w_b)}, {EACH_B(P, subs_x_b)}}},
+    {{{EACH_B(P, cmpi_w_b)}, {EACH_B(P, cmpi_x_b)}}, {{EACH_B(P, subsi_w_b)}, {EACH_B(P, subsi_x_b)}}}};
+// Test and branch: [immediate][64 bits][EQ or NE]
+static void (*const slot_tst_bcond[2][2][2])(void) = {
+    {{P(tst_w_beq) P(tst_w_bne)}, {P(tst_x_beq) P(tst_x_bne)}},
+    {{P(tsti_w_beq) P(tsti_w_bne)}, {P(tsti_x_beq) P(tsti_x_bne)}}};
 // [subtract][flags][64 bits][signed]
 static void (*const slot_ext[2][2][2][2])(void) = {
     {{{P(ext_add_w_u) P(ext_add_w_s)}, {P(ext_add_x_u) P(ext_add_x_s)}},
@@ -1335,191 +1257,29 @@ static bool gen_peek_next_insn(struct gen_state *state, uint32_t *next_insn) {
 }
 
 /*
- * Fused CMP/SUBS + B.cond gadget tables (initialized lazily)
+ * Try to join an instruction that sets flags with the B.cond after it.
+ * gadgets has one for each condition; only those below conds are there.
+ * Returns 0 (block ended) if joined, -1 if not.
  */
-static void *fused_cmp_bcond_gadgets[14];
-static void *fused_subs_bcond_gadgets[14];
-static void *fused_cmp32_bcond_gadgets[14];
-static void *fused_subs32_bcond_gadgets[14];
-static void *fused_cmp_reg_bcond_gadgets[14];
-static void *fused_subs_reg_bcond_gadgets[14];
-static bool fused_bcond_tables_init = false;
-
-static void init_fused_bcond_tables(void) {
-    if (fused_bcond_tables_init) return;
-    fused_cmp_bcond_gadgets[0]  = gadget_fused_cmp_bcond_eq;
-    fused_cmp_bcond_gadgets[1]  = gadget_fused_cmp_bcond_ne;
-    fused_cmp_bcond_gadgets[2]  = gadget_fused_cmp_bcond_cs;
-    fused_cmp_bcond_gadgets[3]  = gadget_fused_cmp_bcond_cc;
-    fused_cmp_bcond_gadgets[4]  = gadget_fused_cmp_bcond_mi;
-    fused_cmp_bcond_gadgets[5]  = gadget_fused_cmp_bcond_pl;
-    fused_cmp_bcond_gadgets[6]  = gadget_fused_cmp_bcond_vs;
-    fused_cmp_bcond_gadgets[7]  = gadget_fused_cmp_bcond_vc;
-    fused_cmp_bcond_gadgets[8]  = gadget_fused_cmp_bcond_hi;
-    fused_cmp_bcond_gadgets[9]  = gadget_fused_cmp_bcond_ls;
-    fused_cmp_bcond_gadgets[10] = gadget_fused_cmp_bcond_ge;
-    fused_cmp_bcond_gadgets[11] = gadget_fused_cmp_bcond_lt;
-    fused_cmp_bcond_gadgets[12] = gadget_fused_cmp_bcond_gt;
-    fused_cmp_bcond_gadgets[13] = gadget_fused_cmp_bcond_le;
-    fused_subs_bcond_gadgets[0]  = gadget_fused_subs_bcond_eq;
-    fused_subs_bcond_gadgets[1]  = gadget_fused_subs_bcond_ne;
-    fused_subs_bcond_gadgets[2]  = gadget_fused_subs_bcond_cs;
-    fused_subs_bcond_gadgets[3]  = gadget_fused_subs_bcond_cc;
-    fused_subs_bcond_gadgets[4]  = gadget_fused_subs_bcond_mi;
-    fused_subs_bcond_gadgets[5]  = gadget_fused_subs_bcond_pl;
-    fused_subs_bcond_gadgets[6]  = gadget_fused_subs_bcond_vs;
-    fused_subs_bcond_gadgets[7]  = gadget_fused_subs_bcond_vc;
-    fused_subs_bcond_gadgets[8]  = gadget_fused_subs_bcond_hi;
-    fused_subs_bcond_gadgets[9]  = gadget_fused_subs_bcond_ls;
-    fused_subs_bcond_gadgets[10] = gadget_fused_subs_bcond_ge;
-    fused_subs_bcond_gadgets[11] = gadget_fused_subs_bcond_lt;
-    fused_subs_bcond_gadgets[12] = gadget_fused_subs_bcond_gt;
-    fused_subs_bcond_gadgets[13] = gadget_fused_subs_bcond_le;
-    // 32-bit variants
-    fused_cmp32_bcond_gadgets[0]  = gadget_fused_cmp32_bcond_eq;
-    fused_cmp32_bcond_gadgets[1]  = gadget_fused_cmp32_bcond_ne;
-    fused_cmp32_bcond_gadgets[2]  = gadget_fused_cmp32_bcond_cs;
-    fused_cmp32_bcond_gadgets[3]  = gadget_fused_cmp32_bcond_cc;
-    fused_cmp32_bcond_gadgets[4]  = gadget_fused_cmp32_bcond_mi;
-    fused_cmp32_bcond_gadgets[5]  = gadget_fused_cmp32_bcond_pl;
-    fused_cmp32_bcond_gadgets[6]  = gadget_fused_cmp32_bcond_vs;
-    fused_cmp32_bcond_gadgets[7]  = gadget_fused_cmp32_bcond_vc;
-    fused_cmp32_bcond_gadgets[8]  = gadget_fused_cmp32_bcond_hi;
-    fused_cmp32_bcond_gadgets[9]  = gadget_fused_cmp32_bcond_ls;
-    fused_cmp32_bcond_gadgets[10] = gadget_fused_cmp32_bcond_ge;
-    fused_cmp32_bcond_gadgets[11] = gadget_fused_cmp32_bcond_lt;
-    fused_cmp32_bcond_gadgets[12] = gadget_fused_cmp32_bcond_gt;
-    fused_cmp32_bcond_gadgets[13] = gadget_fused_cmp32_bcond_le;
-    fused_subs32_bcond_gadgets[0]  = gadget_fused_subs32_bcond_eq;
-    fused_subs32_bcond_gadgets[1]  = gadget_fused_subs32_bcond_ne;
-    fused_subs32_bcond_gadgets[2]  = gadget_fused_subs32_bcond_cs;
-    fused_subs32_bcond_gadgets[3]  = gadget_fused_subs32_bcond_cc;
-    fused_subs32_bcond_gadgets[4]  = gadget_fused_subs32_bcond_mi;
-    fused_subs32_bcond_gadgets[5]  = gadget_fused_subs32_bcond_pl;
-    fused_subs32_bcond_gadgets[6]  = gadget_fused_subs32_bcond_vs;
-    fused_subs32_bcond_gadgets[7]  = gadget_fused_subs32_bcond_vc;
-    fused_subs32_bcond_gadgets[8]  = gadget_fused_subs32_bcond_hi;
-    fused_subs32_bcond_gadgets[9]  = gadget_fused_subs32_bcond_ls;
-    fused_subs32_bcond_gadgets[10] = gadget_fused_subs32_bcond_ge;
-    fused_subs32_bcond_gadgets[11] = gadget_fused_subs32_bcond_lt;
-    fused_subs32_bcond_gadgets[12] = gadget_fused_subs32_bcond_gt;
-    fused_subs32_bcond_gadgets[13] = gadget_fused_subs32_bcond_le;
-    // 64-bit register CMP/SUBS + B.cond
-    fused_cmp_reg_bcond_gadgets[0]  = gadget_fused_cmp_reg_bcond_eq;
-    fused_cmp_reg_bcond_gadgets[1]  = gadget_fused_cmp_reg_bcond_ne;
-    fused_cmp_reg_bcond_gadgets[2]  = gadget_fused_cmp_reg_bcond_cs;
-    fused_cmp_reg_bcond_gadgets[3]  = gadget_fused_cmp_reg_bcond_cc;
-    fused_cmp_reg_bcond_gadgets[4]  = gadget_fused_cmp_reg_bcond_mi;
-    fused_cmp_reg_bcond_gadgets[5]  = gadget_fused_cmp_reg_bcond_pl;
-    fused_cmp_reg_bcond_gadgets[6]  = gadget_fused_cmp_reg_bcond_vs;
-    fused_cmp_reg_bcond_gadgets[7]  = gadget_fused_cmp_reg_bcond_vc;
-    fused_cmp_reg_bcond_gadgets[8]  = gadget_fused_cmp_reg_bcond_hi;
-    fused_cmp_reg_bcond_gadgets[9]  = gadget_fused_cmp_reg_bcond_ls;
-    fused_cmp_reg_bcond_gadgets[10] = gadget_fused_cmp_reg_bcond_ge;
-    fused_cmp_reg_bcond_gadgets[11] = gadget_fused_cmp_reg_bcond_lt;
-    fused_cmp_reg_bcond_gadgets[12] = gadget_fused_cmp_reg_bcond_gt;
-    fused_cmp_reg_bcond_gadgets[13] = gadget_fused_cmp_reg_bcond_le;
-    fused_subs_reg_bcond_gadgets[0]  = gadget_fused_subs_reg_bcond_eq;
-    fused_subs_reg_bcond_gadgets[1]  = gadget_fused_subs_reg_bcond_ne;
-    fused_subs_reg_bcond_gadgets[2]  = gadget_fused_subs_reg_bcond_cs;
-    fused_subs_reg_bcond_gadgets[3]  = gadget_fused_subs_reg_bcond_cc;
-    fused_subs_reg_bcond_gadgets[4]  = gadget_fused_subs_reg_bcond_mi;
-    fused_subs_reg_bcond_gadgets[5]  = gadget_fused_subs_reg_bcond_pl;
-    fused_subs_reg_bcond_gadgets[6]  = gadget_fused_subs_reg_bcond_vs;
-    fused_subs_reg_bcond_gadgets[7]  = gadget_fused_subs_reg_bcond_vc;
-    fused_subs_reg_bcond_gadgets[8]  = gadget_fused_subs_reg_bcond_hi;
-    fused_subs_reg_bcond_gadgets[9]  = gadget_fused_subs_reg_bcond_ls;
-    fused_subs_reg_bcond_gadgets[10] = gadget_fused_subs_reg_bcond_ge;
-    fused_subs_reg_bcond_gadgets[11] = gadget_fused_subs_reg_bcond_lt;
-    fused_subs_reg_bcond_gadgets[12] = gadget_fused_subs_reg_bcond_gt;
-    fused_subs_reg_bcond_gadgets[13] = gadget_fused_subs_reg_bcond_le;
-    fused_bcond_tables_init = true;
-}
-
-/*
- * Try to fuse SUBS/CMP imm with a following B.cond.
- * Returns 0 (block ended) if fused, -1 if not fuseable.
- * Handles both 32-bit (sf=0) and 64-bit (sf=1), sh=0, rn!=31
- */
-static int try_fuse_subs_bcond(struct gen_state *state, uint32_t sf, uint32_t rd, uint32_t rn, uint32_t imm12) {
+static int try_join_bcond(struct gen_state *state, void (*const gadgets[14])(void), unsigned conds,
+        uint64_t operands, const uint64_t *mask) {
     uint32_t next_insn;
     if (!gen_peek_next_insn(state, &next_insn))
         return -1;
-    // Check if next instruction is B.cond (encoding: 0101 0100 xxxx xxxx xxxx xxxx xxx0 xxxx)
-    if ((next_insn & 0xff000010) != 0x54000000)
-        return -1;
-    uint32_t cond = next_insn & 0xf;
-    if (cond >= 14)  // AL/NV — not worth fusing
+    // B.cond: 0101 0100 xxxx xxxx xxxx xxxx xxx0 xxxx, without AL and NV
+    if ((next_insn & 0xff000010) != 0x54000000 || (next_insn & 0xf) >= conds)
         return -1;
 
-    init_fused_bcond_tables();
-
-    // Consume the B.cond instruction
+    addr_t target = state->ip + arm64_branch_imm19(next_insn);
     state->ip += 4;
-
-    int64_t offset = arm64_branch_imm19(next_insn);
-    addr_t target = (state->ip - 4) + offset;
-    unsigned long fake_target = (unsigned long)target | (1UL << 63);
-    unsigned long fake_fallthrough = (unsigned long)state->ip | (1UL << 63);
-
-    if (rd == 31) {
-        // CMP: no result register, only flags
-        ARM64_FUSION_STAT_INC(arm64_fusion_cmp_bcond_count);
-        gen(state, (unsigned long)(sf ? fused_cmp_bcond_gadgets[cond] : fused_cmp32_bcond_gadgets[cond]));
-        gen(state, rn | ((uint64_t)imm12 << 8));
-    } else {
-        // SUBS: result register + flags
-        ARM64_FUSION_STAT_INC(arm64_fusion_subs_bcond_count);
-        gen(state, (unsigned long)(sf ? fused_subs_bcond_gadgets[cond] : fused_subs32_bcond_gadgets[cond]));
-        gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
-    }
-    gen(state, fake_target);
-    gen(state, fake_fallthrough);
+    gen2(state, gadgets[next_insn & 0xf], operands);
+    if (mask != NULL)
+        gen(state, *mask);
+    gen(state, (unsigned long) target | (1UL << 63));
+    gen(state, (unsigned long) state->ip | (1UL << 63));
     state->jump_ip[0] = state->size - 2;  // target
     state->jump_ip[1] = state->size - 1;  // fallthrough
     return 0;  // block ended (branch)
-}
-
-/*
- * Try to fuse SUBS/CMP reg (64-bit, no shift) with a following B.cond.
- * Returns 0 (block ended) if fused, -1 if not fuseable.
- * Only for sf=1, imm6=0, rn!=31, rm!=31
- */
-static int try_fuse_subs_reg_bcond(struct gen_state *state, uint32_t rd, uint32_t rn, uint32_t rm) {
-    uint32_t next_insn;
-    if (!gen_peek_next_insn(state, &next_insn))
-        return -1;
-    if ((next_insn & 0xff000010) != 0x54000000)
-        return -1;
-    uint32_t cond = next_insn & 0xf;
-    if (cond >= 14)
-        return -1;
-
-    init_fused_bcond_tables();
-
-    state->ip += 4;
-
-    int64_t offset = arm64_branch_imm19(next_insn);
-    addr_t target = (state->ip - 4) + offset;
-    unsigned long fake_target = (unsigned long)target | (1UL << 63);
-    unsigned long fake_fallthrough = (unsigned long)state->ip | (1UL << 63);
-
-    if (rd == 31) {
-        // CMP reg: no result, only flags
-        ARM64_FUSION_STAT_INC(arm64_fusion_cmp_bcond_count);
-        gen(state, (unsigned long)fused_cmp_reg_bcond_gadgets[cond]);
-        gen(state, rn | (rm << 8));
-    } else {
-        // SUBS reg: result + flags
-        ARM64_FUSION_STAT_INC(arm64_fusion_subs_bcond_count);
-        gen(state, (unsigned long)fused_subs_reg_bcond_gadgets[cond]);
-        gen(state, rd | (rn << 8) | (rm << 16));
-    }
-    gen(state, fake_target);
-    gen(state, fake_fallthrough);
-    state->jump_ip[0] = state->size - 2;
-    state->jump_ip[1] = state->size - 1;
-    return 0;
 }
 
 /*
@@ -2191,13 +1951,6 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
         // Don't pre-shift imm12 - pass sh flag to gadget instead
         // This avoids overflow when imm12 << 12 > 12 bits
 
-        // Try fused SUBS/CMP + B.cond peephole for both 32-bit and 64-bit
-        // (only for SUB with flags, no shift, rn!=31)
-        if (!sh && rn != 31 && S && op == 1) {
-            int fused = try_fuse_subs_bcond(state, sf, rd, rn, imm12);
-            if (fused == 0) return 0;  // fused and block ended
-        }
-
         // Try ADD/SUB imm + CBZ/CBNZ of the result before the single-insn fast path.
         if (!sh && !S && rd != 31 && rn != 31) {
             int fused = try_fuse_addsub_cbz(state, sf, op, rd, rn, imm12);
@@ -2227,7 +1980,12 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
         if (S) {
             static void (*const ops[2][2])(void) = {
                 {gadget_slot_addsi_w, gadget_slot_addsi_x}, {gadget_slot_subsi_w, gadget_slot_subsi_x}};
-            gen2(state, ops[op][sf], slot_dst(rd) | operands | (uint64_t) imm << 16);
+            operands |= slot_dst(rd) | (uint64_t) imm << 16;
+            if (op && try_join_bcond(state, slot_subs_bcond[1][rd != 31][sf], 14, operands, NULL) == 0) {
+                ARM64_FUSION_STAT_INC(arm64_fusion_cmp_bcond_count);
+                return 0;
+            }
+            gen2(state, ops[op][sf], operands);
             return 1;
         }
         if (rd != 31 || sf) {
@@ -2285,7 +2043,10 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
                 gen_const(state, rd, sf ? imm : (uint32_t) imm);
                 return 1;
             }
-            gen2(state, ops[opc][sf], slot_dst(rd) | slot_src(rn) << 8);
+            uint64_t operands = slot_dst(rd) | slot_src(rn) << 8;
+            if (opc == 3 && rd == 31 && try_join_bcond(state, slot_tst_bcond[1][sf], 2, operands, &imm) == 0)
+                return 0;
+            gen2(state, ops[opc][sf], operands);
             gen(state, imm);
             return 1;
         }
@@ -2663,20 +2424,8 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
             state->internal_continue_segment_budget = GEN_INTERNAL_CONTINUE_BUDGET_INSNS;
             return 1;
         } else {
-            if (rt != 31) {
-                // Fast path: specialized gadgets skip XZR check and sf check
-                void *gadget;
-                if (is_cbnz)
-                    gadget = sf ? gadget_cbnz_64 : gadget_cbnz_32;
-                else
-                    gadget = sf ? gadget_cbz_64 : gadget_cbz_32;
-                gen(state, (unsigned long) gadget);
-                gen(state, (uint64_t)rt);
-            } else {
-                // Fallback: generic gadget handles XZR (rt==31)
-                gen(state, (unsigned long)(is_cbnz ? gadget_cbnz : gadget_cbz));
-                gen(state, rt | ((uint64_t)sf << 8));
-            }
+            gen2(state, is_cbnz ? (sf ? gadget_slot_cbnz_x : gadget_slot_cbnz_w) :
+                                  (sf ? gadget_slot_cbz_x : gadget_slot_cbz_w), slot_src(rt));
             gen(state, fake_target);
             gen(state, fake_fallthrough);
 
@@ -2751,12 +2500,7 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
             state->internal_continue_segment_budget = GEN_INTERNAL_CONTINUE_BUDGET_INSNS;
             return 1;
         } else {
-            if (is_tbnz) {
-                gen(state, (unsigned long) gadget_tbnz);
-            } else {
-                gen(state, (unsigned long) gadget_tbz);
-            }
-            gen(state, rt | (bit_pos << 8));
+            gen2(state, is_tbnz ? gadget_slot_tbnz : gadget_slot_tbz, slot_src(rt) | bit_pos << 8);
             gen(state, fake_target);
             gen(state, fake_fallthrough);
 
@@ -4338,8 +4082,11 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
 
         // AND, ORR, EOR, ANDS, each also with Rm inverted
         static const uint8_t ops[4] = {OP_AND, OP_ORR, OP_EOR, OP_ANDS};
-        gen2(state, slot_ops[ops[opc] + N][sf][imm6 != 0 ? 1 + shift : 0],
-             slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24);
+        uint64_t operands = slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24;
+        if (opc == 3 && rd == 31 && !N && imm6 == 0 &&
+                try_join_bcond(state, slot_tst_bcond[0][sf], 2, operands, NULL) == 0)
+            return 0;
+        gen2(state, slot_ops[ops[opc] + N][sf][imm6 != 0 ? 1 + shift : 0], operands);
         return 1;
     }
 
@@ -4366,15 +4113,13 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        // Try specialized 64-bit fast paths (no shift, no XZR operands)
-        bool can_spec_reg = sf && imm6 == 0 && rn != 31 && rm != 31;
-        if (can_spec_reg && S && op == 1) {
-            // Try fused SUBS_reg + B.cond
-            int fused = try_fuse_subs_reg_bcond(state, rd, rn, rm);
-            if (fused == 0) return 0;
+        uint64_t operands = slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24;
+        if (S && op && imm6 == 0 &&
+                try_join_bcond(state, slot_subs_bcond[0][rd != 31][sf], 14, operands, NULL) == 0) {
+            ARM64_FUSION_STAT_INC(arm64_fusion_cmp_bcond_count);
+            return 0;
         }
-        gen2(state, slot_ops[(S ? OP_ADDS : OP_ADD) + op][sf][imm6 != 0 ? 1 + shift : 0],
-             slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24);
+        gen2(state, slot_ops[(S ? OP_ADDS : OP_ADD) + op][sf][imm6 != 0 ? 1 + shift : 0], operands);
         return 1;
     }
 
