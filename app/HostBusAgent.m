@@ -510,6 +510,23 @@ static NSString *printable(const uint8_t *bytes, size_t len, size_t max) {
 #define ROW @GUEST_POLICY_ROW
 
 // The prompt's rows: exactly what an approval allows.
+// The row that says a request was forwarded, or "".
+static NSString *forwarded_row(const struct sign_plan *plan) {
+    if (!plan->has_bind || !plan->bind.forwarding)
+        return @"";
+    NSString *known = plan->known;
+    if (plan->verdict == AGENT_SIGN_DOCUMENT) {
+        // Only the key decides here: the plan of a document has no server,
+        // and the name the program claims does not count.
+        NSString *source;
+        bool unreadable;
+        server_state(plan->bind.fingerprint, "", false, &known, &source, &unreadable);
+    }
+    char text[2 * AGENT_NAME_MAX + 128];
+    agent_forwarded_text(&plan->bind, known.UTF8String, text, sizeof(text));
+    return [ROW stringByAppendingString:@(text) ?: @"Forwarded: the request comes from another computer"];
+}
+
 static NSString *describe_plan(const struct sign_plan *plan) {
     NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", plan->key.name,
             plan->key.fingerprint, plan->key.software ? @", simulator software key" : @""];
@@ -517,6 +534,7 @@ static NSString *describe_plan(const struct sign_plan *plan) {
         NSString *ns = printable(plan->data.namespace_, plan->data.namespace_len, 32);
         [text appendFormat:ROW @"Allows: one signature over a document, not a login, in namespace \"%@\"%@", ns,
                 [ns isEqualToString:@"git"] ? @" (a git commit or tag)" : @""];
+        [text appendString:forwarded_row(plan)];
         return text;
     }
     NSString *user = printable(plan->data.user, plan->data.user_len, 32);
@@ -537,8 +555,7 @@ static NSString *describe_plan(const struct sign_plan *plan) {
         else
             [text appendString:ROW @"Trust: approving does not remember this host key (the program named no server)"];
     }
-    if (bind->forwarding)
-        [text appendString:ROW @"Forwarded: the login comes through another machine"];
+    [text appendString:forwarded_row(plan)];
     return text;
 }
 

@@ -755,6 +755,22 @@ static void test_sessions(void) {
 
 // --- Fair order for waiting requests (review NH1, NR2) ---
 
+static void test_forwarded_text(void) {
+    struct agent_bind bind = {.fingerprint = "SHA256:abc", .claimed = "github.com"};
+    char text[400];
+    agent_forwarded_text(NULL, NULL, text, sizeof(text));
+    CHECK(text[0] == '\0', "no bind");
+    agent_forwarded_text(&bind, "github.com", text, sizeof(text));
+    CHECK(text[0] == '\0', "not forwarded");
+    bind.forwarding = true;
+    agent_forwarded_text(&bind, "build.example.net", text, sizeof(text));
+    CHECK(strcmp(text, "Forwarded: the request comes from another computer, through build.example.net (known key)")
+            == 0, "known server: %s", text);
+    agent_forwarded_text(&bind, NULL, text, sizeof(text));
+    CHECK(strcmp(text, "Forwarded: the request comes from another computer, through a server whose key SHA256:abc "
+            "is not known") == 0, "a claimed name is not given: %s", text);
+}
+
 static void test_fairness(void) {
     struct hb_waiting list[HB_WAITING_MAX + 4];
     char process[64][32], program[64][32];
@@ -842,6 +858,7 @@ int main(int argc, char **argv) {
     test_host_names();
     test_classifier();
     test_sessions();
+    test_forwarded_text();
     test_fairness();
     printf("hostbus-app-core-ok checks=%d external-fingerprints=%d\n", checks, (argc - 1) / 2);
     return 0;

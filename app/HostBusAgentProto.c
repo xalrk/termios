@@ -356,6 +356,16 @@ bool agent_pin_allowed(const struct agent_shown *shown, const struct agent_bind 
         shown->bind_serial == bind->serial && bind->claimed[0] != '\0' && !bind->claimed_cut;
 }
 
+void agent_forwarded_text(const struct agent_bind *bind, const char *known, char *out, size_t cap) {
+    if (bind == NULL || !bind->forwarding)
+        snprintf(out, cap, "%s", "");
+    else if (known != NULL && known[0] != '\0')
+        snprintf(out, cap, "Forwarded: the request comes from another computer, through %s (known key)", known);
+    else
+        snprintf(out, cap, "Forwarded: the request comes from another computer, through a server whose key %s "
+                "is not known", bind->fingerprint);
+}
+
 int agent_parse_session_bind_call(const uint8_t *params, size_t len, const char **hint, size_t *hint_len,
         const uint8_t **msg, size_t *msg_len) {
     struct ssh_reader r = {params, len};
