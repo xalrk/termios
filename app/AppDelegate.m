@@ -520,7 +520,8 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
 - (void)application:(UIApplication *)application didDiscardSceneSessions:(NSSet<UISceneSession *> *)sceneSessions API_AVAILABLE(ios(13.0)) {
     for (UISceneSession *sceneSession in sceneSessions) {
         NSString *terminalUUID = sceneSession.stateRestorationActivity.userInfo[@"TerminalUUID"];
-        [TerminalSessionRegistry endWindowWithTerminalUUID:[[NSUUID alloc] initWithUUIDString:terminalUUID]];
+        [TerminalSessionRegistry endWindow:sceneSession.persistentIdentifier
+                              terminalUUID:terminalUUID != nil ? [[NSUUID alloc] initWithUUIDString:terminalUUID] : nil];
     }
 }
 

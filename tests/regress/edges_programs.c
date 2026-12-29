@@ -1695,6 +1695,8 @@ static void typing(int master, int slave) {
 static int open_pty(char *name, size_t size) {
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC), number = -1;
     CHECK(master >= 0 && ioctl(master, TIOCGPTN, &number) == 0 && number >= 0, "a new terminal");
+    int packets = -1;
+    CHECK(ioctl(master, TIOCGPKT, &packets) == 0 && packets == 0, "not in packet mode");
     WORKS(grantpt(master), "grantpt");
     snprintf(name, size, "/dev/pts/%d", number);
     FAILS(open(name, O_RDWR | O_NOCTTY), EIO, "its slave before unlockpt");

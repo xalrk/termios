@@ -1781,20 +1781,6 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
     return err;
 }
 
-bool mem_map_file_again(struct mem *mem, page_t page) {
-    size_t offset;
-    bool mapped = false;
-    write_wrlock(&mem->lock);
-    struct pt_entry *entry = mem_pt(mem, page);
-    // Even a page counted as written holds nothing: the write faulted.
-    if (entry != NULL && !(entry->flags & (P_SHARED | P_ANONYMOUS)) &&
-            mem_page_file(entry->data, entry->offset, &offset) != NULL)
-        mapped = discard_file_pages(mem, page, page + 1) > 0;
-    write_wrunlock(&mem->lock);
-    mem_close_unmapped_files();
-    return mapped;
-}
-
 int pt_move(struct mem *mem, page_t from, page_t to, pages_t pages) {
     // The memory it needs comes first: a failure moves nothing.
     page_t end = page_range_end(from, pages);
@@ -2101,11 +2087,11 @@ long lazydiag_anon_pages(void) {
 // BAD_PAGE when none may: the next mapping above is no stack, the limits do
 // not allow it, or the stack would come too near to one below. Call with
 // mem->lock held.
-static page_t stack_above(struct mem *mem, page_t page, unsigned *flags) {
+static page_t stack_above(struct mem *mem, page_t page, int type, unsigned *flags) {
     struct mem_run above, run;
     // Programs that catch SIGSEGV come here often: one page tells.
     if (!next_run(mem, page, 1, &above) || above.data == NULL ||
-            !(above.flags & P_GROWSDOWN) || !(above.flags & P_RWX))
+            !(above.flags & P_GROWSDOWN) || !(above.flags & (type == MEM_READ ? P_RWX : P_WRITE)))
         return BAD_PAGE;
     *flags = above.flags & (P_RWX | P_GROWSDOWN | P_DONTFORK | P_WIPEONFORK | P_LOCKED | P_LOCKED_ONFAULT | P_FORKED);
 
@@ -2156,7 +2142,7 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // page does not exist
         // look to see if the next VM region is willing to grow down
         unsigned stack_flags;
-        if (stack_above(mem, page, &stack_flags) == BAD_PAGE)
+        if (stack_above(mem, page, type, &stack_flags) == BAD_PAGE)
             goto check_reservation;
 
         // Lock upgrade: release read, acquire write.
@@ -2199,10 +2185,10 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // Revalidate ownership after releasing the read lock: the anchor may
         // have been removed/reprotected or a reservation installed meanwhile.
         // The mapping grows whole, as on Linux: also over the pages between
-        // it and this one. Without the memory for that, by this page only.
-        page_t above = mem_find_reservation(mem, page) == NULL ? stack_above(mem, page, &stack_flags) : BAD_PAGE;
-        if (above != BAD_PAGE && pt_map_nothing(mem, page, above - page, stack_flags) < 0 && above - page > 1)
-            pt_map_nothing(mem, page, 1, stack_flags);
+        // it and this one.
+        page_t above = mem_find_reservation(mem, page) == NULL ? stack_above(mem, page, type, &stack_flags) : BAD_PAGE;
+        if (above != BAD_PAGE)
+            pt_map_nothing(mem, page, above - page, stack_flags);
         write_wrunlock(&mem->lock);
         read_wrlock(&mem->lock);
 

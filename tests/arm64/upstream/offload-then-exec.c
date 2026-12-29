@@ -7,7 +7,8 @@
 // at the exec, and a umask with 022 set. Those become the handler's own
 // before it runs, so a process sharing them cannot move the working folder
 // while the handler asks (sudo's prompt). A handler that works on host files
-// (no NATIVE_HANDLER_GUEST_ARGS) runs for root only.
+// (no NATIVE_HANDLER_GUEST_ARGS) runs for root only, and none runs for a task
+// that another thread gave a seccomp filter after the command was looked up.
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -166,6 +167,14 @@ int main(int argc, char **argv) {
     assert(exec_calls == 1 && strcmp(exec_path, "/bin/prog") == 0);
     assert(strcmp(exec_args, "prog one two") == 0 && strcmp(exec_env, "A=1 B=2") == 0);
     assert(seen_uid == 1000 && seen_euid == 1000 && seen_gid == 1000 && !seen_secure);
+
+    // With a seccomp filter the handler does not run: the caller goes on to
+    // the guest's own file.
+    user_ids();
+    current->seccomp_mode = SECCOMP_MODE_FILTER_;
+    as_root = true;
+    assert(run() == _ENOEXEC && exec_calls == 0 && exit_status == -1 && current->euid == 1000);
+    current->seccomp_mode = 0;
 
     // As root: every id, and secure mode for that exec only.
     user_ids();

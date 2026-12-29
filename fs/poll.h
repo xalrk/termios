@@ -120,7 +120,7 @@ struct poll_fd {
 #define POLL_NVAL 32
 #define POLL_RDNORM 0x40  // comes with POLL_READ
 #define POLL_WRNORM 0x100 // comes with POLL_WRITE
-#define POLL_WRBAND 0x200 // too, for a socket
+#define POLL_WRBAND 0x200 // too, for a socket other than TCP's
 #define POLL_RDHUP 0x2000 // the peer sends no more
 // epoll's EPOLLEXCLUSIVE: kept on the registration, so that a later
 // EPOLL_CTL_MOD fails as on Linux, and never given to the host. Every waiter

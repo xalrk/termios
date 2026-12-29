@@ -1183,6 +1183,11 @@ static int begin_exec_semantics(void) {
     int err = exec_end_other_threads();
     if (err < 0)
         return err;
+    // Another thread may have set a seccomp filter for this one too since
+    // native_offload_lookup_exec looked. Now none is left that could: the
+    // guest's own file runs instead, under the filter.
+    if (current->seccomp_mode != 0)
+        return _ENOEXEC;
     return sighand_unshare();
 }
 

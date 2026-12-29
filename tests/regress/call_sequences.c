@@ -57,6 +57,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -293,10 +294,20 @@ static int read_size(uint32_t random) {
     return *PICK(sizes, random);
 }
 
+// What a signalfd or an inotify gives has process ids and the like in it.
+static void show_read(int slot, long size) {
+    char link[40], name[40] = "";
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", FD(slot));
+    int error = errno;
+    if (size > 0 && readlink(link, name, sizeof(name) - 1) > 0 && (strstr(name, "signalfd") || strstr(name, "inotify")))
+        return;
+    errno = error;
+    show_data(buf, size);
+}
 static void do_read(const uint32_t *a) {
     int s = slot_in_use(a[0]), size = read_size(a[1]);
     T("read(fd[%d], buf, %d)", s, size);
-    show_data(buf, ret(read(FD(s), buf, size)));
+    show_read(s, ret(read(FD(s), buf, size)));
 }
 
 static void do_write(const uint32_t *a) {
@@ -309,7 +320,7 @@ static void do_readv(const uint32_t *a) {
     int s = slot_in_use(a[0]), one = *PICK(small_sizes, a[1]), two = *PICK(small_sizes, a[2]);
     struct iovec iov[2] = {{buf, one}, {buf + one, two}};
     T("readv(fd[%d], (struct iovec[]) {{buf, %d}, {buf + %d, %d}}, 2)", s, one, one, two);
-    show_data(buf, ret(readv(FD(s), iov, 2)));
+    show_read(s, ret(readv(FD(s), iov, 2)));
 }
 
 static void do_writev(const uint32_t *a) {
@@ -1367,7 +1378,11 @@ static void do_mem_io(const uint32_t *a) {
             break;
         case 2: case 3:
             T("pwrite(fd[%d], REGION + %#lx, %d, %ld)", s, at, size, offset);
-            ret(pwrite(FD(s), REGION + at, size, offset));
+            // Linux may make the file longer all the same when it fails.
+            struct stat before;
+            fstat(FD(s), &before);
+            if (ret(pwrite(FD(s), REGION + at, size, offset)) < 0 && errno == EFAULT && ftruncate(FD(s), before.st_size) == 0)
+                R(" (made no longer)");
             break;
         case 4:
             T("read(fd[4], REGION + %#lx, %d)", at, size);
@@ -2291,6 +2306,239 @@ static void remove_ipc(void) {
     syscall(SYS_mq_unlink, "cs-two");
 }
 
+// ---- Terminals ----
+
+// Linux hands what is written on to the other side in a thread of its own.
+// Awake, as a sleep would be taken for a wait of the call.
+static void let_pass(void) {
+    for (long start = now_ms(); now_ms() - start < 4;)
+        continue;
+}
+
+static int find_terminal(uint32_t random) {
+    int slot = find_kind(random, random / 16 % 3 ? "slave" : "master");
+    return slot >= 0 ? slot : slot_in_use(random);
+}
+
+static const struct name open_ways[] = {
+    N(O_RDWR|O_NOCTTY|O_NONBLOCK), N(O_RDWR|O_NOCTTY|O_NONBLOCK), N(O_RDWR|O_NONBLOCK), N(O_RDWR|O_NONBLOCK), N(O_RDWR), N(O_RDWR|O_NOCTTY),
+};
+
+static void do_open_terminal(const uint32_t *a) {
+    int s = new_slot(a[0] % (FDS - 1));
+    new_slot(s + 1);
+    const struct name *how = PICK(open_ways, a[1]), *master = PICK(open_ways, a[2] % 2);
+    T("open_terminal(&fd[%d], %s, %s)", s, master->name, how->name);
+    char name[64];
+    fd[s] = open("/dev/ptmx", master->value);
+    if (fd[s] < 0 || grantpt(fd[s]) < 0 || unlockpt(fd[s]) < 0 || ptsname_r(fd[s], name, sizeof(name)) != 0) {
+        ret(-1);
+        return;
+    }
+    fd[s + 1] = ret_fd(open(name, how->value));
+    kind_of[s] = "master";
+    kind_of[s + 1] = "slave";
+}
+
+static void do_reopen_terminal(const uint32_t *a) {
+    int s = new_slot(a[0]), from = find_kind(a[1], a[1] % 4 ? "slave" : "master");
+    const struct name *how = PICK(open_ways, a[2]);
+    if (a[3] % 3 == 0 || from < 0) {
+        T("fd[%d] = open(\"/dev/tty\", %s)", s, how->name);
+        fd[s] = ret_fd(open("/dev/tty", how->value));
+    } else {
+        char name[64];
+        sprintf(name, "/proc/self/fd/%d", fd[from]);
+        T("fd[%d] = reopen(fd[%d], %s)", s, from, how->name);
+        fd[s] = ret_fd(open(name, how->value));
+    }
+    kind_of[s] = "slave";
+}
+
+static const struct { const char *text; const char *bytes; int size; } typed[] = {
+#define B(bytes) {#bytes, bytes, sizeof(bytes) - 1}
+    B("abc\n"), B("abc\n"), B("one\ntwo\nthree"), B("x"), B("\r"), B("\n"), B("a\tb\n"), B("ab\177c\n"), B("\177\177"), B("some words\027here\n"),
+    B("gone\025kept\n"), B("\004"), B("part\004"), B("\004\004z\n"), B("\003"), B("\034"), B("\032"), B("\023"), B("\021"), B("\026\003q\n"), B("re\022\n"),
+    B("\377\377\n"), B("caf\303\251\177\n"), B("\303\251\177\177"), B("UPPER lower\n"), B("\001\033[A"), B("\b \b"), B("a\r\nb\r\n"), B("\t\t\177x\n"), B(""),
+#undef B
+};
+
+static void do_type(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    if (a[1] % 8 == 0) {
+        static const int long_ones[] = {300, 4095, 4096, 5000};
+        int size = *PICK(long_ones, a[2]);
+        T("write(fd[%d], fill(%d, %d), %d)", s, step, size, size);
+        ret(write(FD(s), fill(step, size), size));
+    } else {
+        int i = a[2] % COUNT(typed);
+        T("write(fd[%d], %s, %d)", s, typed[i].text, typed[i].size);
+        ret(write(FD(s), typed[i].bytes, typed[i].size));
+    }
+    let_pass();
+}
+
+static void do_read_terminal(const uint32_t *a) {
+    static const int lengths[] = {1000, 1000, 10000, 100, 5, 2, 1, 0};
+    int s = find_terminal(a[0]), size = *PICK(lengths, a[1]);
+    T("read(fd[%d], buf, %d)", s, size);
+    long got = ret(read(FD(s), buf, size));
+    if (got > 0) {
+        R(" ");
+        for (int i = 0; i < got && i < 40; i++)
+            R(buf[i] > ' ' && buf[i] < 127 && buf[i] != '\\' ? "%c" : "\\%03o", (unsigned char) buf[i]);
+        show_data(buf, got);
+    }
+    let_pass();
+}
+
+static const struct name local_modes[] = {
+    N(ICANON|ISIG|ECHO|ECHOE|ECHOK|ECHOCTL|ECHOKE|IEXTEN), N(ICANON|ISIG|ECHO|ECHOE|ECHOK|ECHOCTL|ECHOKE|IEXTEN), {"0", 0}, N(ISIG), N(ICANON),
+    N(ICANON|ECHO), N(ICANON|ISIG|ECHO|ECHOPRT|IEXTEN), N(ICANON|ECHONL), N(ECHO|ECHOCTL),
+};
+static const struct name local_more[] = {N(NOFLSH), N(TOSTOP), N(ECHO), N(IEXTEN)};
+static const struct name input_modes[] = {N(ICRNL|IXON), N(ICRNL|IXON), {"0", 0}, N(IXON|IXANY), N(INLCR)};
+static const struct name input_more[] = {N(IGNCR), N(ISTRIP), N(PARMRK), N(IUTF8), N(IMAXBEL), N(IUCLC)};
+static const struct name output_modes[] = {N(OPOST|ONLCR), N(OPOST|ONLCR), {"0", 0}, N(OPOST), N(OPOST|OCRNL), N(OPOST|ONLRET)};
+static const struct name output_more[] = {N(ONOCR), N(OLCUC), N(XTABS)};
+
+static void do_set_terminal(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    static const struct name whens[] = {N(TCSANOW), N(TCSANOW), N(TCSAFLUSH), N(TCSADRAIN)};
+    const struct name *when = PICK(whens, a[1]);
+    char local[300], input[200], output[200];
+    struct termios set;
+    long l = FLAGS(local, a[2], local_modes, local_more, 6), i = FLAGS(input, a[3], input_modes, input_more, 8),
+        o = FLAGS(output, a[4], output_modes, output_more, 10);
+    int least = a[5] % 4 == 0 ? 0 : a[5] % 4 == 1 ? 5 : 1;
+    T("set_terminal(fd[%d], %s, %s, %s, %s, %d)", s, when->name, input, output, local, least);
+    if (tcgetattr(FD(s), &set) < 0) {
+        ret(-1);
+        return;
+    }
+    set.c_iflag = i;
+    set.c_oflag = o;
+    set.c_lflag = l;
+    set.c_cc[VMIN] = least;
+    set.c_cc[VTIME] = 0;
+    ret(tcsetattr(FD(s), when->value, &set));
+    let_pass();
+}
+
+static void do_get_terminal(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    struct termios got;
+    T("tcgetattr(fd[%d], &termios)", s);
+    if (ret(tcgetattr(FD(s), &got)) == 0) {
+        R(" %#x %#x %#x %#x line %d cc", got.c_iflag, got.c_oflag, got.c_cflag, got.c_lflag, got.c_line);
+        for (int i = 0; i < 17; i++)
+            R(" %x", got.c_cc[i]);
+    }
+}
+
+static void do_window_size(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    struct winsize size = {0};
+    if (a[1] % 2) {
+        size = (struct winsize) {.ws_row = a[2] % 3 * 10, .ws_col = 80, .ws_xpixel = a[3] % 2};
+        T("ioctl(fd[%d], TIOCSWINSZ, &(struct winsize) {%d, %d, %d})", s, size.ws_row, size.ws_col, size.ws_xpixel);
+        ret(ioctl(FD(s), TIOCSWINSZ, &size));
+    } else {
+        T("ioctl(fd[%d], TIOCGWINSZ, buf)", s);
+        if (ret(ioctl(FD(s), TIOCGWINSZ, &size)) == 0)
+            R(" %d %d %d %d", size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel);
+    }
+}
+
+static void do_flow(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    static const struct name queues[] = {N(TCIFLUSH), N(TCOFLUSH), N(TCIOFLUSH), {"7", 7}};
+    static const struct name flows[] = {N(TCOOFF), N(TCOON), N(TCOON), N(TCIOFF), N(TCION), {"7", 7}};
+    if (a[1] % 5 < 2) {
+        const struct name *queue = PICK(queues, a[2]);
+        T("tcflush(fd[%d], %s)", s, queue->name);
+        ret(tcflush(FD(s), queue->value));
+    } else if (a[1] % 5 < 4) {
+        const struct name *flow = PICK(flows, a[2]);
+        T("tcflow(fd[%d], %s)", s, flow->name);
+        ret(tcflow(FD(s), flow->value));
+    } else {
+        T("tcdrain(fd[%d])", s);
+        ret(tcdrain(FD(s)));
+    }
+    let_pass();
+}
+
+static void do_terminal_ioctl(const uint32_t *a) {
+    int s = find_terminal(a[0]);
+    static const struct { const char *name; long request; bool gives; } asks[] = {
+#define Q(x, gives) {#x, x, gives}
+        Q(TIOCOUTQ, true), Q(FIONREAD, true), Q(TIOCGPKT, true), Q(TIOCGEXCL, true), Q(TIOCGPTLCK, true), Q(TIOCGETD, true), Q(TIOCEXCL, false),
+        Q(TIOCNXCL, false), Q(TIOCGSOFTCAR, true), Q(TIOCMGET, true), Q(TIOCSBRK, false), Q(TIOCCBRK, false), Q(TIOCSERGETLSR, true),
+#undef Q
+    };
+    static const struct { const char *name; long request; int most; } sets[] = {
+#define Q(x, most) {#x, x, most}
+        Q(TIOCPKT, 2), Q(TIOCPKT, 2), Q(TIOCSPTLCK, 2), Q(FIONBIO, 2), Q(TIOCSETD, 1), Q(TIOCSIG, 4),
+#undef Q
+    };
+    if (a[1] % 3) {
+        int i = a[2] % COUNT(asks), value = -1;
+        T("ioctl(fd[%d], %s, buf)", s, asks[i].name);
+        if (ret(ioctl(FD(s), asks[i].request, &value)) == 0 && asks[i].gives)
+            R(" %d", value);
+    } else {
+        int i = a[2] % COUNT(sets), value = a[3] % sets[i].most;
+        T("ioctl(fd[%d], %s, %s{%d})", s, sets[i].name, sets[i].request == TIOCSIG ? "(int) " : "&(int) ", value);
+        ret(sets[i].request == TIOCSIG ? ioctl(FD(s), TIOCSIG, value) : ioctl(FD(s), sets[i].request, &value));
+        let_pass();
+    }
+}
+
+static void do_control(const uint32_t *a) {
+    int s = find_terminal(a[0]), slot = target(a[2]);
+    switch (a[1] % 8) {
+        case 0:
+            T("ioctl(fd[%d], TIOCSCTTY, %d)", s, a[3] % 4 == 0);
+            ret(ioctl(FD(s), TIOCSCTTY, a[3] % 4 == 0));
+            break;
+        case 1:
+            T("ioctl(fd[%d], TIOCNOTTY)", s);
+            ret(ioctl(FD(s), TIOCNOTTY));
+            break;
+        case 2: case 3: {
+            T("tcgetpgrp(fd[%d])", s);
+            int got = tcgetpgrp(FD(s));
+            if (got < 0)
+                ret(got);
+            else
+                R("%s", slot_of_pid(got));
+            break;
+        }
+        case 4: {
+            T("tcgetsid(fd[%d])", s);
+            int got = tcgetsid(FD(s));
+            if (got < 0)
+                ret(got);
+            else
+                R("%s", slot_of_pid(got));
+            break;
+        }
+        default:
+            T("tcsetpgrp(fd[%d], pid[%d])", s, slot);
+            ret(tcsetpgrp(FD(s), shared->actor[slot].pid));
+    }
+}
+
+static void do_vhangup(const uint32_t *a) {
+    if (a[0] % 4) {
+        do_close(a + 1);
+        return;
+    }
+    T("vhangup()");
+    ret(vhangup());
+}
+
 // ---- Worlds ----
 
 struct call { int weight; call_fn *run; };
@@ -2332,6 +2580,22 @@ static const struct call ipc_calls[] = {
     {3, do_mq_notify}, {3, do_poll}, {1, do_close}, {1, do_epoll_create}, {2, do_epoll_ctl}, {2, do_epoll_wait}, {2, do_sigwait}, {0, NULL},
 };
 
+static const struct call terminal_calls[] = {
+    {6, do_open_terminal}, {4, do_reopen_terminal}, {24, do_type}, {24, do_read_terminal}, {10, do_set_terminal}, {4, do_get_terminal},
+    {4, do_window_size}, {6, do_flow}, {8, do_terminal_ioctl}, {12, do_control}, {1, do_vhangup}, {3, do_close}, {1, do_dup}, {2, do_setfl},
+    {7, do_poll}, {1, do_epoll_create}, {4, do_epoll_ctl}, {4, do_epoll_wait}, {4, do_fork}, {1, do_exit}, {3, do_wait}, {3, do_kill},
+    {5, do_sigaction}, {2, do_sigprocmask}, {4, do_setpgid}, {1, do_setsid}, {2, do_ids}, {0, NULL},
+};
+
+// All that has a descriptor, for what one kind does to another.
+static const struct call mixed_calls[] = {
+    {4, do_pipe}, {3, do_fifo}, {4, do_plain_file}, {4, do_socketpair}, {3, do_socket}, {3, do_bind}, {3, do_listen}, {4, do_connect}, {4, do_accept},
+    {3, do_eventfd}, {3, do_timerfd}, {4, do_timerfd_settime}, {3, do_signalfd}, {3, do_queue_self}, {2, do_inotify}, {4, do_add_watch}, {6, do_change},
+    {3, do_open_terminal}, {4, do_close}, {8, do_read}, {8, do_write}, {2, do_readv}, {2, do_writev}, {5, do_write_number}, {6, do_send}, {6, do_recv},
+    {6, do_send_fd}, {6, do_recvmsg}, {2, do_shutdown}, {8, do_splice}, {4, do_tee}, {3, do_vmsplice}, {6, do_copy}, {2, do_pipe_size}, {3, do_fionread},
+    {9, do_poll}, {4, do_epoll_create}, {12, do_epoll_ctl}, {12, do_epoll_wait}, {4, do_dup}, {3, do_dup2}, {4, do_setfl}, {2, do_getfl}, {2, do_lseek}, {0, NULL},
+};
+
 enum { TWO_THREADS, TWO_USERS, FAMILY };
 static const struct world {
     const char *name;
@@ -2346,6 +2610,8 @@ static const struct world {
     {"processes", process_calls, FAMILY, {do_fork, do_sigaction, do_fork, do_sigaction, do_fork, do_sigprocmask}},
     {"events", event_calls, TWO_THREADS, {do_eventfd, do_inotify, do_add_watch, do_timerfd, do_signalfd, do_epoll_create}},
     {"ipc", ipc_calls, TWO_USERS, {do_msgget, do_semget, do_shmget, do_mq_open, do_mq_open, do_shmat}},
+    {"mixed", mixed_calls, TWO_THREADS, {do_pipe, do_socketpair, do_eventfd, do_open_terminal, do_epoll_create, do_epoll_ctl}},
+    {"terminals", terminal_calls, FAMILY, {do_open_terminal, do_fork, do_control, do_type, do_read_terminal, do_set_terminal}},
 };
 static const struct world *world;
 static uint64_t seed;
@@ -2361,6 +2627,8 @@ static void run_call(int number) {
     int at = args[7] % total;
     for (i = 0; at >= world->calls[i].weight; i++)
         at -= world->calls[i].weight;
+    if (world->calls == mixed_calls && (find_kind(0, "master") >= 0 || find_kind(0, "slave") >= 0))
+        let_pass();
     errno = 0;
     (number <= COUNT(world->first) ? world->first[number - 1] : world->calls[i].run)(args);
 }
@@ -2421,7 +2689,7 @@ static void start_actors(void) {
     struct sigaction wake = {.sa_sigaction = on_signal, .sa_flags = SA_SIGINFO};
     sigaction(WAKE, &wake, NULL);
     signal(SIGPIPE, SIG_IGN);
-    if (world->calls == event_calls) {
+    if (world->calls == event_calls || world->calls == mixed_calls) {
         sigset_t set;
         sigemptyset(&set);
         for (int i = 0; i < COUNT(queued_signals); i++)
@@ -2667,7 +2935,7 @@ static const char *const c_start =
     "#include <sys/epoll.h>\n#include <sys/eventfd.h>\n#include <sys/file.h>\n#include <sys/inotify.h>\n#include <sys/ioctl.h>\n#include <sys/mman.h>\n"
     "#include <sys/msg.h>\n#include <sys/prctl.h>\n#include <sys/sem.h>\n#include <sys/sendfile.h>\n#include <sys/shm.h>\n#include <sys/signalfd.h>\n#include <sys/socket.h>\n#include <sys/stat.h>\n"
     "#include <sys/syscall.h>\n#include <sys/time.h>\n#include <sys/timerfd.h>\n#include <sys/uio.h>\n#include <sys/un.h>\n#include <sys/wait.h>\n#include <sys/xattr.h>\n"
-    "#include <time.h>\n#include <unistd.h>\n"
+    "#include <termios.h>\n#include <time.h>\n#include <unistd.h>\n"
     "#define REGION ((char *) 0x3000000000)\n"
     "struct shared { volatile int turn; int pid[8], id[12]; } *shared;\n"
     "__thread int me; int fd[16], back, status; char buf[1 << 18]; struct stat st; siginfo_t info; sigset_t set; struct epoll_event events[32];\n"
@@ -2689,6 +2957,10 @@ static const char *const c_start =
     "int touch(char *name, int flags, char *data, int size) { int f = open(name, flags, 0644); write(f, data, size); return close(f); }\n"
     "void *message(long type, int seed) { static struct { long type; char data[9000]; } m; m.type = type; memcpy(m.data, fill(seed, 9000), 9000); return &m; }\n"
     "int set_queue(int queue, int limit, int mode) { struct msqid_ds s; if (msgctl(queue, IPC_STAT, &s) < 0) return -1; s.msg_qbytes = limit; s.msg_perm.mode = mode; return msgctl(queue, IPC_SET, &s); }\n"
+    "int open_terminal(int *f, int master, int slave) { char name[64]; f[0] = open(\"/dev/ptmx\", master); grantpt(f[0]); unlockpt(f[0]); ptsname_r(f[0], name, 64); return f[1] = open(name, slave); }\n"
+    "int reopen(int f, int how) { char name[64]; sprintf(name, \"/proc/self/fd/%d\", f); return open(name, how); }\n"
+    "struct termios termios;\n"
+    "int set_terminal(int f, int when, int in, int out, int local, int least) { struct termios t; if (tcgetattr(f, &t) < 0) return -1; t.c_iflag = in; t.c_oflag = out; t.c_lflag = local; t.c_cc[VMIN] = least; t.c_cc[VTIME] = 0; return tcsetattr(f, when, &t); }\n"
     "#define pid shared->pid\n#define id shared->id\n"
     "#define FORK(n) ({ int child = fork(); if (child == 0) me = n; else pid[n] = child; child; })\n"
     "#define STEP(who, ...) do { int number = ++steps, was = me; if (was == who) { while (shared->turn != number) usleep(100); errno = 0; "
@@ -2699,7 +2971,7 @@ static void c_end(void) {
     printf("    while (shared->turn <= steps) usleep(100);\n    exit(0);\n}\nint main(void) {\n"
         "    setvbuf(stdout, NULL, _IONBF, 0);\n    shared = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED|MAP_ANONYMOUS, -1, 0);\n"
         "    shared->turn = 1; pid[0] = getpid(); back = open(\".\", O_PATH); memset(fd, -1, sizeof(fd)); signal(SIGPIPE, SIG_IGN);\n");
-    if (world->calls == event_calls)
+    if (world->calls == event_calls || world->calls == mixed_calls)
         printf("    sigprocmask(SIG_BLOCK, SET(0, SIGUSR1, SIGUSR2, 40, 41, SIGCHLD, SIGCONT), NULL);\n"
             "    mkdir(\"d\", 0755); touch(\"a\", O_WRONLY|O_CREAT, \"\", 0); symlink(\"a\", \"l\");\n");
     if (world->calls == memory_calls)

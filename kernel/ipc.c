@@ -507,7 +507,7 @@ int_t sys_mq_unlink(addr_t name_addr) {
     }
     if (!superuser() && current->euid != queue->uid) {
         unlock(&shm_lock);
-        return _EACCES;
+        return _EPERM; // Linux's folder of queues is sticky
     }
     queue->unlinked = 1;
     mq_maybe_free_unlocked(queue);
@@ -722,6 +722,7 @@ struct shm_attach {
     addr_t addr;
     pages_t pages;
     struct shm_segment *segment;
+    const struct data *data; // of its mapping, to tell it from another of the segment
 };
 
 #define SEMVMX 32767
@@ -1292,13 +1293,13 @@ int_t sys_semctl(int_t semid, int_t semnum, int_t cmd, addr_t arg) {
         case GETNCNT_:
         case GETZCNT_:
         case SETVAL_: {
+            int value = (int) arg;
+            if (cmd == SETVAL_ && (value < 0 || value > SEMVMX))
+                return _ERANGE;
             lock(&shm_lock);
             set = (struct sem_set *) ipc_find_id(&sem_table, semid);
-            int value = (int) arg;
-            if (set == NULL) {
+            if (set == NULL || (cmd == SETVAL_ && (semnum < 0 || semnum >= set->nsems))) {
                 res = _EINVAL;
-            } else if (cmd == SETVAL_ && (value < 0 || value > SEMVMX)) {
-                res = _ERANGE;
             } else if (!ipc_allowed(&set->ipc, cmd == SETVAL_ ? 0222 : 0444)) {
                 res = _EACCES;
             } else if (semnum < 0 || semnum >= set->nsems) {
@@ -1591,6 +1592,37 @@ static void shm_maybe_free(struct shm_segment *seg) {
     free(seg);
 }
 
+static void shm_detached(struct shm_segment *seg);
+
+// Whether the page belongs to the attachment still (mem->lock is held).
+static bool shm_page_is_of(struct shm_attach *attach, uint64_t serial, page_t page) {
+    struct pt_entry *entry = mem_pt(current->mem, page);
+    return entry != NULL && entry->data == attach->data && entry->data->shm_serial == serial;
+}
+
+// Ends the attachments of this process that munmap, or a mapping in their
+// place, has taken the last page of.
+static void shm_forget_unmapped(void) {
+    read_wrlock(&current->mem->lock);
+    lock(&shm_lock);
+    for (struct shm_attach **link = &shm_attaches; *link != NULL;) {
+        struct shm_attach *attach = *link;
+        page_t page = PAGE(attach->addr), end = page + attach->pages;
+        if (attach->mm == current->mm)
+            while (page < end && !shm_page_is_of(attach, attach->segment->serial, page))
+                page++;
+        if (page < end) {
+            link = &attach->next;
+            continue;
+        }
+        *link = attach->next;
+        shm_detached(attach->segment);
+        free(attach);
+    }
+    unlock(&shm_lock);
+    read_wrunlock(&current->mem->lock);
+}
+
 static void shm_detached(struct shm_segment *seg) {
     seg->attached--;
     seg->detach_time = ipc_time();
@@ -1666,6 +1698,7 @@ int_t sys_shmctl(int_t shmid, int_t cmd, addr_t buf_addr) {
     int res = 0;
     struct ipc_object *obj;
     struct guest_shmid_ds ds = {0};
+    shm_forget_unmapped();
     switch (cmd) {
         case IPC_INFO_:
         case SHM_INFO_:
@@ -1749,6 +1782,7 @@ addr_t sys_shmat(int_t shmid, addr_t shmaddr, int_t shmflg) {
     struct shm_attach *attach = calloc(1, sizeof(*attach));
     if (attach == NULL)
         return _ENOMEM;
+    shm_forget_unmapped();
     // The attachment is counted first, so that the segment stays while it is
     // mapped, which is not done under shm_lock.
     lock(&shm_lock);
@@ -1800,8 +1834,10 @@ addr_t sys_shmat(int_t shmid, addr_t shmaddr, int_t shmflg) {
         }
         if (err == 0)
             err = pt_map(current->mem, page, pages, host_map, 0, guest_prot);
-        if (err == 0)
+        if (err == 0) {
+            attach->data = mem_pt(current->mem, page)->data;
             mem_pt(current->mem, page)->data->shm_serial = seg->serial;
+        }
         write_wrunlock(&current->mem->lock);
         if (err < 0)
             munmap(host_map, map_size);
@@ -1813,16 +1849,6 @@ addr_t sys_shmat(int_t shmid, addr_t shmaddr, int_t shmflg) {
         shm_maybe_free(seg);
         free(attach);
     } else {
-        // One left behind by a munmap of the same place.
-        for (struct shm_attach **link = &shm_attaches; *link != NULL; link = &(*link)->next) {
-            struct shm_attach *old = *link;
-            if (old->mm == current->mm && PAGE(old->addr) == page) {
-                *link = old->next;
-                shm_detached(old->segment);
-                free(old);
-                break;
-            }
-        }
         attach->mm = current->mm;
         attach->addr = page << PAGE_BITS;
         attach->pages = pages;
@@ -1833,6 +1859,8 @@ addr_t sys_shmat(int_t shmid, addr_t shmaddr, int_t shmflg) {
         seg->last_pid = current->tgid;
     }
     unlock(&shm_lock);
+    if (err == 0 && (shmflg & SHM_REMAP_))
+        shm_forget_unmapped();
     return err < 0 ? (addr_t) (int64_t) err : page << PAGE_BITS;
 }
 
@@ -1841,6 +1869,7 @@ int_t sys_shmdt(addr_t shmaddr) {
     if (PGOFFSET(shmaddr) != 0)
         return _EINVAL;
 
+    shm_forget_unmapped();
     lock(&shm_lock);
     struct shm_attach **link = &shm_attaches;
     while (*link != NULL && !((*link)->mm == current->mm && (*link)->addr == shmaddr))
@@ -1861,8 +1890,7 @@ int_t sys_shmdt(addr_t shmaddr) {
     write_wrlock(&current->mem->lock);
     page_t start = PAGE(shmaddr);
     for (page_t page = start; page < start + attach->pages; page++) {
-        struct pt_entry *entry = mem_pt(current->mem, page);
-        if (entry != NULL && entry->data->shm_serial == serial)
+        if (shm_page_is_of(attach, serial, page))
             pt_unmap_always(current->mem, page, 1);
     }
     write_wrunlock(&current->mem->lock);

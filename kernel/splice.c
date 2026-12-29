@@ -203,10 +203,16 @@ static ssize_t do_splice(struct fd *in, off_t_ *in_off, struct fd *out, off_t_ *
             return _EINVAL;
         if (in_off != NULL && *in_off < 0)
             return _EINVAL;
-        if (!can_splice(in) || (in->ops->read == NULL && in->ops->pread == NULL))
-            return _EINVAL;
         if (splice_flags(out) & O_NONBLOCK_)
             nonblock = true;
+        if (!can_splice(in) || (in->ops->read == NULL && in->ops->pread == NULL)) {
+            // As on Linux, a pipe that is full or has no reader comes first.
+            ssize_t room = out_pipe != NULL ? pipe_give_begin(out_pipe, nonblock, 1) : _EINVAL;
+            if (room < 0)
+                return room;
+            pipe_give_end(out_pipe, NULL, 0);
+            return _EINVAL;
+        }
         if (out_pipe != NULL) {
             ssize_t res = file_to_pipe(in, out_pipe, size, nonblock, in_off);
             // Linux's answer for a Unix socket without a peer.
