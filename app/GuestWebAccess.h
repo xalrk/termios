@@ -1,8 +1,9 @@
 //
 //  GuestWebAccess.h
 //
-//  Which document of a termios web session an answer of the user is for.
-//  Plain C so it can be tested off device (tests/terminal).
+//  Which document of a termios web session an answer of the user is for, and
+//  who answers a page's confirm(). Plain C so it can be tested off device
+//  (tests/terminal).
 //
 
 #ifndef GUEST_WEB_ACCESS_H
@@ -85,6 +86,49 @@ static inline enum web_address web_address_kind(const char *address) {
     if (strncasecmp(address, "http://", 7) == 0 || strncasecmp(address, "https://", 8) == 0)
         return WEB_ADDRESS_SITE;
     return WEB_ADDRESS_OTHER;
+}
+
+// --- confirm() ---
+
+// The questions of one shown session.
+struct web_questions {
+    unsigned long serial;
+    unsigned asked;
+    bool open;
+    bool stopped;  // the user asked for no more of them
+};
+
+enum web_confirm {
+    WEB_CONFIRM_YES,
+    WEB_CONFIRM_NO,
+    WEB_CONFIRM_ASK,
+    WEB_CONFIRM_ASK_OR_STOP, // with a button that stops further questions
+};
+
+// A page behind the terminal is driven by a program and gets yes. In a shown
+// one only the user says yes: what cannot be asked now (visible is false when
+// something covers the sheet) is answered no, and so is a second question
+// while one is open.
+static inline enum web_confirm web_confirm_decide(const struct web_questions *questions, bool shown, bool visible) {
+    if (!shown)
+        return WEB_CONFIRM_YES;
+    if (questions->open || questions->stopped || !visible)
+        return WEB_CONFIRM_NO;
+    return questions->asked > 0 ? WEB_CONFIRM_ASK_OR_STOP : WEB_CONFIRM_ASK;
+}
+
+static inline unsigned long web_question_open(struct web_questions *questions) {
+    questions->open = true;
+    questions->asked++;
+    return ++questions->serial;
+}
+
+// True for the first answer to a question only: WebKit wants exactly one.
+static inline bool web_question_answer(struct web_questions *questions, unsigned long serial) {
+    if (!questions->open || questions->serial != serial)
+        return false;
+    questions->open = false;
+    return true;
 }
 
 #endif

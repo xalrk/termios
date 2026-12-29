@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #import "GuestPolicy.h"
 #import "GuestWebAccess.h"
 #import "GuestWebNavigation.h"
@@ -51,6 +52,8 @@
 // An action's status when the page is not the one that was approved: nothing
 // was done or printed.
 #define WEB_ASK_AGAIN (-1)
+#define WEB_CONFIRM_LIMIT 1000
+#define WEB_CONFIRM_CHECK 1.0
 
 static NSString *const web_handler_name = @"termiosWeb";
 static NSString *const desktop_user_agent =
@@ -273,6 +276,9 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
 
 @implementation TermiosWebSession {
     struct web_page _page;
+    struct web_questions _questions;
+    void (^_questionHandler)(BOOL);
+    UIAlertController *_questionAlert;
 }
 
 // --- The shown document (main thread) ---
@@ -337,6 +343,90 @@ static NSString *script_host(NSURL *url) {
 - (void)pageEnded {
     web_page_ended(&_page);
     self.pendingNavigation = nil;
+    [self endQuestion];
+}
+
+// --- confirm() of a shown page (main thread) ---
+
+- (void)answerQuestion:(BOOL)yes serial:(unsigned long)serial {
+    if (!web_question_answer(&_questions, serial))
+        return;
+    void (^handler)(BOOL) = _questionHandler;
+    _questionHandler = nil;
+    _questionAlert = nil;
+    handler(yes);
+}
+
+// The page or its sheet goes away: the open question is answered no.
+- (void)endQuestion {
+    [self answerQuestion:NO serial:_questions.serial];
+}
+
+// The page goes away under its sheet, which stays.
+- (void)dropQuestion {
+    UIAlertController *alert = _questionAlert;
+    [self endQuestion];
+    [alert.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+}
+
+// An alert that UIKit did not present, or that was torn down with what it
+// was presented on, never calls its buttons; the page still gets an answer.
+// It has to be gone twice in a row: a button is called just after its alert
+// has left the screen.
+- (void)watchQuestion:(unsigned long)serial gone:(BOOL)gone {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (WEB_CONFIRM_CHECK * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        if (!self->_questions.open || self->_questions.serial != serial)
+            return;
+        BOOL missing = self->_questionAlert.presentingViewController == nil;
+        if (gone && missing)
+            [self answerQuestion:NO serial:serial];
+        else
+            [self watchQuestion:serial gone:missing];
+    });
+}
+
+- (BOOL)canAsk {
+    return self.shown && self.sheet.presentedViewController == nil && !self.sheet.isBeingDismissed &&
+            !self.sheet.isBeingPresented && self.sheet.view.window != nil && !guest_consent_showing() &&
+            UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+}
+
+- (void)ask:(NSString *)message frame:(WKFrameInfo *)frame offerStop:(BOOL)offerStop handler:(void (^)(BOOL))handler {
+    // The frame's own origin, so never the address of a page still loading.
+    NSString *origin = frame.securityOrigin.host;
+    NSString *host = frame.isMainFrame ? origin : self.pageURL.host;
+    NSInteger port = frame.isMainFrame ? frame.securityOrigin.port : self.pageURL.port.integerValue;
+    if (host.length == 0)
+        host = @"Web page";
+    else if (port > 0)
+        host = [NSString stringWithFormat:@"%@:%ld", host, (long) port];
+    NSString *text = string_value(message, WEB_CONFIRM_LIMIT);
+    if (!frame.isMainFrame) {
+        text = [NSString stringWithFormat:@"From %@, inside this page:\n%@", origin.length > 0 ? origin :
+                @"a frame", text];
+    }
+    unsigned long serial = web_question_open(&_questions);
+    _questionHandler = [handler copy];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:host message:text
+            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+            handler:^(UIAlertAction *action) {
+        [self answerQuestion:NO serial:serial];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+        [self answerQuestion:YES serial:serial];
+    }]];
+    if (offerStop)
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel and Stop Asking" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+            self->_questions.stopped = true;
+            [self answerQuestion:NO serial:serial];
+        }]];
+    _questionAlert = alert;
+    [self.sheet presentViewController:alert animated:YES completion:nil];
+    [self watchQuestion:serial gone:NO];
 }
 
 - (instancetype)initWithName:(NSString *)name persistent:(BOOL)persistent viewport:(CGSize)viewport
@@ -443,6 +533,7 @@ static NSString *script_host(NSURL *url) {
     UIWindowScene *scene = [self scene];
     if (scene == nil)
         return NO;
+    [self endQuestion];
     [self.sheet.presentingViewController dismissViewControllerAnimated:YES completion:nil];
     self.sheet = nil;
     if (self.window != nil && self.window.windowScene != scene) {
@@ -489,6 +580,8 @@ static NSString *script_host(NSURL *url) {
     navigation.modalInPresentation = YES;
     self.window.hidden = YES;
     self.sheet = navigation;
+    _questions.asked = 0;
+    _questions.stopped = false;
     [self layout];
     [self updateLabel];
     return navigation;
@@ -711,9 +804,10 @@ static NSNumber *number_value(id value) {
     return nil;
 }
 
-// Page dialogs are answered automatically so a script never blocks: alerts
-// are dismissed, confirm() returns true and prompt() its default text. Each
-// one is logged as a console entry.
+// Page dialogs of a session behind the terminal are answered automatically so
+// a script never blocks: alerts are dismissed, confirm() returns true and
+// prompt() its default text. In a shown session the user answers confirm().
+// Each one is logged as a console entry.
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
     [self received:@{@"kind": @"console", @"level": @"alert", @"message": message ?: @""} frame:frame];
@@ -723,7 +817,25 @@ static NSNumber *number_value(id value) {
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
         initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
     [self received:@{@"kind": @"console", @"level": @"confirm", @"message": message ?: @""} frame:frame];
-    completionHandler(YES);
+    enum web_confirm answer = web_confirm_decide(&_questions, self.shown, [self canAsk]);
+    switch (answer) {
+        case WEB_CONFIRM_YES:
+            completionHandler(YES);
+            return;
+        case WEB_CONFIRM_NO: {
+            // A page that asks in a loop waits a little for each answer, so
+            // that it does not keep the main thread busy.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                completionHandler(NO);
+            });
+            return;
+        }
+        case WEB_CONFIRM_ASK:
+        case WEB_CONFIRM_ASK_OR_STOP:
+            [self ask:message frame:frame offerStop:answer == WEB_CONFIRM_ASK_OR_STOP handler:completionHandler];
+            return;
+    }
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
@@ -751,6 +863,7 @@ static NSNumber *number_value(id value) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    [self dropQuestion];
     web_page_committed(&_page, (__bridge const void *) navigation);
     if (!_page.pending)
         self.pendingNavigation = nil;
@@ -790,6 +903,7 @@ static NSNumber *number_value(id value) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    [self dropQuestion];
     [self pageEnded];
     [self finishNavigation:@"web content process terminated"];
 }

@@ -82,6 +82,26 @@ int main(void) {
     CHECK(web_address_kind("file:///x") == WEB_ADDRESS_OTHER);
     CHECK(web_address_kind("httpx://example.com/") == WEB_ADDRESS_OTHER);
 
+    // confirm()
+    struct web_questions questions = {0};
+    CHECK(web_confirm_decide(&questions, false, false) == WEB_CONFIRM_YES);
+    CHECK(web_confirm_decide(&questions, true, true) == WEB_CONFIRM_ASK);
+    CHECK(web_confirm_decide(&questions, true, false) == WEB_CONFIRM_NO);
+    unsigned long serial = web_question_open(&questions);
+    CHECK(web_confirm_decide(&questions, true, true) == WEB_CONFIRM_NO);
+    // The tap and the closing sheet both answer; one of them counts.
+    CHECK(web_question_answer(&questions, serial));
+    CHECK(!web_question_answer(&questions, serial));
+    CHECK(web_confirm_decide(&questions, true, true) == WEB_CONFIRM_ASK_OR_STOP);
+    unsigned long next = web_question_open(&questions);
+    CHECK(!web_question_answer(&questions, serial));
+    CHECK(questions.open);
+    CHECK(web_question_answer(&questions, next));
+    questions.stopped = true;
+    CHECK(web_confirm_decide(&questions, true, true) == WEB_CONFIRM_NO);
+    // The session goes back behind the terminal.
+    CHECK(web_confirm_decide(&questions, false, false) == WEB_CONFIRM_YES);
+
     if (failures == 0)
         printf("web access: ok\n");
     return failures != 0;
