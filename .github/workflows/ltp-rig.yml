@@ -115,6 +115,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file tar dash libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools
       - working-directory: src
         run: make build-arm64-linux CC=clang
+      - name: The files test on this Linux
+        working-directory: src
+        run: |
+          musl-gcc -O0 -static -Wall -pthread -o "$RUNNER_TEMP/files2" tests/regress/edges_files2.c
+          "$RUNNER_TEMP/files2" || true
+          sudo "$RUNNER_TEMP/files2" || true
       - name: Root file system
         working-directory: src
         run: |
