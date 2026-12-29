@@ -483,6 +483,61 @@ static void one_file_of_proc(void) {
     close(fd), close(next);
 }
 
+// A page of a large mapping that is read by a call for the first time while
+// another thread takes the access to it.
+static int taken_round;
+static char *volatile taken_page;
+static void *take_access(void *unused) {
+    (void) unused;
+    for (int round = 1; round <= 3000; round++) {
+        while (__atomic_load_n(&taken_round, __ATOMIC_SEQ_CST) < round)
+            continue;
+        mprotect(taken_page, 4096, PROT_NONE);
+        __atomic_store_n(&taken_round, -round, __ATOMIC_SEQ_CST);
+    }
+    return NULL;
+}
+static void access_taken_while_read(void) {
+    size_t size = 512ul << 20;
+    char *memory = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    int fd = open("/dev/null", O_WRONLY), wrong = 0;
+    CHECK(memory != MAP_FAILED && fd >= 0, "a large mapping");
+    pthread_t thread;
+    pthread_create(&thread, NULL, take_access, NULL);
+    for (int round = 1; round <= 3000; round++) {
+        taken_page = memory + round * 0x10000l;
+        struct iovec *vector = (void *) (taken_page + 64);
+        __atomic_store_n(&taken_round, round, __ATOMIC_SEQ_CST);
+        // The call reads the vector itself, or finds that it may not.
+        long result = syscall(SYS_writev, fd, vector, 4);
+        wrong += result != 0 && !(result == -1 && errno == EFAULT);
+        while (__atomic_load_n(&taken_round, __ATOMIC_SEQ_CST) != -round)
+            continue;
+    }
+    pthread_join(thread, NULL);
+    CHECK(wrong == 0, "reads of pages that lose their access");
+    munmap(memory, size);
+    close(fd);
+}
+
+// Lengths no buffer has.
+static void huge_messages(void) {
+    int two[2];
+    static char text[8] = "";
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, two) == 0, "socketpair");
+    struct iovec vector[2] = {{text, 2}, {text + 2, 1ul << 36}};
+    struct msghdr message = {.msg_iov = vector, .msg_iovlen = 2};
+    CHECK(recvmsg(two[0], &message, 0) == -1 && errno == EAGAIN, "a huge recvmsg from an empty socket");
+    CHECK(write(two[1], "hello", 5) == 5, "write");
+    CHECK(recvmsg(two[0], &message, 0) == 5 && memcmp(text, "hello", 5) == 0, "a huge recvmsg");
+    message.msg_iovlen = 0;
+    CHECK(recvmsg(two[0], &message, 0) >= -1, "recvmsg without a buffer");
+    vector[1].iov_len = -1;
+    message.msg_iovlen = 2;
+    CHECK(recvmsg(two[0], &message, 0) == -1 && errno == EINVAL, "recvmsg of a negative length");
+    close(two[0]), close(two[1]);
+}
+
 // A page a petabyte into a file: every page up to there was looked for.
 static void mapped_far_out(void) {
     int fd = syscall(SYS_memfd_create, "far", 0);
@@ -570,6 +625,8 @@ int main(void) {
     endless_sendfile();
     one_file_of_proc();
     mapped_far_out();
+    access_taken_while_read();
+    huge_messages();
     settings_under_poll();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
