@@ -89,6 +89,12 @@ jobs:
           names=$(awk 'NF { print $1 }' rig/bench/refs | grep -v '^count' | tr '\n' ' ')
           ROOT_SRC="$RUNNER_TEMP/r" FAKEFS="$RUNNER_TEMP/fakefs" BIN="$PWD/bin" bash rig/bench/bench.sh logs ${NATIVE-native} $names
           python3 rig/bench/table.py logs/results.txt | tee logs/table.txt
+      - name: Hangs
+        if: ${{ !cancelled() }}
+        run: |
+          set -a; . rig/bench/env; set +a
+          [ -n "${HANG_PROG:-}" ] || exit 0
+          FAKEFS="$RUNNER_TEMP/fakefs" BIN="$PWD/bin" bash rig/bench/hang.sh logs/hang
       - name: Profiles
         if: ${{ !cancelled() }}
         run: |

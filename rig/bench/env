@@ -1,3 +1,6 @@
-REPS=3
-PROF="mallocstress mmap64k:60 touch256k:60 malloc:60 thread:32 protect:60 mmap1m:1"
+REPS=1
+MODES="mmap64k:1 mmap64k:60 mmap1m:60 touchone:60 touch256k:60 touch16m:60 protect:60 dontneed:60 malloc:4 malloc:60 mutex:60 computemmap:4 thread:32 yield:60"
+PROF="mallocstress mmap64k:60 protect:60"
 PROF_BUILD=new
+HANG_PROG=edges_process
+HANG_RUNS=70
