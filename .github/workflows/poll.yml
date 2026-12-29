@@ -1,0 +1,22 @@
+name: Poll fixes
+on:
+  push:
+    branches: ['work/edge3-fuzz-rig2']
+permissions:
+  contents: read
+concurrency:
+  group: poll-fixes-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  poll:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: 4947e589e2e6200356cd346783fbb3bb3a294c06}
+      - run: |
+          git log -1 --format='%H %s'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev
+          make build-arm64-linux CC=clang
+          CC=clang bash tests/regress/run_poll_fixes.sh
