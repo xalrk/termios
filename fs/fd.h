@@ -306,6 +306,9 @@ struct fd_ops {
 
 struct fdtable {
     atomic_uint refcount;
+    // Those of the references that keep the table and no longer its files:
+    // threads taken out of their process (fdtable_give_up).
+    atomic_uint given_up;
     unsigned size;
     struct fd **files;
     bits_t *cloexec;
@@ -316,6 +319,11 @@ struct fdtable {
 
 struct fdtable *fdtable_new(int size);
 void fdtable_release(struct fdtable *table);
+// For a thread that is taken out of its process and may still be using its
+// table: the files are closed once only such threads have it, and the table
+// stays until fdtable_release_given_up. Call without pids_lock.
+void fdtable_give_up(struct fdtable *table);
+void fdtable_release_given_up(struct fdtable *table);
 struct fdtable *fdtable_copy(struct fdtable *table);
 void fdtable_free(struct fdtable *table);
 void fdtable_do_cloexec(struct fdtable *table);

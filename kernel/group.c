@@ -163,6 +163,10 @@ void session_drop_tty(pid_t_ sid) {
 
 pid_t_ task_setsid(struct task *task) {
     lock(&pids_lock);
+    if (task->exiting) { // taken out of its process, which may be gone
+        unlock(&pids_lock);
+        return _EPERM;
+    }
     struct tgroup *group = task->group;
     pid_t_ new_sid = group->leader->pid;
     struct pid *pid = pid_get(new_sid);

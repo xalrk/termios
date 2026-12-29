@@ -79,6 +79,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->ended_cpu_time = (struct cpu_time) {0};
     group->children_cpu_time = (struct cpu_time) {0};
     group->max_resident = group->children_max_resident = 0;
+    group->detached_threads = 0;
+    group->reaped = false;
     cond_init(&group->child_exit);
     cond_init(&group->thread_left);
     group->exec_ending_threads = false;

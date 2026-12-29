@@ -108,6 +108,7 @@ struct task *task_create_(struct task *parent) {
     task->ended_by_exec = false;
     task->mm_release_deferred = false;
     task->sighand_release_deferred = NULL;
+    task->detached = false;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
     task->exit_signal = EXIT_SIGNAL_NONE; // clone sets it
@@ -199,9 +200,20 @@ static void flush_deferred_frees(void) {
     deferred_free_count = 0;
 }
 
+void task_unlink(struct task *task) {
+    list_remove_safe(&task->siblings);
+    struct pid *pid = pid_get(task->pid);
+    if (pid != NULL && pid->task == task)
+        pid->task = NULL;
+    task->parent = NULL;
+}
+
 void task_destroy(struct task *task) {
-    list_remove(&task->siblings);
-    pid_get(task->pid)->task = NULL;
+    task_unlink(task);
+    task_free(task);
+}
+
+void task_free(struct task *task) {
     seccomp_drop(task); // of one that never ran
 
     // Flush old deferred frees first — they've had time to quiesce.
@@ -245,6 +257,8 @@ static void task_run_tlb_cleanup(void *arg) {
         self->mm = NULL;
         self->mem = NULL;
     }
+    if (self != NULL && self->detached)
+        task_detached_end(self);
 }
 
 void task_run_current() {

@@ -85,6 +85,7 @@ struct fdtable *fdtable_new(int size) {
     if (fdt == NULL)
         return ERR_PTR(_ENOMEM);
     fdt->refcount = 1;
+    fdt->given_up = 0;
     fdt->size = 0;
     fdt->files = NULL;
     fdt->cloexec = NULL;
@@ -100,20 +101,69 @@ struct fdtable *fdtable_new(int size) {
 
 static int fdtable_close(struct fdtable *table, fd_t f);
 
+// Orders the ends of references to one table: whoever leaves only given up ones
+// behind closes the files. Taken for a moment, with no other lock inside.
+static lock_t table_ends_lock = LOCK_INITIALIZER;
+
+// Closes the files of a table that only given up references are left of. The
+// caller has one more. A thread stuck in a close has the table locked for as
+// long as that takes: its files then go when it does.
+static void fdtable_close_files(struct fdtable *table) {
+    for (int tries = 0; trylock(&table->lock) != 0; tries++) {
+        if (tries == 100)
+            return;
+        const struct timespec pause = {0, 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    for (fd_t f = 0; (unsigned) f < table->size; f++)
+        fdtable_close(table, f);
+    unlock(&table->lock);
+}
+
+static void fdtable_free_last(struct fdtable *table) {
+    lock(&table->lock);
+    for (fd_t f = 0; (unsigned) f < table->size; f++)
+        fdtable_close(table, f);
+    free(table->files);
+    free(table->cloexec);
+    free(table->generation);
+    unlock(&table->lock);
+    pthread_mutex_destroy(&table->lock.m);
+    free(table);
+}
+
 void fdtable_release(struct fdtable *table) {
     // Drop the reference before touching the lock: a non-final releaser must
     // never unlock a mutex that the final releaser can already have freed.
-    if (atomic_fetch_sub(&table->refcount, 1) == 1) {
-        lock(&table->lock);
-        for (fd_t f = 0; (unsigned) f < table->size; f++)
-            fdtable_close(table, f);
-        free(table->files);
-        free(table->cloexec);
-        free(table->generation);
-        unlock(&table->lock);
-        pthread_mutex_destroy(&table->lock.m);
-        free(table);
+    lock(&table_ends_lock);
+    unsigned left = atomic_fetch_sub(&table->refcount, 1) - 1;
+    bool files_end = left != 0 && left == atomic_load(&table->given_up);
+    if (files_end)
+        atomic_fetch_add(&table->refcount, 1);
+    unlock(&table_ends_lock);
+    if (files_end) {
+        fdtable_close_files(table);
+        lock(&table_ends_lock);
+        left = atomic_fetch_sub(&table->refcount, 1) - 1;
+        unlock(&table_ends_lock);
     }
+    if (left == 0)
+        fdtable_free_last(table);
+}
+
+void fdtable_give_up(struct fdtable *table) {
+    lock(&table_ends_lock);
+    atomic_fetch_add(&table->given_up, 1);
+    atomic_fetch_add(&table->refcount, 1); // for the release below
+    unlock(&table_ends_lock);
+    fdtable_release(table);
+}
+
+void fdtable_release_given_up(struct fdtable *table) {
+    lock(&table_ends_lock);
+    atomic_fetch_sub(&table->given_up, 1);
+    unlock(&table_ends_lock);
+    fdtable_release(table);
 }
 
 struct fdtable *fdtable_retain_task(struct task *task) {

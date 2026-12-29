@@ -195,6 +195,10 @@ struct task {
     // same way: it may still be waiting on that sighand's lock, so the
     // reference goes in the same cleanup handler.
     struct sighand *sighand_release_deferred;
+    // Taken out of its process that way, its host thread not yet at its end:
+    // the task, its group, and its files' table stay until then
+    // (task_detached_end). Locked by pids_lock.
+    bool detached;
 
     // this structure is allocated on the stack of the parent's clone() call
     struct vfork_info {
@@ -247,6 +251,11 @@ struct task *task_create_(struct task *parent);
 uint64_t task_boot_clock_ns(void);
 // Removes the process from the process table and frees it. Must be called with pids_lock.
 void task_destroy(struct task *task);
+// Its two halves: out of the process table and its parent's children, and freed.
+void task_unlink(struct task *task);
+void task_free(struct task *task);
+// The end of the host thread of a task that was taken out of its process.
+void task_detached_end(struct task *task);
 
 // misc
 void vfork_notify(struct task *task);
@@ -292,6 +301,11 @@ struct tgroup {
     // The most pages the process, and any child waited for, was seen with
     // (mm_resident_pages): looked at when it asks and as it ends. pids_lock.
     uint64_t max_resident, children_max_resident;
+    // Threads taken out of the process whose host threads still run and may
+    // look at the group and its leader (detach_stuck_thread). Once the process
+    // is reaped, the last of them frees both. Locked by pids_lock.
+    unsigned detached_threads;
+    bool reaped;
 
     // locked by pids_lock
     unsigned exec_count; // programs it has started

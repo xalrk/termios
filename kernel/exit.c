@@ -24,6 +24,21 @@ static void halt_system(void);
 // this no-op prevents an undefined symbol error.
 __attribute__((weak)) void restore_termios(void) {}
 
+// pids_lock held.
+static void group_free_timers(struct tgroup *group) {
+    if (group->itimer) {
+        timer_free(group->itimer);
+        group->itimer = NULL;
+    }
+    cpu_timers_free(group);
+    // POSIX timers live inside the group, which reap frees: stop them
+    // now so none fires into freed memory. posix_timer_callback stops
+    // waiting for pids_lock (held here) once tgroup is cleared, so
+    // timer_free's wait for a running callback ends.
+    for (int i = 0; i < TIMERS_MAX; i++)
+        posix_timer_free(&group->posix_timers[i]);
+}
+
 // sighand: the one the task's slot held, still referenced; NULL if none.
 static bool exit_tgroup(struct task *task, struct sighand *sighand) {
     struct tgroup *group = task->group;
@@ -44,17 +59,7 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
         // don't need to lock the group since the only pointers to it come from:
         // - other threads' current->group, but there are none left thanks to that list_empty call
         // - locking pids_lock first, which do_exit did
-        if (group->itimer)
-            timer_free(group->itimer);
-        cpu_timers_free(group);
-        // POSIX timers live inside the group, which reap frees: stop them
-        // now so none fires into freed memory. posix_timer_callback stops
-        // waiting for pids_lock (held here) once tgroup is cleared, so
-        // timer_free's wait for a running callback ends.
-        for (int i = 0; i < TIMERS_MAX; i++) {
-            struct posix_timer *timer = &group->posix_timers[i];
-            posix_timer_free(timer);
-        }
+        group_free_timers(group);
 
         // The group will be removed from its group and session by reap_if_zombie,
         // because fish tries to set the pgid to that of an exited but not reaped
@@ -240,28 +245,84 @@ static void detach_stuck_thread(struct task *task) {
     // unblocks and re-enters do_exit(), that mm_release()s and
     // clears the flag, so cleanup won't double-free.
     task->mm_release_deferred = true;
-    if (task->files != NULL) {
-        fdtable_release(task->files);
-        task->files = NULL;
-    }
-    if (task->fs != NULL) {
-        fs_info_release(task->fs);
-        task->fs = NULL;
-    }
+    // The same goes for the task, its group, its table of files and its fs:
+    // the thread may be about to look at any of them. They stay until its
+    // host thread ends (task_detached_end); the files themselves are closed
+    // by the caller, once pids_lock is dropped.
+    task->detached = true;
+    task->group->detached_threads++;
+    vfork_notify(task); // whoever waits for it to end
     // Its children would otherwise wait as zombies for a parent that no
     // wait() of the process looks at any more. The caller is the thread of
     // the process that stays (an execve's, or a group exit's, which passes
     // them on as it exits).
     reparent_children(task, current);
+    // Nobody finds it any more: not by its id, nor as a child of its parent,
+    // which may be gone before it. A leader stands for the process until that
+    // is reaped (release_zombie).
+    if (!task_is_leader(task))
+        task_unlink(task);
+}
+
+// pids_lock held: what the last host thread that could look at a reaped
+// process's group leaves.
+static void group_free(struct tgroup *group) {
+    cond_destroy(&group->child_exit);
+    cond_destroy(&group->thread_left);
+    free(group);
+}
+
+void task_detached_end(struct task *task) {
+    struct fdtable *files = task->files;
+    struct fs_info *fs = task->fs;
+    lock(&pids_lock);
+    task->files = NULL;
+    task->fs = NULL;
+    unlock(&pids_lock);
+    if (files != NULL)
+        fdtable_release_given_up(files);
+    if (fs != NULL)
+        fs_info_release(fs);
+    mem_close_unmapped_files();
+    for (int i = 0; i < 2; i++) {
+        if (task->futex_pipe[i] != -1)
+            close(task->futex_pipe[i]);
+        task->futex_pipe[i] = -1;
+    }
+
+    lock(&pids_lock);
+    struct sigqueue *entry, *tmp;
+    list_for_each_entry_safe(&task->queue, entry, tmp, queue) {
+        list_remove(&entry->queue);
+        sigqueue_free(task, entry);
+    }
+    struct tgroup *group = task->group;
+    struct task *leader = group->leader;
+    // From here on a leader is one that has ended, for its process to reap.
+    task->detached = false;
+    current = NULL;
+    bool last = --group->detached_threads == 0 && group->reaped;
+    if (task != leader)
+        task_free(task);
+    if (last) {
+        // What a call that was still under way gave the group since.
+        group_free_timers(group);
+        task_leave_session(leader);
+        list_remove_safe(&group->pgroup);
+        group_free(group);
+        task_free(leader);
+    }
+    unlock(&pids_lock);
 }
 
 // Wakes the threads of group other than the caller that have not started
 // their exit, three times 50 ms apart, so that one in a host call leaves
 // it; then detaches those still there (detach_stuck_thread). Returns how
 // many were detached. Called and returns with pids_lock held; drops it
-// while it waits. Stops early, detaching nothing, when stop is set.
+// while it waits, and while it closes their files. Stops early, detaching
+// nothing, when stop is set.
 static int end_stuck_threads(struct tgroup *group, _Atomic bool *stop) {
-    struct task *task, *task_tmp;
+    struct task *task;
     // Don't use pthread_cancel: it can corrupt malloc state if the thread
     // is cancelled inside malloc/free.
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -284,24 +345,45 @@ static int end_stuck_threads(struct tgroup *group, _Atomic bool *stop) {
             return 0;
     }
     int detached = 0;
-    list_for_each_entry_safe(&group->threads, task, task_tmp, group_links) {
-        if (task != current && !task->exiting) {
-            detach_stuck_thread(task);
-            detached++;
+    for (;;) {
+        struct task *stuck = NULL;
+        list_for_each_entry(&group->threads, task, group_links) {
+            if (task != current && !task->exiting) {
+                stuck = task;
+                break;
+            }
         }
+        if (stuck == NULL)
+            return detached;
+        detach_stuck_thread(stuck);
+        detached++;
+        // A close may take pids_lock, or locks that others hold while they
+        // wait for it. The thread may end meanwhile: hold its table.
+        struct fdtable *files = stuck->files;
+        if (files == NULL)
+            continue;
+        atomic_fetch_add(&files->refcount, 1);
+        fdtable_give_up(files);
+        unlock(&pids_lock);
+        fdtable_release(files);
+        lock(&pids_lock);
     }
-    return detached;
 }
 
 // Frees an ended process, its leader and its group (pids_lock held): what
 // reaping it leaves.
 static void release_zombie(struct task *leader) {
+    struct tgroup *group = leader->group;
     pidfd_notify_reaped(leader->pid);
-    cond_destroy(&leader->group->child_exit);
-    cond_destroy(&leader->group->thread_left);
     task_leave_session(leader);
-    list_remove(&leader->group->pgroup);
-    free(leader->group);
+    list_remove(&group->pgroup);
+    if (group->detached_threads > 0) {
+        // Host threads may still look at both (task_detached_end).
+        group->reaped = true;
+        task_unlink(leader);
+        return;
+    }
+    group_free(group);
     task_destroy(leader);
 }
 
@@ -313,13 +395,12 @@ noreturn void do_exit(int status) {
     arm64_fusion_stats_dump_if_enabled();
     arm64_block_stats_dump_if_enabled();
 #endif
-    // If this thread was already marked as leaked by the safety valve,
-    // the group leader has finished exiting and the group struct may be
-    // freed. Don't touch any shared state — just kill the host thread.
+    // If this thread was already taken out of its process by the safety valve,
+    // just end the host thread: its cleanup handler gives up what the thread
+    // still has, for which current must stay (task_run_tlb_cleanup).
     lock(&pids_lock);
     if (current->exiting) {
         unlock(&pids_lock);
-        current = NULL;
         pthread_exit(NULL);
     }
     // Claim cleanup before slow reporting/teardown. The group-exit safety
@@ -553,10 +634,8 @@ static int other_threads_locked(struct tgroup *group) {
 
 noreturn void do_exit_group(int status) {
     // Leaked thread woke up after group already exited — bail silently.
-    if (current->exiting) {
-        current = NULL;
+    if (current->exiting)
         pthread_exit(NULL);
-    }
     struct tgroup *group = current->group;
     lock(&pids_lock);
     lock(&group->lock);
@@ -679,7 +758,7 @@ bool exec_thread_ending(void) {
 static void exec_take_leader(void) {
     struct tgroup *group = current->group;
     struct task *leader = group->leader;
-    if (leader == NULL || leader == current || !leader->exiting || leader->zombie ||
+    if (leader == NULL || leader == current || !leader->exiting || leader->zombie || leader->detached ||
             leader->mm_release_deferred || leader->mm != NULL ||
             leader->ptrace.traced || current->ptrace.traced)
         return;

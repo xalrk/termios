@@ -1378,6 +1378,11 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
     // the parent's too (CLONE_SIGHAND), and pids_lock comes first.
     unlock(&sighand->lock);
     lock(&pids_lock);
+    // Taken out of its process meanwhile, it has no parent any more.
+    if (current->exiting) {
+        unlock(&pids_lock);
+        pthread_exit(NULL);
+    }
     notify(&current->parent->group->child_exit);
     // A ptrace stop, as Linux's do_notify_parent_cldstop gives it.
     struct siginfo_ cld = {
