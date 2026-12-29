@@ -369,24 +369,27 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     // supported.
     if (flags & ~(MNT_FORCE_ | MNT_DETACH_ | UMOUNT_NOFOLLOW_))
         return _EINVAL;
-    // A missing target is ENOENT, as on Linux; path_normalize accepts it.
-    struct statbuf stat;
-    // A FUSE mount whose daemon is gone answers ENOTCONN for its root; Linux
-    // does not ask the mounted file system here, so that one still unmounts.
-    int err = generic_statat(AT_PWD, target_raw, &stat, !(flags & UMOUNT_NOFOLLOW_));
-    if (err < 0 && err != _ENOTCONN)
-        return err;
     char target[MAX_PATH];
-    err = path_normalize(AT_PWD, target_raw, target,
+    int err = path_normalize(AT_PWD, target_raw, target,
             flags & UMOUNT_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW);
     if (err < 0)
         return err;
 
+    // The mounted file system is not asked anything, as on Linux: a FUSE
+    // mount whose daemon is gone or stuck must still unmount.
     lock(&mounts_lock);
     err = do_umount(target, flags);
     if (err == _EBUSY && !(flags & MNT_DETACH_))
         err = umount_watched(target);
     unlock(&mounts_lock);
+    if (err == _EINVAL) {
+        // Not a mount point. A missing target is ENOENT; path_normalize
+        // accepts it.
+        struct statbuf stat;
+        int missing = generic_statat(AT_PWD, target_raw, &stat, !(flags & UMOUNT_NOFOLLOW_));
+        if (missing < 0)
+            err = missing;
+    }
     return err;
 }
 

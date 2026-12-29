@@ -1727,12 +1727,33 @@ static void t_readdir_race(void) {
     CHECK("readdir-race", errors == 0 && a[0].calls > 0 && a[2].calls > 0, "%ld of %ld calls failed", errors, calls);
 }
 
+// A mount that no daemon serves, or whose daemon is stuck: unmounting it asks
+// the daemon nothing, and so does not wait for it.
+static void t_umount_without_daemon(const char *mnt) {
+    mkdir(mnt, 0755);
+    int fd = do_mount(mnt);
+    if (fd < 0) {
+        CHECK("umount-without-daemon", 0, "mount: errno %d", errno);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(10);
+        _exit(umount2(mnt, MNT_DETACH) == 0 ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK("umount-without-daemon", WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x", status);
+    close(fd);
+}
+
 static int run_races(const char *mnt, const char *mnt2) {
     A = mnt;
     mkdir(mnt, 0755);
     // A guest root file system may lack the node: make it as root would.
     if (access("/dev/fuse", F_OK) != 0)
         mknod("/dev/fuse", S_IFCHR | 0666, makedev(10, 229));
+    t_umount_without_daemon(mnt2);
     int fd = do_mount(mnt);
     if (fd < 0)
         return 2;

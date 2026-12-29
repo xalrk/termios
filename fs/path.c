@@ -205,7 +205,8 @@ restart:;
             struct mount *mount = find_mount_and_trim_path(possible_symlink);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
-            if (mount->fs->readlink && !keep_link)
+            // A mount point is a directory; its file system is not asked.
+            if (mount->fs->readlink && !keep_link && possible_symlink[0] != '\0')
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
             if (res >= 0) {
                 int denied = may_follow_link(mount, possible_symlink);
