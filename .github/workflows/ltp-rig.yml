@@ -142,7 +142,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev musl-tools busybox-static
           for d in old new; do (cd $d && make build-arm64-linux CC=clang > /dev/null); done
           mkdir -p root/tmp root/proc root/bin
-          musl-gcc -O1 -static rig/bench/pipebench.c -o root/pipebench
+          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
           cp /bin/busybox root/bin/busybox
           cat > root/shell.sh <<'S'
           t=$(/bin/busybox date +%s%N); i=0
