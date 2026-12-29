@@ -8,7 +8,17 @@ concurrency:
   group: kernel-comparison-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  what:
+    runs-on: ubuntu-24.04-arm
+    outputs: {ltp: "${{ steps.o.outputs.ltp }}", quick: "${{ steps.o.outputs.quick }}"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: o
+        run: '{ [ "$(cat rig/only.txt)" = none ] && echo ltp=0 || echo ltp=1; [ -e rig/quick ] && echo quick=1 || echo quick=0; } >> "$GITHUB_OUTPUT"'
   build:
+    needs: what
+    if: needs.what.outputs.ltp == '1'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -101,6 +111,8 @@ jobs:
         if: ${{ !cancelled() }}
         with: {name: "logs-${{ matrix.shard }}", path: logs, retention-days: 7}
   quick:
+    needs: what
+    if: needs.what.outputs.quick == '1'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -136,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: b532c5475ec88a3b34669415213725d01707db58, path: old}
+        with: {persist-credentials: false, ref: 376d0fdf0b33c4fe287fe64a5dc7e2372a9092af, path: old}
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring strace
@@ -166,8 +178,9 @@ jobs:
           for d in old new; do new/build-arm64-linux/tools/fakefsify root.tar "$RUNNER_TEMP/$d.fs"; done
           rm root.tar
           sudo mount --bind /dev "$RUNNER_TEMP/root/dev"; sudo mount -t proc proc "$RUNNER_TEMP/root/proc"
-      - run: bash rig/speed/run.sh speed-out 5
-      - run: cat speed-out/perf.txt
+      - run: bash rig/speed/$(cat rig/speed/mode).sh speed-out 5
+      - run: cat speed-out/*.md speed-out/*.txt | head -400
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with: {name: speed, path: speed-out, retention-days: 7}
