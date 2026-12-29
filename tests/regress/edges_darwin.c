@@ -79,7 +79,9 @@ static void sockets(void) {
     signal(SIGURG, count_signal);
     CHECK(fcntl(served, F_SETOWN, getpid()) == 0, "an owner");
     signals = 0;
-    CHECK(send(client, "!", 1, MSG_OOB) == 1, "an urgent byte");
+    // Behind a plain one: Darwin forgets an urgent byte that is the next to be
+    // read when more comes after it (docs/LIMITATIONS.md).
+    CHECK(send(client, "a", 1, 0) == 1 && send(client, "!", 1, MSG_OOB) == 1, "an urgent byte");
     for (int i = 0; i < 2000 && signals == 0; i++)
         usleep(1000);
     usleep(20000);
@@ -90,7 +92,8 @@ static void sockets(void) {
         usleep(5000);
     }
     CHECK(signals == once, "no SIGURG for what comes behind it");
-    CHECK(recv(served, data, 1, MSG_OOB) == 1 && read(served, data, 8) == 5, "the data");
+    CHECK(recv(served, data, 1, MSG_OOB) == 1 && read(served, data, 8) == 1 && read(served, data, 8) == 5,
+            "the data");
     CHECK(send(client, "?", 1, MSG_OOB) == 1, "a second urgent byte");
     for (int i = 0; i < 2000 && signals == once; i++)
         usleep(1000);

@@ -443,6 +443,9 @@ static int poll_fd_ready_types(struct poll_fd *poll_fd) {
         types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
     else if (fd->ops->poll)
         types = fd->ops->poll(fd);
+    // The host's poll() of a Mac never tells of an urgent byte.
+    if (poll_fd->types & POLL_PRI && fd->ops == &socket_fdops && sock_urgent(fd))
+        types |= POLL_PRI;
     // Told that there is no room: room is news again, as on Linux.
     if (poll_fd->types & POLL_WRITE && !(types & POLL_WRITE) && fd->ops == &socket_fdops)
         atomic_store_explicit(&fd->async_full, true, memory_order_relaxed);
