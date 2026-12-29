@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1895,6 +1896,76 @@ static void terminals(void) {
     close(master);
 }
 
+// A new file in a folder that gives it a group its maker is not in.
+struct wanted { uint64_t flags, mode, resolve; };
+static void made(const char *dir, int way, mode_t mode, mode_t kept, const char *what) {
+    static const char *ways[] = {"creat", "openat2", "O_TMPFILE", "mknod", "mkfifo"};
+    char path[256], text[128];
+    snprintf(path, sizeof(path), "%s/new", dir);
+    int fd = -1, res = 0;
+    if (way == 0) {
+        fd = res = creat(path, mode);
+    } else if (way == 1) {
+        struct wanted how = {.flags = O_WRONLY | O_CREAT | O_EXCL, .mode = mode};
+        fd = res = syscall(437, AT_FDCWD, path, &how, sizeof(how));
+    } else if (way == 2) {
+        fd = res = open(dir, O_TMPFILE | O_RDWR, mode);
+        if (fd < 0 && errno == EOPNOTSUPP)
+            return;
+    } else {
+        res = mknod(path, (way == 3 ? S_IFREG : S_IFIFO) | mode, 0);
+    }
+    struct stat st = {0};
+    snprintf(text, sizeof(text), "%s of a file with %04o, %s", ways[way], (unsigned) mode, what);
+    CHECK(res >= 0 && (fd >= 0 ? fstat(fd, &st) : lstat(path, &st)) == 0 && (st.st_mode & 07777) == kept, text);
+    if (res >= 0 && (st.st_mode & 07777) != kept)
+        printf("  got %04o in %s\n", (unsigned) st.st_mode & 07777, dir);
+    if (fd >= 0)
+        close(fd);
+    unlink(path);
+}
+static void groups(void) {
+    if (geteuid() != 0)
+        return; // Only root can give a folder to another group.
+    static const char *places[] = {".", "/dev/shm", "/tmp"};
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        char dir[128], plain[128];
+        snprintf(dir, sizeof(dir), "%s/setgid.%d", places[i], getpid());
+        snprintf(plain, sizeof(plain), "%s/plain.%d", places[i], getpid());
+        if (mkdir(dir, 0777) != 0 || mkdir(plain, 0777) != 0)
+            continue;
+        WORKS(chown(dir, 0, 7) | chmod(dir, 02777) | chmod(plain, 0777), "a folder of another group");
+        pid_t pid = fork();
+        if (pid == 0) {
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(0, NULL) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "an ordinary user");
+            for (int way = 0; way < 5; way++) {
+                umask(0);
+                made(strrchr(dir, '/') + 1, way, 02777, 0777, "whose group is another");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which the group cannot run");
+                made(strrchr(plain, '/') + 1, way, 02777, 02777, "in the maker's own group");
+                umask(010);
+                made(strrchr(dir, '/') + 1, way, 02777, 0767, "whose umask takes the group's execution");
+                made(strrchr(dir, '/') + 1, way, 02767, 02767, "which had none, with that umask");
+            }
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files in a setgid folder");
+        pid = fork();
+        if (pid == 0) {
+            gid_t seven = 7;
+            int before = failures;
+            WORKS(chdir(places[i]) | setgroups(1, &seven) | setresgid(65534, 65534, 65534) | setresuid(65534, 65534, 65534), "a member");
+            umask(010);
+            for (int way = 0; way < 5; way++)
+                made(strrchr(dir, '/') + 1, way, 02777, 02767, "made by a member of the group");
+            _exit(failures != before);
+        }
+        CHECK(status_of(pid) == 0, "new files of a member");
+        rmdir(dir), rmdir(plain);
+    }
+}
+
 static struct sockaddr_un unix_name(const char *path) {
     struct sockaddr_un name = {.sun_family = AF_UNIX};
     strcpy(name.sun_path, path);
@@ -2158,7 +2229,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"git", git}, {"sqlite", sqlite}, {"packages", packages}, {"processes", processes}, {"jobserver", jobserver},
         {"loops", loops}, {"watches", watches}, {"agents", agents}, {"network", network}, {"memory", memory}, {"self", self},
-        {"terminals", terminals}, {"records", records},
+        {"terminals", terminals}, {"records", records}, {"groups", groups},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         if (argc < 2 || strcmp(argv[1], parts[i].name) == 0)

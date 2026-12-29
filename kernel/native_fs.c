@@ -44,6 +44,9 @@ struct fd *native_fs_open(struct native_fs_context *context, const char *path,
         int flags, int mode) {
     if (!context || IS_ERR(context) || !context_owned(context)) return ERR_PTR(_EPERM);
     if (!path) return ERR_PTR(_EINVAL);
-    if (flags & O_CREAT_) mode &= ~context->fs->umask;
+    if (flags & O_CREAT_) {
+        current->makes_setgid_program = (mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP);
+        mode &= ~context->fs->umask;
+    }
     return generic_open_in_fs(context->fs, path, flags, mode);
 }
