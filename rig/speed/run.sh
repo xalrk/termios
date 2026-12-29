@@ -24,8 +24,9 @@ for test in fork.50 exec_static.50 exec_dynamic.50 open_depth1.100 open_depth8.1
 done
 python3 rig/speed/table.py "$out" | tee "$out/table.md"
 sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-for test in fork.1000 fork_64M.100 exec_static.500 exec_dynamic.300 stat_depth8.100000 open_depth1.50000 list_2000.20 create.10000 git_status.5; do
+for test in fork.1000 fork_64M.100 exec_static.500 exec_dynamic.500 python3.10 stat_depth8.100000 open_depth1.50000 list_2000.20 create.10000 git_status.5; do
   perf record -q -F 2000 -g -o perf.data new/build-arm64-linux/ish -f "$RUNNER_TEMP/new.fs" /speed/start /speed/work "${test%.*}" "${test#*.}" < /dev/null > /dev/null 2>&1
-  echo "== $test"; perf report -i perf.data --no-children -g none --stdio --percent-limit 0.7 2>/dev/null | grep -v '^#' | grep . | head -45
+  echo "== $test"; perf report -i perf.data --no-children -g none --sort dso,symbol --stdio --percent-limit 0.7 2>/dev/null | grep -v '^#' | grep . | head -45
+  echo "-- with what they call"; perf report -i perf.data --children -g none --sort symbol --dsos ish --stdio --percent-limit 2 2>/dev/null | grep -v '^#' | grep . | head -40
 done > "$out/perf.txt"
 exit 0
