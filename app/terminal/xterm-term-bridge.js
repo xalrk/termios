@@ -1411,6 +1411,10 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerEscHandler({final: 'c'}, () => {
         keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
         keyboardOwners = TerminalBridgeHelpers.createKeyboardOwners();
+        // The lines are gone; xterm.js does not say so to their markers.
+        for (const mark of shellMarks)
+            mark.marker.dispose();
+        shellMarks = [];
         syncModes();
         return false;
     });
@@ -1443,14 +1447,15 @@ if (typeof module === 'object' && module.exports)
         if (marker) {
             // One mark of a type for each line, and 2000 in all; xterm.js
             // keeps the others until they are disposed of.
+            const screen = term.buffer.active.type;
             const next = [];
             for (const mark of shellMarks) {
-                if (mark.type === type && mark.marker.line === marker.line)
+                if (mark.type === type && mark.screen === screen && mark.marker.line === marker.line)
                     mark.marker.dispose();
                 if (!mark.marker.isDisposed)
                     next.push(mark);
             }
-            next.push({type, marker, column: term.buffer.active.cursorX});
+            next.push({type, screen, marker, column: term.buffer.active.cursorX});
             for (const mark of next.splice(0, next.length - 2000))
                 mark.marker.dispose();
             shellMarks = next;
@@ -1891,6 +1896,10 @@ if (typeof module === 'object' && module.exports)
         },
         setWriterToken(token) {
             writerToken = String(token);
+        },
+        // For tests: the prompt marks kept, and all markers in xterm.js.
+        markCounts() {
+            return [shellMarks.length, term.markers.length];
         },
         // Output shown before the web content process was restarted.
         // Recent output, then the modes the program had set (modePrefix),

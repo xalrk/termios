@@ -890,6 +890,23 @@ async function main() {
             await sleep(150);
         });
 
+        await check('prompt marks that are not kept are released', async () => {
+            const mark = (type) => `${ESC}]133;${type}\x07`;
+            const counts = async () => JSON.stringify(await devtools.evaluate('exports.markCounts()'));
+            await write(`${ESC}c${ESC}[3J${mark('A')}$ ${mark('B')}`);
+            const before = await devtools.evaluate('exports.markCounts()');
+            await write(`\r${mark('A')}$ ${mark('B')}`.repeat(3000));
+            expectEqual(await counts(), JSON.stringify([2, before[1] - before[0] + 2]), 'one of a type for a line');
+            // The other screen's lines have the same numbers.
+            await write(`${ESC}[?1049h${ESC}[H${mark('A')}`.repeat(3) + `${ESC}[?1049l`);
+            expectEqual((await devtools.evaluate('exports.markCounts()'))[0] >= 2, true, 'the prompt keeps its marks');
+            await write(`${mark('A')}$ \r\n`.repeat(2500));
+            const kept = await devtools.evaluate('exports.markCounts()');
+            expectEqual(kept[0], 2000, 'the newest 2000');
+            expectEqual(kept[1] - kept[0], before[1] - before[0], 'the others released');
+            await write(`${ESC}c${ESC}[3J`);
+        });
+
         await check('modes end with the program that set them', async () => {
             const writer = (group, token = 'secret') => `${ESC}]6975;${token};${group};100\x07`;
             const last = {};
