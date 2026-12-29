@@ -112,6 +112,7 @@ void tlb_refresh(struct tlb *tlb, struct mmu *mmu) {
     tlb->mmu = mmu;
     tlb->mmu_serial = mmu->serial;
     tlb->dirty_page = TLB_PAGE_EMPTY;
+    memset(tlb->used, 0xff, sizeof(tlb->used)); // also for a new TLB, all zeros
     tlb_flush(tlb);
 }
 
@@ -150,8 +151,14 @@ void mmu_tlbs_stale(struct mmu *mmu) {
 void tlb_flush(struct tlb *tlb) {
     PROF_ADD(PROF_TLB_FLUSH, 1);
     tlb->mem_changes = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_SEQ_CST);
-    for (unsigned i = 0; i < TLB_SIZE; i++)
-        tlb->entries[i] = (struct tlb_entry) {.page = 1, .page_if_writable = 1};
+    for (unsigned i = 0; i < sizeof(tlb->used) / sizeof(tlb->used[0]); i++) {
+        for (uint64_t groups = tlb->used[i]; groups != 0; groups &= groups - 1) {
+            struct tlb_entry *entry = &tlb->entries[(i * 64 + __builtin_ctzll(groups)) * TLB_GROUP];
+            for (unsigned n = 0; n < TLB_GROUP; n++)
+                entry[n] = (struct tlb_entry) {.page = TLB_PAGE_EMPTY, .page_if_writable = TLB_PAGE_EMPTY};
+        }
+        tlb->used[i] = 0;
+    }
 }
 
 void tlb_catch_up(struct tlb *tlb) {
@@ -479,6 +486,8 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
     if (!cacheable)
         return ptr + PGOFFSET(addr);
 
+    unsigned group = TLB_INDEX(addr) / TLB_GROUP;
+    tlb->used[group / 64] |= (uint64_t) 1 << (group % 64);
     struct tlb_entry *tlb_ent = &tlb->entries[TLB_INDEX(addr)];
     tlb_ent->page = TLB_PAGE(addr);
     tlb_ent->data_minus_addr = (uintptr_t) ptr - TLB_PAGE(addr);

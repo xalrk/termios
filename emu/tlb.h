@@ -18,6 +18,7 @@ struct tlb_entry {
 };
 #define TLB_BITS 13  // 8192 entries
 #define TLB_SIZE (1 << TLB_BITS)
+#define TLB_GROUP 16 // entries that tlb_flush wipes together
 struct fiber_block;
 struct fiber_frame;
 
@@ -48,6 +49,10 @@ struct tlb {
     struct list tlbs_link;
 #endif
     uint64_t mmu_serial; // mmu->serial
+    // A bit for each group of entries that has had one since it was last
+    // wiped. A thread that has touched little then loses little time to a
+    // flush, which happens again and again in a program with many threads.
+    uint64_t used[TLB_SIZE / TLB_GROUP / 64];
 };
 
 #define TLB_INDEX(addr) ((((addr >> PAGE_BITS) ^ (addr >> (PAGE_BITS + TLB_BITS))) & (TLB_SIZE - 1)))
