@@ -89,8 +89,21 @@ jobs:
           calls=random_calls
           case "$arguments" in *races*) calls=races;; esac
           arguments=$(echo "$arguments" | sed 's/^random//; s/address//; s/undefined//; s/races/--whole/')
+          # Each emulator has its own limit, so that one which takes too much ends alone.
+          echo +memory +pids | sudo tee /sys/fs/cgroup/cgroup.subtree_control
+          for i in 0 1 2 3; do
+            sudo mkdir -p /sys/fs/cgroup/fuzz$i
+            echo 2500M | sudo tee /sys/fs/cgroup/fuzz$i/memory.max
+            echo 0 | sudo tee /sys/fs/cgroup/fuzz$i/memory.swap.max || true
+            echo 1 | sudo tee /sys/fs/cgroup/fuzz$i/memory.oom.group
+            echo 4000 | sudo tee /sys/fs/cgroup/fuzz$i/pids.max
+          done > /dev/null
+          printf '#!/bin/sh\necho 0 > /sys/fs/cgroup/fuzz$1/cgroup.procs || exit 9\nshift\nexec "$@"\n' > capped && chmod +x capped
+          (while sleep 15; do echo "$(date +%T) $(free -m | awk '/Mem/{print $3"/"$2}') disk $(df -m --output=avail . | tail -1) $(cat /sys/fs/cgroup/fuzz?/memory.peak | tr '\n' ' ') $(ps -eo rss,nlwp,args --sort=-rss | sed -n 2,3p | cut -c1-70 | tr '\n' '|')"; done) & watcher=$!
           sudo -E unshare -p -f --mount-proc --kill-child bash -c 'ulimit -f 20000; exec "$@"' - python3 rig/random_calls.py \
-            --guest "$PWD/out/$program -f $PWD/fake{} /$calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
+            --guest "$PWD/capped {} $PWD/out/$program -f $PWD/fake{} /$calls" --before "rm -rf $PWD/fake{}; cp -r $PWD/fresh $PWD/fake{}" --debugger --workers 4 $arguments > report.txt 2>&1 || true
+          kill $watcher
+          grep -H oom_kill /sys/fs/cgroup/fuzz?/memory.events || true
           tail -80 report.txt
           mkdir -p logs && mv report.txt logs/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -86,7 +86,7 @@ class Runner:
     def place(self, err, code):
         """The functions the emulator was in, as far as its own report says."""
         found = re.findall(r'^\S*?([^/\s(]+)\((?:\w*)\+(0x[0-9a-f]+)\)\[', err, re.M)
-        program = shlex.split(self.options.guest)[0]
+        program = next(w for w in shlex.split(self.options.guest) if '/out/ish' in w)
         addresses = [address for name, address in found if name == os.path.basename(program)]
         names = []
         if addresses:
