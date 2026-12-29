@@ -1776,6 +1776,11 @@ static void stat_from_host(struct statbuf *fake_stat, const struct stat *host, i
     fake_stat->blocks = host->st_blocks;
     fake_stat->size = host->st_size;
     fake_stat->nlink = host->st_nlink;
+#ifdef __APPLE__
+    // Darwin counts a folder's files too, see copy_stat (fs/real.c).
+    if (S_ISDIR(host->st_mode))
+        fake_stat->nlink = 1;
+#endif
     fake_stat->atime = platform_stat_atime_sec(host);
     fake_stat->mtime = platform_stat_mtime_sec(host);
     fake_stat->ctime = platform_stat_ctime_sec(host);

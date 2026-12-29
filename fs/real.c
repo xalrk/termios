@@ -803,8 +803,23 @@ int realfs_poll(struct fd *fd) {
 #endif
     p.events |= POLLRDHUP;
 #endif
-    if (poll(&p, 1, 0) <= 0)
+    if (poll(&p, 1, 0) <= 0) {
+#if defined(__APPLE__)
+        // A TCP socket that is not connected and does not listen is ready for
+        // nothing here. On Linux it is a closed one: calls do not wait.
+        if (fd->ops == &socket_fdops && fd->socket.type == SOCK_STREAM_ && fd->socket.domain != AF_LOCAL_ &&
+                !fd->socket.connecting && !fd->socket.connection_seen) {
+            struct sockaddr_storage peer;
+            socklen_t len = sizeof(peer), size = sizeof(int);
+            int listens = 0;
+            if (getpeername(fd->real_fd, (struct sockaddr *) &peer, &len) == 0)
+                fd->socket.connection_seen = true; // asked once
+            else if (getsockopt(fd->real_fd, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) == 0 && !listens)
+                return POLLOUT | POLLHUP;
+        }
+#endif
         return 0;
+    }
 
 #if defined(__APPLE__)
     // this is the "WTF is apple smoking" section

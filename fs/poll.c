@@ -561,9 +561,18 @@ static void poll_take_edges(struct poll *poll, struct real_poll_event *events, i
             continue;
         struct poll_fd *member;
         list_for_each_entry(&poll->poll_fds, member, fds) {
-            if (member->fd == triggered->fd && !member->oneshot_fired &&
-                    member->types & POLL_EDGETRIGGERED)
-                member->triggered_types &= ~rpe_events(&events[i]);
+            if (member->fd != triggered->fd || member->oneshot_fired ||
+                    !(member->types & POLL_EDGETRIGGERED))
+                continue;
+            int types = rpe_events(&events[i]);
+            // A kqueue has an event for each kind. Linux tells of all that is
+            // ready with any of them. Not for room alone: here that is an
+            // event for all that the other side takes, there only after there
+            // was none.
+            if (types & ~POLL_WRITE & (member->types | POLL_ERR | POLL_HUP))
+                member->triggered_types = 0;
+            else
+                member->triggered_types &= ~types;
         }
     }
 }
