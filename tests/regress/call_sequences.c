@@ -1368,7 +1368,11 @@ static void do_mem_io(const uint32_t *a) {
             break;
         case 2: case 3:
             T("pwrite(fd[%d], REGION + %#lx, %d, %ld)", s, at, size, offset);
-            ret(pwrite(FD(s), REGION + at, size, offset));
+            // Linux may make the file longer all the same when it fails.
+            struct stat before;
+            fstat(FD(s), &before);
+            if (ret(pwrite(FD(s), REGION + at, size, offset)) < 0 && errno == EFAULT && ftruncate(FD(s), before.st_size) == 0)
+                R(" (made no longer)");
             break;
         case 4:
             T("read(fd[4], REGION + %#lx, %d)", at, size);
