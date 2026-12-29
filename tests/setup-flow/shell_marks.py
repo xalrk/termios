@@ -75,6 +75,8 @@ class Session:
         with open(path, 'w') as f:
             f.write(before + '\n' + text + '\n' + after + '\n')
         environ = {'PATH': os.environ['PATH'], 'HOME': self.home, 'TERM': 'xterm-256color', 'TERM_PROGRAM': 'Termios',
+                   # Ubuntu's zshrc asks about the runner's folders otherwise.
+                   'skip_global_compinit': '1',
                    'LANG': 'C.UTF-8', 'HISTFILE': os.path.join(self.home, 'history')}
         environ.update(env or {})
         if name == 'ash':

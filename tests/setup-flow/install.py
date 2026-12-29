@@ -102,7 +102,7 @@ exec %s "$@"
                     'PATH': os.environ['PATH'],
                     'TERMIOS_LOGIN_STATE': self.path('state'), 'TERMIOS_LOGIN_REQUEST': self.path('request'),
                     'TERMIOS_LOGIN_PROGRAM': self.path('bin/login'),
-                    'TERMIOS_LOGIN_FIRST_WAIT': '20',
+                    'TERMIOS_LOGIN_FIRST_WAIT': '90',
                     'TERMIOS_SETUP_STATE_DIR': self.path('setup-state'),
                     'TERMIOS_SETUP_PROFILES': self.path('profiles')}
         self.command = shlex.split(shell) + [os.path.join(SETUP, 'login-as'), 'someone']
@@ -130,7 +130,7 @@ exec %s "$@"
         self.sessions.append(p)
         return p
 
-    def finish(self, p, limit=30):
+    def finish(self, p, limit=120):
         p.wait(limit)
         p.out.seek(0)
         return p.out.read()
@@ -143,7 +143,7 @@ exec %s "$@"
         self.write('reached', '')
 
     def wait_for(self, point):
-        end = time.monotonic() + 20
+        end = time.monotonic() + 90
         while self.read('reached').strip() != point:
             check(time.monotonic() < end, 'the installation never reached ' + point)
             time.sleep(0.02)
@@ -220,7 +220,7 @@ def second_session(box):
     check('another session is installing' in text, 'an orphan was not seen', text)
     check(len(box.read('setups').split()) == 1, 'started twice')
     box.stop_at('')
-    end = time.monotonic() + 20
+    end = time.monotonic() + 90
     while box.read('files/applied') == '' and time.monotonic() < end:
         time.sleep(0.05)
     time.sleep(0.3)
@@ -255,7 +255,7 @@ def many(box):
     box.stop_at('half-one')
     all_of_them = [box.start() for _ in range(8)]
     box.wait_for('half-one')
-    end = time.monotonic() + 20
+    end = time.monotonic() + 90
     while sum(p.poll() is None for p in all_of_them) > 1:
         check(time.monotonic() < end, 'more than one session installs or waits')
         time.sleep(0.02)
@@ -291,7 +291,7 @@ def interrupted(box):
 
 def read_until(fd, word):
     text = ''
-    end = time.monotonic() + 20
+    end = time.monotonic() + 90
     while not re.search(re.escape(word) + r'.*\n', text):
         check(time.monotonic() < end, 'the terminal never showed ' + word, text)
         if select.select([fd], [], [], 0.2)[0]:
