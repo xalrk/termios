@@ -170,8 +170,10 @@ static void reparent_children(struct task *task, struct task *new_parent) {
         if (new_parent->group != task->group)
             child->exit_signal = SIGCHLD_;
         // As on Linux: the parent thread is gone, whoever adopts the child.
+        // It is a kill() by the parent, which may not be allowed one any
+        // more, or not yet.
         if (child->pdeathsig != 0)
-            send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
+            kill_process_locked(child, child->pdeathsig);
         // PTRACE_O_EXITKILL: a tracee does not outlive its tracer. One held
         // in a signal-delivery stop is let go, to take the SIGKILL.
         if (child->ptrace.traced && (child->ptrace.options & PTRACE_O_EXITKILL_)) {

@@ -234,6 +234,40 @@ static void reaping(void) {
     waitpid(child, &status, 0);
     int sig = 0;
     CHECK(read(fds[0], &sig, sizeof(sig)) == sizeof(sig) && sig == SIGUSR2, "PR_SET_PDEATHSIG");
+
+    // It comes from the parent, and only to a child the parent may signal.
+    for (int other_user = 0; other_user < (geteuid() == 0 ? 2 : 1); other_user++) {
+        child = fork();
+        if (child == 0) {
+            int ready[2];
+            if (pipe(ready) < 0)
+                _exit(1);
+            pid_t me = getpid();
+            if (fork() == 0) {
+                sigset_t set;
+                sigemptyset(&set);
+                sigaddset(&set, SIGUSR2);
+                sigprocmask(SIG_BLOCK, &set, NULL);
+                prctl(PR_SET_PDEATHSIG, SIGUSR2);
+                if (write(ready[1], "", 1) != 1)
+                    _exit(1);
+                struct timespec limit = {other_user ? 1 : 5, 0};
+                siginfo_t info = {0};
+                int got = sigtimedwait(&set, &info, &limit);
+                int fine = other_user ? got == -1 :
+                    got == SIGUSR2 && info.si_code == SI_USER && info.si_pid == me && info.si_uid == getuid();
+                _exit(write(fds[1], &fine, sizeof(fine)) != sizeof(fine));
+            }
+            char c;
+            if (read(ready[0], &c, 1) != 1 || (other_user && setresuid(1001, 1001, 1001) != 0))
+                _exit(1);
+            _exit(0);
+        }
+        waitpid(child, &status, 0);
+        int fine = 0;
+        CHECK(read(fds[0], &fine, sizeof(fine)) == sizeof(fine) && fine,
+                other_user ? "no signal from a parent that may not send it" : "the parent sends PR_SET_PDEATHSIG's");
+    }
     close(fds[0]);
     close(fds[1]);
 }
