@@ -58,6 +58,7 @@ uint64_t task_boot_clock_ns(void) {
 }
 
 _Atomic int pid_last = 0;
+#define PIDS_RESERVED 300
 
 struct task *task_create_(struct task *parent) {
     lock(&pids_lock);
@@ -65,12 +66,15 @@ struct task *task_create_(struct task *parent) {
     int tried = 0;
     do {
         // Every number taken: looking on would keep pids_lock for ever.
-        if (tried++ == MAX_PID) {
+        if (tried++ == 2 * MAX_PID) {
             unlock(&pids_lock);
             return NULL;
         }
+        // As on Linux, pid_max itself is no number, and the lowest ones are
+        // not used again: those of what started first.
         cur_pid++;
-        if (cur_pid > MAX_PID) cur_pid = 1;
+        if (cur_pid >= MAX_PID)
+            cur_pid = PIDS_RESERVED;
     } while (!pid_empty(&pids[cur_pid]));
     pid_last = cur_pid;
     struct pid *pid = &pids[cur_pid];
