@@ -1823,6 +1823,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (struct rowcol)rowcolFromPoint:(CGPoint)point {
     CGSize sensitivity = self.actualFloatingCursorSensitivity;
+    // Not known until the page has loaded and told the size of a character.
+    if (sensitivity.width <= 0 || sensitivity.height <= 0 || !isfinite(point.x) || !isfinite(point.y))
+        return (struct rowcol) {};
     return (struct rowcol) {
         .row = (int) (-point.y / sensitivity.height),
         .col = (int) (point.x / sensitivity.width),
@@ -1845,7 +1848,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     for (int i = 0; i < abs(colDiff); i++) {
         [arrows appendString:[self.terminal arrow:colDiff > 0 ? 'C': 'D']];
     }
-    [self insertText:arrows];
+    // Not as typed text, which would take a latched Alt or Control.
+    if (arrows.length > 0)
+        [self sendString:arrows];
     self.floatingCursor = newPos;
 }
 
