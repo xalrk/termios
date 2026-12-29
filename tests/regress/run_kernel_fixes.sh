@@ -702,7 +702,7 @@ fi
 # What Linux answers at the edges of its calls: processes, memory, files,
 # mounts, extended attributes, signals about descriptors, pipes, and mappings
 # changed by many threads.
-for edges in process memory files files2 mounts xattrs signals pipes speed review; do
+for edges in process memory files mounts xattrs signals pipes speed review; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done
@@ -716,6 +716,9 @@ host_check host_vdso_private vdso-private-ok
 # A reader behind a retrying writer waits about a millisecond of time, not a
 # number of pauses that timer coalescing stretches.
 host_check host_reader_pause reader-pause-ok
+# Names, holes, leases, handles, links, and times of files.
+build edges_files2
+LANES="native guest-fakefs" check edges_files2 "edges_files2: ok"
 # getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
 host_check host_sock_so_error sock-so-error-ok getsockopt
 

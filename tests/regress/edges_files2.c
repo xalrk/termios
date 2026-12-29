@@ -246,6 +246,141 @@ static void renaming(void) {
     unlink("a"), unlink("a2"), unlink("b");
 }
 
+// A descriptor that only names a file.
+static void path_only(void) {
+    make("file", "text");
+    mkdir("dir", 0755), make("dir/in", "in");
+    symlink("file", "link");
+    char text[8], name[64];
+    struct stat st;
+    struct timespec now[2] = {{0, UTIME_NOW}, {0, UTIME_NOW}};
+    int fd = open("file", O_PATH | O_RDWR | O_APPEND);
+    CHECK(fd >= 0 && (fcntl(fd, F_GETFL) & (O_PATH | O_ACCMODE | O_APPEND)) == O_PATH, "O_PATH leaves out the other flags");
+    FAILS(read(fd, text, 1), EBADF, "read of O_PATH");
+    FAILS(write(fd, text, 1), EBADF, "write");
+    FAILS(pread(fd, text, 1, 0), EBADF, "pread");
+    FAILS(lseek(fd, 0, SEEK_SET), EBADF, "lseek");
+    FAILS(ftruncate(fd, 0), EBADF, "ftruncate");
+    FAILS(fallocate(fd, 0, 0, 1), EBADF, "fallocate");
+    FAILS(fchmod(fd, 0600), EBADF, "fchmod");
+    FAILS(fchown(fd, -1, -1), EBADF, "fchown");
+    FAILS(futimens(fd, now), EBADF, "futimens");
+    FAILS(fsync(fd), EBADF, "fsync");
+    FAILS(flock(fd, LOCK_SH), EBADF, "flock");
+    FAILS(fcntl(fd, F_SETFL, O_NONBLOCK), EBADF, "F_SETFL");
+    FAILS(fcntl(fd, F_SETLEASE, F_RDLCK), EBADF, "F_SETLEASE");
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 4, "fstat");
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+    CHECK(chmod(name, 0640) == 0 && fstat(fd, &st) == 0 && (st.st_mode & 0777) == 0640, "chmod by /proc");
+    int again = open(name, O_RDWR);
+    CHECK(again >= 0 && read(again, text, 8) == 4 && lseek(fd, 0, SEEK_CUR) < 0, "opened by /proc");
+    close(again), close(fd);
+    fd = open("link", O_PATH | O_NOFOLLOW);
+    CHECK(fstat(fd, &st) == 0 && S_ISLNK(st.st_mode) && readlinkat(fd, "", text, 8) == 4, "a link itself");
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+    FAILS(open(name, O_RDONLY), ELOOP, "which cannot be opened");
+    close(fd);
+    fd = open("dir", O_PATH);
+    int in = openat(fd, "in", O_RDONLY);
+    CHECK(in >= 0 && read(in, text, 8) == 2 && fchdir(fd) == 0 && chdir("..") == 0, "a folder to start from");
+    close(in), close(fd);
+    unlink("link"), unlink("dir/in"), rmdir("dir"), unlink("file");
+}
+
+// An open file opened again by its link in /proc: another description, with
+// the rights that the file gives.
+static void again(void) {
+    char name[64], text[8];
+    make("file", "text");
+    int fd = open("file", O_RDONLY);
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+    CHECK(read(fd, text, 2) == 2, "read");
+    int other = open(name, O_RDWR);
+    CHECK(other >= 0 && read(other, text, 8) == 4 && lseek(fd, 0, SEEK_CUR) == 2, "a position of its own");
+    CHECK(pwrite(other, "T", 1, 0) == 1 && holds("file", "Text"), "for writing too");
+    close(other);
+    CHECK((other = open(name, O_WRONLY | O_TRUNC)) >= 0 && holds("file", ""), "and with O_TRUNC");
+    close(other);
+    FAILS(open(name, O_RDONLY | O_NOFOLLOW), ELOOP, "O_NOFOLLOW");
+    FAILS(open(name, O_CREAT | O_EXCL | O_RDWR, 0600), EEXIST, "O_EXCL");
+    rename("file", "moved");
+    CHECK((other = open(name, O_RDONLY)) >= 0, "once it was moved");
+    close(other);
+    if (geteuid() != 0) {
+        chmod("moved", 0400);
+        FAILS(open(name, O_RDWR), EACCES, "without the right to write");
+    }
+    close(fd), unlink("moved");
+}
+
+// What is refused, and in which order.
+static void refused(void) {
+    make("file", "0123456789"), make("other", "");
+    int fd = open("file", O_RDONLY), out = open("other", O_RDWR), dir = open(".", O_RDONLY), ends[2];
+    CHECK(pipe(ends) == 0, "pipe");
+    FAILS(ftruncate(fd, 0), EINVAL, "ftruncate for reading");
+    FAILS(ftruncate(out, -1), EINVAL, "ftruncate to a negative size");
+    FAILS(ftruncate(ends[1], 0), EINVAL, "ftruncate of a pipe");
+    FAILS(ftruncate(dir, 0), EINVAL, "ftruncate of a folder");
+    CHECK(ftruncate(out, 10000) == 0 && lseek(out, 0, SEEK_END) == 10000 && ftruncate(out, 0) == 0 &&
+            lseek(out, 0, SEEK_CUR) == 10000, "the position stays");
+    CHECK(pwrite(out, "abc", 3, 0) == 3 && ftruncate(out, 1) == 0 && ftruncate(out, 3) == 0, "shorter and longer");
+    char text[8];
+    CHECK(pread(out, text, 8, 0) == 3 && memcmp(text, "a\0", 3) == 0, "zeros where it was cut");
+    FAILS(fallocate(fd, 0, 0, 1), EBADF, "fallocate for reading");
+    FAILS(fallocate(out, 0, 0, 0), EINVAL, "of nothing");
+    FAILS(fallocate(out, 0, -1, 1), EINVAL, "at a negative offset");
+    FAILS(fallocate(out, FALLOC_FL_PUNCH_HOLE, 0, 1), EOPNOTSUPP, "a hole without KEEP_SIZE");
+    FAILS(fallocate(out, 0, INT64_MAX, 1), EFBIG, "too far");
+    FAILS(fallocate(ends[1], 0, 0, 1), ESPIPE, "of a pipe");
+    FAILS(copy_range(fd, NULL, ends[1], NULL, 1), EINVAL, "copy_file_range to a pipe");
+    FAILS(copy_range(dir, NULL, out, NULL, 1), EISDIR, "from a folder");
+    FAILS(copy_range(out, NULL, fd, NULL, 1), EBADF, "to a file open for reading");
+    FAILS(syscall(SYS_copy_file_range, fd, NULL, out, NULL, 1, 1), EINVAL, "with a flag");
+    off_t from = 8, to = 2;
+    ftruncate(out, 0);
+    CHECK(copy_range(fd, &from, out, &to, 100) == 2 && from == 10 && to == 4 && lseek(fd, 0, SEEK_CUR) == 0, "up to the end");
+    CHECK(pread(out, text, 8, 0) == 4 && memcmp(text, "\0\00089", 4) == 0, "after a hole");
+    close(fd), close(out), close(dir), close(ends[0]), close(ends[1]);
+    unlink("file"), unlink("other");
+}
+
+// What another user may not do to a file, and may.
+static void strangers(void) {
+    if (geteuid() != 0)
+        return;
+    make("open", "x"), make("shut", "x");
+    chmod("open", 0666), chmod("shut", 0644), chmod(".", 01777);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int before = failures;
+        struct timespec set[2] = {{1, 0}, {1, 0}}, omit[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}}, mixed[2] = {{0, UTIME_NOW}, {0, UTIME_OMIT}};
+        if (setgroups_none() < 0)
+            _exit(1);
+        CHECK(utimensat(AT_FDCWD, "open", NULL, 0) == 0, "the time now, for one who may write");
+        FAILS(utimensat(AT_FDCWD, "shut", NULL, 0), EACCES, "not for one who may not");
+        FAILS(utimensat(AT_FDCWD, "open", set, 0), EPERM, "another time is the owner's to set");
+        FAILS(utimensat(AT_FDCWD, "open", mixed, 0), EPERM, "and one of the two");
+        CHECK(utimensat(AT_FDCWD, "shut", omit, 0) == 0, "nothing to set");
+        FAILS(chmod("open", 0600), EPERM, "chmod");
+        FAILS(chown("open", 1234, -1), EPERM, "chown");
+        FAILS(truncate("shut", 0), EACCES, "truncate");
+        FAILS(unlink("open"), EPERM, "unlink in a sticky folder");
+        FAILS(rename("open", "mine"), EPERM, "rename in one");
+        FAILS(open("open", O_RDONLY | O_NOATIME), EPERM, "O_NOATIME");
+        int fd = open("shut", O_RDONLY);
+        char name[64];
+        snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+        FAILS(open(name, O_RDWR), EACCES, "opened again for more");
+        FAILS(fcntl(fd, F_SETLEASE, F_RDLCK), EACCES, "a lease");
+        _exit(failures != before);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "all of it");
+    unlink("open"), unlink("shut");
+}
+
 static void unlinked(void) {
     make("file", "text");
     link("file", "other");
@@ -867,7 +1002,7 @@ static void run_in(const char *base, const char *what) {
     int tmpfs = strcmp(what, "tmpfs") == 0;
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"opening", opening}, {"appending", appending}, {"renaming", renaming}, {"unlinked", unlinked},
-        {"holes", holes}, {"reading directories", reading_directories}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
+        {"holes", holes}, {"reading directories", reading_directories}, {"path_only", path_only}, {"again", again}, {"refused", refused}, {"strangers", strangers}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
         {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"handles", handles},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
