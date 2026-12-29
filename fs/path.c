@@ -4,7 +4,21 @@
 #include <stdio.h>
 #include "kernel/calls.h"
 #include "fs/path.h"
+#include "fs/real.h"
 #include "misc.h"
+#define ISH_INTERNAL
+#include "fs/fake.h"
+
+int path_stat_entry(struct mount *mount, const char *path, struct statbuf *stat) {
+    if (mount->fs != &fakefs)
+        return mount->fs->stat != NULL ? mount->fs->stat(mount, path, stat) : _ENOSYS;
+    int res = fakefs_step(mount, path, NULL, 0, stat);
+    return res == _EINVAL ? 0 : res;
+}
+
+int fd_stat_entry(struct fd *fd, struct statbuf *stat) {
+    return fd->mount->fs == &fakefs ? fakefs_fstat_entry(fd, stat) : fd->mount->fs->fstat(fd, stat);
+}
 
 // Creating or removing an entry needs write and search permission on its
 // directory. As on Linux the entry is looked up first: creating one that
@@ -34,13 +48,16 @@ static int check_parent_write(const char *path, int flags) {
     struct statbuf stat, entry;
     strcpy(buf, path);
     struct mount *entry_mount = find_mount_and_trim_path(buf);
-    bool exists = entry_mount->fs->stat(entry_mount, buf, &entry) >= 0;
+    // One to be removed is checked for whatever its file system has of it. One
+    // to be made is not checked for when it is there: that must be sure.
+    bool exists = (want & N_PARENT_DIR_REMOVE ? path_stat_entry(entry_mount, buf, &entry) :
+            entry_mount->fs->stat(entry_mount, buf, &entry)) >= 0;
     mount_release(entry_mount);
     if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE)) {
         mount_release(mount);
         return 0;
     }
-    int err = mount->fs->stat(mount, parent, &stat);
+    int err = path_stat_entry(mount, parent, &stat);
     mount_release(mount);
     if (err < 0)
         return err;
@@ -74,11 +91,11 @@ static int may_follow_link(struct mount *mount, const char *link_path) {
     memcpy(dir_path, link_path, len);
     dir_path[len] = '\0';
     struct statbuf dir, link;
-    if (mount->fs->stat(mount, dir_path, &dir) < 0)
+    if (path_stat_entry(mount, dir_path, &dir) < 0)
         return 0;
     if ((dir.mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH))
         return 0;
-    if (mount->fs->stat(mount, link_path, &link) < 0)
+    if (path_stat_entry(mount, link_path, &link) < 0)
         return 0;
     if (link.uid == current->fsuid || link.uid == dir.uid)
         return 0;
@@ -133,6 +150,34 @@ static bool ends_at_open_file(struct mount *mount, const char *path, const char 
     return true;
 }
 
+// Whether a walk may look up a name in the directory dir, which no component
+// of the walk has led to. Root may enter any.
+static int may_search(const char *dir) {
+    if (fs_superuser() || *dir == '\0' || strcmp(dir, "/") == 0)
+        return 0;
+    char path[MAX_PATH];
+    strcpy(path, dir);
+    struct mount *mount = find_mount_and_trim_path(path);
+    struct statbuf stat;
+    int err = path_stat_entry(mount, path, &stat);
+    mount_release(mount);
+    return err >= 0 && S_ISDIR(stat.mode) ? access_check(&stat, AC_X) : 0;
+}
+
+// The error for a walk that goes on from path, a directory that could not be
+// looked up, to "." or "..". In a fakefs a directory may be there without an
+// entry: one whose archive did not name it, or a mount point being made.
+static int walk_from_missing(const char *path, int err) {
+    char buf[MAX_PATH];
+    strcpy(buf, path);
+    struct mount *mount = find_mount_and_trim_path(buf);
+    struct stat host;
+    if (mount->fs == &fakefs && realfs_host_lstat(mount, buf, &host) == 0)
+        err = 0;
+    mount_release(mount);
+    return err;
+}
+
 static int __path_normalize(const char *at_path, const char *path, char *out,
         int flags, const char *root_path) {
     char expanded[MAX_PATH];
@@ -166,16 +211,18 @@ restart:;
     while (*p == '/')
         p++;
 
-    // A search goes through the directory it starts in too (root may enter
-    // any).
-    if (at_path != NULL && *p != '\0' && !fs_superuser() && *at_path != '\0' && strcmp(at_path, "/") != 0) {
-        char start_path[MAX_PATH];
-        strcpy(start_path, out);
-        struct mount *mount = find_mount_and_trim_path(start_path);
-        struct statbuf stat;
-        int err = mount->fs->stat != NULL ? mount->fs->stat(mount, start_path, &stat) : _ENOSYS;
-        mount_release(mount);
-        if (err >= 0 && S_ISDIR(stat.mode) && (err = access_check(&stat, AC_X)) < 0)
+    // A search goes through the directory it starts in too, also for "." and
+    // "..", and through those that ".." leads up to from there. The part of
+    // out before searched has been asked about, or was walked through.
+    size_t searched = o - out;
+    // Where out ends with the first directory that is missing, and the error.
+    // What is looked up below it is missing too; only "." and ".." have to be
+    // refused.
+    size_t missing = 0;
+    int missing_err = 0;
+    if (at_path != NULL && *p != '\0') {
+        int err = may_search(out);
+        if (err < 0)
             return err;
     }
 
@@ -192,6 +239,13 @@ restart:;
                 size_t floor = root_path ? strlen(root_path) : 0;
                 if ((flags & N_BENEATH) && (size_t) (o - out) <= floor)
                     return _EXDEV;
+                if (missing != 0 && (size_t) (o - out) <= missing) {
+                    *o = '\0';
+                    int err = walk_from_missing(out, missing_err);
+                    if (err < 0)
+                        return err;
+                    missing = 0;
+                }
                 if ((size_t)(o - out) > floor) {
                     do {
                         o--;
@@ -201,6 +255,13 @@ restart:;
                 p += 2;
                 while (*p == '/')
                     p++;
+                if ((size_t) (o - out) < searched && *p != '\0') {
+                    searched = o - out;
+                    *o = '\0';
+                    int err = may_search(out);
+                    if (err < 0)
+                        return err;
+                }
                 continue;
             }
         }
@@ -241,9 +302,17 @@ restart:;
             struct mount *mount = mount_lookup_step(possible_symlink, &mount_flags, &mount_point);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
+            struct statbuf stat;
+            int stat_err = _ENOSYS;
             // A mount point is a directory; its file system is not asked.
-            if (mount->fs->readlink && !keep_link && !mount_point)
+            bool read_link = mount->fs->readlink && !keep_link && !mount_point;
+            if (mount->fs == &fakefs) {
+                // Both answers at once.
+                res = fakefs_step(mount, possible_symlink, read_link ? c : NULL, MAX_PATH - (c - out), &stat);
+                stat_err = res == _EINVAL ? 0 : res;
+            } else if (read_link) {
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
+            }
             if (res >= 0) {
                 int denied = may_follow_link(mount, possible_symlink);
                 if ((flags & N_NO_SYMLINKS) || (mount_flags & MS_NOSYMFOLLOW_) ||
@@ -267,6 +336,9 @@ restart:;
                 if ((size_t)res >= link_room)
                     return _ENAMETOOLONG;
                 c[res] = '\0';
+                // A link in a directory goes on from there: it has been
+                // walked to. One from the root starts anew.
+                size_t dir_len = *c == '/' ? 0 : c - out;
                 // if we should restart from the root, copy down
                 if (*c == '/' && (flags & N_BENEATH))
                     return _EXDEV;
@@ -283,7 +355,8 @@ restart:;
                 }
                 size_t out_len = strlen(out);
                 size_t rest_len = strlen(p);
-                bool have_rest = rest_len != 0;
+                // A slash after the link asks for a directory at its end.
+                bool have_rest = rest_len != 0 || wants_dir;
                 if (out_len + (have_rest ? 1 + rest_len : 0) >= MAX_PATH)
                     return _ENAMETOOLONG;
                 char *expanded_path = possible_symlink;
@@ -294,23 +367,28 @@ restart:;
                 }
                 strcpy(expanded, expanded_path);
                 at_path = NULL;
-                path = expanded;
+                if (dir_len != 0) {
+                    expanded[dir_len - 1] = '\0';
+                    at_path = expanded;
+                }
+                path = expanded + dir_len;
                 goto restart;
             }
 
-            // if there's a slash after this component, ensure that if it
-            // exists, it's a directory and that we have execute perms on it
+            // What a slash follows is a directory, and it can be searched
+            // when something comes after the slash, "." and ".." too. The last
+            // name may be missing: the call may be one that makes it.
             if (wants_dir) {
-                struct statbuf stat;
-                int err = mount->fs->stat(mount, possible_symlink, &stat);
+                int err = mount->fs == &fakefs ? stat_err : mount->fs->stat(mount, possible_symlink, &stat);
                 mount_release(mount);
-                if (err >= 0) {
-                    if (!S_ISDIR(stat.mode))
-                        return _ENOTDIR;
-                    err = access_check(&stat, AC_X);
-                    if (err < 0)
-                        return err;
+                if (err < 0 && !last && missing == 0) {
+                    missing = o - out;
+                    missing_err = err;
                 }
+                if (err >= 0 && !S_ISDIR(stat.mode))
+                    return _ENOTDIR;
+                if (err >= 0 && !last && (err = access_check(&stat, AC_X)) < 0)
+                    return err;
             } else {
                 mount_release(mount);
             }
@@ -318,6 +396,11 @@ restart:;
     }
 
     *o = '\0';
+    if (missing != 0 && (size_t) (o - out) == missing) {
+        int err = walk_from_missing(out, missing_err);
+        if (err < 0)
+            return err;
+    }
     assert(path_is_normalized(out));
     if ((flags & N_NO_XDEV) && !same_mount(start, out))
         return _EXDEV;

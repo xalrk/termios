@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -231,7 +232,80 @@ static void realfs_at_done(struct realfs_at *at) {
     realfs_at_done_(at);
 }
 
+// Whether a path is below the mount's own directory, not in a shared folder.
+static bool realfs_direct(struct mount *mount, const char *path) {
+    char host[PATH_MAX];
+    return realfs_strict(mount) || !fakefs_bind_mount_translate_path(path, host, sizeof(host));
+}
+
+// Opens a path below the mount's root in one host call, which refuses every
+// link on it as the walk does. Returns the descriptor, an errno, or
+// ASK_THE_WALK when the host cannot do it that way or gives an answer that
+// may be about the way: nothing has been opened or made then.
+#define ASK_THE_WALK INT_MIN
+static int realfs_open_direct(struct mount *mount, const char *path, int real_flags, int mode) {
+    if (!realfs_direct(mount, path))
+        return ASK_THE_WALK;
+    path = fix_path(path);
+#if defined(__linux__) && defined(SYS_openat2)
+    static atomic_bool no_openat2;
+    if (atomic_load_explicit(&no_openat2, memory_order_relaxed))
+        return ASK_THE_WALK;
+    struct open_how how = {
+        .flags = (unsigned) (real_flags | O_NOFOLLOW),
+        .mode = real_flags & O_CREAT ? mode & 07777 : 0,
+        .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH,
+    };
+    int fd = (int) syscall(SYS_openat2, mount->root_fd, path, &how, sizeof(how));
+    if (fd >= 0)
+        return fd;
+    if (errno == ENOSYS)
+        atomic_store_explicit(&no_openat2, true, memory_order_relaxed);
+    if (errno == ENOSYS || errno == EINVAL || errno == EPERM || errno == E2BIG || errno == EAGAIN)
+        return ASK_THE_WALK;
+    return errno_map();
+#elif defined(O_NOFOLLOW_ANY)
+    int fd = openat(mount->root_fd, path, (real_flags & ~O_NOFOLLOW) | O_NOFOLLOW_ANY, mode);
+    if (fd >= 0)
+        return fd;
+    // The host's longest path is shorter than the guest's.
+    if (errno == EINVAL || errno == ENAMETOOLONG)
+        return ASK_THE_WALK;
+    return errno_map();
+#else
+    return ASK_THE_WALK;
+#endif
+}
+
+// fstatat of a path below the mount's root, without following a link: in one
+// host call where the host can refuse the links on the way (Darwin).
+static int realfs_lstat(struct mount *mount, const char *path, struct stat *st) {
+#if defined(__APPLE__) && defined(AT_SYMLINK_NOFOLLOW_ANY)
+    static atomic_bool no_nofollow_any;
+    if (!atomic_load_explicit(&no_nofollow_any, memory_order_relaxed) && realfs_direct(mount, path)) {
+        if (fstatat(mount->root_fd, fix_path(path), st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0)
+            return 0;
+        if (errno == EINVAL)
+            atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
+        // A link at the end is what is asked about: the walk tells.
+        else if (errno != ELOOP && errno != ENAMETOOLONG)
+            return errno_map();
+    }
+#endif
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (fstatat(at.dirfd, at.leaf, st, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
+}
+
 int realfs_host_openat(struct mount *mount, const char *path, int real_flags, int mode) {
+    int direct = realfs_open_direct(mount, path, real_flags, mode);
+    if (direct != ASK_THE_WALK)
+        return direct;
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
     if (err < 0)
@@ -301,14 +375,7 @@ int realfs_contained_host_path(struct mount *mount, const char *path, char *out,
 }
 
 int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st) {
-    struct realfs_at at;
-    int err = realfs_at(mount, path, &at);
-    if (err < 0)
-        return err;
-    if (fstatat(at.dirfd, at.leaf, st, AT_SYMLINK_NOFOLLOW) < 0)
-        err = errno_map();
-    realfs_at_done(&at);
-    return err;
+    return realfs_lstat(mount, path, st);
 }
 
 void realfs_clear_nonblock(int real_fd) {
@@ -338,19 +405,10 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
     struct fd *fd = fd_create(&realfs_fdops);
     if (fd == NULL)
         return ERR_PTR(_ENOMEM);
-    struct realfs_at at;
-    int err = realfs_at(mount, path, &at);
-    if (err < 0) {
-        free(fd);
-        return ERR_PTR(err);
-    }
-    int fd_no = openat(at.dirfd, at.leaf, real_flags | O_NOFOLLOW, mode);
-    if (fd_no < 0)
-        err = errno_map();
-    realfs_at_done(&at);
+    int fd_no = realfs_host_openat(mount, path, real_flags, mode);
     if (fd_no < 0) {
         free(fd);
-        return ERR_PTR(err);
+        return ERR_PTR(fd_no);
     }
     // F_GETFL reads the host's flags: drop the O_NONBLOCK added above.
     if (no_wait)
@@ -390,13 +448,7 @@ static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat) {
 
 int realfs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
     struct stat real_stat;
-    struct realfs_at at;
-    int err = realfs_at(mount, path, &at);
-    if (err < 0)
-        return err;
-    if (fstatat(at.dirfd, at.leaf, &real_stat, AT_SYMLINK_NOFOLLOW) < 0)
-        err = errno_map();
-    realfs_at_done(&at);
+    int err = realfs_lstat(mount, path, &real_stat);
     if (err < 0)
         return err;
     copy_stat(fake_stat, &real_stat);

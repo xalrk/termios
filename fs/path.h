@@ -45,6 +45,16 @@ int path_normalize_in_fs(struct fs_info *fs, struct fd *at,
 int path_normalize_how(struct fd *at, const char *path, char *out, int flags, bool in_root);
 bool path_is_normalized(const char *path);
 
+// The type, permissions, owner, and inode of what is at a path of a mount, or
+// of an open file: what the checks of a call ask for. A fakefs has them in
+// its database. The host, which its stat asks for the size and the times, is
+// left out, so that an entry whose host file is gone still answers. The rest
+// of stat is not set then. 0 or an error.
+struct mount;
+struct statbuf;
+int path_stat_entry(struct mount *mount, const char *path, struct statbuf *stat);
+int fd_stat_entry(struct fd *fd, struct statbuf *stat);
+
 // Set when the last walk of this thread ended, with ENOENT, at a /proc/PID/fd/N
 // whose file has no path (a pipe, a memory file): the process and the
 // descriptor. The process is 0 after any other walk.

@@ -365,7 +365,7 @@ look_again:
     // whose unmap path holds mm while calling inode_release: a lock cycle.
     // Fakefs already pins its inode during open, before metadata can vanish.
     // Other filesystems retain their opened object through fd itself.
-    err = fd->mount->fs->fstat(fd, &stat);
+    err = fd_stat_entry(fd, &stat);
     if (err < 0)
         goto error;
     if (fd->inode == NULL) {
@@ -504,7 +504,7 @@ struct fd *generic_open(const char *path, int flags, int mode) {
 // The rest of generic_openat for a program: path is relative to mount.
 static struct fd *open_exec(struct mount *mount, struct mount *at_mount, const char *path) {
     struct statbuf stat;
-    int err = mount->fs->stat != NULL ? mount->fs->stat(mount, path, &stat) : _EACCES;
+    int err = mount->fs->stat != NULL ? path_stat_entry(mount, path, &stat) : _EACCES;
     // Looked at before the open too: opening a FIFO or a device would wait or
     // have an effect.
     if (err == 0)
@@ -516,7 +516,7 @@ static struct fd *open_exec(struct mount *mount, struct mount *at_mount, const c
         return fd;
     }
     fd_set_mount(fd, mount, at_mount);
-    err = mount->fs->fstat(fd, &stat);
+    err = fd_stat_entry(fd, &stat);
     if (err == 0 && !S_ISREG(stat.mode))
         err = _EACCES;
     if (err == 0)

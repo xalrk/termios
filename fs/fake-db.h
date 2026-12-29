@@ -33,6 +33,7 @@ struct fakefs_db {
         sqlite3_stmt *xattr_remove;
     } stmt;
     sqlite3_mutex *lock;
+    uint64_t opened; // how many opens there were (fs/fake.c); with lock held
     uint64_t last_inode; // the last number given to a new file; with lock held
     // Metadata cache (fs/fake-db.c); NULL when it is turned off. The fields
     // below it describe the current locked section and are used with lock
@@ -73,6 +74,13 @@ void fake_db_cache_stats(struct fakefs_db *fs, struct fakefs_cache_stats *out);
 // For code that changes the paths table with its own SQL: forget every
 // cached path. Call inside the write section that makes the change.
 void fake_db_cache_forget_paths(struct fakefs_db *fs);
+
+// A number that is another one after any change that may have moved or removed
+// a directory, by this process or another: what was found out about where a
+// directory is holds while it is the same. 0 without the cache, which tells
+// nothing. Call inside a section. The second is for code that removes one.
+uint64_t fake_db_places(struct fakefs_db *fs);
+void fake_db_places_changed(struct fakefs_db *fs);
 
 bool db_exec(struct fakefs_db *fs, sqlite3_stmt *stmt);
 void db_reset(struct fakefs_db *fs, sqlite3_stmt *stmt);
