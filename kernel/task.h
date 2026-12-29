@@ -277,6 +277,9 @@ struct tgroup {
 
     // locked by pids_lock
     unsigned exec_count; // programs it has started
+    // It has asked for a signal about a descriptor: receive_signals sends
+    // what is due first (fd_async_deliver).
+    atomic_bool uses_async;
     pid_t_ sid, pgid;
     struct list session;
     struct list pgroup;
@@ -378,6 +381,7 @@ static inline bool task_signal_pending(struct task *task) {
 
 struct pid {
     dword_t id;
+    dword_t serial; // goes up with every task that gets the number
     struct task *task;
     struct list session;
     struct list pgroup;

@@ -23,6 +23,10 @@
 
 const struct fd_ops socket_fdops;
 
+// A netlink socket always exists for mq_notify: C libraries make one for a
+// notification that starts a thread, and the kernel sends it the 32 bytes the
+// library is waiting for (netlink_notify_socket).
+//
 // Opt-in, read-only route-netlink compatibility. Replies use a bounded datagram
 // socketpair so existing poll/epoll readiness follows the receive queue. Never
 // block the sending guest waiting for itself to drain that queue.
@@ -75,6 +79,7 @@ static int netlink_bind(struct fd *fd, addr_t addr, uint32_t size) {
     if (size < sizeof(nl)) return _EINVAL;
     if (user_get(addr, nl)) return _EFAULT;
     if (nl.family != AF_NETLINK_) return _EINVAL;
+    if (nl.groups && !ish_netlink_stub_enabled()) return _EAFNOSUPPORT;
     lock(&netlink_lock);
     int error = 0;
     if (fd->socket.netlink_bound && nl.pid && nl.pid != fd->socket.netlink_port)
@@ -98,6 +103,8 @@ static int netlink_destination(addr_t addr, uint32_t size) {
     return nl.pid || nl.groups ? _EPERM : 0;
 }
 static int netlink_stub_reply(struct fd *fd, const void *req, size_t size) {
+    // Nothing answers: the error a program got when there was no socket.
+    if (!ish_netlink_stub_enabled()) return _EAFNOSUPPORT;
     if (size > NETLINK_BUFFER_SIZE) return _EMSGSIZE;
     char reply[NETLINK_BUFFER_SIZE];
     lock(&netlink_lock);
@@ -111,7 +118,8 @@ static int netlink_stub_reply(struct fd *fd, const void *req, size_t size) {
     return size;
 }
 static int netlink_receive(struct fd *fd, void *buf, size_t size, int flags) {
-    if (flags & ~(MSG_PEEK_ | MSG_DONTWAIT_ | MSG_TRUNC_)) return _EOPNOTSUPP;
+    // MSG_WAITALL says nothing for a message, nor MSG_NOSIGNAL for a receive.
+    if (flags & ~(MSG_PEEK_ | MSG_DONTWAIT_ | MSG_TRUNC_ | MSG_WAITALL_ | MSG_NOSIGNAL_)) return _EOPNOTSUPP;
     int host_flags = (flags & MSG_PEEK_) ? MSG_PEEK : 0;
     for (;;) {
         int n = recv(fd->real_fd, buf, size, host_flags | MSG_DONTWAIT);
@@ -214,8 +222,17 @@ static int netlink_recvfrom(struct fd *sock, addr_t buf_addr, size_t size, int f
     }
     return flags & MSG_TRUNC_ ? n : (int) copied;
 }
+int netlink_notify_socket(fd_t f) {
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL) return _EBADF;
+    if (fd->ops != &socket_fdops) return _ENOTSOCK;
+    if (!fd_is_netlink_stub(fd)) return _EINVAL;
+    int host = fcntl(fd->socket.netlink_peer_fd, F_DUPFD_CLOEXEC, 3);
+    return host < 0 ? errno_map() : host;
+}
 static fd_t netlink_stub_socket(dword_t type, dword_t protocol) {
-    if (protocol != NETLINK_ROUTE_) return _EPROTONOSUPPORT;
+    if (protocol != NETLINK_ROUTE_)
+        return ish_netlink_stub_enabled() ? _EPROTONOSUPPORT : _EAFNOSUPPORT;
     if ((type & SOCKET_TYPE_MASK) != SOCK_RAW_ && (type & SOCKET_TYPE_MASK) != SOCK_DGRAM_)
         return _ESOCKTNOSUPPORT;
     if (type & ~(SOCKET_TYPE_MASK | SOCK_NONBLOCK_ | SOCK_CLOEXEC_)) return _EINVAL;
@@ -304,7 +321,7 @@ static int sock_kind_check(dword_t domain, dword_t *type, dword_t *protocol) {
 
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
     STRACE("socket(%d, %d, %d)", domain, type, protocol);
-    if (domain == AF_NETLINK_ && ish_netlink_stub_enabled())
+    if (domain == AF_NETLINK_)
         return netlink_stub_socket(type, protocol);
     int real_domain = sock_family_to_real(domain);
     if (real_domain < 0)
@@ -362,6 +379,8 @@ static int sock_missing(fd_t fd_no) {
 // A call that sent data failed: errno_map, but the signal a broken pipe
 // brings goes only to the sender on a stream that did not turn it off.
 static int sock_send_errno(struct fd *sock, dword_t flags) {
+    if (errno == EAGAIN)
+        sock->async_full = true;
     if ((flags & MSG_NOSIGNAL_) || sock->socket.type == SOCK_DGRAM_)
         return err_map(errno);
     return errno_map();
@@ -1228,6 +1247,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             printk("NETDIAG connect(pid=%d comm=%s fd=%d) errno=%d\n",
                    current->pid, current->comm, sock_fd, ce);
         }
+        // That the connection is made is told like room to write.
+        if (ce == EINPROGRESS)
+            sock->async_full = true;
         // The name is there but no socket of ours is behind it.
         if (ce == ENOENT && sock->socket.domain == AF_LOCAL_)
             ce = ECONNREFUSED;
@@ -3368,6 +3390,7 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
     for (;;) {
         ssize_t res = write(fd->real_fd, buf, size);
         if (res >= 0) { err = (int)res; break; }
+        if (errno == EAGAIN) fd->async_full = true;
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;
         if (current->sighand != NULL) {

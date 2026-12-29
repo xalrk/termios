@@ -33,8 +33,13 @@ void fs_priv_changed(struct attr *attr) {
 }
 
 void fd_priv_written(struct fd *fd) {
+    if (atomic_load(&fd->priv_checked) != atomic_load(&priv_changes) && !fs_privileged())
+        fd_priv_drop(fd);
+}
+
+void fd_priv_drop(struct fd *fd) {
     uint64_t changes = atomic_load(&priv_changes);
-    if (atomic_load(&fd->priv_checked) == changes || fs_privileged())
+    if (atomic_load(&fd->priv_checked) == changes)
         return;
     struct mount *mount = fd->mount;
     if ((fd->type != 0 && !S_ISREG(fd->type)) || (fd->flags & O_PATH_) || !(fd->flags & (O_WRONLY_ | O_RDWR_)) ||

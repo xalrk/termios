@@ -6,6 +6,8 @@
 #include <time.h>
 #include <sched.h>
 #include <errno.h>
+#include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "misc.h"
@@ -18,7 +20,8 @@
 #include "fs/sock.h"
 
 #include "fs/sockrestart.h"
-
+#include "fs/tty.h"
+#include "kernel/signal.h"
 
 #if defined(__linux__)
 #include <sys/epoll.h>
@@ -52,6 +55,9 @@ static inline void safe_close(int fd) {
     if (fd > 2)
         close(fd);
 }
+
+static void async_note_locked(struct fd *fd, int events);
+static void fd_async_reattach(struct fd *fd);
 
 // lock order: fd, then poll
 
@@ -378,11 +384,14 @@ void poll_real_reattach(struct fd *fd) {
         unlock(&poll_fd->poll->lock);
     }
     unlock(&fd->poll_lock);
+    fd_async_reattach(fd);
 }
 
 void poll_wakeup(struct fd *fd, int events) {
     struct poll_fd *poll_fd;
     lock(&fd->poll_lock);
+    if (fd->async != NULL)
+        async_note_locked(fd, events);
     list_for_each_entry(&fd->poll_fds, poll_fd, polls) {
         struct poll *poll = poll_fd->poll;
         lock(&poll->lock);
@@ -433,6 +442,9 @@ static int poll_fd_ready_types(struct poll_fd *poll_fd) {
         types = POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
     else if (fd->ops->poll)
         types = fd->ops->poll(fd);
+    // Told that there is no room: room is news again, as on Linux.
+    if (poll_fd->types & POLL_WRITE && !(types & POLL_WRITE) && fd->ops == &socket_fdops)
+        atomic_store_explicit(&fd->async_full, true, memory_order_relaxed);
     types &= poll_fd->types | POLL_HUP | POLL_ERR;
     if (poll_fd->types & POLL_EDGETRIGGERED)
         types &= ~poll_fd->triggered_types;
@@ -902,5 +914,476 @@ static int rpe_events(struct real_poll_event *rpe) {
 
 static void real_poll_close(struct real_poll *real) {
     safe_close(real->fd);
+}
+
+// --- Signals about descriptors ---
+//
+// A descriptor with O_ASYNC, F_NOTIFY or, on a TCP socket, an owner for
+// SIGURG has a struct fd_async; any other costs one look at a pointer. A
+// pipe or a socket is ready when the host says so: its host descriptor is in
+// two host pollers of this section's own, edge triggered, so that every
+// arrival is told once. A terminal, inotify and /dev/fuse say so themselves
+// through poll_wakeup, and a directory through fd_async_note; those only put
+// the descriptor on a list, as they are called with all kinds of locks held.
+//
+// One host thread, made when the first descriptor asks, waits for all of it
+// and sends the signals. A process that has asked for signals also sends what
+// is due at the end of each of its own system calls (receive_signals), so
+// that a program that writes into its own pipe has the signal when write()
+// returns, as on Linux.
+//
+// async_lock is held while events are taken and their signals sent, which
+// makes that promise hold also when the thread was first. Lock order: a
+// descriptor table's lock, async_lock, then pids_lock or a poll_lock; within
+// a poll_lock, async_due_lock.
+
+struct fd_async {
+    struct fd *fd;
+    bool directory;      // F_NOTIFY; O_ASYNC is fd->async_on
+    fd_t number;         // si_fd of each: the descriptor it was asked with
+    fd_t directory_number;
+    int watched[2];      // what the host pollers watch for
+    // async_due_lock
+    int due;
+    struct list due_link;
+};
+
+static lock_t async_lock = LOCK_INITIALIZER;
+static lock_t async_due_lock = LOCK_INITIALIZER;
+static struct list async_due = LIST_INITIALIZER(async_due);
+static bool async_started;
+// What there is to read, and room to write: apart, since a host tells of
+// everything a descriptor is ready for when one of them is news.
+static struct real_poll async_polls[2];
+// Those two, and a pipe that is written when async_due gets an entry.
+static struct real_poll async_outer;
+static int async_pipe[2];
+
+static void async_note_locked(struct fd *fd, int events) {
+    struct fd_async *async = fd->async;
+    // The host tells of the others.
+    if (async == NULL || async->watched[0] || async->watched[1])
+        return;
+    lock(&async_due_lock);
+    bool first = async->due == 0;
+    async->due |= events;
+    if (first)
+        list_add_tail(&async_due, &async->due_link);
+    unlock(&async_due_lock);
+    if (first) {
+        ssize_t written;
+        do {
+            written = write(async_pipe[1], "", 1);
+        } while (written < 0 && errno == EINTR);
+    }
+}
+
+void fd_async_note(struct fd *fd, int events) {
+    lock(&fd->poll_lock);
+    async_note_locked(fd, events);
+    unlock(&fd->poll_lock);
+}
+
+static void async_send(struct fd_async *async, bool room, int events) {
+    struct fd *fd = async->fd;
+    if (events & ASYNC_DIRECTORY && async->directory)
+        send_io_signal(&fd->owner, async->directory_number, IO_MSG_);
+    if (events & POLL_PRI) {
+        send_urgent_signal(&fd->owner);
+        if (fd->async_on && fd->owner.signal != 0)
+            send_io_signal(&fd->owner, async->number, IO_PRI_);
+    }
+    if (!fd->async_on)
+        return;
+    bool socket = fd->ops == &socket_fdops;
+    if (room) {
+        // A socket tells of room only to one that found none.
+        if (events && (!socket || atomic_exchange(&fd->async_full, false)))
+            send_io_signal(&fd->owner, async->number, IO_OUT_);
+        return;
+    }
+    if (socket && events & (POLL_HUP | POLL_ERR)) {
+        int waiting = 0;
+        if (ioctl(fd->real_fd, FIONREAD, &waiting) == 0 && waiting > 0)
+            send_io_signal(&fd->owner, async->number, IO_IN_);
+        send_io_signal(&fd->owner, async->number, events & POLL_HUP ? IO_HUP_ : IO_ERR_);
+    } else if (events & (POLL_READ | POLL_RDHUP | POLL_HUP | POLL_ERR)) {
+        send_io_signal(&fd->owner, async->number, IO_IN_);
+    }
+}
+
+static int async_event_types(struct real_poll_event *event);
+
+// Takes what has happened and sends its signals, but for skip, whose host
+// watch is new: that a descriptor is ready already is no news. Returns
+// whether anything had. async_lock held.
+static bool async_harvest(struct fd_async *skip) {
+    bool any = false;
+    for (int room = 0; room < 2; room++) {
+        // A bound, for a host that has the same event again and again.
+        for (int pass = 0; pass < 64; pass++) {
+            struct real_poll_event events[16];
+            struct timespec now = {0};
+            int count = real_poll_wait(&async_polls[room], events, 16, &now);
+            for (int i = 0; i < count; i++) {
+                struct fd_async *async = rpe_data(&events[i]);
+                any = true;
+                if (async != skip)
+                    async_send(async, room, async_event_types(&events[i]));
+            }
+            if (count < 16)
+                break;
+        }
+    }
+    for (;;) {
+        lock(&async_due_lock);
+        if (list_empty(&async_due)) {
+            unlock(&async_due_lock);
+            return any;
+        }
+        struct fd_async *async = list_first_entry(&async_due, struct fd_async, due_link);
+        list_remove(&async->due_link);
+        int events = async->due;
+        async->due = 0;
+        unlock(&async_due_lock);
+        any = true;
+        async_send(async, false, events);
+    }
+}
+
+void fd_async_deliver(void) {
+    lock(&async_lock);
+    if (async_started)
+        async_harvest(NULL);
+    unlock(&async_lock);
+}
+
+static void *async_thread(void *UNUSED(arg)) {
+    unsigned idle = 0;
+    for (;;) {
+        struct real_poll_event events[3];
+        int count = real_poll_wait(&async_outer, events, 3, NULL);
+        if (count < 0 && errno == EINTR)
+            continue;
+        char bytes[64];
+        while (read(async_pipe[0], bytes, sizeof(bytes)) == sizeof(bytes))
+            ;
+        lock(&async_lock);
+        bool any = async_harvest(NULL);
+        unlock(&async_lock);
+        // Often another thread was first; a host that goes on waking this
+        // one for nothing must not keep it busy.
+        idle = any ? 0 : idle + 1;
+        if (idle > 64) {
+            const struct timespec pause = {0, 1000 * 1000};
+            nanosleep(&pause, NULL);
+        }
+    }
+    return NULL;
+}
+
+// async_lock held.
+static int async_start(void) {
+    if (async_started)
+        return 0;
+    int err = _ENOMEM;
+    struct real_poll *polls[3] = {&async_polls[0], &async_polls[1], &async_outer};
+    int made = 0;
+    async_pipe[0] = async_pipe[1] = -1;
+    while (made < 3 && real_poll_init(polls[made]) == 0) {
+        fcntl(polls[made]->fd, F_SETFD, FD_CLOEXEC);
+        made++;
+    }
+    if (made < 3 || pipe(async_pipe) < 0)
+        goto fail;
+    for (int i = 0; i < 2; i++) {
+        fcntl(async_pipe[i], F_SETFL, O_NONBLOCK);
+        fcntl(async_pipe[i], F_SETFD, FD_CLOEXEC);
+        if (real_poll_update(&async_outer, async_polls[i].fd, POLL_READ, NULL) < 0)
+            goto fail;
+    }
+    if (real_poll_update(&async_outer, async_pipe[0], POLL_READ, NULL) < 0)
+        goto fail;
+    // The thread takes no signal meant for another.
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    pthread_t thread;
+    int failed = pthread_create(&thread, NULL, async_thread, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (failed)
+        goto fail;
+    pthread_detach(thread);
+    async_started = true;
+    return 0;
+fail:
+    for (int i = 0; i < made; i++)
+        real_poll_close(polls[i]);
+    if (async_pipe[0] >= 0) {
+        safe_close(async_pipe[0]);
+        safe_close(async_pipe[1]);
+    }
+    return err;
+}
+
+#if HAVE_EPOLL
+
+static int async_watch(bool room, int fd, int types, void *data) {
+    if (types)
+        types |= (int) POLL_EDGETRIGGERED;
+    return real_poll_update(&async_polls[room], fd, types, data) < 0 ? errno_map() : 0;
+}
+
+static int async_event_types(struct real_poll_event *event) {
+    return rpe_events(event);
+}
+
+#elif HAVE_KQUEUE
+
+static int async_watch(bool room, int fd, int types, void *data) {
+    struct kevent e[2] = {
+        {.filter = room ? EVFILT_WRITE : EVFILT_READ,
+            .flags = types & (POLL_READ | POLL_WRITE) ? EV_ADD | EV_CLEAR : EV_DELETE},
+        {.filter = EVFILT_EXCEPT, .fflags = NOTE_OOB,
+            .flags = types & POLL_PRI ? EV_ADD | EV_CLEAR : EV_DELETE},
+    };
+    int count = room ? 1 : 2;
+    bool added[2];
+    for (int i = 0; i < count; i++) {
+        e[i].ident = fd;
+        e[i].udata = data;
+        added[i] = e[i].flags & EV_ADD;
+        e[i].flags |= EV_RECEIPT;
+    }
+    if (kevent(async_polls[room].fd, e, count, e, count, NULL) < 0)
+        return errno_map();
+    for (int i = 0; i < count; i++) {
+        if (added[i] && e[i].flags & EV_ERROR && e[i].data != 0) {
+            errno = (int) e[i].data;
+            return errno_map();
+        }
+    }
+    return 0;
+}
+
+static int async_event_types(struct real_poll_event *event) {
+    struct fd *fd = ((struct fd_async *) event->real.udata)->fd;
+    if (event->real.filter == EVFILT_EXCEPT)
+        return POLL_PRI;
+    if (event->real.filter == EVFILT_WRITE)
+        return POLL_WRITE;
+    int types = POLL_READ;
+    if (event->real.flags & EV_EOF) {
+        // The peer of a Unix socket is gone; that of a TCP one may only have
+        // finished sending.
+        types |= fd->ops == &socket_fdops && fd->socket.domain == AF_LOCAL_ ? POLL_HUP : POLL_RDHUP;
+        if (fd->ops == &socket_fdops && event->real.fflags != 0)
+            types |= POLL_ERR;
+    }
+    return types;
+}
+
+#endif
+
+static bool async_host_watched(struct fd *fd) {
+    return fd->ops == &socket_fdops || fd->ops == &realfs_fdops;
+}
+
+// Watches for what async stands for now, or frees it when that is nothing.
+// async_lock held.
+static int async_update(struct fd_async *async) {
+    struct fd *fd = async->fd;
+    int want[2] = {0, 0};
+    if (fd->async_on && async_host_watched(fd)) {
+        int mode = fcntl(fd->real_fd, F_GETFL) & O_ACCMODE;
+        if (mode != O_WRONLY)
+            want[0] = POLL_READ | POLL_RDHUP;
+        if (mode != O_RDONLY)
+            want[1] = POLL_WRITE;
+    }
+    // Urgent data needs no O_ASYNC, only an owner.
+    if (fd->owner.id != 0 && fd->ops == &socket_fdops && fd->socket.type == SOCK_STREAM_ &&
+            (fd->socket.domain == AF_INET_ || fd->socket.domain == AF_INET6_))
+        want[0] |= POLL_PRI;
+
+    // What the descriptor is still to tell of is not lost to the new watch.
+    if (async->watched[0] || async->watched[1])
+        async_harvest(NULL);
+    int err = 0;
+    bool changed = false;
+    for (int room = 0; room < 2; room++) {
+        if (want[room] == async->watched[room])
+            continue;
+        int e = async_watch(room, fd->real_fd, want[room], async);
+        if (e < 0 && want[room] != 0) {
+            err = e;
+            async_watch(room, fd->real_fd, 0, async);
+            want[room] = 0;
+        }
+        async->watched[room] = want[room];
+        changed = true;
+    }
+    if (changed)
+        async_harvest(async);
+    if (fd->async_on || async->directory || want[0] || want[1])
+        return err;
+
+    lock(&fd->poll_lock);
+    fd->async = NULL;
+    lock(&async_due_lock);
+    if (async->due != 0)
+        list_remove(&async->due_link);
+    unlock(&async_due_lock);
+    unlock(&fd->poll_lock);
+    free(async);
+    return err;
+}
+
+// The fd_async of fd, made if there is none. async_lock held.
+static int async_get(struct fd *fd, struct fd_async **out) {
+    int err = async_start();
+    if (err < 0)
+        return err;
+    struct fd_async *async = fd->async;
+    if (async == NULL) {
+        async = calloc(1, sizeof(*async));
+        if (async == NULL)
+            return _ENOMEM;
+        async->fd = fd;
+        lock(&fd->poll_lock);
+        fd->async = async;
+        unlock(&fd->poll_lock);
+    }
+    *out = async;
+    return 0;
+}
+
+int fd_async_set(struct fd *fd, fd_t f, bool on) {
+    if (!on && fd->async == NULL)
+        return 0;
+    // A terminal's signals go to its foreground process group, or to the
+    // one who asks, unless another owner was named.
+    if (on && fd->ops == &tty_dev.fd) {
+        int group = fd->tty->fg_group;
+        fd_owner_set(fd, group != 0 ? -group : current->tgid, false, false);
+    }
+    struct fd_async *async = NULL;
+    lock(&async_lock);
+    int err = 0;
+    if (on)
+        err = async_get(fd, &async);
+    else
+        async = fd->async;
+    if (err == 0 && async != NULL && fd->async_on != on) {
+        fd->async_on = on;
+        async->number = f;
+        err = async_update(async);
+        if (err < 0 && on) {
+            fd->async_on = false;
+            async_update(async);
+        }
+    }
+    unlock(&async_lock);
+    if (err == 0 && on)
+        atomic_store(&current->group->uses_async, true);
+    return err;
+}
+
+int fd_async_set_directory(struct fd *fd, fd_t f, bool on) {
+    if (!on && fd->async == NULL)
+        return 0;
+    struct fd_async *async = NULL;
+    lock(&async_lock);
+    int err = 0;
+    if (on)
+        err = async_get(fd, &async);
+    else
+        async = fd->async;
+    if (async != NULL) {
+        async->directory = on;
+        async->directory_number = f;
+        async_update(async);
+    }
+    unlock(&async_lock);
+    if (err == 0 && on)
+        atomic_store(&current->group->uses_async, true);
+    return err;
+}
+
+int fd_owner_set(struct fd *fd, int who, bool is_thread, bool force) {
+    struct fd_owner owner = {.id = who, .is_thread = is_thread, .uid = current->uid, .euid = current->euid};
+    if (who != 0) {
+        lock(&pids_lock);
+        struct pid *pid = pid_get(who < 0 ? -who : who);
+        if (pid != NULL)
+            owner.serial = pid->serial;
+        unlock(&pids_lock);
+        if (pid == NULL)
+            return _ESRCH;
+    }
+    lock(&async_lock);
+    if (force || fd->owner.id == 0) {
+        owner.signal = fd->owner.signal;
+        fd->owner = owner;
+        // SIGURG for a TCP socket; it is not worth failing the call for.
+        struct fd_async *async = fd->async;
+        if (async != NULL || (who != 0 && fd->ops == &socket_fdops && fd->socket.type == SOCK_STREAM_ &&
+                    fd->socket.domain != AF_LOCAL_ && async_get(fd, &async) == 0))
+            async_update(async);
+    }
+    bool on = fd->async_on;
+    unlock(&async_lock);
+    // A child that takes over the descriptor its parent turned this on for:
+    // its own signals come before its calls return, too.
+    if (on && who != 0)
+        atomic_store(&current->group->uses_async, true);
+    return 0;
+}
+
+struct fd_owner fd_owner_get(struct fd *fd) {
+    lock(&async_lock);
+    struct fd_owner owner = fd->owner;
+    unlock(&async_lock);
+    if (owner.id == 0)
+        return owner;
+    // One that is gone is none.
+    lock(&pids_lock);
+    struct pid *pid = pid_get(owner.id < 0 ? -owner.id : owner.id);
+    if (pid == NULL || pid->serial != owner.serial)
+        owner.id = 0;
+    unlock(&pids_lock);
+    return owner;
+}
+
+void fd_owner_set_signal(struct fd *fd, int sig) {
+    lock(&async_lock);
+    fd->owner.signal = sig;
+    unlock(&async_lock);
+}
+
+// The host descriptor was replaced: the host forgot the old one's watches.
+static void fd_async_reattach(struct fd *fd) {
+    if (fd->async == NULL)
+        return;
+    lock(&async_lock);
+    struct fd_async *async = fd->async;
+    if (async != NULL) {
+        async->watched[0] = async->watched[1] = 0;
+        async_update(async);
+    }
+    unlock(&async_lock);
+}
+
+void fd_async_forget(struct fd *fd) {
+    if (fd->async == NULL)
+        return;
+    lock(&async_lock);
+    struct fd_async *async = fd->async;
+    if (async != NULL) {
+        fd->async_on = async->directory = false;
+        fd->owner.id = 0;
+        async_update(async);
+    }
+    unlock(&async_lock);
 }
 

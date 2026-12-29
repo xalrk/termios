@@ -13,6 +13,18 @@
 
 // FIXME almost everything that uses the structs in this file does so without any kind of sane locking
 
+// Whom fcntl F_SETOWN names for the signals about an open file (SIGIO,
+// SIGURG), and who asked: the ids at that moment decide who may be signalled,
+// as on Linux. Read and written through fs/poll.c's fd_owner functions.
+struct fd_owner {
+    int id; // a process ID, or minus a process group ID; 0 for none
+    dword_t serial; // which holder of that number (struct pid)
+    bool is_thread; // F_SETOWN_EX with F_OWNER_TID
+    int signal; // F_SETSIG
+    uid_t_ uid, euid;
+};
+struct fd_async;
+
 struct fd {
     atomic_uint refcount;
     // References held by descriptor-passing messages in flight (fs/sock.c),
@@ -20,11 +32,13 @@ struct fd {
     atomic_uint scm_refs;
     bool scm_gc_candidate;
     unsigned flags;
-    // fcntl F_SETOWN: a process ID, or minus a process group ID; 0 for none.
-    atomic_int owner;
+    struct fd_owner owner;
+    // Set while a signal may be sent for the descriptor (fs/poll.c); changed
+    // under poll_lock.
+    struct fd_async *_Atomic async;
+    atomic_bool async_on; // O_ASYNC
+    atomic_bool async_full; // a send found no room: room again is news
     _Atomic uint64_t priv_checked; // fd_priv_written (fs/generic.c)
-    bool owner_is_thread; // F_SETOWN_EX with F_OWNER_TID
-    int owner_signal;     // F_SETSIG
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
     struct list poll_fds;
@@ -167,6 +181,8 @@ struct fd {
     // FSNOTIFY_FD_* bits and the cached parent entry (kernel/fsnotify.h)
     uint8_t fsnotify_flags;
     struct fsnotify_fd_cache *fsnotify_cache;
+    // fcntl F_NOTIFY (kernel/fsnotify.c)
+    struct fsnotify_group *_Atomic dnotify;
 
     // these are used for a variety of things related to the fd
     lock_t lock;
@@ -279,6 +295,8 @@ struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, 
 // A write through fd by someone other than root: the file loses its set-user-ID
 // and set-group-ID bits, as on Linux. Called before the write and after it.
 void fd_priv_written(struct fd *fd);
+// The same for a writer without a task, who is known not to be root.
+void fd_priv_drop(struct fd *fd);
 // Counts a descriptor as open for writing on the mount it was reached through,
 // until its last close: EROFS if that is read-only. fd_mount_put is that end.
 int fd_write_hold(struct fd *fd);

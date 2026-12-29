@@ -68,6 +68,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->continued = group->continued_untold = false;
     group->child_subreaper = false;
     group->rt_queued = 0;
+    group->uses_async = false;
     // A child starts with nothing pending, as on Linux.
     group->shared_pending = 0;
     list_init(&group->shared_queue);

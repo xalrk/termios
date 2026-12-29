@@ -132,6 +132,27 @@ void poll_destroy(struct poll *poll);
 
 // for fd_close
 void poll_cleanup_fd(struct fd *fd);
+
+// --- Signals about descriptors (O_ASYNC, F_NOTIFY, urgent data) ---
+// Whether O_ASYNC can be turned on for fd (kernel/fs.c).
+bool fd_takes_async(struct fd *fd);
+// Turns O_ASYNC on, with f as the number its signals give, or off.
+int fd_async_set(struct fd *fd, fd_t f, bool on);
+// The same for the signals of F_NOTIFY.
+int fd_async_set_directory(struct fd *fd, fd_t f, bool on);
+// The owner of fd, for F_SETOWN and its kin: who is a process ID, or minus a
+// process group ID, or 0. Without force an owner already there stays.
+int fd_owner_set(struct fd *fd, int who, bool is_thread, bool force);
+struct fd_owner fd_owner_get(struct fd *fd);
+void fd_owner_set_signal(struct fd *fd, int sig);
+// Something happened to fd: POLL_* bits, or ASYNC_DIRECTORY. May be called
+// with any lock held; the signal is sent later, without.
+#define ASYNC_DIRECTORY (1 << 20)
+void fd_async_note(struct fd *fd, int events);
+// Sends the signals that are due. No locks held.
+void fd_async_deliver(void);
+// for fd_close
+void fd_async_forget(struct fd *fd);
 // The host descriptor behind fd was replaced by dup2 onto the same number:
 // the host dropped the registrations of the old open file, so make them again
 // on the new one, in every poll that holds fd.

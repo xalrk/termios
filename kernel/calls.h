@@ -236,6 +236,12 @@ ssize_t sys_process_vm_writev(pid_t_ pid, addr_t local_iov_addr, dword_t local_i
 // was copied, or a process's memory goes.
 void ipc_exit_group(struct tgroup *group);
 void ipc_exec_group(struct tgroup *group);
+// A program closed a descriptor of fd: on a message queue, what it asked to
+// be told of it is dropped.
+void mq_descriptor_closed(struct fd *fd);
+// A host descriptor of the caller's own that sends to the netlink socket f,
+// or an error.
+int netlink_notify_socket(fd_t f);
 void ipc_copy_mm(struct mm *from, struct mm *to);
 void ipc_release_mm(struct mm *mm);
 int_t sys_msgget(int_t key, int_t msgflg);

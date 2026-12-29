@@ -230,6 +230,7 @@ bool mount_param_flag(const char *info, const char *flag);
  * making O_DIRECT opens look like O_DIRECTORY ones. */
 #define O_DIRECTORY_ (1 << 14)
 #define O_NOFOLLOW_ (1 << 15)
+#define O_ASYNC_ (1 << 13)
 #define O_DIRECT_ (1 << 16)
 #define O_LARGEFILE_ (1 << 17)
 #define O_NOATIME_ (1 << 18)

@@ -69,6 +69,7 @@ struct task *task_create_(struct task *parent) {
     pid_last = cur_pid;
     struct pid *pid = &pids[cur_pid];
     pid->id = cur_pid;
+    pid->serial++;
     list_init(&pid->session);
     list_init(&pid->pgroup);
 
