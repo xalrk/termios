@@ -209,7 +209,7 @@ int tty_open(struct tty *tty, struct fd *fd) {
         // - we're a session leader
         lock(&pids_lock);
         lock(&tty->lock);
-        if (tty->session == 0 && current->group->sid == current->pid)
+        if (tty->session == 0 && current->group->sid == current->tgid)
             tty_set_controlling(current->group, tty);
         unlock(&tty->lock);
         unlock(&pids_lock);
