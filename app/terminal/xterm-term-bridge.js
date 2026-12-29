@@ -1330,6 +1330,18 @@ if (typeof module === 'object' && module.exports)
     });
 
     function writerChanged(group, session) {
+        if (foregroundGroups.length === 0 && group !== session) {
+            // The first word after the page was loaded again: the modes that
+            // were restored are those of the program that runs now.
+            const adopt = (owner) => owner || group;
+            for (const mode of OWNED_MODES)
+                modeOwners.set(mode, adopt(modeOwners.get(mode)));
+            keyboardOwners = {
+                normal: keyboardOwners.normal.map(adopt),
+                alternate: keyboardOwners.alternate.map(adopt),
+                modifyOtherKeys: adopt(keyboardOwners.modifyOtherKeys),
+            };
+        }
         const next = TerminalBridgeHelpers.writerGroups(foregroundGroups, group, session);
         writerGroup = group;
         foregroundGroups = next.groups;
@@ -1411,11 +1423,15 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerEscHandler({final: 'c'}, () => {
         keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
         keyboardOwners = TerminalBridgeHelpers.createKeyboardOwners();
+        // The lines are gone; xterm.js does not say so to their markers.
+        for (const mark of shellMarks)
+            mark.marker.dispose();
+        shellMarks = [];
         syncModes();
         return false;
     });
     // Window title (OSC 0 and 2), for the session's tab.
-    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    term.onTitleChange((title) => syncPropLater('title', TerminalBridgeHelpers.cleanText(title, 100)));
     // The bell, for the session overview and an optional notification.
     // At most one bell message per 250 ms, so a flood of BEL bytes cannot
     // swamp the app.
@@ -1431,7 +1447,7 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(7, (data) => {
         const path = TerminalBridgeHelpers.parseOsc7(data);
         if (path !== null)
-            syncProp('workingDirectory', path);
+            syncPropLater('workingDirectory', path);
         return true;
     });
     // Shell integration marks (OSC 133): prompts and command output.
@@ -1443,20 +1459,21 @@ if (typeof module === 'object' && module.exports)
         if (marker) {
             // One mark of a type for each line, and 2000 in all; xterm.js
             // keeps the others until they are disposed of.
+            const screen = term.buffer.active.type;
             const next = [];
             for (const mark of shellMarks) {
-                if (mark.type === type && mark.marker.line === marker.line)
+                if (mark.type === type && mark.screen === screen && mark.marker.line === marker.line)
                     mark.marker.dispose();
                 if (!mark.marker.isDisposed)
                     next.push(mark);
             }
-            next.push({type, marker, column: term.buffer.active.cursorX});
+            next.push({type, screen, marker, column: term.buffer.active.cursorX});
             for (const mark of next.splice(0, next.length - 2000))
                 mark.marker.dispose();
             shellMarks = next;
             syncProp('hasPromptMarks', true);
             // A or B: the shell waits for a command; C: one is running.
-            syncProp('shellState', type);
+            syncPropLater('shellState', type);
         }
         return true;
     });
@@ -1465,8 +1482,8 @@ if (typeof module === 'object' && module.exports)
     term.parser.registerOscHandler(9, (data) => {
         const progress = TerminalBridgeHelpers.parseProgress(data);
         if (progress) {
-            syncProp('progressState', progress.state);
-            syncProp('progressValue', progress.value);
+            syncPropLater('progressState', progress.state);
+            syncPropLater('progressValue', progress.value);
             return true;
         }
         postNotification(TerminalBridgeHelpers.parseNotification(9, data));
@@ -1891,6 +1908,10 @@ if (typeof module === 'object' && module.exports)
         },
         setWriterToken(token) {
             writerToken = String(token);
+        },
+        // For tests: the prompt marks kept, and all markers in xterm.js.
+        markCounts() {
+            return [shellMarks.length, term.markers.length];
         },
         // Output shown before the web content process was restarted.
         // Recent output, then the modes the program had set (modePrefix),
@@ -2397,6 +2418,7 @@ if (typeof module === 'object' && module.exports)
         scheduleAnnouncement();
         scheduleScrollSync();
         syncModes();
+        flushLaterProps(); // the timer of a hidden page can be very late
     }
 
     function syncModes() {
@@ -2420,6 +2442,34 @@ if (typeof module === 'object' && module.exports)
             modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
             cursorHidden: term._core?.coreService?.isCursorHidden,
         }));
+    }
+
+    // For what output can change thousands of times a second and the app only
+    // shows: at once, then at most ten times a second, always the last value.
+    const laterProps = new Map();
+    let laterPropsTimer = null;
+    let laterPropsSent = -Infinity;
+
+    function syncPropLater(name, value) {
+        laterProps.set(name, value);
+        flushLaterProps();
+    }
+
+    function flushLaterProps() {
+        if (laterProps.size === 0)
+            return;
+        const wait = laterPropsSent + 100 - performance.now();
+        if (wait > 0) {
+            laterPropsTimer ??= setTimeout(() => {
+                laterPropsTimer = null;
+                flushLaterProps();
+            }, wait);
+            return;
+        }
+        laterPropsSent = performance.now();
+        for (const [name, value] of laterProps)
+            syncProp(name, value);
+        laterProps.clear();
     }
 
     function syncProp(name, value) {

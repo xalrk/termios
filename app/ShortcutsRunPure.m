@@ -17,6 +17,13 @@ NSErrorDomain const TermiosRunErrorDomain = @"dev.termios.shortcuts";
 static NSString *const kScriptLauncher =
         @"if [ -x \"$0\" ] && [ ! -d \"$0\" ]; then exec \"$0\" \"$@\"; fi; exec /bin/sh \"$0\" \"$@\"";
 
+// Changes to the working directory before the command of the other arguments
+// runs. The new process does it, so that a folder whose file system does not
+// answer holds up that process and its time limit, not the app.
+static NSString *const kDirectoryLauncher =
+        @"cd -- \"$1\" 2>/dev/null || { echo \"The working directory $1 cannot be opened in Linux.\" >&2; exit 1; }; "
+         "shift; exec \"$@\"";
+
 @implementation TermiosRunRequest {
     atomic_bool _cancelled;
 }
@@ -142,13 +149,20 @@ NSError *termios_run_input_size_error(long long bytes) {
     return termios_run_error(TermiosRunErrorInvalid, @"The input is larger than 16 MiB.");
 }
 
-NSArray<NSString *> *termios_run_argv(TermiosRunRequest *request) {
+static NSArray<NSString *> *command_argv(TermiosRunRequest *request) {
     if (request.action == TermiosRunActionScript) {
         NSMutableArray<NSString *> *argv = [@[@"/bin/sh", @"-c", kScriptLauncher, request.scriptPath ?: @""] mutableCopy];
         [argv addObjectsFromArray:request.arguments ?: @[]];
         return argv;
     }
     return @[@"/bin/sh", @"-c", request.command ?: @""];
+}
+
+NSArray<NSString *> *termios_run_argv(TermiosRunRequest *request) {
+    NSArray<NSString *> *command = command_argv(request);
+    if (request.workingDirectory.length == 0)
+        return command;
+    return [@[@"/bin/sh", @"-c", kDirectoryLauncher, @"sh", request.workingDirectory] arrayByAddingObjectsFromArray:command];
 }
 
 NSArray<NSString *> *termios_run_environment(TermiosRunRequest *request, NSString *home, NSString *user,

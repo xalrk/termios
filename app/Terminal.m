@@ -10,6 +10,7 @@
 #import "TerminalOutputBuffer.h"
 #import "TerminalArgs.h"
 #import "TerminalPaste.h"
+#import "TerminalPageRetry.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -101,6 +102,11 @@ typedef struct linux_tty *tty_t;
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
 @property (nonatomic) NSUInteger loadWatch;
+// Pages in a row that ended soon after they were loaded, when the last load
+// began (systemUptime), and whether the next waits because this is hidden.
+@property (nonatomic) unsigned pageFailures;
+@property (nonatomic) NSTimeInterval pageLoadUptime;
+@property (nonatomic) BOOL hiddenPageWaits;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -485,6 +491,7 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)loadTerminalPage {
+    self.pageLoadUptime = NSProcessInfo.processInfo.systemUptime;
     [Terminal loadTerminalPageInto:_webView];
     [self watchGuestPage];
 }
@@ -506,13 +513,37 @@ static CFAbsoluteTime spareCreated;
 
 // iOS ends the web content process under memory pressure, most often while
 // the app is in the background, which leaves the terminal blank. Load the
-// page again and replay recent output into it.
+// page again and replay recent output into it; later each time while memory
+// stays short, so that the loads do not add to it (TerminalPageRetry.h).
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    NSLog(@"terminal web content process terminated, reloading");
-    [self reloadPage];
+    if (NSProcessInfo.processInfo.systemUptime - self.pageLoadUptime > TERMINAL_PAGE_LASTED)
+        self.pageFailures = 0;
+    BOOL visible = self.onScreen;
+    double delay = terminal_page_retry_delay(self.pageFailures++, visible);
+    NSLog(@"terminal web content process terminated, reloading in %.0f s", delay);
+    if (delay <= 0) {
+        [self reloadPage];
+        return;
+    }
+    [self forgetPage];
+    self.hiddenPageWaits = !visible;
+    __weak Terminal *weakSelf = self;
+    NSUInteger watch = ++self.loadWatch;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakSelf.loadWatch == watch)
+            [weakSelf reloadPage];
+    });
 }
 
 - (void)reloadPage {
+    [self forgetPage];
+    [self loadTerminalPage];
+    // This load can stall too, as the first one can.
+    [self watchForLoad:2];
+}
+
+- (void)forgetPage {
+    self.hiddenPageWaits = NO;
     self.loaded = NO;
     self.needsReplay = YES;
     self.outputGeneration++;
@@ -525,9 +556,6 @@ static CFAbsoluteTime spareCreated;
         _outputInProgress = NO;
     }
 #endif
-    [self loadTerminalPage];
-    // This load can stall too, as the first one can.
-    [self watchForLoad:2];
 }
 
 - (void)rememberOutput:(NSData *)data {
@@ -928,6 +956,8 @@ static CFAbsoluteTime spareCreated;
             });
     }
 #endif
+    if (onScreen && self.hiddenPageWaits)
+        [self reloadPage];
     [self.refreshTask schedule];
 }
 

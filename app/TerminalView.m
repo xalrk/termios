@@ -1289,7 +1289,11 @@ static BOOL consumeStickyKey(UIButton *key) {
     [self.inputDelegate textWillChange:self];
     self.markedText = nil;
     [self.inputDelegate textDidChange:self];
-    [self sendUserInput:[text dataUsingEncoding:NSUTF8StringEncoding]];
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (terminal_insertion_is_paste(utf8.bytes, utf8.length))
+        [self pasteText:text];
+    else
+        [self sendUserInput:utf8];
 }
 
 - (void)unmarkText {

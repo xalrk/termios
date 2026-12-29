@@ -876,6 +876,37 @@ async function main() {
             await write(`${ESC}[?2004l`);
         });
 
+        await check('a flood of titles reaches the app as a few, with the last', async () => {
+            await sleep(150);
+            await clear();
+            await write(Array.from({length: 5000}, (_, i) => `${ESC}]2;title ${i}\x07${ESC}]9;4;1;${i % 100}\x07`).join(''));
+            await sleep(300);
+            const sent = await named('propUpdate');
+            const titles = sent.filter(([name]) => name === 'title').map(([, value]) => value);
+            expectEqual(titles[titles.length - 1], 'title 4999', 'the last title');
+            expectEqual(sent.filter(([name]) => name === 'progressValue').pop()[1], 99, 'the last progress');
+            expectEqual(titles.length < 30, true, `few messages, not ${titles.length}`);
+            await write(`${ESC}]2;\x07${ESC}]9;4;0\x07`);
+            await sleep(150);
+        });
+
+        await check('prompt marks that are not kept are released', async () => {
+            const mark = (type) => `${ESC}]133;${type}\x07`;
+            const counts = async () => JSON.stringify(await devtools.evaluate('exports.markCounts()'));
+            await write(`${ESC}c${ESC}[3J${mark('A')}$ ${mark('B')}`);
+            const before = await devtools.evaluate('exports.markCounts()');
+            await write(`\r${mark('A')}$ ${mark('B')}`.repeat(3000));
+            expectEqual(await counts(), JSON.stringify([2, before[1] - before[0] + 2]), 'one of a type for a line');
+            // The other screen's lines have the same numbers.
+            await write(`${ESC}[?1049h${ESC}[H${mark('A')}`.repeat(3) + `${ESC}[?1049l`);
+            expectEqual((await devtools.evaluate('exports.markCounts()'))[0] >= 2, true, 'the prompt keeps its marks');
+            await write(`${mark('A')}$ \r\n`.repeat(2500));
+            const kept = await devtools.evaluate('exports.markCounts()');
+            expectEqual(kept[0], 2000, 'the newest 2000');
+            expectEqual(kept[1] - kept[0], before[1] - before[0], 'the others released');
+            await write(`${ESC}c${ESC}[3J`);
+        });
+
         await check('modes end with the program that set them', async () => {
             const writer = (group, token = 'secret') => `${ESC}]6975;${token};${group};100\x07`;
             const last = {};
@@ -891,6 +922,12 @@ async function main() {
             const all = `${ESC}[?2004h${ESC}[?1003;1006h${ESC}[?1004h${ESC}[>1u${ESC}[>4;2m`;
             const on = JSON.stringify([true, 'any', true]), off = JSON.stringify([false, 'none', false]);
             await devtools.evaluate(`exports.setWriterToken('secret')`);
+            // Modes from before the first word are the running program's: a
+            // group it started and that ended takes nothing from it.
+            await write(`${all}${writer(300)}x${writer(400)}y${writer(300)}z`);
+            expectEqual(await modes(), on, 'the running program keeps its own');
+            await write(`${writer(100)}$ `);
+            expectEqual(await modes(), off, 'until the shell writes');
             // A program sets them all and is gone: the shell starts without.
             await write(`${writer(100)}${ESC}c$ ${writer(200)}${all}`);
             expectEqual(await modes(), on, 'set by the program');
