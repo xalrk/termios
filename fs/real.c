@@ -784,7 +784,37 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
     return res;
 }
 
+#if defined(__APPLE__)
+// Whether fd is a TCP socket that is not connected, nor about to be, and does
+// not listen.
+static bool sock_is_closed_tcp(struct fd *fd) {
+    if (fd->ops != &socket_fdops || fd->socket.type != SOCK_STREAM_ || fd->socket.domain == AF_LOCAL_ ||
+            fd->socket.connecting || fd->socket.connection_seen)
+        return false;
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer), size = sizeof(int);
+    if (getpeername(fd->real_fd, (struct sockaddr *) &peer, &len) == 0) {
+        fd->socket.connection_seen = true; // asked once
+        return false;
+    }
+    int listens = 0;
+    return getsockopt(fd->real_fd, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) < 0 || !listens;
+}
+static int realfs_poll_host(struct fd *fd);
+
 int realfs_poll(struct fd *fd) {
+    int types = realfs_poll_host(fd);
+    // This host says little of such a socket, and not always the same. On
+    // Linux calls on it do not wait, whatever else there is to tell.
+    if (sock_is_closed_tcp(fd))
+        types |= POLLOUT | POLLHUP;
+    return types;
+}
+
+static int realfs_poll_host(struct fd *fd) {
+#else
+int realfs_poll(struct fd *fd) {
+#endif
     // Linux poll/select report regular files and directories ready for both
     // directions regardless of open access mode or EOF. No host registration
     // is needed; read/write themselves still enforce mode and file semantics.
@@ -803,23 +833,8 @@ int realfs_poll(struct fd *fd) {
 #endif
     p.events |= POLLRDHUP;
 #endif
-    if (poll(&p, 1, 0) <= 0) {
-#if defined(__APPLE__)
-        // A TCP socket that is not connected and does not listen is ready for
-        // nothing here. On Linux it is a closed one: calls do not wait.
-        if (fd->ops == &socket_fdops && fd->socket.type == SOCK_STREAM_ && fd->socket.domain != AF_LOCAL_ &&
-                !fd->socket.connecting && !fd->socket.connection_seen) {
-            struct sockaddr_storage peer;
-            socklen_t len = sizeof(peer), size = sizeof(int);
-            int listens = 0;
-            if (getpeername(fd->real_fd, (struct sockaddr *) &peer, &len) == 0)
-                fd->socket.connection_seen = true; // asked once
-            else if (getsockopt(fd->real_fd, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) == 0 && !listens)
-                return POLLOUT | POLLHUP;
-        }
-#endif
+    if (poll(&p, 1, 0) <= 0)
         return 0;
-    }
 
 #if defined(__APPLE__)
     // this is the "WTF is apple smoking" section
