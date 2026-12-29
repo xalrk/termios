@@ -8,7 +8,6 @@
 #include "kernel/mm.h"
 #include "kernel/futex.h"
 #include "kernel/ptrace.h"
-#include "kernel/pidfd.h"
 #include "fs/fd.h"
 #include "fs/tty.h"
 #include "platform/platform.h"
@@ -46,14 +45,17 @@ static bool exit_tgroup(struct task *task, struct sighand *sighand) {
         // - locking pids_lock first, which do_exit did
         if (group->itimer)
             timer_free(group->itimer);
-        cpu_timers_free(group);
         // POSIX timers live inside the group, which reap frees: stop them
         // now so none fires into freed memory. posix_timer_callback stops
         // waiting for pids_lock (held here) once tgroup is cleared, so
         // timer_free's wait for a running callback ends.
         for (int i = 0; i < TIMERS_MAX; i++) {
             struct posix_timer *timer = &group->posix_timers[i];
-            posix_timer_free(timer);
+            if (timer->timer == NULL)
+                continue;
+            __atomic_store_n(&timer->tgroup, NULL, __ATOMIC_RELEASE);
+            timer_free(timer->timer);
+            timer->timer = NULL;
         }
 
         // The group will be removed from its group and session by reap_if_zombie,
@@ -142,9 +144,6 @@ static void reparent_children(struct task *task, struct task *new_parent) {
         child->parent = new_parent;
         list_remove(&child->siblings);
         list_add(&new_parent->children, &child->siblings);
-        // The signal the child's end was to send was the old process's choice.
-        if (new_parent->group != task->group)
-            child->exit_signal = SIGCHLD_;
         // As on Linux: the parent thread is gone, whoever adopts the child.
         if (child->pdeathsig != 0)
             send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
@@ -156,13 +155,6 @@ static void reparent_children(struct task *task, struct task *new_parent) {
             notify(&child->ptrace.cond);
             unlock(&child->ptrace.lock);
             send_process_signal_locked(child, SIGKILL_, SIGINFO_NIL);
-        } else if (child->ptrace.traced) {
-            // Else it is let go and runs on untraced.
-            lock(&child->ptrace.lock);
-            child->ptrace.traced = false;
-            child->ptrace.stopped = false;
-            notify(&child->ptrace.cond);
-            unlock(&child->ptrace.lock);
         }
     }
 }
@@ -315,7 +307,6 @@ noreturn void do_exit(int status) {
     }
 
     // has to happen before mm_release
-    futex_exit_robust_list();
     addr_t clear_tid = current->clear_tid;
     if (clear_tid) {
         pid_t_ zero = 0;
@@ -404,8 +395,6 @@ noreturn void do_exit(int status) {
         if (leader->zombie)
             goto skip_zombie_notify;
 
-        ipc_exit_group(current->group);
-
         // As on Linux, the end of a session leader hangs up the foreground
         // process group of its controlling terminal.
         struct tty *ctty = current->group->tty;
@@ -467,9 +456,7 @@ noreturn void do_exit(int status) {
             // SIGCHLD ignored, which also ends the process unwaited for, as
             // SA_NOCLDWAIT does with the signal still sent. A traced process
             // is always left for its tracer.
-            // A child may choose the signal, but not for a program its parent
-            // has started since, which may have other ids.
-            int exit_signal = leader->parent_exec == parent->group->exec_count ? leader->exit_signal : SIGCHLD_;
+            int exit_signal = leader->exit_signal;
             if (exit_signal == SIGCHLD_ && !leader->ptrace.traced) {
                 struct sigaction_ action = signal_child_action(parent);
                 if (action.handler == SIG_IGN_ || (action.flags & SA_NOCLDWAIT_))
@@ -603,9 +590,17 @@ noreturn void do_exit_group(int status) {
                        current->pid, leaked);
         } else {
             unlock(&pids_lock);
+#if __APPLE__
             // The threads have left the group, and touch nothing of it or of
-            // the process any more; their remaining host teardown is their
-            // TLB, their JIT scratch and their pthread.
+            // the process any more (their remaining host teardown is their
+            // TLB, their JIT scratch and their pthread). They are given time
+            // to finish that teardown before Darwin's malloc zones are asked
+            // to drop thread caches, so that their memory is returned too.
+            // Elsewhere nothing needs it, and every program with threads
+            // took 50ms more to end.
+            struct timespec extra_delay = {0, 50 * 1000000L};  // 50ms for pthread cleanup
+            nanosleep(&extra_delay, NULL);
+#endif
             platform_release_thread_memory_pressure();
         }
 
@@ -842,14 +837,11 @@ dword_t sys_exit_group(dword_t status) {
 #define WEXITED_ (1 << 2)
 #define WCONTINUED_ (1 << 3)
 #define WNOWAIT_ (1 << 24)
-#define __WNOTHREAD_ (1 << 29)
 #define __WALL_ (1 << 30)
-#define __WCLONE_ (1 << 31)
 
 #define P_ALL_ 0
 #define P_PID_ 1
 #define P_PGID_ 2
-#define P_PIDFD_ 3
 
 // returns false if the task cannot be reaped and true if the task was reaped
 static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
@@ -882,15 +874,14 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     return true;
 }
 
-static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out, int options) {
+static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {
     lock(&task->group->lock);
     bool stopped = task->group->stopped;
     unlock(&task->group->lock);
     if (!stopped || task->group->group_exit_code == 0)
         return false;
     dword_t exit_code = task->group->group_exit_code;
-    if (!(options & WNOWAIT_))
-        task->group->group_exit_code = 0;
+    task->group->group_exit_code = 0;
     info_out->child.status = exit_code;
     return true;
 }
@@ -910,7 +901,7 @@ static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, in
 
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
-    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out, options)) ||
+    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
         (options & WCONTINUED_ && !task->zombie && notify_if_continued(task, info_out, options))) {
         // As Linux's getrusage(RUSAGE_BOTH) of the child: its time so far
         // and its waited-for children's (pids_lock held, by do_wait).
@@ -932,8 +923,7 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
         // making GDB think we support events (we don't). I can't remember what
         // it fixed but until then commenting it out for now.
         info_out->child.status = /* task->ptrace.trap_event << 16 |*/ task->ptrace.signal << 8 | 0x7f;
-        if (!(options & WNOWAIT_))
-            task->ptrace.signal = 0;
+        task->ptrace.signal = 0;
         unlock(&task->ptrace.lock);
         return true;
     }
@@ -944,7 +934,7 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
 int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options) {
     if (idtype != P_ALL_ && idtype != P_PID_ && idtype != P_PGID_)
         return _EINVAL;
-    if (options & ~(WNOHANG_|WUNTRACED_|WEXITED_|WCONTINUED_|WNOWAIT_|__WNOTHREAD_|__WALL_|__WCLONE_))
+    if (options & ~(WNOHANG_|WUNTRACED_|WEXITED_|WCONTINUED_|WNOWAIT_|__WALL_))
         return _EINVAL;
 
     lock(&pids_lock);
@@ -1027,6 +1017,17 @@ retry:
         err = _EINTR;
         goto error;
     }
+    {
+        // Update last_progress_ns: waitpid is actively polling for a child,
+        // this is real work (not a stuck thread). Prevents the poll_wait
+        // safety valve from killing a parent waiting for a long-running child.
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
+        current->last_unblocked_ns = now;
+        atomic_store_explicit(&current->group->last_progress_ns, now,
+                              memory_order_relaxed);
+    }
     goto retry;
 
     info->sig = SIGCHLD_;
@@ -1073,46 +1074,16 @@ static void waitid_decode_status(struct siginfo_ *info) {
     }
 }
 
-dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, addr_t rusage_addr) {
+dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options) {
     STRACE("waitid(%d, %d, %#x, %#x)", idtype, id, info_addr, options);
-    if (!(options & (WEXITED_ | WUNTRACED_ | WCONTINUED_)))
-        return _EINVAL;
-    if ((idtype == P_PID_ && id <= 0) || ((idtype == P_PGID_ || idtype == P_PIDFD_) && id < 0))
-        return _EINVAL;
-    if (idtype == P_PIDFD_) {
-        bool nonblock;
-        id = pidfd_get_pid(id, &nonblock);
-        if (id < 0)
-            return id;
-        idtype = P_PID_;
-        if (nonblock && !(options & WNOHANG_)) {
-            // Asked not to wait through the descriptor: EAGAIN, not 0.
-            struct siginfo_ probe = {};
-            int err = do_wait(P_PID_, id, &probe, NULL, options | WNOHANG_ | WNOWAIT_);
-            if (err < 0)
-                return err;
-            if (probe.child.pid == 0)
-                return _EAGAIN;
-        }
-    } else if (idtype == P_PGID_ && id == 0) {
-        id = current->group->pgid;
-    }
     struct siginfo_ info = {};
-    struct rusage_ rusage = {};
-    int_t res = do_wait(idtype, id, &info, &rusage, options);
-    if (res < 0)
+    int_t res = do_wait(idtype, id, &info, NULL, options);
+    if (res < 0 || (res == 0 && info.child.pid == 0))
         return res;
-    if (info.child.pid == 0) {
-        // Nothing yet (WNOHANG): all zero.
-        info = (struct siginfo_) {};
-        return info_addr != 0 && user_put(info_addr, info) ? _EFAULT : 0;
-    }
     // do_wait hands back the raw wait(2)-encoded status, which is what wait4
     // wants but not what waitid does: waitid must report the decoded value in
     // si_status and say which kind of event it was in si_code.
     waitid_decode_status(&info);
-    if (rusage_addr != 0 && user_put(rusage_addr, rusage))
-        return _EFAULT;
     if (info_addr != 0 && user_put(info_addr, info))
         return _EFAULT;
     return 0;
@@ -1120,10 +1091,8 @@ dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, add
 
 dword_t sys_wait4(pid_t_ id, addr_t status_addr, dword_t options, addr_t rusage_addr) {
     STRACE("wait4(%d, %#x, %#x, %#x)", id, status_addr, options, rusage_addr);
-    if (options & (WNOWAIT_ | WEXITED_))
+    if (options & WNOWAIT_)
         return _EINVAL;
-    if (id == INT32_MIN)
-        return _ESRCH; // the group would have no number
 
     int idtype;
     if (id > 0)

@@ -22,7 +22,6 @@ int must_check user_read_task(struct task *task, addr_t addr, void *buf, size_t 
 // As user_read_task, from an address space the caller holds a reference on
 // (an mm_retain), with no task lock held.
 int must_check user_read_mm_mem(struct mem *mem, addr_t addr, void *buf, size_t count);
-int must_check user_write_mm_mem(struct mem *mem, addr_t addr, const void *buf, size_t count);
 // Also from pages mapped without access, as a debugger reads them (/proc/PID/mem).
 int must_check user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count);
 int must_check user_write_task(struct task *task, addr_t addr, const void *buf, size_t count);
@@ -56,9 +55,6 @@ extern __thread bool exec_force_secure;
 // root, working directory and umask of its own, when another process shares
 // them (CLONE_FILES, CLONE_FS). The other threads must have ended.
 int exec_unshare_files_fs(bool fs_too);
-// Gives the current task its own copy of what it shares of these.
-int task_unshare(bool files, bool fs);
-int_t sys_unshare(dword_t flags);
 dword_t sys_exit(dword_t status);
 noreturn void do_exit(int status);
 noreturn void do_exit_group(int status);
@@ -71,7 +67,7 @@ int exec_end_other_threads(void);
 bool exec_thread_ending(void);
 dword_t sys_exit_group(dword_t status);
 dword_t sys_wait4(pid_t_ pid, addr_t status_addr, dword_t options, addr_t rusage_addr);
-dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options, addr_t rusage_addr);
+dword_t sys_waitid(int_t idtype, pid_t_ id, addr_t info_addr, int_t options);
 dword_t sys_waitpid(pid_t_ pid, addr_t status_addr, dword_t options);
 
 // memory management
@@ -82,25 +78,20 @@ addr_t sys_brk(addr_t new_brk);
 #define MMAP_FIXED 0x10
 #define MMAP_ANONYMOUS 0x20
 #define MMAP_NORESERVE 0x4000
-#define MMAP_FIXED_NOREPLACE 0x100000
 addr_t sys_mmap(addr_t args_addr);
 addr_t sys_mmap2(addr_t addr, dword_t len, dword_t prot, dword_t flags, fd_t fd_no, dword_t offset);
 addr_t sys_mmap64(addr_t addr, addr_t len, dword_t prot, dword_t flags, fd_t fd_no, qword_t offset);
 int_t sys_munmap(addr_t addr, addr_t len);
 int_t sys_mprotect(addr_t addr, addr_t len, int_t prot);
-addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, addr_t new_addr);
-int_t sys_remap_file_pages(addr_t addr, addr_t size, dword_t prot, addr_t pgoff, dword_t flags);
-int_t sys_madvise(addr_t addr, addr_t len, dword_t advice);
+addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags);
+dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice);
 dword_t sys_mbind(addr_t addr, dword_t len, int_t mode, addr_t nodemask, dword_t maxnode, uint_t flags);
-int_t sys_mlock(addr_t addr, addr_t len);
-int_t sys_mlock2(addr_t addr, addr_t len, dword_t flags);
-int_t sys_munlock(addr_t addr, addr_t len);
-int_t sys_mlockall(dword_t flags);
-int_t sys_msync(addr_t addr, addr_t len, dword_t flags);
+int_t sys_mlock(addr_t addr, dword_t len);
+int_t sys_msync(addr_t addr, dword_t len, int_t flags);
 
 // ARM64-specific memory management syscalls
 dword_t sys_fadvise64(fd_t f, uint64_t offset, uint64_t len, dword_t advice);
-int_t sys_mincore(addr_t addr, size_t length, addr_t vec_addr);
+dword_t sys_mincore(addr_t addr, dword_t length, addr_t vec_addr);
 
 // file descriptor things
 #define LOCK_SH_ 1
@@ -117,11 +108,6 @@ struct iovec64_ {
     uint64_t base;
     uint64_t len;
 };
-// Copies in a guest's vector, to be freed, or an ERR_PTR.
-struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count);
-// A read or write of the file through a host buffer, with the file size limit,
-// the set-user-ID bits a write clears, and (unless positional) fsnotify.
-ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off);
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size);
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count);
 dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off);
@@ -162,17 +148,9 @@ fd_t sys_epoll_create0(void);
 int_t sys_epoll_ctl(fd_t epoll, int_t op, fd_t fd, addr_t event_addr);
 int_t sys_epoll_wait(fd_t epoll, addr_t events_addr, int_t max_events, int_t timeout);
 int_t sys_epoll_pwait(fd_t epoll_f, addr_t events_addr, int_t max_events, int_t timeout, addr_t sigmask_addr, dword_t sigsetsize);
-int_t sys_epoll_pwait2(fd_t epoll_f, addr_t events_addr, int_t max_events, addr_t timeout_addr, addr_t sigmask_addr, dword_t sigsetsize);
 
 int_t sys_eventfd2(uint_t initval, int_t flags);
 int_t sys_pidfd_open(pid_t_ pid, uint_t flags);
-int_t sys_pidfd_getfd(fd_t pidfd, fd_t target, uint_t flags);
-int_t sys_kcmp(pid_t_ pid1, pid_t_ pid2, int_t type, qword_t idx1, qword_t idx2);
-int_t sys_process_madvise(fd_t pidfd, addr_t vec_addr, qword_t vec_len, int_t advice, uint_t flags);
-int_t sys_syncfs(fd_t f);
-int_t sys_readahead(fd_t f, off_t_ offset, size_t count);
-int_t sys_adjtimex(addr_t timex_addr);
-int_t sys_clock_adjtime(dword_t clock, addr_t timex_addr);
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags);
 void pidfd_notify_exit(pid_t_ pid);
 int_t sys_eventfd(uint_t initval);
@@ -188,7 +166,7 @@ fd_t sys_openat(fd_t at, addr_t path_addr, dword_t flags, mode_t_ mode);
 fd_t sys_openat2(fd_t at, addr_t path_addr, addr_t how_addr, size_t size);
 dword_t sys_close(fd_t fd);
 dword_t sys_link(addr_t src_addr, addr_t dst_addr);
-dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr, dword_t flags);
+dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr);
 dword_t sys_unlink(addr_t path_addr);
 dword_t sys_unlinkat(fd_t at_f, addr_t path_addr, int_t flags);
 dword_t sys_rmdir(addr_t path_addr);
@@ -229,29 +207,15 @@ dword_t sys_utime(addr_t path_addr, addr_t times_addr);
 int64_t sys_times(addr_t tbuf);
 dword_t sys_umask(dword_t mask);
 
-dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
-dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, size_t count);
-dword_t sys_splice(fd_t in_fd, addr_t in_off_addr, fd_t out_fd, addr_t out_off_addr, size_t size, dword_t flags);
-dword_t sys_tee(fd_t in_fd, fd_t out_fd, size_t size, dword_t flags);
-dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags);
+dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count);
+dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count);
+dword_t sys_splice(fd_t in_fd, addr_t in_off_addr, fd_t out_fd, addr_t out_off_addr, dword_t count, dword_t flags);
 dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off, fd_t out_fd, addr_t out_off, qword_t len, uint_t flags);
 
 int_t sys_memfd_create(addr_t name_addr, uint_t flags);
 ssize_t sys_process_vm_readv(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 ssize_t sys_process_vm_writev(pid_t_ pid, addr_t local_iov_addr, dword_t local_iovcnt, addr_t remote_iov_addr, dword_t remote_iovcnt, dword_t flags);
 
-// A process ended (its last thread; pids_lock held), a new process's memory
-// was copied, or a process's memory goes.
-void ipc_exit_group(struct tgroup *group);
-void ipc_exec_group(struct tgroup *group);
-// A program closed a descriptor of fd: on a message queue, what it asked to
-// be told of it is dropped.
-void mq_descriptor_closed(struct fd *fd);
-// A host descriptor of the caller's own that sends to the netlink socket f,
-// or an error.
-int netlink_notify_socket(fd_t f);
-void ipc_copy_mm(struct mm *from, struct mm *to);
-void ipc_release_mm(struct mm *mm);
 int_t sys_msgget(int_t key, int_t msgflg);
 int_t sys_msgctl(int_t msqid, int_t cmd, addr_t buf_addr);
 int_t sys_msgsnd(int_t msqid, addr_t msgp, size_t msgsz, int_t msgflg);
@@ -285,40 +249,11 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
 #define MS_NOSUID_ (1 << 1)
 #define MS_NODEV_ (1 << 2)
 #define MS_NOEXEC_ (1 << 3)
-#define MS_SYNCHRONOUS_ (1 << 4)
-#define MS_REMOUNT_ (1 << 5)
-#define MS_MANDLOCK_ (1 << 6)
-#define MS_DIRSYNC_ (1 << 7)
-#define MS_NOSYMFOLLOW_ (1 << 8)
-#define MS_NOATIME_ (1 << 10)
-#define MS_NODIRATIME_ (1 << 11)
-#define MS_BIND_ (1 << 12)
-#define MS_MOVE_ (1 << 13)
-#define MS_REC_ (1 << 14)
 #define MS_SILENT_ (1 << 15)
-#define MS_UNBINDABLE_ (1 << 17)
-#define MS_PRIVATE_ (1 << 18)
-#define MS_SLAVE_ (1 << 19)
-#define MS_SHARED_ (1 << 20)
-#define MS_RELATIME_ (1 << 21)
-#define MS_I_VERSION_ (1 << 23)
-#define MS_STRICTATIME_ (1 << 24)
-#define MS_LAZYTIME_ (1 << 25)
 dword_t sys_mount(addr_t source_addr, addr_t target_addr, addr_t type_addr, dword_t flags, addr_t data_addr);
 dword_t sys_umount2(addr_t target_addr, dword_t flags);
 
-dword_t sys_setxattr(addr_t path, addr_t name, addr_t value, qword_t size, dword_t flags);
-dword_t sys_lsetxattr(addr_t path, addr_t name, addr_t value, qword_t size, dword_t flags);
-dword_t sys_fsetxattr(fd_t f, addr_t name, addr_t value, qword_t size, dword_t flags);
-dword_t sys_getxattr(addr_t path, addr_t name, addr_t value, qword_t size);
-dword_t sys_lgetxattr(addr_t path, addr_t name, addr_t value, qword_t size);
-dword_t sys_fgetxattr(fd_t f, addr_t name, addr_t value, qword_t size);
-dword_t sys_listxattr(addr_t path, addr_t list, qword_t size);
-dword_t sys_llistxattr(addr_t path, addr_t list, qword_t size);
-dword_t sys_flistxattr(fd_t f, addr_t list, qword_t size);
-dword_t sys_removexattr(addr_t path, addr_t name);
-dword_t sys_lremovexattr(addr_t path, addr_t name);
-dword_t sys_fremovexattr(fd_t f, addr_t name);
+dword_t sys_xattr_stub(addr_t path_addr, addr_t name_addr, addr_t value_addr, dword_t size, dword_t flags);
 
 // process information
 pid_t_ sys_getpid(void);
@@ -359,7 +294,7 @@ int task_set_thread_area(struct task *task, addr_t u_info);
 int sys_set_thread_area(addr_t u_info);
 int sys_set_tid_address(addr_t blahblahblah);
 dword_t sys_setsid(void);
-dword_t sys_getsid(pid_t_ pid);
+dword_t sys_getsid(void);
 
 int_t sys_sched_yield(void);
 int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t arg5);
@@ -380,10 +315,7 @@ struct uname {
 };
 void do_uname(struct uname *uts);
 dword_t sys_uname(addr_t uts_addr);
-int uname_set_hostname(const char *name, size_t length);
-int uname_set_domainname(const char *name, size_t length);
-int_t sys_sethostname(addr_t name_addr, int_t length);
-int_t sys_setdomainname(addr_t name_addr, int_t length);
+dword_t sys_sethostname(addr_t hostname_addr, dword_t hostname_len);
 
 // ARM64 sysinfo struct: uses 64-bit long types (112 bytes total with padding)
 struct sys_info {
@@ -425,7 +357,6 @@ dword_t syscall_stub(void);
 dword_t sys_restart_syscall(void);
 dword_t syscall_silent_stub(void);
 dword_t syscall_success_stub(void);
-int_t sys_munlockall(void);
 dword_t syscall_eperm_stub(void);
 dword_t syscall_eacces_stub(void);
 dword_t syscall_eopnotsupp_stub(void);

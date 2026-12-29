@@ -11,7 +11,6 @@
 
 #include "misc.h"
 #include "kernel/calls.h"
-#include "kernel/futex.h"
 #include "kernel/random.h"
 #include "kernel/errno.h"
 #include "fs/fd.h"
@@ -74,39 +73,6 @@ static ssize_t exec_pread(struct fd *fd, void *buf, size_t size, off_t_ off) {
     return n;
 }
 
-// Whether the current task may run this file, also as the interpreter of a
-// script or a program.
-static int exec_check(struct fd *fd, struct statbuf *stat) {
-    // A descriptor (execveat) may be a pipe, a socket or a directory: only
-    // a regular file runs, as on Linux.
-    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
-        return _EACCES;
-    int err = fd->mount->fs->fstat(fd, stat);
-    if (err < 0)
-        return err;
-    if (!S_ISREG(stat->mode) || (fd_mount(fd)->flags & MS_NOEXEC_))
-        return _EACCES;
-    return access_check(stat, AC_X);
-}
-
-// Whether the user may run a program but not read it (mode 0711 or 4111). As
-// on Linux, a process running it is then closed to its user (not_dumpable):
-// the memory holds what the file does. Looked at once per execve, for the
-// program and what runs it.
-static __thread bool exec_unreadable;
-
-static void exec_note_unreadable(struct statbuf *stat) {
-    if (access_check(stat, AC_R) < 0)
-        exec_unreadable = true;
-}
-
-// A process that has a tracer keeps it over an execve, and a tracer reads and
-// changes the memory. So an unreadable program does not start under one that
-// could not read the file either. pids_lock held.
-static bool exec_tracer_kept_out(void) {
-    return exec_unreadable && current->ptrace.traced && current->parent != NULL && current->parent->euid != 0;
-}
-
 static int read_header(struct fd *fd, exec_elf_header *header) {
     int err;
     if ((err = exec_pread(fd, header, sizeof(*header), 0)) != sizeof(*header)) {
@@ -158,7 +124,9 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
                     PAGE_ROUND_UP(filesize + PGOFFSET(addr)),
                     offset - PGOFFSET(addr), flags | P_PRIVATE_COPY, MMAP_PRIVATE)) < 0)
         return err;
-    mem_set_file(mem_pt(current->mem, PAGE(addr)), fd_retain(fd), offset - PGOFFSET(addr));
+    // TODO find a better place for these to avoid code duplication
+    mem_pt(current->mem, PAGE(addr))->data->fd = fd_retain(fd);
+    mem_pt(current->mem, PAGE(addr))->data->file_offset = offset - PGOFFSET(addr);
 
     if (memsize > filesize) {
         // put zeroes between addr + filesize and addr + memsize, call that bss
@@ -229,27 +197,17 @@ static void exec_ids_set(uid_t_ euid, uid_t_ egid) {
     exec_ids.secure = exec_force_secure || euid != current->uid || egid != current->gid;
 }
 
-// Whether another task has this descriptor table. pids_lock held.
-static bool files_shared(struct fdtable *files) {
-    for (pid_t_ pid = 1; pid <= MAX_PID; pid++) {
-        struct task *task = pid_get_task(pid);
-        if (task != NULL && task != current && task->files == files)
-            return true;
-    }
-    return false;
-}
-
-int task_unshare(bool files, bool fs) {
+int exec_unshare_files_fs(bool fs_too) {
     struct fdtable *old_files = NULL, *new_files = NULL;
     struct fs_info *old_fs = NULL, *new_fs = NULL;
-    // The count also takes in readers holding the table for a moment (/proc):
-    // a copy then keeps what is opened from here on out of their reach.
-    if (files && current->files != NULL && current->files->refcount > 1) {
+    // The count also takes in readers holding the table for a moment
+    // (/proc): a copy then is harmless.
+    if (current->files != NULL && current->files->refcount > 1) {
         new_files = fdtable_copy(current->files);
         if (IS_ERR(new_files))
             return PTR_ERR(new_files);
     }
-    if (fs && current->fs != NULL && current->fs->refcount > 1) {
+    if (fs_too && current->fs != NULL && current->fs->refcount > 1) {
         new_fs = fs_info_copy(current->fs);
         if (new_fs == NULL) {
             if (new_files != NULL)
@@ -259,30 +217,20 @@ int task_unshare(bool files, bool fs) {
     }
     // Others read a task's tables under pids_lock (/proc).
     lock(&pids_lock);
-    bool keeps_locks = false;
     if (new_files != NULL) {
         old_files = current->files;
         current->files = new_files;
-        keeps_locks = !files_shared(old_files);
     }
     if (new_fs != NULL) {
         old_fs = current->fs;
         current->fs = new_fs;
     }
     unlock(&pids_lock);
-    // Record locks belong to the table. They stay with the tasks that go on
-    // sharing it, as on Linux; when only a reader does, they are still ours.
-    if (keeps_locks)
-        fdtable_move_locks(old_files, new_files);
     if (old_files != NULL)
         fdtable_release(old_files);
     if (old_fs != NULL)
         fs_info_release(old_fs);
     return 0;
-}
-
-int exec_unshare_files_fs(bool fs_too) {
-    return task_unshare(true, fs_too);
 }
 
 static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
@@ -299,8 +247,6 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // look for an interpreter
     char *interp_name = NULL;
     struct fd *interp_fd = NULL;
-    bool replaced = false; // the old memory is gone
-    bool interp_held = false; // fd_exec_begin
     exec_elf_header interp_header;
     exec_prg_header *interp_ph = NULL;
     for (unsigned i = 0; i < header.phent_count; i++) {
@@ -329,18 +275,11 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
         interp_name[ph[i].filesize] = '\0';
 
         // open interpreter and read headers
-        interp_fd = generic_open_exec(AT_PWD, interp_name, 0);
+        interp_fd = generic_open(interp_name, O_RDONLY, 0);
         if (IS_ERR(interp_fd)) {
             err = PTR_ERR(interp_fd);
             goto out_free_interp;
         }
-        struct statbuf interp_stat;
-        if ((err = exec_check(interp_fd, &interp_stat)) < 0)
-            goto out_free_interp;
-        exec_note_unreadable(&interp_stat);
-        if ((err = fd_exec_begin(interp_fd)) < 0)
-            goto out_free_interp;
-        interp_held = true;
         if ((err = read_header(interp_fd, &interp_header)) < 0) {
             if (err == _ENOEXEC) err = _ELIBBAD;
             goto out_free_interp;
@@ -350,12 +289,6 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
             goto out_free_interp;
         }
     }
-
-    lock(&pids_lock);
-    err = exec_tracer_kept_out() ? _EACCES : 0;
-    unlock(&pids_lock);
-    if (err < 0)
-        goto out_free_interp;
 
     // The other threads end first, as Linux's de_thread ends them at its
     // point of no return: one left running would find its program gone and
@@ -382,35 +315,12 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // pointer before it's released and then try to lock it after it's
     // released.
     struct mm *new_mm = mm_new();
-    err = _ENOMEM;
     if (new_mm == NULL)
-        goto out_free_interp;
-    // A program that raises its ids, or that its user cannot read, is closed
-    // to its user before its memory exists, not once it has the ids: who
-    // opened it while it loads could change it. Who checks task_may_access
-    // holds pids_lock and takes the address space with it.
-    bool raises = exec_ids.secure || exec_ids.euid != current->euid || exec_ids.egid != current->egid;
-    if (raises || exec_unreadable) {
-        lock(&pids_lock);
-        // One that attached since is found here; from now on none can.
-        bool kept_out = exec_tracer_kept_out();
-        if (!kept_out)
-            current->group->not_dumpable = true;
-        if (raises)
-            current->pdeathsig = 0; // nor may its user have it signalled
-        unlock(&pids_lock);
-        if (kept_out) {
-            mm_release(new_mm);
-            err = _EACCES;
-            goto out_free_interp;
-        }
-    }
-    futex_exit_robust_list(); // while the old memory is there
+        return _ENOMEM;
     lock(&current->general_lock);
     struct mm *old_mm = current->mm;
     task_set_mm(current, new_mm);
     mm_release(old_mm);
-    replaced = true;
     unlock(&current->general_lock);
     write_wrlock(&current->mem->lock);
 
@@ -480,7 +390,6 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     current->mm->vdso = vdso_page << PAGE_BITS;
 
     // map empty vvar pages alongside the VDSO
-    err = _ENOMEM;
     page_t vvar_page = pt_find_hole(current->mem, VVAR_PAGES);
     if (vvar_page == BAD_PAGE)
         goto beyond_hope;
@@ -507,11 +416,9 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     addr_t file_addr = sp = copy_string(sp, file);
     if (sp == 0)
         goto out_free_interp;
-    current->mm->env_end = sp;
     addr_t envp_addr = sp = args_copy(sp, envp);
     if (sp == 0)
         goto out_free_interp;
-    current->mm->env_start = sp;
     current->mm->argv_end = sp;
     addr_t argv_addr = sp = args_copy(sp, argv);
     if (sp == 0)
@@ -566,13 +473,13 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     addr_t p = sp;
 
     // argc
-    {uint64_t argc64 = argv.count; if (user_put(p, argc64)) goto out_free_interp;}
+    {uint64_t argc64 = argv.count; if (user_put(p, argc64)) return _EFAULT;}
     p += ELF_PTR_SIZE;
 
     // argv
     size_t argc = argv.count;
     while (argc-- > 0) {
-        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) goto out_free_interp;}
+        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) return _EFAULT;}
         argv_addr += user_strlen(argv_addr) + 1;
         p += ELF_PTR_SIZE;
     }
@@ -581,7 +488,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // envp
     size_t envc = envp.count;
     while (envc-- > 0) {
-        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) goto out_free_interp;}
+        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) return _EFAULT;}
         envp_addr += user_strlen(envp_addr) + 1;
         p += ELF_PTR_SIZE;
     }
@@ -590,7 +497,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // copy auxv
     current->mm->auxv_start = p;
     if (user_put(p, aux))
-        goto out_free_interp;
+        goto beyond_hope;
     p += sizeof(aux);
     current->mm->auxv_end = p;
 
@@ -630,19 +537,8 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
 
     err = 0;
 out_free_interp:
-    if (err < 0 && replaced) {
-        // There is no program to return the error to: the process ends by
-        // SIGSEGV, which neither the old one's handler nor its mask keeps
-        // off, as on Linux.
-        lock(&current->sighand->lock);
-        current->sighand->action[SIGSEGV_].handler = SIG_DFL_;
-        unlock(&current->sighand->lock);
-        force_signal(current, SIGSEGV_, SIGINFO_NIL);
-    }
     if (interp_name != NULL)
         free(interp_name);
-    if (interp_held)
-        fd_exec_end(interp_fd);
     if (interp_fd != NULL && !IS_ERR(interp_fd))
         fd_close(interp_fd);
     if (interp_ph != NULL)
@@ -651,7 +547,8 @@ out_free_ph:
     free(ph);
     return err;
 
-beyond_hope: // with the memory locked
+beyond_hope:
+    // TODO force sigsegv
     write_wrunlock(&current->mem->lock);
     goto out_free_interp;
 }
@@ -791,20 +688,12 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     memcpy(new_argv_buf + n, argv_rest.args, args_rest_size);
     new_argv.count += argv_rest.count;
 
-    struct fd *interpreter_fd = generic_open_exec(AT_PWD, interpreter, 0);
+    struct fd *interpreter_fd = generic_open(interpreter, O_RDONLY_, 0);
     if (IS_ERR(interpreter_fd)) {
         free(new_argv_buf);
         return PTR_ERR(interpreter_fd);
     }
-    struct statbuf stat;
-    int err = exec_check(interpreter_fd, &stat);
-    if (err == 0)
-        err = fd_exec_begin(interpreter_fd);
-    if (err == 0) {
-        exec_note_unreadable(&stat);
-        err = format_exec(interpreter_fd, interpreter, new_argv, envp);
-        fd_exec_end(interpreter_fd);
-    }
+    int err = format_exec(interpreter_fd, interpreter, new_argv, envp);
     free(new_argv_buf);
     fd_close(interpreter_fd);
     return err;
@@ -814,27 +703,29 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
 // interpreter is given, comm); fd: the file, with a reference the caller
 // keeps.
 static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
+    // A descriptor (execveat) may be a pipe, a socket or a directory: only
+    // a regular file runs, as on Linux.
+    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
+        return _EACCES;
     struct statbuf stat;
-    int err = exec_check(fd, &stat);
+    int err = fd->mount->fs->fstat(fd, &stat);
     if (err < 0)
         return err;
-    exec_unreadable = false;
-    exec_note_unreadable(&stat);
+    if (!S_ISREG(stat.mode))
+        return _EACCES;
+
+    // if nobody has permission to execute, it should be safe to not execute
+    if (!(stat.mode & 0111))
+        return _EACCES;
 
     // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set or the task
     // is traced (its tracer could change the raised program), and only for
     // a program, never for a script (as on Linux: the script could be
-    // swapped between the check and the interpreter opening it). A mount with
-    // nosuid raises no one: its files may be whatever a user says they are.
-    bool raise = !current->no_new_privs && !current->ptrace.traced && !(fd_mount(fd)->flags & MS_NOSUID_);
+    // swapped between the check and the interpreter opening it).
+    bool raise = !current->no_new_privs && !current->ptrace.traced;
     uid_t_ euid = raise && (stat.mode & S_ISUID) ? stat.uid : current->euid;
     uid_t_ egid = raise && (stat.mode & S_ISGID) ? stat.gid : current->egid;
     exec_ids_set(euid, egid);
-    // Not opened for writing while it is read and mapped. A program that runs
-    // is counted on its own (exefile).
-    err = fd_exec_begin(fd);
-    if (err < 0)
-        return err;
     err = format_exec(fd, file, argv, envp);
     if (err == _ENOEXEC) {
         raise = false;
@@ -843,16 +734,8 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
         exec_ids_set(euid, egid);
         err = shebang_exec(fd, file, argv, envp);
     }
-    fd_exec_end(fd);
     if (err < 0)
         return err;
-
-    // Neither a message queue nor the end of a child signals the new program
-    // as the old one asked: it may have other ids.
-    ipc_exec_group(current->group);
-    lock(&pids_lock);
-    current->group->exec_count++;
-    unlock(&pids_lock);
 
     current->euid = euid;
     current->egid = egid;
@@ -861,15 +744,8 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     current->sgid = current->egid;
     current->fsuid = current->euid;
     current->fsgid = current->egid;
-    // A root program gets every capability of the bounding set back.
-    current->cap_perm_dropped = current->cap_bset_dropped;
-    current->cap_eff_dropped = 0;
-    current->keep_caps = false;
-    // A new program is dumpable again, as on Linux, unless it raised its ids,
-    // runs with other effective ids than its real ones, or cannot be read by
-    // its user.
-    current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_ids.secure ||
-        exec_unreadable;
+    // A new program is dumpable again, as on Linux, unless it raised its ids.
+    current->group->not_dumpable = (raise && (stat.mode & (S_ISUID | S_ISGID))) || exec_force_secure;
 
     // save current->comm
     lock(&current->general_lock);
@@ -886,8 +762,6 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
     // cloexec
     // consider putting this in fd.c?
     fdtable_do_cloexec(current->files);
-
-    posix_timers_exec(current->group);
 
     // reset signal handlers
     lock(&current->sighand->lock);
@@ -921,7 +795,7 @@ static int do_execve_file(struct fd *fd, const char *file, struct exec_args argv
 }
 
 int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) {
-    struct fd *fd = generic_open_exec(AT_PWD, file, 0);
+    struct fd *fd = generic_open(file, O_RDONLY, 0);
     if (IS_ERR(fd))
         return PTR_ERR(fd);
     int err = do_execve_file(fd, file, argv, envp);
@@ -1007,12 +881,15 @@ static struct fd *execveat_open(fd_t dirfd, char *filename, size_t size, int_t f
             return NULL;
         }
         // An O_PATH descriptor names the file without opening it: open it.
-        // One open for reading or writing is used as it is; the execute
-        // permission is checked on either.
         if (fd->flags & O_PATH_) {
-            struct fd *named = fd;
-            fd = generic_open_exec_fd(named);
-            fd_close(named);
+            char path[MAX_PATH];
+            int path_err = generic_getpath(fd, path);
+            fd_close(fd);
+            if (path_err < 0) {
+                *err = path_err;
+                return NULL;
+            }
+            fd = generic_open(path, O_RDONLY_, 0);
         }
     } else {
         struct fd *at = dirfd == AT_FDCWD_ ? AT_PWD : f_get_retained(dirfd);
@@ -1020,7 +897,7 @@ static struct fd *execveat_open(fd_t dirfd, char *filename, size_t size, int_t f
             *err = _EBADF;
             return NULL;
         }
-        fd = generic_open_exec(at, filename, flags & AT_SYMLINK_NOFOLLOW_ ? O_NOFOLLOW_ : 0);
+        fd = generic_openat(at, filename, O_RDONLY_ | ((flags & AT_SYMLINK_NOFOLLOW_) ? O_NOFOLLOW_ : 0), 0);
         if (at != AT_PWD)
             fd_close(at);
     }
@@ -1069,12 +946,6 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
     if (argc < 0) {
         err = argc;
         goto err_free_argv;
-    }
-    // Programs take argv[0] for granted: Linux gives them an empty one.
-    if (argc == 0) {
-        argv[0] = argv[1] = '\0';
-        argc = 1;
-        argv_used = 1;
     }
 
     envp = malloc(envp_cap);

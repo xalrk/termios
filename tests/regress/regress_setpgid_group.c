@@ -44,17 +44,9 @@ static pid_t start(pid_t pgid, int ready_fd, int grandchild) {
         if (pgid >= 0 && setpgid(0, pgid) != 0)
             _exit(3);
         if (grandchild) {
-            // It is ready only after its pid is written: the parent reads
-            // the pid first.
-            int go[2];
-            if (pipe(go) != 0)
-                _exit(4);
             pid_t g = fork();
             if (g == 0) {
                 char c = 'g';
-                close(go[1]);
-                if (read(go[0], &c, 1) != 0)
-                    _exit(4);
                 if (write(ready_fd, &c, 1) != 1)
                     _exit(4);
                 for (;;)
@@ -62,8 +54,6 @@ static pid_t start(pid_t pgid, int ready_fd, int grandchild) {
             }
             if (write(ready_fd, &g, sizeof(g)) != sizeof(g))
                 _exit(4);
-            close(go[0]);
-            close(go[1]);
         }
         char c = 'c';
         if (write(ready_fd, &c, 1) != 1)

@@ -16,7 +16,6 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
-#include "fs/pipe.h"
 #include "fs/stat.h"
 #include "fs/path.h"
 #include "fs/real.h"
@@ -104,11 +103,9 @@ bool guest_stdout_reader_gone(void) {
         return false;
     bool gone = false;
     struct stat info;
-    // For a host's pipe with no reader left, polling the write end reports
-    // POLLHUP on Darwin (POLLERR on Linux).
-    if (fd_pipe(fd) != NULL) {
-        gone = pipe_readers_gone(fd);
-    } else if (fd->ops == &realfs_fdops && fd->real_fd >= 0 && fstat(fd->real_fd, &info) == 0 && S_ISFIFO(info.st_mode)) {
+    // Guest pipes are host pipes (fs/pipe.c); with no reader left, polling
+    // the write end reports POLLHUP on Darwin (POLLERR on Linux).
+    if (fd->ops == &realfs_fdops && fd->real_fd >= 0 && fstat(fd->real_fd, &info) == 0 && S_ISFIFO(info.st_mode)) {
         struct pollfd ready = {.fd = fd->real_fd, .events = POLLOUT};
         gone = poll(&ready, 1, 0) == 1 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
     }

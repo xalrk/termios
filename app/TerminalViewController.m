@@ -154,8 +154,6 @@ static void scheduleSigningExpiryNotification(void);
             subtitle = [subtitle stringByAppendingString:@"\n(try reinstalling the app, see release notes for details)"];
         if (bootError == _E2BIG)
             subtitle = @"The boot command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
-        if (bootError == _ENOSPC)
-            subtitle = @"There is no space left on this device to open the Linux file system. Nothing in it was changed. Free some space, then close Termios and open it again.";
         [self showMessage:message subtitle:subtitle];
         NSLog(@"boot failed with code %d", bootError);
     }
@@ -281,15 +279,6 @@ static const NSUInteger kMaximumSessions = 9;
 
 // Called when the window connects and when its last session ends.
 - (void)startNewSession {
-#if !ISH_LINUX
-    // Without a file system nothing can start: viewDidLoad says why, and the
-    // saved screens stay for the next launch.
-    lock(&pids_lock);
-    BOOL booted = pid_get_task(1) != NULL;
-    unlock(&pids_lock);
-    if ([AppDelegate bootError] < 0 && !booted)
-        return;
-#endif
     if ([self restoreSavedSessions])
         return;
     // A new Linux system shows its setup screen before the first session.

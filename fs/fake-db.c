@@ -83,21 +83,6 @@ static int db_log_error(struct fakefs_db *fs, const char *what, const char *sql)
     return errcode;
 }
 
-int fake_db_error(struct fakefs_db *fs, const char *what) {
-    int code = db_log_error(fs, what, NULL);
-    // The host's own error tells of a full disk where SQLite only says that
-    // the write failed.
-    if (code == SQLITE_FULL || sqlite3_system_errno(fs->db) == ENOSPC)
-        return _ENOSPC;
-    return code == SQLITE_NOMEM ? _ENOMEM : _EIO;
-}
-
-void fake_db_undo(struct fakefs_db *fs) {
-    // Some errors have ended the transaction already.
-    if (!sqlite3_get_autocommit(fs->db))
-        sqlite3_exec(fs->db, "rollback", NULL, NULL, NULL);
-}
-
 // Prepare a statement, retrying transient BUSY/LOCKED. On terminal failure logs
 // and returns the SQLite error code (caller must check); *out is set to the
 // statement (NULL on failure).
@@ -210,8 +195,7 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
  *                   (the bind unmount in fs/fake.c deletes a subtree)
  * The rebuild and migration (fs/fake-rebuild.c, fs/fake-migrate.c) and the
  * orphan sweep run in fake_db_init before the cache exists. The bind_meta
- * table (host identities) and the xattrs table (extended attributes) are not
- * cached here.
+ * table (host identities) is not cached here.
  *
  * Sections that wrote and then roll back, and commits that do not finish,
  * forget everything: values read inside such a section may describe rows that
@@ -548,15 +532,10 @@ bool path_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *sta
 }
 inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *stat) {
     struct fakefs_cache *c = cache_for_write(fs);
-    // A number past every one there is and every one given out since the
-    // mount. SQLite's own choice would give the number of a file just deleted
-    // to the next one, while an open that has found the old file still means
-    // that one by it.
-    sqlite3_bind_int64(fs->stmt.path_create_stat, 1, (sqlite3_int64) fs->last_inode);
-    sqlite3_bind_blob(fs->stmt.path_create_stat, 2, stat, sizeof(*stat), SQLITE_TRANSIENT);
+    // insert into stats (stat) values (?)
+    sqlite3_bind_blob(fs->stmt.path_create_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
     db_exec_reset(fs, fs->stmt.path_create_stat);
     inode_t inode = sqlite3_last_insert_rowid(fs->db);
-    fs->last_inode = inode;
     // insert or replace into paths values (?, last_insert_rowid())
     bind_path(fs->stmt.path_create_path, 1, path);
     db_exec_reset(fs, fs->stmt.path_create_path);
@@ -657,179 +636,6 @@ void inode_try_cleanup(struct fakefs_db *fs, inode_t inode) {
         cache_inode_drop(c, inode);
 }
 
-// ===== Extended attributes =====
-
-// The step of a statement whose failure is an answer to the guest. Returns
-// SQLITE_ROW or SQLITE_DONE, or a negative errno.
-static int xattr_step(struct fakefs_db *fs, sqlite3_stmt *stmt) {
-    int rc = SQLITE_BUSY;
-    for (int attempt = 0; attempt < DB_RETRY_MAX; attempt++) {
-        rc = sqlite3_step(stmt);
-        if (rc == SQLITE_ROW || rc == SQLITE_DONE)
-            return rc;
-        if (rc != SQLITE_BUSY && rc != SQLITE_LOCKED)
-            break;
-        sqlite3_reset(stmt);
-        usleep(DB_RETRY_DELAY_US);
-    }
-    if (rc == SQLITE_FULL)
-        return _ENOSPC;
-    if (rc == SQLITE_NOMEM)
-        return _ENOMEM;
-    printk("fakefs: extended attributes: %d %#x %s\n", rc, sqlite3_extended_errcode(fs->db), sqlite3_errmsg(fs->db));
-    return _EIO;
-}
-
-// Resets the statement and lets go of the bound name and value, which are the
-// caller's.
-static void xattr_reset(sqlite3_stmt *stmt) {
-    sqlite3_reset(stmt);
-    sqlite3_clear_bindings(stmt);
-}
-
-static void xattr_bind(sqlite3_stmt *stmt, inode_t inode, const char *name) {
-    sqlite3_bind_int64(stmt, 1, (sqlite3_int64) inode);
-    if (name != NULL)
-        sqlite3_bind_blob(stmt, 2, name, (int) strlen(name), SQLITE_STATIC);
-}
-
-// Whether the database has the table of attributes.
-static bool xattrs_kept(struct fakefs_db *fs) {
-    return fs->stmt.xattr_get != NULL;
-}
-
-ssize_t inode_xattr_get(struct fakefs_db *fs, inode_t inode, const char *name, void *value, size_t size) {
-    if (!xattrs_kept(fs))
-        return _ENODATA;
-    db_ensure_txn(fs);
-    sqlite3_stmt *stmt = size == 0 ? fs->stmt.xattr_length : fs->stmt.xattr_get;
-    xattr_bind(stmt, inode, name);
-    ssize_t res = xattr_step(fs, stmt);
-    if (res == SQLITE_DONE) {
-        res = _ENODATA;
-    } else if (res == SQLITE_ROW && size == 0) {
-        res = sqlite3_column_int(stmt, 0);
-    } else if (res == SQLITE_ROW) {
-        const void *found = sqlite3_column_blob(stmt, 0);
-        res = sqlite3_column_bytes(stmt, 0);
-        if ((size_t) res > size)
-            res = _ERANGE;
-        else if (res > 0 && found == NULL)
-            res = _ENOMEM;
-        else if (res > 0)
-            memcpy(value, found, res);
-    }
-    xattr_reset(stmt);
-    return res;
-}
-
-ssize_t inode_xattr_list(struct fakefs_db *fs, inode_t inode, char *list, size_t size, bool (*listed)(const char *name)) {
-    if (!xattrs_kept(fs))
-        return 0;
-    db_ensure_txn(fs);
-    sqlite3_stmt *stmt = fs->stmt.xattr_list;
-    xattr_bind(stmt, inode, NULL);
-    ssize_t res;
-    size_t total = 0;
-    while ((res = xattr_step(fs, stmt)) == SQLITE_ROW) {
-        char name[XATTR_NAME_MAX_ + 1];
-        const void *found = sqlite3_column_blob(stmt, 0);
-        size_t length = sqlite3_column_bytes(stmt, 0);
-        // Only a damaged database has such a name.
-        if (found == NULL || length > XATTR_NAME_MAX_)
-            continue;
-        memcpy(name, found, length);
-        name[length] = '\0';
-        if (listed != NULL && !listed(name))
-            continue;
-        if (size != 0) {
-            if (total + length + 1 > size) {
-                res = _ERANGE;
-                break;
-            }
-            memcpy(list + total, name, length + 1);
-        }
-        total += length + 1;
-    }
-    xattr_reset(stmt);
-    return res == SQLITE_DONE ? (ssize_t) total : res;
-}
-
-int inode_xattr_set(struct fakefs_db *fs, inode_t inode, const char *name, const void *value, size_t size, int flags) {
-    ssize_t old = inode_xattr_get(fs, inode, name, NULL, 0);
-    if (old < 0 && old != _ENODATA)
-        return (int) old;
-    if (old >= 0 && (flags & XATTR_CREATE_))
-        return _EEXIST;
-    if (old < 0 && (flags & XATTR_REPLACE_))
-        return _ENODATA;
-    if (!xattrs_kept(fs))
-        return _ENOSPC;
-
-    sqlite3_stmt *stmt = fs->stmt.xattr_total;
-    xattr_bind(stmt, inode, NULL);
-    int rc = xattr_step(fs, stmt);
-    sqlite3_int64 names = 0, values = 0;
-    if (rc == SQLITE_ROW) {
-        names = sqlite3_column_int64(stmt, 0);
-        values = sqlite3_column_int64(stmt, 1);
-    }
-    xattr_reset(stmt);
-    if (rc < 0)
-        return rc;
-    if (old < 0)
-        names += (sqlite3_int64) strlen(name) + 1;
-    else
-        values -= old;
-    if (names > XATTR_LIST_MAX_ || values + (sqlite3_int64) size > FAKEFS_XATTRS_MAX)
-        return _ENOSPC;
-
-    cache_for_write(fs);
-    stmt = fs->stmt.xattr_set;
-    xattr_bind(stmt, inode, name);
-    // A NULL pointer would be stored as SQL's null.
-    sqlite3_bind_blob(stmt, 3, size == 0 ? "" : value, (int) size, SQLITE_STATIC);
-    rc = xattr_step(fs, stmt);
-    xattr_reset(stmt);
-    return rc < 0 ? rc : 0;
-}
-
-int inode_xattr_remove(struct fakefs_db *fs, inode_t inode, const char *name) {
-    if (!xattrs_kept(fs))
-        return _ENODATA;
-    sqlite3_stmt *stmt = fs->stmt.xattr_remove;
-    xattr_bind(stmt, inode, name);
-    int rc = xattr_step(fs, stmt);
-    xattr_reset(stmt);
-    if (rc >= 0 && sqlite3_changes(fs->db) == 0)
-        return _ENODATA;
-    cache_for_write(fs);
-    return rc < 0 ? rc : 0;
-}
-
-ssize_t db_finish(struct fakefs_db *fs, ssize_t res) {
-    bool forget = res < 0 && fs->txn_dirty;
-    if (res >= 0 && fs->txn_open) {
-        int rc = xattr_step(fs, fs->stmt.commit);
-        sqlite3_reset(fs->stmt.commit);
-        if (rc < 0) {
-            res = rc;
-            forget = true;
-        }
-    }
-    // A failure can have ended the transaction already (a full disk), and
-    // a commit that failed can have left it open.
-    if (!sqlite3_get_autocommit(fs->db)) {
-        sqlite3_step(fs->stmt.rollback);
-        sqlite3_reset(fs->stmt.rollback);
-    }
-    if (fs->cache != NULL && forget)
-        cache_forget_all(fs->cache);
-    fs->txn_open = false;
-    sqlite3_mutex_leave(fs->lock);
-    return res;
-}
-
 #if DEBUG_sql
 static int trace_callback(unsigned UNUSED(why), void *UNUSED(fuck), void *stmt, void *_sql) {
     char *sql = _sql;
@@ -857,22 +663,19 @@ extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->cache = NULL;
-    fs->last_inode = 0;
     fs->txn_open = false;
     fs->txn_dirty = false;
-    memset(&fs->stmt, 0, sizeof(fs->stmt));
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
     if (err != SQLITE_OK) {
         printk("error opening database: %s\n", sqlite3_errmsg(fs->db));
         sqlite3_close(fs->db);
-        fs->db = NULL;
         return _EINVAL;
     }
     sqlite3_busy_timeout(fs->db, 5000);
     sqlite3_create_function(fs->db, "change_prefix", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL, sqlite_func_change_prefix, NULL, NULL);
 
     // [T-fakefs-db-init-no-die] Every prepare/step below now fails the mount
-    // (return an error) instead of die()-ing the whole app on a SQLite error. The
+    // (return _EIO) instead of die()-ing the whole app on a SQLite error. The
     // caller (fakefs mount) already handles a negative return gracefully.
     if (db_exec_oneshot(fs, "pragma journal_mode=wal") != SQLITE_OK) goto init_fail;
     if (db_exec_oneshot(fs, "pragma foreign_keys=true") != SQLITE_OK) goto init_fail;
@@ -910,40 +713,37 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
 
     err = fakefs_migrate(fs, root_fd);
     if (err < 0)
-        goto fail;
+        return err;
 
     // after the filesystem is compressed, transmitted, and uncompressed, the
     // inode numbers will be different. to detect this, the inode of the
     // database file is stored inside the database and compared with the actual
     // database file inode, and if they're different we rebuild the database.
     struct stat statbuf;
-    if (stat(db_path, &statbuf) < 0) {
-        err = errno_map();
-        goto fail;
-    }
+    if (stat(db_path, &statbuf) < 0) ERRNO_DIE("stat database");
     ino_t db_inode = statbuf.st_ino;
     sqlite3_stmt *statement = NULL;
     if (db_prepare_checked(fs, "select db_inode from meta", &statement) != SQLITE_OK) goto init_fail;
-    bool same_inode = db_step_checked(fs, statement, "select db_inode from meta") != SQLITE_ROW ||
-        (uint64_t) sqlite3_column_int64(statement, 0) == db_inode;
-    sqlite3_finalize(statement);
-    if (!same_inode) {
-        err = fakefs_rebuild(fs, root_fd);
-        if (err < 0)
-            goto fail;
-    }
-
-    // save current inode, when it is another: without space a mount that
-    // changes nothing must still work
-    statement = NULL;
-    if (!same_inode && db_prepare_checked(fs, "update meta set db_inode = ?", &statement) != SQLITE_OK) goto init_fail;
-    if (statement != NULL) {
-        sqlite3_bind_int64(statement, 1, (int64_t) db_inode);
-        int meta_rc = db_step_checked(fs, statement, "update meta set db_inode = ?");
-        if (meta_rc != SQLITE_DONE && meta_rc != SQLITE_ROW && meta_rc != SQLITE_OK) {
+    if (db_step_checked(fs, statement, "select db_inode from meta") == SQLITE_ROW) {
+        if ((uint64_t) sqlite3_column_int64(statement, 0) != db_inode) {
             sqlite3_finalize(statement);
-            goto init_fail;
+            statement = NULL;
+            int err = fakefs_rebuild(fs, root_fd);
+            if (err < 0) {
+                return err;
+            }
         }
+    }
+    if (statement != NULL)
+        sqlite3_finalize(statement);
+
+    // save current inode
+    if (db_prepare_checked(fs, "update meta set db_inode = ?", &statement) != SQLITE_OK) goto init_fail;
+    sqlite3_bind_int64(statement, 1, (int64_t) db_inode);
+    int meta_rc = db_step_checked(fs, statement, "update meta set db_inode = ?");
+    if (meta_rc != SQLITE_DONE && meta_rc != SQLITE_ROW && meta_rc != SQLITE_OK) {
+        sqlite3_finalize(statement);
+        goto init_fail;
     }
     sqlite3_finalize(statement);
 
@@ -962,7 +762,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(rollback, "rollback");
     PREPARE_OR_FAIL(path_get_inode, "select inode from paths where path = ?");
     PREPARE_OR_FAIL(path_read_stat, "select inode, stat from stats natural join paths where path = ?");
-    PREPARE_OR_FAIL(path_create_stat, "insert into stats (inode, stat) values (max(?, ifnull((select max(inode) from stats), 0)) + 1, ?)");
+    PREPARE_OR_FAIL(path_create_stat, "insert into stats (stat) values (?)");
     PREPARE_OR_FAIL(path_create_path, "insert or replace into paths values (?, last_insert_rowid())");
     PREPARE_OR_FAIL(inode_read_stat, "select stat from stats where inode = ?");
     PREPARE_OR_FAIL(inode_write_stat, "update stats set stat = ? where inode = ?");
@@ -973,20 +773,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(path_from_inode, "select path from paths where inode = ?");
     PREPARE_OR_FAIL(try_cleanup_inode, "delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)");
     PREPARE_OR_FAIL(data_version, "pragma data_version");
-    bool has_xattrs;
-    if (db_prepare_checked(fs, FAKEFS_HAS_XATTRS_SQL, &statement) != SQLITE_OK) goto init_fail;
-    has_xattrs = db_step_checked(fs, statement, FAKEFS_HAS_XATTRS_SQL) == SQLITE_ROW;
-    sqlite3_finalize(statement);
-    if (!has_xattrs)
-        goto prepared;
-    PREPARE_OR_FAIL(xattr_get, "select value from xattrs where inode = ? and name = ?");
-    PREPARE_OR_FAIL(xattr_length, "select length(value) from xattrs where inode = ? and name = ?");
-    PREPARE_OR_FAIL(xattr_list, "select name from xattrs where inode = ?");
-    PREPARE_OR_FAIL(xattr_total, "select sum(length(name) + 1), sum(length(value)) from xattrs where inode = ?");
-    PREPARE_OR_FAIL(xattr_set, "insert or replace into xattrs (inode, name, value) values (?, ?, ?)");
-    PREPARE_OR_FAIL(xattr_remove, "delete from xattrs where inode = ? and name = ?");
 #undef PREPARE_OR_FAIL
-prepared:
     // Without memory for the cache the mount works as it did without one.
     if (fake_db_cache_enabled())
         fs->cache = cache_new();
@@ -996,12 +783,12 @@ init_fail:
     // [T-fakefs-db-init-no-die] A SQLite error during init no longer aborts the
     // whole app. Close the half-open db and return an error so the fakefs mount
     // fails gracefully (the caller handles a negative return).
-    err = fake_db_error(fs, "mount");
-fail:
     printk("fakefs db init: FAILED for %s — mount aborted (app kept alive)\n", db_path);
-    fake_db_deinit(fs);
-    fs->db = NULL;
-    return err;
+    if (fs->db) {
+        sqlite3_close(fs->db);
+        fs->db = NULL;
+    }
+    return _EIO;
 }
 
 int fake_db_deinit(struct fakefs_db *fs) {
@@ -1022,12 +809,6 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_from_inode);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);
         sqlite3_finalize(fs->stmt.data_version);
-        sqlite3_finalize(fs->stmt.xattr_get);
-        sqlite3_finalize(fs->stmt.xattr_length);
-        sqlite3_finalize(fs->stmt.xattr_list);
-        sqlite3_finalize(fs->stmt.xattr_total);
-        sqlite3_finalize(fs->stmt.xattr_set);
-        sqlite3_finalize(fs->stmt.xattr_remove);
         cache_free(fs->cache);
         fs->cache = NULL;
         return sqlite3_close(fs->db);

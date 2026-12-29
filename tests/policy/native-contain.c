@@ -1,7 +1,6 @@
 // Tests the file system containment of native programs (app/NativeContain.h)
 // on the host: a guest tree and a mounted folder are allowed, and no name,
-// relative path, ".." or host link reaches a file outside them; a folder
-// mounted read-only can be read and never changes. Also the
+// relative path, ".." or host link reaches a file outside them. Also the
 // global git excludes file worked out in guest paths, as the guest's rg finds
 // it. Runs on Linux and macOS (where the Darwin calls are the app's).
 #include "app/NativeContain.h"
@@ -17,8 +16,7 @@ static unsigned checks;
 #define CHECK(condition) do { checks++; if (!(condition)) { \
     fprintf(stderr, "%s:%d: check failed: %s (errno %d)\n", __FILE__, __LINE__, #condition, errno); exit(1); } } while (0)
 
-static char base[NATIVE_CONTAIN_PATH_MAX], root[NATIVE_CONTAIN_PATH_MAX + 16], mount[NATIVE_CONTAIN_PATH_MAX + 16],
-    read_only[NATIVE_CONTAIN_PATH_MAX + 16];
+static char base[NATIVE_CONTAIN_PATH_MAX], root[NATIVE_CONTAIN_PATH_MAX + 16], mount[NATIVE_CONTAIN_PATH_MAX + 16];
 
 static bool within(const char *path, const char *dir) {
     size_t n = strlen(dir);
@@ -26,13 +24,7 @@ static bool within(const char *path, const char *dir) {
 }
 
 static bool allowed(const char *path) {
-    return within(path, root) || within(path, mount) || within(path, read_only);
-}
-
-static bool writable(const char *path) {
-    char file[NATIVE_CONTAIN_PATH_MAX + 32];
-    snprintf(file, sizeof(file), "%s/single", mount); // a file mounted read-only on its own
-    return !within(path, read_only) && !within(path, file);
+    return within(path, root) || within(path, mount);
 }
 
 static char *at(const char *relative) {
@@ -175,61 +167,6 @@ static void test_through_links(void) {
     expect_missing_open(at("mount/dangling"));
 }
 
-#define EXPECT(call, error) do { errno = 0; CHECK((call) < 0 && errno == (error)); } while (0)
-
-// A folder the user mounted read-only: everything in it can be read, and
-// nothing in it changes.
-static void test_read_only(void) {
-    const char *file = "reading/f.txt";
-    read_back(open_read(at(file)), "kept\n");
-    EXPECT(native_contain_openat(AT_FDCWD, at(file), O_WRONLY, 0), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at(file), O_RDWR | O_APPEND, 0), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at(file), O_WRONLY | O_CREAT | O_TRUNC, 0644), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at(file), O_RDONLY | O_TRUNC, 0), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at(file), O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST);
-    EXPECT(native_contain_openat(AT_FDCWD, at("reading/new"), O_WRONLY | O_CREAT, 0644), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at("reading/new"), O_RDONLY | O_CREAT, 0644), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at("reading/new"), O_WRONLY, 0), ENOENT);
-    EXPECT(native_contain_openat(AT_FDCWD, at("reading/below/new"), O_WRONLY | O_CREAT, 0644), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at("reading/below"), O_WRONLY, 0), EISDIR);
-    // By a link and by a relative name, from a folder that is writable.
-    EXPECT(native_contain_openat(AT_FDCWD, at("mount/to-read-only/new"), O_WRONLY | O_CREAT, 0644), EROFS);
-    EXPECT(native_contain_openat(AT_FDCWD, at("mount/../reading/f.txt"), O_WRONLY | O_TRUNC, 0), EROFS);
-    // What changes nothing works.
-    read_back(native_contain_openat(AT_FDCWD, at(file), O_RDONLY | O_CREAT, 0644), "kept\n");
-    EXPECT(native_contain_unlinkat(AT_FDCWD, at(file), 0), EROFS);
-    EXPECT(native_contain_unlinkat(AT_FDCWD, at("reading/below"), AT_REMOVEDIR), EROFS);
-    CHECK(native_contain_faccessat(AT_FDCWD, at(file), R_OK, 0) == 0);
-    EXPECT(native_contain_faccessat(AT_FDCWD, at(file), W_OK, 0), EROFS);
-    EXPECT(native_contain_faccessat(AT_FDCWD, at("reading"), R_OK | W_OK, 0), EROFS);
-    EXPECT(native_contain_faccessat(AT_FDCWD, at("mount/to-read-only"), W_OK, 0), EROFS);
-    CHECK(native_contain_faccessat(AT_FDCWD, at("mount/m.txt"), W_OK, 0) == 0);
-    char leaf[NAME_MAX + 1];
-    EXPECT(native_contain_change(AT_FDCWD, at("reading/new"), leaf, sizeof(leaf)), EROFS);
-    int parent = native_contain_change(AT_FDCWD, at("mount/new"), leaf, sizeof(leaf));
-    CHECK(parent >= 0 && strcmp(leaf, "new") == 0);
-    close(parent);
-    // An open file, for the calls that change one by its descriptor.
-    int fd = open_read(at(file)), other = open_read(at("mount/m.txt")), ends[2];
-    CHECK(pipe(ends) == 0);
-    CHECK(native_contain_fd_read_only(fd) && !native_contain_fd_read_only(other));
-    close(fd), close(other), close(ends[0]), close(ends[1]);
-    // One file of a writable folder.
-    EXPECT(native_contain_openat(AT_FDCWD, at("mount/single"), O_WRONLY | O_TRUNC, 0), EROFS);
-    EXPECT(native_contain_unlinkat(AT_FDCWD, at("mount/single"), 0), EROFS);
-    read_back(open(at("mount/single"), O_RDONLY), "single\n");
-    read_back(open(at(file), O_RDONLY), "kept\n");
-    CHECK(access(at("reading/new"), F_OK) != 0 && access(at("reading/below"), F_OK) == 0);
-    // Truncation where it is allowed.
-    fd = native_contain_openat(AT_FDCWD, at("mount/short"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    CHECK(fd >= 0 && write(fd, "longer", 6) == 6);
-    close(fd);
-    fd = native_contain_openat(AT_FDCWD, at("mount/short"), O_RDWR | O_CREAT | O_TRUNC, 0644);
-    CHECK(fd >= 0 && write(fd, "s", 1) == 1);
-    close(fd);
-    read_back(open_read(at("mount/short")), "s");
-}
-
 // Out of descriptors, a name is not "missing": rg's ignore files would
 // silently drop out. Allowed missing and existing names, reads, writes and
 // stats all fail with EMFILE; with one descriptor free the answers are the
@@ -356,14 +293,10 @@ int main(void) {
     CHECK(realpath(template, base) != NULL);
     snprintf(root, sizeof(root), "%s/root", base);
     snprintf(mount, sizeof(mount), "%s/mount", base);
-    snprintf(read_only, sizeof(read_only), "%s/reading", base);
-    CHECK(mkdir(read_only, 0755) == 0 && mkdir(at("reading/below"), 0755) == 0);
     CHECK(mkdir(root, 0755) == 0 && mkdir(at("root/home"), 0755) == 0);
     CHECK(mkdir(mount, 0755) == 0 && mkdir(at("outside"), 0755) == 0);
     put("root/home/a.txt", "inside\n");
     put("mount/m.txt", "mounted\n");
-    put("mount/single", "single\n");
-    put("reading/f.txt", "kept\n");
     put("outside/secret", "secret\n");
     put("outside/locked", "locked\n");
     CHECK(chmod(at("outside/locked"), 0) == 0);
@@ -374,16 +307,13 @@ int main(void) {
     make_link(at("outside/locked"), "mount/locked-link");
     make_link(at("outside/gone"), "mount/dangling");
     make_link("m.txt", "mount/in");
-    make_link("../reading", "mount/to-read-only");
     make_link("secret", "outside/link");
     native_contain_allowed = allowed;
-    native_contain_writable = writable;
 
     test_inside();
     test_reported_route();
     test_relative_dotdot();
     test_through_links();
-    test_read_only();
     test_descriptor_pressure();
     test_git_excludes();
 

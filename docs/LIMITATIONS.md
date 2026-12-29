@@ -51,31 +51,6 @@ The runtime implements Linux interfaces in user space. The following classes are
 - every modern syscall, socket option, `procfs` field, and filesystem edge case;
 - GUI stacks such as X11 or Wayland in the supplied app.
 
-Some calls that exist answer less than Linux does:
-
-- `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
-- a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
-- `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
-- all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
-- `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
-- extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. When an update of the app has no space left to add them to its database, setting one fails with `ENOSPC` until a later start of the app finds the space. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
-- no core file is written, and the status of a crashed process never has the core dump bit;
-- `vm.max_map_count` counts only mappings that do not touch each other, so a few more fit than on Linux;
-- `/proc/PID/pagemap` shows which pages are in memory, never where, for root too;
-- `MADV_REMOVE` writes zeros into a file, whose storage stays;
-- a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
-- a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
-- `EPOLLEXCLUSIVE` may wake more than one waiter.
-
-`mount` makes, remounts, binds (`MS_BIND`, with `MS_REC`), and moves mounts, with these differences from Linux:
-
-- there is one mount namespace, and every mount is private: `MS_SHARED` and `MS_UNBINDABLE` fail with `EINVAL`, and so does unmounting with `MNT_EXPIRE`;
-- nothing can be mounted on `/`, and a folder that the app mounted as a file system of its own cannot be moved (`EPERM`);
-- a bind mount finds what it shows by name. It follows a rename. Removing the source, or renaming another file over it, fails with `EBUSY`, where Linux allows both and the mount keeps the original;
-- a file open through a bind mount also keeps the file system it belongs to busy;
-- `noatime`, `nodiratime`, `relatime`, and `sync` are accepted and change nothing. A remount changes the size limits of a tmpfs; other file systems ignore new options;
-- the flags the app mounted a file system with, and `nosuid` and `nodev` of a FUSE mount that is not root's, stay through every remount and bind.
-
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.
 
 ## Runtime compatibility settings
@@ -97,9 +72,7 @@ Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial laun
 
 The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservations. Host memory remains managed by the application process. Mapping, copy-on-write, translated-block invalidation, and host-fault recovery have concurrency-sensitive paths; tests cover known failures but do not prove all memory races absent.
 
-Taking memory away from a program (`munmap`, `mprotect`, `MAP_FIXED`, the copy after a `fork`) stops all its threads for a moment, because each runs guest code with the address space locked for reading. Linux needs no such stop, so a program whose many threads unmap or protect memory all the time runs at a fraction of the speed that its computing alone would suggest. Mapping new memory does not stop the others. See [the address space](ARCHITECTURE.md#address-space-and-memory).
-
-On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A private mapping of a file keeps its contents on Darwin when the file is truncated, where Linux sends `SIGBUS` for a page past the new end. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock. These emulated operations are atomic against each other, but not against other atomics on the same memory.
+On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock. These emulated operations are atomic against each other, but not against other atomics on the same memory.
 
 The code tracks guest read, write, and execute permissions. Some comments and paths still reflect iSH's historical compatibility-first model, so callers should not treat guest page permissions as a security control against the host process.
 
@@ -110,8 +83,6 @@ In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unma
 ## Host differences
 
 Linux and Darwin use different signal frames, polling facilities, socket behaviours, filesystem metadata, and synchronisation APIs. The platform layer covers named seams, but some conditional code remains in socket, polling, native-offload, and lock paths.
-
-Darwin forgets a TCP urgent byte that is the next byte to be read when more data arrives behind it: `recv` with `MSG_OOB` then fails with `EINVAL`, though `SIGURG` and `EPOLLPRI` told of the byte when it came. Darwin also tells nobody when the receiver of a Unix datagram has room again: a blocking send looks again every millisecond, and `poll` calls a non-blocking sender writable although its next send may give `EAGAIN`.
 
 A test passing on the Linux host does not establish iOS behaviour for:
 

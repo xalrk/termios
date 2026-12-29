@@ -21,16 +21,6 @@ struct termios_ {
     byte_t cc[19];
 };
 
-// The terminal settings of System V, still asked for by TCGETA.
-struct termio_ {
-    word_t iflags;
-    word_t oflags;
-    word_t cflags;
-    word_t lflags;
-    byte_t line;
-    byte_t cc[8];
-};
-
 #define VINTR_ 0
 #define VQUIT_ 1
 #define VERASE_ 2
@@ -75,26 +65,13 @@ struct termio_ {
 #define TCSETS_ 0x5402
 #define TCSETSW_ 0x5403
 #define TCSETSF_ 0x5404
-#define TCGETA_ 0x5405
-#define TCSETA_ 0x5406
-#define TCSETAW_ 0x5407
-#define TCSETAF_ 0x5408
-#define TCSBRK_ 0x5409
-#define TCXONC_ 0x540a
 #define TCFLSH_ 0x540b
-#define TIOCEXCL_ 0x540c
-#define TIOCNXCL_ 0x540d
 #define TIOCSCTTY_ 0x540e
 #define TIOCGPGRP_ 0x540f
 #define TIOCSPGRP_ 0x5410
-#define TIOCOUTQ_ 0x5411
 #define TIOCGWINSZ_ 0x5413
 #define TIOCSWINSZ_ 0x5414
 #define TIOCPKT_ 0x5420
-#define TIOCSETD_ 0x5423
-#define TIOCGETD_ 0x5424
-#define TCSBRKP_ 0x5425
-#define TIOCGSID_ 0x5429
 #define TIOCGPTN_ 0x80045430
 #define TIOCSPTLCK_ 0x40045431
 #define TIOCGPKT_ 0x80045438

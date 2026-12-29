@@ -4,19 +4,16 @@
 
 static struct fd_ops eventfd_ops;
 
-#define EFD_SEMAPHORE_ 1
-
 int_t sys_eventfd2(uint_t initval, int_t flags) {
     STRACE("eventfd(%d, %#x)", initval, flags);
-    if (flags & ~(O_CLOEXEC_|O_NONBLOCK_|EFD_SEMAPHORE_))
+    if (flags & ~(O_CLOEXEC_|O_NONBLOCK_))
         return _EINVAL;
 
     struct fd *fd = adhoc_fd_create(&eventfd_ops);
     if (fd == NULL)
         return _ENOMEM;
     fd->eventfd.val = initval;
-    fd->eventfd.semaphore = (flags & EFD_SEMAPHORE_) != 0;
-    return f_install(fd, flags & ~EFD_SEMAPHORE_);
+    return f_install(fd, flags);
 }
 int_t sys_eventfd(uint_t initval) {
     return sys_eventfd2(initval, 0);
@@ -38,8 +35,8 @@ static ssize_t eventfd_read(struct fd *fd, void *buf, size_t bufsize) {
         }
     }
 
-    *(uint64_t *) buf = fd->eventfd.semaphore ? 1 : fd->eventfd.val;
-    fd->eventfd.val -= *(uint64_t *) buf;
+    *(uint64_t *) buf = fd->eventfd.val;
+    fd->eventfd.val = 0;
     notify(&fd->cond);
     unlock(&fd->lock);
     poll_wakeup(fd, POLL_WRITE);
