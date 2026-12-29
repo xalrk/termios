@@ -186,9 +186,9 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
 // are waiting for the lock the chance to get it: wait until as many have had
 // it as were waiting (with many threads that map memory there is always
 // another one, and this thread would lose its whole millisecond at every
-// quantum), but at most about a millisecond, so a writer that cannot win (one waiting for this
-// very thread to reach a GC safepoint, say) never holds this thread up for
-// long; a writer-preferring lock that blocked here deadlocked Bun and other
+// quantum), but at most about a millisecond, so a writer that cannot win (one
+// waiting for this very thread to reach a GC safepoint, say) never holds this
+// thread up for long; a writer-preferring lock that blocked here deadlocked Bun and other
 // JIT-heavy runtimes. The bound is on elapsed time, not on the number of
 // pauses: a host that coalesces timers stretches each 20 us pause to a
 // millisecond or more, and fifty of them held every quantum up for tens of
