@@ -1145,6 +1145,14 @@ static ssize_t file_write_sealed_locked(struct tmp_inode *inode, const void *buf
     return file_write_locked(inode, buf, bufsize, off);
 }
 
+// The first data page at index or after it, UINT64_MAX when there is none: a
+// file may have few pages far apart.
+static uint64_t page_next(struct tmp_inode *inode, uint64_t index) {
+    if (index >= page_tree_span(inode->pages_height))
+        return UINT64_MAX;
+    return page_tree_next(inode->pages, inode->pages_height, 0, index, true);
+}
+
 // Moves a file's data to a host shared-memory file, for mmap. From then on
 // every page up to the host file's length is charged, holes included
 // (file_host_cover_locked).
@@ -1158,9 +1166,7 @@ static int file_make_host_locked(struct tmp_inode *inode) {
         // Only the pages present are charged (already), and marked below.
         grow = 0;
         // The bitmap reaches only as far as the last page present.
-        for (uint64_t index = 0; index < need && inode->charged > 0; index++) {
-            if (page_lookup(inode, index) == NULL)
-                continue;
+        for (uint64_t index = page_next(inode, 0); index < need; index = page_next(inode, index + 1)) {
             err = touched_grow_locked(inode, index / 8 + 1);
             if (err < 0)
                 return err;
@@ -1178,10 +1184,8 @@ static int file_make_host_locked(struct tmp_inode *inode) {
         pages_uncharge(inode->fs, grow);
         return err;
     }
-    for (uint64_t index = 0; index < need && inode->charged > 0; index++) {
+    for (uint64_t index = page_next(inode, 0); index < need; index = page_next(inode, index + 1)) {
         char *page = page_lookup(inode, index);
-        if (page == NULL)
-            continue;
         uint64_t at = index * TMPFS_BLOCK;
         size_t length = size - at < TMPFS_BLOCK ? size - at : TMPFS_BLOCK;
         size_t done = 0;
