@@ -822,7 +822,9 @@ static struct fd *fakefs_open_locked(struct mount *mount, const char *path, int 
     if (there && S_ISDIR(ishstat.mode) && (flags & O_CREAT_))
         fd = ERR_PTR(_EISDIR); // as the host answers to the flag
     else if (there && !S_ISFIFO(ishstat.mode))
-        fd = realfs.open(mount, path, flags & ~O_CREAT_, 0);
+        // Without the two flags that realfs_open asks the host for more with, in
+        // case it is a FIFO.
+        fd = realfs.open(mount, path, flags & ~(O_CREAT_ | O_DIRECTORY_ | O_PATH_), 0);
     db_commit(fs);
     // An entry without its host file: O_CREAT makes the file.
     if (IS_ERR(fd) && PTR_ERR(fd) == _ENOENT && (flags & O_CREAT_))
@@ -1461,7 +1463,7 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     /* fchmod and fchown on a file of a read-only mount; the descriptor's
      * path is the guest path, translated back from the host. */
     char path[MAX_PATH];
-    if (fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+    if (!bind_none() && fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
         return _EROFS;
     if (attr.type == attr_size)
         return realfs.fsetattr(fd, attr);
@@ -1485,7 +1487,7 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
 
 static int fakefs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
     char path[MAX_PATH];
-    if (fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+    if (!bind_none() && fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
         return _EROFS;
     return realfs_futime(fd, atime, mtime);
 }
