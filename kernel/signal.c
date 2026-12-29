@@ -940,11 +940,7 @@ static addr_t sigreturn_trampoline(const char *name) {
 }
 
 int sigset_size_valid(dword_t size) {
-#if defined(GUEST_ARM64)
-    return size >= sizeof(sigset_t_) && (size % sizeof(sigset_t_) == 0);
-#else
     return size == sizeof(sigset_t_);
-#endif
 }
 
 int user_get_sigset(addr_t addr, dword_t size, sigset_t_ *out) {
@@ -970,16 +966,6 @@ int user_put_sigset(addr_t addr, dword_t size, sigset_t_ set) {
     uint64_t word = (uint64_t) set;
     if (user_write(addr, &word, sizeof(word)))
         return _EFAULT;
-    dword_t remaining = size - sizeof(word);
-    addr_t pos = addr + sizeof(word);
-    static const byte_t zeros[16] = {0};
-    while (remaining > 0) {
-        dword_t chunk = remaining > sizeof(zeros) ? sizeof(zeros) : remaining;
-        if (user_write(pos, zeros, chunk))
-            return _EFAULT;
-        pos += chunk;
-        remaining -= chunk;
-    }
     return 0;
 #else
     if (user_put(addr, set))
@@ -1904,7 +1890,10 @@ int_t sys_rt_sigpending(addr_t set_addr, dword_t size) {
     STRACE("rt_sigpending(%#x, %d)", set_addr, size);
     // as defined by the standard: the thread's own and its process's
     sigset_t_ pending = task_pending_signals(current) & current->blocked;
-    return user_put_sigset(set_addr, size, pending);
+    // The one call that also gives the beginning of a set.
+    if (size > sizeof(pending))
+        return _EINVAL;
+    return user_write(set_addr, &pending, size) ? _EFAULT : 0;
 }
 
 static void signalfd_fill_siginfo(struct signalfd_siginfo_ *out, const struct siginfo_ *in) {
