@@ -23,6 +23,7 @@
 #import <Foundation/Foundation.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
+#import <UIKit/UIKit.h>
 #include <errno.h>
 #include <string.h>
 #include <time.h>
@@ -64,7 +65,8 @@ static NSLock *state_lock;
 static NSArray<HBKey *> *key_cache;
 static struct agent_sessions *sessions; // binds and what prompts showed (HostBusAgentProto.h)
 static NSMutableDictionary<NSValue *, LAContext *> *in_flight;     // chan -> context
-// Approved pins: name -> [{"key": fingerprint, "approved": "YYYY-MM-DD"}].
+// Approved pins: name -> [{"key": fingerprint, "approved": "YYYY-MM-DD"}], nil
+// until they could be read.
 static NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *pins;
 // The last mismatch notice shown for a name, so a program cannot keep the
 // alarm flashing.
@@ -102,12 +104,16 @@ static NSString *find_access_group(void) {
 #endif
 }
 
+static bool group_looked_for; // with own_group, under @synchronized(HBKey.class)
+
 static NSString *access_group(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        own_group = find_access_group();
-    });
-    return own_group;
+    @synchronized (HBKey.class) {
+        if (!group_looked_for) {
+            own_group = find_access_group();
+            group_looked_for = true;
+        }
+        return own_group;
+    }
 }
 
 static bool keychain_usable(void) {
@@ -119,6 +125,20 @@ static NSMutableDictionary *scoped(NSDictionary *query) {
     if (access_group() != nil)
         result[(__bridge id) kSecAttrAccessGroup] = access_group();
     return result;
+}
+
+// Stores data in the item of query, new or in place: at no moment is there
+// neither the old value nor the new one.
+static bool save_item(NSDictionary *query, NSData *data) {
+    NSDictionary *attributes = @{(__bridge id) kSecValueData: data,
+            (__bridge id) kSecAttrAccessible: (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly};
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef) query, (__bridge CFDictionaryRef) attributes);
+    if (status == errSecItemNotFound) {
+        NSMutableDictionary *item = [query mutableCopy];
+        [item addEntriesFromDictionary:attributes];
+        status = SecItemAdd((__bridge CFDictionaryRef) item, NULL);
+    }
+    return status == errSecSuccess;
 }
 
 // --- Settings per key (policy), a Keychain item beside the key ---
@@ -141,13 +161,7 @@ static NSDictionary *read_settings(NSString *name) {
 
 static bool write_settings(NSString *name, NSDictionary *settings) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
-    if (data == nil)
-        return false;
-    SecItemDelete((__bridge CFDictionaryRef) settings_query(name));
-    NSMutableDictionary *item = [settings_query(name) mutableCopy];
-    item[(__bridge id) kSecValueData] = data;
-    item[(__bridge id) kSecAttrAccessible] = (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    return SecItemAdd((__bridge CFDictionaryRef) item, NULL) == errSecSuccess;
+    return data != nil && save_item(settings_query(name), data);
 }
 
 static struct hb_key_policy policy_from(NSDictionary *settings) {
@@ -263,60 +277,76 @@ static NSDictionary *pins_query(void) {
 }
 
 // state_lock held. Loaded at registration on the agent queue, so the bus
-// thread never reads the Keychain.
-static void pins_load_locked(void) {
+// thread reads the Keychain only when that failed. False when the pins cannot
+// be read or understood, which is not the same as having none: nothing may be
+// signed or saved then, and the next call tries again.
+static bool pins_load_locked(void) {
     if (pins != nil)
-        return;
-    pins = [NSMutableDictionary dictionary];
+        return true;
     if (!keychain_usable())
-        return;
+        return false;
     NSMutableDictionary *query = [pins_query() mutableCopy];
     query[(__bridge id) kSecReturnData] = @YES;
     CFTypeRef result = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef) query, &result) != errSecSuccess)
-        return;
-    id object = [NSJSONSerialization JSONObjectWithData:(__bridge_transfer NSData *) result options:0 error:nil];
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef) query, &result);
+    if (status == errSecItemNotFound) {
+        pins = [NSMutableDictionary dictionary];
+        return true;
+    }
+    if (status != errSecSuccess)
+        return false;
+    NSData *data = CFBridgingRelease(result);
+    if (![data isKindOfClass:NSData.class])
+        return false;
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![object isKindOfClass:NSDictionary.class])
-        return;
+        return false;
+    NSMutableDictionary *loaded = [NSMutableDictionary dictionary];
     for (id name in object) {
         id list = object[name];
-        if (![name isKindOfClass:NSString.class] || ![list isKindOfClass:NSArray.class])
-            continue;
+        if (![list isKindOfClass:NSArray.class])
+            return false;
         NSMutableArray *entries = [NSMutableArray array];
         for (id entry in list) {
             if (![entry isKindOfClass:NSDictionary.class])
-                continue;
+                return false;
             id fp = entry[@"key"], approved = entry[@"approved"];
-            if ([fp isKindOfClass:NSString.class] && hb_fingerprint_valid([fp UTF8String]) &&
-                    [approved isKindOfClass:NSString.class] && [approved length] == 10 && entries.count < MAX_PIN_KEYS)
-                [entries addObject:@{@"key": fp, @"approved": approved}];
+            if (![fp isKindOfClass:NSString.class] || !hb_fingerprint_valid([fp UTF8String]) ||
+                    ![approved isKindOfClass:NSString.class] || [approved length] != 10)
+                return false;
+            [entries addObject:@{@"key": fp, @"approved": approved}];
         }
-        if (entries.count > 0 && pins.count < MAX_PIN_NAMES)
-            pins[name] = entries;
+        if (entries.count > 0)
+            loaded[name] = entries;
     }
+    pins = loaded;
+    return true;
 }
 
 // state_lock held.
 static bool pins_save_locked(void) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:pins options:0 error:nil];
-    if (data == nil || !keychain_usable())
+    if (pins == nil || !keychain_usable())
         return false;
-    SecItemDelete((__bridge CFDictionaryRef) pins_query());
-    NSMutableDictionary *item = [pins_query() mutableCopy];
-    item[(__bridge id) kSecValueData] = data;
-    item[(__bridge id) kSecAttrAccessible] = (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    return SecItemAdd((__bridge CFDictionaryRef) item, NULL) == errSecSuccess;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:pins options:0 error:nil];
+    return data != nil && save_item(pins_query(), data);
 }
+
+static const char *const pins_unreadable = "the approved server keys cannot be read from the Keychain now; try again";
 
 // The server state of a host key and claimed name against the shipped and
 // approved pins: *known is the pinned name and *source where the trust comes
-// from, for HB_SERVER_KNOWN.
+// from, for HB_SERVER_KNOWN. *unreadable is set when the approved pins cannot
+// be read, with HB_SERVER_MISMATCH: refuse.
 static enum hb_server_state server_state(const char *fingerprint, const char *claimed, bool claimed_cut,
-        NSString **known, NSString **source) {
+        NSString **known, NSString **source, bool *unreadable) {
     *known = nil;
     *source = nil;
     [state_lock lock];
-    pins_load_locked();
+    *unreadable = !pins_load_locked();
+    if (*unreadable) {
+        [state_lock unlock];
+        return HB_SERVER_MISMATCH;
+    }
     NSMutableArray<NSString *> *names = [NSMutableArray array], *keys = [NSMutableArray array],
             *dates = [NSMutableArray array];
     for (NSString *name in pins) {
@@ -357,7 +387,10 @@ static NSString *today(void) {
 static void pin_approved(const struct agent_bind *bind) {
     NSString *name = @(bind->claimed), *fp = @(bind->fingerprint);
     [state_lock lock];
-    pins_load_locked();
+    if (!pins_load_locked()) {
+        [state_lock unlock];
+        return;
+    }
     NSMutableArray *entries = [pins[name] mutableCopy] ?: [NSMutableArray array];
     bool present = false;
     for (NSDictionary *entry in entries)
@@ -451,12 +484,13 @@ static bool plan_sign(const uint8_t *params, size_t len, uint64_t conn_id, struc
         return false;
     if (plan->verdict == AGENT_SIGN_LOGIN) {
         NSString *known = nil, *source = nil;
+        bool unreadable;
         plan->server = server_state(plan->bind.fingerprint, plan->bind.claimed, plan->bind.claimed_cut, &known,
-                &source);
+                &source, &unreadable);
         plan->known = known;
         plan->source = source;
         if (plan->server == HB_SERVER_MISMATCH) {
-            plan->why = "the server's name is pinned to another host key";
+            plan->why = unreadable ? pins_unreadable : "the server's name is pinned to another host key";
             return false;
         }
     }
@@ -603,7 +637,13 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     char clean[HB_HOST_NAME_MAX + 8];
     int cleaned = hb_host_name_clean(hint, hint_len, clean, sizeof(clean));
     NSString *known = nil, *source = nil;
-    if (server_state(fp, clean, cleaned == 1, &known, &source) == HB_SERVER_MISMATCH) {
+    bool unreadable;
+    if (server_state(fp, clean, cleaned == 1, &known, &source, &unreadable) == HB_SERVER_MISMATCH) {
+        if (unreadable) {
+            host_bus_record(@"SSH session-bind", @(fp), @"refused: the approved server keys cannot be read", caller, NO);
+            hostbus_fail(chan, 0, EACCES, "denied", pins_unreadable);
+            return;
+        }
         mismatch_notice(clean, fp, caller);
         char message[200];
         snprintf(message, sizeof(message), "%s is pinned to other host keys; this server's key is %s. If the "
@@ -803,6 +843,24 @@ int host_bus_agent_register(void) {
         [NSFileManager.defaultManager removeItemAtURL:[base URLByAppendingPathComponent:@"HostBus" isDirectory:YES]
                 error:nil];
     });
+    // Before the first unlock after a restart the Keychain cannot be read, and
+    // the app may have been started by then: look again once it can.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
+            queue:nil usingBlock:^(NSNotification *note) {
+        dispatch_async(agent_queue, ^{
+            @synchronized (HBKey.class) {
+                if (own_group == nil)
+                    group_looked_for = false;
+            }
+            [state_lock lock];
+            bool loaded = pins != nil;
+            if (!loaded)
+                pins_load_locked();
+            [state_lock unlock];
+            if (!loaded)
+                load_keys();
+        });
+    }];
     host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *refused,
             dispatch_block_t *admitted, dispatch_block_t *declined) {
         if (strcmp(req->method, "sign") != 0)
@@ -927,9 +985,13 @@ static int forget_host(int stderr_fd, const char *cmd, const char *host) {
     }
     NSString *name = @(clean);
     [state_lock lock];
-    pins_load_locked();
+    bool readable = pins_load_locked();
     bool pinned = pins[name] != nil;
     [state_lock unlock];
+    if (!readable) {
+        guest_printf(stderr_fd, "%s: %s\n", cmd, pins_unreadable);
+        return 1;
+    }
     if (!pinned) {
         guest_printf(stderr_fd, "%s: no approved host key for %s\n", cmd, clean);
         return 1;
@@ -939,8 +1001,11 @@ static int forget_host(int stderr_fd, const char *cmd, const char *host) {
     if (denied)
         return denied;
     [state_lock lock];
+    NSArray *forgotten = pins[name];
     [pins removeObjectForKey:name];
     bool saved = pins_save_locked();
+    if (!saved && forgotten != nil)
+        pins[name] = forgotten; // still in the Keychain, so still in force
     [state_lock unlock];
     if (!saved) {
         guest_printf(stderr_fd, "%s: the change was not saved\n", cmd);
