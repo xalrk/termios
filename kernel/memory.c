@@ -2190,10 +2190,10 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // Revalidate ownership after releasing the read lock: the anchor may
         // have been removed/reprotected or a reservation installed meanwhile.
         // The mapping grows whole, as on Linux: also over the pages between
-        // it and this one. Without the memory for that, by this page only.
+        // it and this one.
         page_t above = mem_find_reservation(mem, page) == NULL ? stack_above(mem, page, &stack_flags) : BAD_PAGE;
-        if (above != BAD_PAGE && pt_map_nothing(mem, page, above - page, stack_flags) < 0 && above - page > 1)
-            pt_map_nothing(mem, page, 1, stack_flags);
+        if (above != BAD_PAGE)
+            pt_map_nothing(mem, page, above - page, stack_flags);
         write_wrunlock(&mem->lock);
         read_wrlock(&mem->lock);
 
