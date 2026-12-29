@@ -161,6 +161,54 @@ static const char *method_for(uint8_t type) {
     }
 }
 
+// tb_call for a client of the socket: when that goes away before the answer,
+// the call is canceled, which closes a question that is still open, and
+// -ECANCELED is returned.
+static int call_for_client(struct tb_conn *c, int client, const char *method, const void *params, size_t len,
+        struct tb_frame *reply) {
+    int64_t chan = tb_open_chan(c, service, method, params, len, TB_F_BINARY | TB_F_CALL, timeout_s * 1000);
+    if (chan < 0)
+        return (int) chan;
+    // The kernel enforces the timeout; a short margin before giving up.
+    int64_t deadline = timeout_s ? tb_now_ms() + (int64_t) timeout_s * 1000 + 2000 : -1;
+    for (;;) {
+        int err = 0;
+        if (c->have == 0) {
+            // No events asked for the client: only that it is gone. It may
+            // have sent its next message already, which waits its turn.
+            struct pollfd fds[2] = {{.fd = c->fd, .events = POLLIN}, {.fd = client}};
+            int64_t left = deadline >= 0 ? deadline - tb_now_ms() : -1;
+            int ready = deadline >= 0 && left <= 0 ? 0 : poll(fds, 2, (int) left);
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready < 0)
+                err = -errno;
+            else if (ready == 0)
+                err = -ETIMEDOUT;
+            else if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))
+                err = -ECANCELED;
+            else if (!fds[0].revents)
+                continue;
+        }
+        struct tb_frame f;
+        if (err == 0)
+            err = tb_recv(c, &f, deadline);
+        if (err == -ETIMEDOUT || err == -EINTR || err == -ECANCELED)
+            tb_send(c, TB_CANCEL, 0, (uint32_t) chan, 0, NULL, 0);
+        if (err < 0)
+            return err;
+        if (f.hdr.chan != (uint32_t) chan || !(f.hdr.flags & TB_F_END)) {
+            tb_frame_free(&f);
+            continue;
+        }
+        *reply = f;
+        if (f.hdr.type == TB_REPLY)
+            return 0;
+        int e = tb_error_errno(&f);
+        return e > 0 ? -e : -EIO;
+    }
+}
+
 static void serve_client(int client) {
     struct tb_conn bus;
     bool have_bus = tb_open(&bus) == 0;
@@ -188,14 +236,14 @@ static void serve_client(int client) {
                 params[2] = (uint8_t) (h >> 8); params[3] = (uint8_t) h;
                 memcpy(params + 4, hint, h);
                 memcpy(params + 4 + h, msg, len);
-                err = tb_call(&bus, service, "session-bind", params, 4 + h + len, TB_F_BINARY,
-                        timeout_s * 1000, &reply);
+                err = call_for_client(&bus, client, "session-bind", params, 4 + h + len, &reply);
                 free(params);
             }
         } else if (have_bus && len <= TB_MAX_PAYLOAD - 2 * (TB_MAX_NAME + 1)) {
-            err = tb_call(&bus, service, method_for(msg[0]), msg, len, TB_F_BINARY,
-                    timeout_s * 1000, &reply);
+            err = call_for_client(&bus, client, method_for(msg[0]), msg, len, &reply);
         }
+        if (err == -ECANCELED && reply.payload == NULL)
+            break; // the client is gone
         if (err < 0 && reply.payload != NULL && reply.hdr.len > 0) {
             // The host's error JSON: printable ASCII only, one line.
             char text[512];

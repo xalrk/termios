@@ -177,8 +177,55 @@ def test_path(folder):
     check(eventually(lambda: not os.path.exists(path)), 'and removes its socket at its end')
 
 
+def test_client_gone(folder):
+    bus = Bus()
+    path = folder + '/agent.sock'
+    agent = started(path, bus)
+    check(bus.count(CANCEL) == 0, 'answered calls are not canceled')
+    bus.hold = True
+    calls = bus.count(OPEN)
+    client = connect(path)
+    call(client)
+    call(client)  # the next message is no sign that the client left
+    check(eventually(lambda: bus.count(OPEN) == calls + 1), 'the question is open')
+    time.sleep(0.5)
+    check(bus.count(CANCEL) == 0, 'and stays open while the client waits')
+    channel = bus.frames[-1][1]
+    client.close()
+    check(eventually(lambda: bus.frames[-1] == (CANCEL, channel), 3), 'a client that leaves cancels it')
+
+    # A client that only stops sending still gets its answer.
+    client = connect(path)
+    calls = bus.count(OPEN)
+    call(client)
+    client.shutdown(socket.SHUT_WR)
+    eventually(lambda: bus.count(OPEN) == calls + 1)
+    time.sleep(0.3)
+    bus.answer(bus.frames[-1][1])
+    check(answer(client) == b'\0\0\0\x01\x06', 'a client that only stopped sending is answered')
+    client.close()
+
+    # The answer and the end of the client at the same moment.
+    for _ in range(30):
+        calls = bus.count(OPEN)
+        client = connect(path)
+        call(client)
+        eventually(lambda: bus.count(OPEN) == calls + 1)
+        channel = next(chan for kind, chan in reversed(bus.frames) if kind == OPEN)
+        closing = threading.Thread(target=client.close)
+        closing.start()
+        bus.answer(channel)
+        closing.join()
+    # Each client has its own connection on a phone; the made-up bus is one
+    # for all, so late answers are read by whoever comes next.
+    time.sleep(0.3)
+    bus.hold = False
+    check(agent.poll() is None and answers(path), 'an answer that crosses the end of its client does no harm')
+    stop(agent)
+
+
 with tempfile.TemporaryDirectory() as directory:
-    for test in (test_path,):
+    for test in (test_path, test_client_gone):
         os.mkdir(directory + '/' + test.__name__)
         test(directory + '/' + test.__name__)
 if failures:

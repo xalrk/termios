@@ -604,8 +604,9 @@ static NSString *describe_sign(const struct hostbus_policy_request *req, bool *r
 
 // --- Agent provider ---
 
-static void reply_message(struct hostbus_chan *chan, const uint8_t *msg, size_t len) {
-    hostbus_reply(chan, 0, msg, len);
+// Whether the program still waited for it.
+static bool reply_message(struct hostbus_chan *chan, const uint8_t *msg, size_t len) {
+    return hostbus_reply(chan, 0, msg, len) == 0;
 }
 
 static void do_identities(struct hostbus_chan *chan) {
@@ -720,14 +721,19 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
         reply_message(chan, failure, 1);
         return;
     }
-    // A fresh context for every signature: the key's own access control asks
-    // each time.
-    LAContext *context = [LAContext new];
-    context.localizedReason = reason_for(&plan);
+    // A fresh context for every signature, made by agent_open: the key's own
+    // access control asks each time. It is gone when the program has canceled
+    // since its approval, and then nothing may ask or sign any more.
     NSValue *chan_key = [NSValue valueWithPointer:chan];
     [state_lock lock];
-    in_flight[chan_key] = context;
+    LAContext *context = in_flight[chan_key];
     [state_lock unlock];
+    if (context == nil) {
+        host_bus_record(@"SSH signature", plan.key.name, @"not signed: the program stopped waiting", caller, NO);
+        reply_message(chan, failure, 1);
+        return;
+    }
+    context.localizedReason = reason_for(&plan);
 
     const uint8_t *blob, *data;
     size_t blob_len, data_len;
@@ -744,23 +750,27 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
                 (__bridge CFDataRef) [NSData dataWithBytes:data length:data_len], &error);
         CFRelease(ref);
     }
+    // A cancel up to here wins over the user's answer: no signature leaves
+    // the app and no server key is remembered. A later one finds nothing.
     [state_lock lock];
+    bool wanted = in_flight[chan_key] != nil;
     [in_flight removeObjectForKey:chan_key];
     [state_lock unlock];
     [context invalidate];
 
     uint8_t sig[200], out[260];
     size_t sig_len = 0;
-    if (der != NULL && hb_ecdsa_der_to_ssh(CFDataGetBytePtr(der), (size_t) CFDataGetLength(der),
-            "ecdsa-sha2-nistp256", sig, sizeof(sig), &sig_len) == 0) {
-        reply_message(chan, out, agent_sign_response(sig, sig_len, out, sizeof(out)));
+    if (wanted && der != NULL && hb_ecdsa_der_to_ssh(CFDataGetBytePtr(der), (size_t) CFDataGetLength(der),
+            "ecdsa-sha2-nistp256", sig, sizeof(sig), &sig_len) == 0 &&
+            (wanted = reply_message(chan, out, agent_sign_response(sig, sig_len, out, sizeof(out))))) {
         if (plan.has_bind && agent_pin_allowed(&shown, &plan.bind))
             pin_approved(&plan.bind);
         host_bus_record(@"SSH signature", plan.key.name, plan.verdict == AGENT_SIGN_DOCUMENT ? @"signed a document" :
                 [NSString stringWithFormat:@"signed a login to %@", plan.known ?: @(plan.bind.fingerprint)],
                 caller, YES);
     } else {
-        NSString *why = error != NULL ? ((__bridge NSError *) error).localizedDescription : @"key unavailable";
+        NSString *why = !wanted ? @"the program stopped waiting" : error != NULL ?
+                ((__bridge NSError *) error).localizedDescription : @"key unavailable";
         host_bus_record(@"SSH signature", plan.key.name, [@"not signed: " stringByAppendingString:why], caller, NO);
         reply_message(chan, failure, 1);
     }
@@ -775,6 +785,13 @@ static int agent_open(void *ctx, struct hostbus_chan *chan, const char *method, 
     NSData *copy = [NSData dataWithBytes:params length:len];
     NSString *name = @(method);
     hostbus_chan_retain(chan);
+    NSValue *chan_key = [NSValue valueWithPointer:chan];
+    if ([name isEqualToString:@"sign"]) {
+        // Here, before a cancel of this call can arrive on this thread.
+        [state_lock lock];
+        in_flight[chan_key] = [LAContext new];
+        [state_lock unlock];
+    }
     dispatch_async(agent_queue, ^{
         @autoreleasepool {
             const uint8_t *msg = copy.bytes;
@@ -790,6 +807,9 @@ static int agent_open(void *ctx, struct hostbus_chan *chan, const char *method, 
                 do_identities(chan);
             else
                 do_sign(chan, copy);
+            [state_lock lock];
+            [in_flight removeObjectForKey:chan_key];
+            [state_lock unlock];
         }
         hostbus_chan_release(chan);
     });
@@ -799,6 +819,7 @@ static int agent_open(void *ctx, struct hostbus_chan *chan, const char *method, 
 static void cancel_signature(struct hostbus_chan *chan) {
     [state_lock lock];
     LAContext *context = in_flight[[NSValue valueWithPointer:chan]];
+    [in_flight removeObjectForKey:[NSValue valueWithPointer:chan]];
     [state_lock unlock];
     // Dismisses the system prompt; SecKeyCreateSignature then fails.
     [context invalidate];
