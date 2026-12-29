@@ -207,11 +207,18 @@ static bool isdigits(const char *str) {
 
 static const struct fd_ops devpts_fdops;
 
+// The slave of that number, or NULL, also while ptmx_open has only reserved
+// the number. Called with ttys_lock.
+static struct tty *devpts_tty(int pty_num) {
+    struct tty *tty = pty_slave.ttys[pty_num];
+    return tty == (void *) 1 ? NULL : tty;
+}
+
 static bool devpts_pty_exists(int pty_num) {
     if (pty_num < 0 || pty_num >= MAX_PTYS)
         return false;
     lock(&ttys_lock);
-    struct tty *tty = pty_slave.ttys[pty_num];
+    struct tty *tty = devpts_tty(pty_num);
     bool exists = tty != NULL;
     if (exists) {
         lock(&tty->lock);
@@ -271,7 +278,7 @@ static int devpts_stat_num(int pty_num, struct statbuf *stat) {
         stat->inode = 1;
     } else {
         lock(&ttys_lock);
-        struct tty *tty = pty_slave.ttys[pty_num];
+        struct tty *tty = devpts_tty(pty_num);
         if (tty == NULL) {
             unlock(&ttys_lock);
             return _ENOENT;
@@ -297,7 +304,7 @@ static int devpts_setattr_num(int pty_num, struct attr attr) {
         return _EINVAL;
 
     lock(&ttys_lock);
-    struct tty *tty = pty_slave.ttys[pty_num];
+    struct tty *tty = devpts_tty(pty_num);
     if (tty == NULL) {
         unlock(&ttys_lock);
         return _ENOENT;
