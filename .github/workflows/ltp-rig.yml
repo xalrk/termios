@@ -125,9 +125,9 @@ jobs:
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
 
-  bench:
+  speed:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -136,23 +136,38 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: 788194c4edcbf9b31ec1ae5f14dc13f67f7482c4, path: old}
+        with: {persist-credentials: false, ref: b532c5475ec88a3b34669415213725d01707db58, path: old}
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev musl-tools busybox-static
-          for d in old new; do (cd $d && make build-arm64-linux CC=clang > /dev/null); done
-          mkdir -p root/tmp root/proc root/bin
-          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
-          cp /bin/busybox root/bin/busybox
-          cat > root/shell.sh <<'S'
-          t=$(/bin/busybox date +%s%N); i=0
-          while [ $i -lt 300 ]; do echo abc | /bin/busybox tr a b | /bin/busybox cat > /dev/null; i=$((i+1)); done
-          echo "300 pipelines: $(( ($(/bin/busybox date +%s%N) - t) / 1000000 )) ms"
-          S
-          mkdir -p root/dev
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring strace
+          sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" || sudo apt-get install -y --no-install-recommends linux-tools-azure || true
+          for d in old new; do (cd $d && make build-arm64-linux CC=clang > ../$d.log 2>&1) & done; wait
+          ls -l old/build-arm64-linux/ish new/build-arm64-linux/ish || { tail -30 new.log; exit 1; }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: root
+        with: {path: "${{ runner.temp }}/speed.tar", key: speed-root-1}
+      - name: Root file system
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          r="$RUNNER_TEMP/build"
+          sudo debootstrap --arch=arm64 --variant=minbase --include=git,python3,nodejs --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$r" http://deb.debian.org/debian > debootstrap.log 2>&1 || { tail -30 debootstrap.log; exit 1; }
+          sudo chroot "$r" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/*; mkdir -p /speed/repo; cd /speed/repo; git init -q .
+            for d in $(seq 1 100); do mkdir -p src/part$((d % 10))/d$d; for f in $(seq 1 50); do echo "$d $f" > src/part$((d % 10))/d$d/file$f.c; done; done
+            git add -A; git -c user.name=t -c user.email=t@example.com commit -qm files; chown -R 1000:1000 /speed/repo'
+          sudo tar --numeric-owner -C "$r" -cf "$RUNNER_TEMP/speed.tar" .
+          sudo chmod a+r "$RUNNER_TEMP/speed.tar"
       - run: |
-          echo "== native"; root/pipebench
-          for round in 1 2; do for d in old new; do
-            echo "== $d"; timeout 300 $d/build-arm64-linux/ish -r root /pipebench || echo "failed $?"
-            timeout 200 $d/build-arm64-linux/ish -r root /bin/busybox sh /shell.sh || echo "failed $?"
-          done; done
+          set -eu
+          printf 'int main(void) { return 0; }' > t.c && gcc -O1 -static t.c -o true_static && gcc -O1 -Wall -static rig/speed/start.c -o start
+          mkdir -p "$RUNNER_TEMP/root" && sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -xf "$RUNNER_TEMP/speed.tar"
+          sudo cp true_static start "$RUNNER_TEMP/root/speed/"
+          sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf root.tar .
+          for d in old new; do new/build-arm64-linux/tools/fakefsify root.tar "$RUNNER_TEMP/$d.fs"; done
+          rm root.tar
+          sudo mount --bind /dev "$RUNNER_TEMP/root/dev"; sudo mount -t proc proc "$RUNNER_TEMP/root/proc"
+      - run: bash rig/speed/run.sh speed-out 5
+      - run: cat speed-out/perf.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: {name: speed, path: speed-out, retention-days: 7}
