@@ -106,6 +106,7 @@ struct task *task_create_(struct task *parent) {
     task->sighand_release_deferred = NULL;
     task->pdeathsig = 0;
     task->ptrace.options = 0;
+    task->exit_signal = EXIT_SIGNAL_NONE; // clone sets it
     // Taken over as the task joins its process (seccomp_inherit).
     task->seccomp_mode = 0;
     task->seccomp_filter = NULL;

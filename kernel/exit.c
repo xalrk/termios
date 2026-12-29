@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "kernel/calls.h"
+#include "fs/proc.h"
 #include "kernel/mm.h"
 #include "kernel/futex.h"
 #include "kernel/ptrace.h"
@@ -350,6 +351,9 @@ noreturn void do_exit(int status) {
     current->mem = NULL;
     current->mm_release_deferred = false;
     unlock(&current->general_lock);
+    // For ru_maxrss, by the last to have it: it goes page by page next.
+    uint64_t resident = exiting_mm != NULL && atomic_load(&exiting_mm->refcount) == 1 ?
+        mm_resident_pages(exiting_mm) : 0;
     if (exiting_mm != NULL)
         mm_release(exiting_mm);
     if (current->files != NULL) {
@@ -382,6 +386,8 @@ noreturn void do_exit(int status) {
     // (exit_tgroup, below), so that a process's time counts it once.
     task_end_cpu_time(current);
     seccomp_drop(current);
+    if (resident > current->group->max_resident)
+        current->group->max_resident = resident;
     // release the sighand (may already be NULL if another thread in the group
     // exited concurrently and released it, e.g. after safety-valve SIGUSR1)
     // A sender without pids_lock (a timer thread) may be adding to the queue
@@ -495,7 +501,7 @@ noreturn void do_exit(int status) {
                 if (action.handler == SIG_IGN_)
                     exit_signal = 0;
             }
-            if (exit_signal != 0)
+            if (exit_signal > 0)
                 send_process_signal_locked(parent, exit_signal, info);
         }
 
@@ -877,6 +883,11 @@ dword_t sys_exit_group(dword_t status) {
 #define P_PGID_ 2
 #define P_PIDFD_ 3
 
+// The most of a process and of the children it waited for (pids_lock held).
+static uint64_t group_max_resident(struct tgroup *group) {
+    return group->max_resident > group->children_max_resident ? group->max_resident : group->children_max_resident;
+}
+
 // returns false if the task cannot be reaped and true if the task was reaped
 static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     if (!task->zombie)
@@ -895,8 +906,11 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     cpu_time_add(&time, task->group->children_cpu_time);
     if (!(options & WNOWAIT_))
         cpu_time_add(&current->group->children_cpu_time, time);
+    uint64_t resident = group_max_resident(task->group);
+    if (!(options & WNOWAIT_) && resident > current->group->children_max_resident)
+        current->group->children_max_resident = resident;
     if (rusage_out != NULL)
-        *rusage_out = rusage_from_cpu_time(time);
+        *rusage_out = rusage_from(time, resident);
 
     unlock(&task->group->lock);
 
@@ -942,7 +956,7 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
         if (rusage_out != NULL) {
             struct cpu_time time = group_cpu_time(task->group);
             cpu_time_add(&time, task->group->children_cpu_time);
-            *rusage_out = rusage_from_cpu_time(time);
+            *rusage_out = rusage_from(time, group_max_resident(task->group));
         }
         info_out->sig = SIGCHLD_;
         return true;
@@ -970,14 +984,11 @@ static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct 
 // Linux, one whose end is not told with SIGCHLD is waited for with __WCLONE
 // or __WALL only, and __WNOTHREAD leaves out the other threads' children.
 static bool wait_is_for(struct task *task, int options) {
-    // init waits for whatever it is left with, also what the app started.
-    if (current->tgid == 1)
-        return true;
     if ((options & __WNOTHREAD_) && task->parent != current)
         return false;
     if ((options & __WALL_) || task->ptrace.traced)
         return true;
-    return (task->exit_signal != SIGCHLD_) == !!(options & __WCLONE_);
+    return (task->exit_signal != SIGCHLD_ && task->exit_signal != EXIT_SIGNAL_NONE) == !!(options & __WCLONE_);
 }
 
 int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options) {

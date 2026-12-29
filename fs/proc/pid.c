@@ -157,6 +157,12 @@ static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
     read_wrunlock(&mem->lock);
 }
 
+uint64_t mm_resident_pages(struct mm *mm) {
+    struct mem_vm_counts vm;
+    proc_vm_count(&mm->mem, &vm);
+    return vm.resident;
+}
+
 // The address-space counts of a process, for stat and statm: the mm is
 // taken under pids_lock and walked after it is dropped, as in status.
 // Returns false for a process that is gone or has no address space.

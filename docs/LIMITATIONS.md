@@ -64,7 +64,7 @@ Some calls that exist answer less than Linux does:
 - a priority-inheritance lock (`FUTEX_LOCK_PI`) goes to the thread that waited longest, and lends its owner no priority. `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` fail with `ENOSYS`;
 - `seccomp` filters work, but a filter cannot hand a call to another process (`SECCOMP_FILTER_FLAG_NEW_LISTENER` fails with `EINVAL`), and `SECCOMP_RET_TRACE` always fails the call with `ENOSYS`. A program with a filter never runs as a built-in command of the app;
 - capabilities, ambient ones too, are reported and give nothing: what root may do depends on the user id;
-- `getrusage` and `wait4` report CPU times only, with no peak memory or fault counts;
+- `getrusage` and `wait4` report CPU times and peak memory, and no page faults or context switches. The peak is the most memory seen when a process asked or ended: memory it gave back before that is not counted;
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
 - a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
 - a private mapping made past the end of a file does not show what is written there later;

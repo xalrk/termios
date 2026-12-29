@@ -105,7 +105,8 @@ struct cpu_time group_cpu_time(struct tgroup *group);
 // ends, or is taken out): its time so far is added to what the process's
 // ended threads used, and stays its time from then on.
 void task_end_cpu_time(struct task *task);
-struct rusage_ rusage_from_cpu_time(struct cpu_time time);
+// resident: the peak memory, in pages.
+struct rusage_ rusage_from(struct cpu_time time, uint64_t resident);
 // In clock ticks of 1/100 s (USER_HZ, AT_CLKTCK).
 #define CLOCK_TICKS_PER_SEC_ 100
 static inline clock_t_ clock_from_ns(uint64_t ns) {

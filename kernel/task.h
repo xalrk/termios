@@ -199,6 +199,9 @@ struct task {
         cond_t cond;
         lock_t lock;
     } *vfork;
+    // EXIT_SIGNAL_NONE: started by the app and not by clone. init is told
+    // nothing, and waits for it like for any other.
+#define EXIT_SIGNAL_NONE (-1)
     int exit_signal;
     // The parent process's exec_count when this one was made: once it differs
     // the parent is told with SIGCHLD (task_exit_signal). Locked by pids_lock.
@@ -283,6 +286,9 @@ struct tgroup {
     // the children waited for with theirs. Locked by pids_lock.
     struct cpu_time ended_cpu_time;
     struct cpu_time children_cpu_time;
+    // The most pages the process, and any child waited for, was seen with
+    // (mm_resident_pages): looked at when it asks and as it ends. pids_lock.
+    uint64_t max_resident, children_max_resident;
 
     // locked by pids_lock
     unsigned exec_count; // programs it has started

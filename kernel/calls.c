@@ -216,6 +216,9 @@ void handle_interrupt(int interrupt) {
                             current->syscall_restart_untaken = true;
                             break;
                         case 29:  // ioctl (a terminal change from the background)
+                        case 56:  // openat (a FIFO without its other end)
+                        case 182: // mq_timedsend, with an absolute deadline
+                        case 183: // mq_timedreceive
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv

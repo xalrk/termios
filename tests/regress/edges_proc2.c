@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -12,10 +13,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/msg.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/sem.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -367,6 +373,13 @@ static void sending(void) {
 
 // --- priority-inheritance locks ---
 
+static void *spin(void *arg) {
+    (void) arg;
+    for (volatile unsigned long i = 0;; i = i + 1)
+        continue;
+    return NULL;
+}
+
 static unsigned *lock_word;
 static volatile long lock_result;
 static volatile int holder_tid;
@@ -588,6 +601,25 @@ static void proc_files(void) {
     close(dir);
 }
 
+// --- resources ---
+
+static void usage(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        size_t size = 32 << 20;
+        memset(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), 1, size);
+        struct rusage self;
+        getrusage(RUSAGE_SELF, &self);
+        _exit(self.ru_maxrss >= 32 << 10 && self.ru_maxrss < 80 << 10 ? 0 : 1);
+    }
+    int status;
+    struct rusage child, children;
+    CHECK(wait4(pid, &status, 0, &child) == pid && status == 0, "ru_maxrss of itself");
+    CHECK(child.ru_maxrss >= 32 << 10, "ru_maxrss from wait4");
+    getrusage(RUSAGE_CHILDREN, &children);
+    CHECK(children.ru_maxrss >= child.ru_maxrss, "ru_maxrss of the children");
+}
+
 // --- seccomp ---
 
 struct insn { unsigned short code; unsigned char jt, jf; unsigned k; };
@@ -724,6 +756,172 @@ static void seccomp_filters(char *self) {
     }
 }
 
+// --- which calls a handler ends ---
+
+static int wait_fds[2], sem_id, queue_id;
+static mqd_t posix_queue;
+static char fifo_path[64];
+
+static long blocked_read(void) { char c; return read(wait_fds[0], &c, 1); }
+static long blocked_wait(void) { int s; return waitpid(-1, &s, 0); }
+static long blocked_semop(void) { struct sembuf op = {0, -1, 0}; return semop(sem_id, &op, 1); }
+static long blocked_msgrcv(void) { struct { long t; char c[8]; } m; return msgrcv(queue_id, &m, 8, 0, 0); }
+static long blocked_mq(void) { char m[64]; return mq_receive(posix_queue, m, sizeof(m), NULL); }
+static long blocked_poll(void) { struct pollfd p = {wait_fds[0], POLLIN, 0}; return poll(&p, 1, 2000); }
+static long blocked_sleep(void) { struct timespec ts = {2, 0}; return nanosleep(&ts, NULL); }
+static long blocked_futex(void) { static unsigned word; return futex(&word, FUTEX_WAIT, 0, NULL); }
+static long blocked_open(void) { return open(fifo_path, O_RDONLY); }
+static long blocked_sigwait(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    return sigwaitinfo(&set, NULL);
+}
+
+// 0 for a call that ended with EINTR, 1 for one that went on.
+static int restarts(long (*call)(void), int flags) {
+    unsigned *words = shared_words();
+    pid_t pid = fork();
+    if (pid == 0) {
+        handle(SIGUSR1, count, flags);
+        pid_t child = fork(); // for blocked_wait
+        if (child == 0) {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            pause_ms(5000);
+            _exit(0);
+        }
+        words[0] = 1;
+        errno = 0;
+        long result = call();
+        words[1] = result == -1 && errno == EINTR ? 1 : 2;
+        kill(child, SIGKILL);
+        _exit(0);
+    }
+    wait_for_word(words, 1);
+    pause_ms(60);
+    kill(pid, SIGUSR1);
+    int result = -1;
+    for (int i = 0; i < 25 && words[1] == 0; i++)
+        pause_ms(10);
+    result = words[1] == 0 ? 1 : words[1] == 1 ? 0 : -1;
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    munmap(words, 4096);
+    return result;
+}
+
+static void restarting(void) {
+    if (pipe(wait_fds) < 0)
+        exit(1);
+    sem_id = semget(IPC_PRIVATE, 1, 0600);
+    semctl(sem_id, 0, SETVAL, 0);
+    queue_id = msgget(IPC_PRIVATE, 0600);
+    struct mq_attr attr = {.mq_maxmsg = 2, .mq_msgsize = 64};
+    char name[32];
+    snprintf(name, sizeof(name), "/edges%d", (int) getpid());
+    posix_queue = mq_open(name, O_RDWR | O_CREAT, 0600, &attr);
+    mq_unlink(name);
+    snprintf(fifo_path, sizeof(fifo_path), "/tmp/edges_proc2.%d", (int) getpid());
+    mkfifo(fifo_path, 0600);
+    static const struct { const char *name; long (*call)(void); int restarts; } calls[] = {
+        {"read", blocked_read, 1},
+        {"waitpid", blocked_wait, 1},
+        {"futex", blocked_futex, 1},
+        {"open of a FIFO", blocked_open, 1},
+        {"mq_receive", blocked_mq, 1},
+        {"semop", blocked_semop, 0},
+        {"msgrcv", blocked_msgrcv, 0},
+        {"poll", blocked_poll, 0},
+        {"nanosleep", blocked_sleep, 0},
+        {"sigwaitinfo", blocked_sigwait, 0},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        int with = restarts(calls[i].call, SA_RESTART), without = restarts(calls[i].call, 0);
+        CHECK(with == calls[i].restarts, calls[i].name);
+        CHECK(without == 0, calls[i].name);
+        if (with != calls[i].restarts || without != 0)
+            printf("  %s: SA_RESTART %d, without %d\n", calls[i].name, with, without);
+    }
+    unlink(fifo_path);
+    semctl(sem_id, 0, IPC_RMID);
+    msgctl(queue_id, IPC_RMID, NULL);
+    if (posix_queue != (mqd_t) -1)
+        mq_close(posix_queue);
+    close(wait_fds[0]);
+    close(wait_fds[1]);
+}
+
+// --- timers, clocks, and queued signals ---
+
+static void timers(void) {
+    // A timer's signal that waits counts the periods missed.
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGRTMIN);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    struct sigevent event = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGRTMIN};
+    event.sigev_value.sival_int = 1234;
+    timer_t timer;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0, "timer_create");
+    struct itimerspec its = {{0, 10000000}, {0, 10000000}};
+    timer_settime(timer, 0, &its, NULL);
+    pause_ms(205);
+    siginfo_t info;
+    struct timespec limit = {1, 0};
+    CHECK(sigtimedwait(&set, &info, &limit) == SIGRTMIN && info.si_code == SI_TIMER &&
+            info.si_value.sival_int == 1234, "a timer's signal");
+    CHECK(info.si_overrun >= 10 && info.si_overrun <= 40, "si_overrun");
+    CHECK(timer_getoverrun(timer) == info.si_overrun, "timer_getoverrun");
+    timer_delete(timer);
+
+    // A sleep on the process's CPU clock ends as another thread works.
+    struct timespec before, after, cpu = {0, 30000000};
+    pid_t pid = fork();
+    if (pid == 0) {
+        pthread_t thread;
+        pthread_create(&thread, NULL, spin, NULL);
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &before);
+        int err = clock_nanosleep(CLOCK_PROCESS_CPUTIME_ID, 0, &cpu, NULL);
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &after);
+        long passed = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+        _exit(err != 0 ? 1 : passed < 29 ? 2 : 0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "a sleep on the process's CPU clock");
+    if (status != 0)
+        printf("  status %#x\n", status);
+    CHECK(clock_nanosleep(CLOCK_THREAD_CPUTIME_ID, 0, &cpu, NULL) == EINVAL, "none on the thread's own");
+
+    // setitimer: a signal of CPU time, and what is left.
+    struct itimerval virtual = {{0, 0}, {0, 20000}}, left;
+    caught = 0;
+    handle(SIGVTALRM, count, 0);
+    setitimer(ITIMER_VIRTUAL, &virtual, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    do
+        clock_gettime(CLOCK_MONOTONIC, &after);
+    while (caught == 0 && after.tv_sec - before.tv_sec < 5);
+    CHECK(caught == 1, "ITIMER_VIRTUAL");
+    getitimer(ITIMER_VIRTUAL, &left);
+    CHECK(left.it_value.tv_sec == 0 && left.it_value.tv_usec == 0, "and none left");
+
+    // More signals than RLIMIT_SIGPENDING allows are refused.
+    pid = fork();
+    if (pid == 0) {
+        struct rlimit few = {0, 0};
+        setrlimit(RLIMIT_SIGPENDING, &few);
+        union sigval value = {.sival_int = 1};
+        int refused = sigqueue(getpid(), SIGRTMIN, value) == -1 && errno == EAGAIN;
+        // kill goes through all the same.
+        int sent = kill(getpid(), SIGRTMIN) == 0 && sigtimedwait(&set, NULL, &limit) == SIGRTMIN;
+        _exit(refused ? sent ? 0 : 2 : 1);
+    }
+    waitpid(pid, &status, 0);
+    CHECK(status == 0, "RLIMIT_SIGPENDING");
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "after-exec") == 0)
         return after_exec();
@@ -741,6 +939,9 @@ int main(int argc, char **argv) {
     vfork_and_signals();
     exit_races();
     proc_files();
+    restarting();
+    timers();
+    usage();
     seccomp_filters(argv[0]);
     if (failures)
         return 1;

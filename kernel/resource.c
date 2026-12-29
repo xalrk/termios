@@ -1,6 +1,7 @@
 #include <limits.h>
 #include <string.h>
 #include "kernel/calls.h"
+#include "fs/proc.h"
 #include "platform/platform.h"
 
 static bool resource_valid(int resource) {
@@ -227,17 +228,27 @@ static struct timeval_ timeval_from_ns(uint64_t ns) {
     };
 }
 
-struct rusage_ rusage_from_cpu_time(struct cpu_time time) {
-    // Only the times are kept.
+struct rusage_ rusage_from(struct cpu_time time, uint64_t resident) {
+    // Only the times and the memory are kept.
     return (struct rusage_) {
         .utime = timeval_from_ns(time.user),
         .stime = timeval_from_ns(time.system),
+        .maxrss = resident << (PAGE_BITS - 10),
     };
 }
 
 dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
     STRACE("getrusage(%d, %#llx)", (int_t) who, (unsigned long long) rusage_addr);
     struct cpu_time time;
+    uint64_t resident = 0;
+    if ((int_t) who != RUSAGE_CHILDREN_) {
+        resident = mm_resident_pages(current->mm);
+        lock(&pids_lock);
+        if (resident > current->group->max_resident)
+            current->group->max_resident = resident;
+        resident = current->group->max_resident;
+        unlock(&pids_lock);
+    }
     switch ((int_t) who) {
         case RUSAGE_SELF_:
             lock(&pids_lock);
@@ -251,12 +262,13 @@ dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
             // The children waited for, and the children they waited for.
             lock(&pids_lock);
             time = current->group->children_cpu_time;
+            resident = current->group->children_max_resident;
             unlock(&pids_lock);
             break;
         default:
             return _EINVAL;
     }
-    struct rusage_ rusage = rusage_from_cpu_time(time);
+    struct rusage_ rusage = rusage_from(time, resident);
     if (user_put(rusage_addr, rusage))
         return _EFAULT;
     return 0;
