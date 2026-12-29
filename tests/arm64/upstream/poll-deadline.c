@@ -42,7 +42,7 @@ void __wrap_send_signal(struct task *target, int sig, struct siginfo_ info) {
     assert(!current->blocking && !current->sockrestart.count && list_empty(&current->sockrestart.listen));
     assert(poller->waiters == 1 && poller->notify_pipe[0] >= 0 && poller->notify_pipe[1] >= 0);
     // Capture the deferred guest kill request without delivering it to this
-    // host-linked fixture. poll_wait must return and release the pipe first.
+    // host-linked fixture. poll_wait must return first.
 }
 int __real_pthread_mutex_lock(pthread_mutex_t *);
 int __wrap_pthread_mutex_lock(pthread_mutex_t *m) {
@@ -145,16 +145,19 @@ static void clean(void) {
     current->group = saved_group; current->exiting = false; current->pending = 0; current->sockrestart.punt = false;
     assert(!current->blocking && poller->waiters == 0 && begins == ends && callbacks == 0);
     assert(current->sockrestart.count == 0 && list_empty(&current->sockrestart.listen));
-    assert(poller->notify_pipe[0] == -1 && poller->notify_pipe[1] == -1);
-    for (int i = 0; i < 2; i++) if (pipe_fds[i] >= 0) assert(fcntl(pipe_fds[i], F_GETFD) == -1 && errno == EBADF);
+    // The pipe of the first sleep stays for the later ones, and empty.
+    assert(!poller->host_waiters && !poller->notified);
+    for (int i = 0; i < 2; i++) {
+        assert(poller->notify_pipe[i] == pipe_fds[i]);
+        if (pipe_fds[i] >= 0) assert(fcntl(pipe_fds[i], F_GETFD) >= 0);
+    }
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
 }
 static void deadline(uint64_t ns, uint64_t step) {
     reset(); requested_ns = ns; advance_ns = step;
     struct timespec ts = {.tv_sec = ns / 1000000000ULL, .tv_nsec = ns % 1000000000ULL};
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
     assert(poll_wait(poller, callback, NULL, &ts) == 0);
-    assert(now_ns == 10000000000ULL + ns && atomic_load(&saved_group->last_progress_ns) == progress);
+    assert(now_ns == 10000000000ULL + ns);
     if (ns == 0) assert(calls == 1 && begins == 1 && sleeps == 0);
     else assert(calls >= 64 && sleeps > 0 && begins == calls);
     clean();
@@ -171,24 +174,17 @@ static void wake_cleanup(int kind, int result, int orphan_mode) {
     assert(poll_wait(poller, callback, NULL, NULL) == _EINTR);
     assert(calls == 1 && begins == 1 && ends == 1); clean();
 }
-static void deferred_kill(void) {
-    struct task *parent = current, local = *current;
-    assert(list_size(&saved_group->threads) == 1);
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
+// A process with no terminal may wait as long as it likes.
+static void idle_wait(void) {
     struct tty *tty = saved_group->tty;
-    // Model an orphan host waiter not on the live group's thread list. Its
-    // remaining live member is blocked, satisfying the existing idle valve.
-    parent->blocking = true; local.pid = 2; local.blocking = false;
-    local.sockrestart.count = 0; list_init(&local.sockrestart.listen); current = &local;
-    saved_group->tty = NULL; atomic_store(&saved_group->last_progress_ns, 0);
-    reset(); now_ns = 70000000000ULL; requested_ns = 0; advance_ns = 100000; wake_result = 0;
+    saved_group->tty = NULL;
+    reset(); requested_ns = 70000000000ULL; advance_ns = 1000000000; wake_result = 0;
+    struct timespec ts = {.tv_sec = 70};
     kill_probe = true; kill_requests = 0;
-    assert(poll_wait(poller, callback, NULL, NULL) == _EINTR);
+    assert(poll_wait(poller, callback, NULL, &ts) == 0);
     kill_probe = false;
-    assert(kill_requests == 1 && calls == 1 && begins == 1 && ends == 1 && !local.exiting);
-    clean(); current = parent; parent->blocking = false;
-    saved_group->tty = tty; atomic_store(&saved_group->last_progress_ns, progress);
-    assert(!trylock(&pids_lock)); unlock(&pids_lock);
+    assert(kill_requests == 0 && now_ns == 80000000000ULL && begins == 70 && ends == 70);
+    clean(); saved_group->tty = tty;
 }
 static void *deadline_worker(void *arg) {
     struct deadline_slot *s = arg; deadline_slot = s; current = &s->task;
@@ -203,7 +199,6 @@ static void *deadline_worker(void *arg) {
 }
 static void simultaneous_deadlines(void) {
     struct deadline_slot slots[2] = {0}; pthread_t threads[2];
-    uint64_t progress = atomic_load(&saved_group->last_progress_ns);
     assert(!virtual_time);
     for (int i = 0; i < 2; i++) {
         slots[i].task = *current; slots[i].task.blocking = false;
@@ -224,10 +219,8 @@ static void simultaneous_deadlines(void) {
     // or restarting its independently charged 25ms relative deadline.
     barrier(&slots[1].resume); assert(!pthread_join(threads[1], NULL));
     assert(slots[1].calls == 25 && poller->waiters == 0 && !callbacks);
-    assert(atomic_load(&saved_group->last_progress_ns) == progress);
     for (int i = 0; i < 2; i++) {
-        assert(poller->notify_pipe[i] == -1);
-        assert(fcntl(slots[1].pipe[i], F_GETFD) == -1 && errno == EBADF);
+        assert(poller->notify_pipe[i] == slots[1].pipe[i] && fcntl(slots[1].pipe[i], F_GETFD) >= 0);
         assert(!pthread_barrier_destroy(&slots[i].entered) && !pthread_barrier_destroy(&slots[i].resume));
     }
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
@@ -269,12 +262,10 @@ static void socket_member_cleanup(bool final_close) {
     barrier(&s.resume); assert(!pthread_join(t, NULL));
     assert(!s.task.sockrestart.count && list_empty(&s.task.sockrestart.listen));
     assert(!poller->waiters && !callbacks);
-    for (int i = 0; i < 2; i++) {
-        assert(poller->notify_pipe[i] == -1);
-        assert(fcntl(s.pipe[i], F_GETFD) == -1 && errno == EBADF);
-    }
+    assert(!poller->host_waiters && !poller->notified);
     assert(!trylock(&poller->lock)); unlock(&poller->lock);
     poll_destroy(poller);
+    for (int i = 0; i < 2; i++) assert(fcntl(s.pipe[i], F_GETFD) == -1 && errno == EBADF);
     if (!final_close) assert(!f_close(pair[0]));
     assert(!f_close(pair[1]));
     assert(!pthread_barrier_destroy(&s.entered) && !pthread_barrier_destroy(&s.resume));
@@ -294,11 +285,10 @@ static int injected_wait_for(cond_t *cond, lock_t *held, struct timespec *ts) {
 }
 static void waitpid_cleanup(int result, int mode, pid_t_ child) {
     wait_injection = true; wait_calls = 0; wait_result = result; orphan_kind = mode;
-    struct siginfo_ info = {0}; uint64_t progress = atomic_load(&saved_group->last_progress_ns);
+    struct siginfo_ info = {0};
     assert(do_wait(1, child, &info, NULL, 4) == _EINTR);
     wait_injection = false; current->group = saved_group; current->exiting = false;
     assert(wait_calls == 1 && !current->blocking);
-    if (mode) assert(atomic_load(&saved_group->last_progress_ns) == progress);
     assert(!trylock(&pids_lock)); unlock(&pids_lock);
 }
 int main(void) {
@@ -322,7 +312,7 @@ int main(void) {
         wake_cleanup(2, result, 1); // NULL group after every backend result
         wake_cleanup(2, result, 2); // exiting task with inaccessible dead group
     }
-    deferred_kill(); simultaneous_deadlines();
+    idle_wait(); simultaneous_deadlines();
     poll_destroy(poller); assert(!f_close(pair[0]) && !f_close(pair[1]));
     socket_member_cleanup(false); socket_member_cleanup(true);
     struct task *parent = current; assert(!become_new_init_child()); pid_t_ child = current->pid; current = parent;

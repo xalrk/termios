@@ -227,7 +227,7 @@ Guest figures were measured in CI on an ARM64 Linux runner, native ones on an x8
 | Set-user-ID, set-group-ID, sticky bits | yes | |
 | `mkfifo`, `mknod` of a character device, Unix socket files | yes | |
 | Names with spaces, newlines, non-UTF-8 bytes, 255 bytes | yes | |
-| Extended attributes (`user.*`) | no | `ENOTSUP` |
+| Extended attributes (`user.*`) | yes | stored in the fakefs database |
 | `flock` between processes | yes | a second `LOCK_NB` gets `EAGAIN` |
 | `O_TMPFILE` | no | `EISDIR` |
 | Inode number kept across `rename` | yes | the stat cache relies on it |
@@ -238,7 +238,7 @@ Guest figures were measured in CI on an ARM64 Linux runner, native ones on an x8
 - `flock` with `LOCK_NB` on a file another process holds used to return `EPERM` instead of `EWOULDBLOCK`; `realfs_flock` in `fs/real.c` now maps the error, and the probe sees `EAGAIN`. `termios snapshot` still accepts `EPERM` as "busy", for older builds.
 - `ISH_BIND_MOUNTS` with a host directory that contains the fakefs (for example the repository checkout that holds `alpine-arm64-fakefs`) mounts the directory one level above: `compute_relative_path` in `fs/fake.c` counts one `..` too many when the target is an ancestor of the link's directory. Reproduce: `ISH_BIND_MOUNTS="/mnt/src=$PWD:ro" ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/ls /mnt/src` lists the parent of `$PWD`. The test runner copies the tools to a separate directory instead.
 - The session journal's crash-recovery tests made the emulator itself crash (`HOST CRASH: signal 11`, fault address `0x10`): reaping the last process of a session whose leader had been reaped first read the session's freed pid entry (`task_leave_session` in `kernel/group.c`). A dead session leader now also drops the session's controlling terminal, as on Linux. In the guest the crash-recovery tests pass, and the bash one passes 30 times out of 30; the `Overhead` tests measure 6.6 to 9.8 ms per prompt there, above their 5 ms budget.
-- `SEEK_DATA`/`SEEK_HOLE`, `O_TMPFILE`, and extended attributes are not implemented; nothing in these tools needs them.
+- `SEEK_DATA`/`SEEK_HOLE` and `O_TMPFILE` are not implemented; nothing in these tools needs them.
 
 ## Host-level snapshots of the whole root
 

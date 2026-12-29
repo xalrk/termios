@@ -5,6 +5,12 @@
 #import "TerminalSessions.h"
 #import "TerminalBarLayout.h"
 #import "SessionsDashboard.h"
+#import "AppDelegate.h"
+#import "TerminalViewController.h"
+
+@interface TerminalSession ()
+@property (readwrite) BOOL ended;
+@end
 
 @implementation TerminalSession
 
@@ -64,10 +70,32 @@
 @implementation TerminalSessionRegistry
 
 static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
+// The same groups by window. The terminal a window last reported is not
+// enough to find its group: that session can end in the background, and a
+// console terminal belongs to no group.
+static NSMutableDictionary<NSString *, NSMutableArray<TerminalSession *> *> *groupsByWindow;
 
-+ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group {
-    if (groups == nil)
++ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group window:(NSString *)window {
+    if (groupsByWindow == nil)
+        groupsByWindow = [NSMutableDictionary new];
+    if (window != nil)
+        groupsByWindow[window] = group;
+    if (groups == nil) {
         groups = [NSMutableArray new];
+#if !ISH_LINUX
+        // The system can disconnect a window in the background and keep its
+        // sessions here; one that exits meanwhile has no view controller to
+        // take it out.
+        [NSNotificationCenter.defaultCenter addObserverForName:ProcessExitedNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            int pid = [notification.userInfo[@"pid"] intValue];
+            for (TerminalSession *session in [self allSessions]) {
+                if (session.pid == pid)
+                    session.ended = YES;
+            }
+        }];
+#endif
+    }
     for (NSMutableArray *existing in groups) {
         if (existing == group)
             return;
@@ -79,6 +107,14 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     NSUInteger index = [groups indexOfObjectIdenticalTo:group];
     if (index != NSNotFound)
         [groups removeObjectAtIndex:index];
+    for (NSString *window in groupsByWindow.allKeys) {
+        if (groupsByWindow[window] == group)
+            [groupsByWindow removeObjectForKey:window];
+    }
+}
+
++ (NSMutableArray<TerminalSession *> *)groupForWindow:(NSString *)window {
+    return window != nil ? groupsByWindow[window] : nil;
 }
 
 + (NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid {
@@ -91,17 +127,25 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     return nil;
 }
 
-+ (void)endWindowWithTerminalUUID:(NSUUID *)uuid {
-    if (uuid == nil)
-        return;
-    NSMutableArray<TerminalSession *> *group = [self groupContainingTerminalUUID:uuid];
++ (void)endWindow:(NSString *)window terminalUUID:(NSUUID *)uuid {
+    NSMutableArray<TerminalSession *> *group = [self groupForWindow:window];
+    if (group == nil && uuid != nil)
+        group = [self groupContainingTerminalUUID:uuid];
     if (group == nil) {
-        [[Terminal terminalWithUUID:uuid] destroy];
+        if (uuid != nil)
+            [[Terminal terminalWithUUID:uuid] destroy];
         return;
     }
-    for (TerminalSession *session in [group copy])
-        [session.terminal destroy];
+    // Only here, for a window closed while the app runs: a discard told at a
+    // launch can come while its screens are being restored.
+    [TerminalViewController removeSavedScreensForWindow:window];
+    NSArray<TerminalSession *> *sessions = [group copy];
+    // Emptied first: a view controller not yet released must not open a new
+    // session when it hears that its last one exited.
+    [group removeAllObjects];
     [self unregisterGroup:group];
+    for (TerminalSession *session in sessions)
+        [session.terminal destroy];
 }
 
 + (NSArray<TerminalSession *> *)allSessions {
@@ -115,7 +159,21 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
 
 #pragma mark Tab strip
 
+// One session's tab, kept while the session is there: titles and progress
+// change many times a second, and a new button each time would end a touch
+// on it, close its menu, and move the VoiceOver cursor away.
+@interface TerminalSessionTab : UIButton
+@property TerminalSession *session;
+// The attention dot and the progress bar.
+@property (copy) NSArray<UIView *> *decorations;
+@end
+
+@implementation TerminalSessionTab
+@end
+
 @interface TerminalSessionStrip ()
+@property UIScrollView *scroll;
+@property (weak) TerminalSession *shownActive;
 @property UIStackView *tabs;
 @property NSArray<TerminalSession *> *sessions;
 @property UIButton *addButton;
@@ -126,7 +184,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
         self.clipsToBounds = YES;
-        UIScrollView *scroll = [UIScrollView new];
+        UIScrollView *scroll = self.scroll = [UIScrollView new];
         scroll.showsHorizontalScrollIndicator = NO;
         scroll.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *tabs = self.tabs = [UIStackView new];
@@ -178,24 +236,77 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     return button;
 }
 
+- (TerminalSessionTab *)newTabForSession:(TerminalSession *)session {
+    TerminalSessionTab *tab = [TerminalSessionTab buttonWithType:UIButtonTypeSystem];
+    tab.session = session;
+    tab.layer.cornerRadius = 6;
+    tab.accessibilityHint = @"Touch and hold for more";
+    [tab addTarget:self action:@selector(select:) forControlEvents:UIControlEventPrimaryActionTriggered];
+    __weak TerminalSessionStrip *weakSelf = self;
+    tab.menu = [UIMenu menuWithChildren:@[
+        [UIAction actionWithTitle:@"Rename" image:[UIImage systemImageNamed:@"pencil"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf.delegate renameSession:session];
+        }],
+        [UIAction actionWithTitle:@"Close" image:[UIImage systemImageNamed:@"xmark"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf.delegate closeSession:session];
+        }],
+    ]];
+    [tab.widthAnchor constraintGreaterThanOrEqualToConstant:TERMINAL_TABS_MIN_TAB_WIDTH].active = YES;
+    return tab;
+}
+
 - (void)showSessions:(NSArray<TerminalSession *> *)sessions active:(TerminalSession *)active {
     self.sessions = sessions;
-    for (UIView *view in self.tabs.arrangedSubviews) {
-        [self.tabs removeArrangedSubview:view];
-        [view removeFromSuperview];
+    // Without the fade of a system button whose title changes.
+    [UIView performWithoutAnimation:^{
+        [self updateTabsForActive:active];
+    }];
+    if (active == self.shownActive)
+        return;
+    self.shownActive = active;
+    // Once the tabs have their places.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self showActiveTab];
+    });
+}
+
+- (void)showActiveTab {
+    if (self.hidden || self.window == nil)
+        return;
+    [self layoutIfNeeded];
+    for (TerminalSessionTab *tab in self.tabs.arrangedSubviews) {
+        if (tab.session == self.shownActive)
+            [self.scroll scrollRectToVisible:[self.scroll convertRect:tab.bounds fromView:tab]
+                                    animated:!UIAccessibilityIsReduceMotionEnabled()];
+    }
+}
+
+- (void)updateTabsForActive:(TerminalSession *)active {
+    NSArray<TerminalSession *> *sessions = self.sessions;
+    NSMapTable<TerminalSession *, TerminalSessionTab *> *existing = [NSMapTable strongToStrongObjectsMapTable];
+    for (TerminalSessionTab *tab in self.tabs.arrangedSubviews) {
+        if ([sessions indexOfObjectIdenticalTo:tab.session] != NSNotFound) {
+            [existing setObject:tab forKey:tab.session];
+        } else {
+            [self.tabs removeArrangedSubview:tab];
+            [tab removeFromSuperview];
+        }
     }
     for (NSUInteger i = 0; i < sessions.count; i++) {
         TerminalSession *session = sessions[i];
-        UIButton *tab = [UIButton buttonWithType:UIButtonTypeSystem];
-        tab.tag = (NSInteger) i;
+        TerminalSessionTab *tab = [existing objectForKey:session] ?: [self newTabForSession:session];
+        if (i >= self.tabs.arrangedSubviews.count || self.tabs.arrangedSubviews[i] != tab)
+            [self.tabs insertArrangedSubview:tab atIndex:i];
         NSString *title = session.displayTitle;
         if (title.length > 18)
             title = [[title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:17].location] stringByAppendingString:@"…"];
-        [tab setTitle:title forState:UIControlStateNormal];
+        if (![title isEqualToString:[tab titleForState:UIControlStateNormal]]) {
+            [tab setTitle:title forState:UIControlStateNormal];
+            [tab layoutIfNeeded];
+        }
         UIFont *font = [UIFont systemFontOfSize:13 weight:session == active ? UIFontWeightSemibold : UIFontWeightRegular];
         tab.titleLabel.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:font maximumPointSize:20];
         tab.titleLabel.adjustsFontForContentSizeCategory = YES;
-        tab.layer.cornerRadius = 6;
         // The active tab is filled with the accent (the foreground ink when
         // the accent is monochrome); the title keeps the strip's tint, black
         // or white to match the keyboard, so it reads on light and dark themes.
@@ -203,26 +314,17 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         CGFloat alpha = self.accentColor && self.accentFillAlpha > 0 ? self.accentFillAlpha : 0.22;
         tab.backgroundColor = session == active ? [fill colorWithAlphaComponent:alpha] : UIColor.clearColor;
         tab.accessibilityTraits = UIAccessibilityTraitButton | (session == active ? UIAccessibilityTraitSelected : 0);
-        tab.accessibilityHint = @"Touch and hold for more";
-        [tab addTarget:self action:@selector(select:) forControlEvents:UIControlEventPrimaryActionTriggered];
-        __weak TerminalSessionStrip *weakSelf = self;
-        tab.menu = [UIMenu menuWithChildren:@[
-            [UIAction actionWithTitle:@"Rename" image:[UIImage systemImageNamed:@"pencil"] identifier:nil handler:^(UIAction *action) {
-                [weakSelf.delegate renameSession:session];
-            }],
-            [UIAction actionWithTitle:@"Close" image:[UIImage systemImageNamed:@"xmark"] identifier:nil handler:^(UIAction *action) {
-                [weakSelf.delegate closeSession:session];
-            }],
-        ]];
-        [tab.widthAnchor constraintGreaterThanOrEqualToConstant:TERMINAL_TABS_MIN_TAB_WIDTH].active = YES;
-        [self.tabs addArrangedSubview:tab];
         [self decorateTab:tab forSession:session];
     }
 }
 
 // A dot when the session wants attention, and a thin bar along the tab's
 // bottom edge for OSC 9;4 progress.
-- (void)decorateTab:(UIButton *)tab forSession:(TerminalSession *)session {
+- (void)decorateTab:(TerminalSessionTab *)tab forSession:(TerminalSession *)session {
+    for (UIView *view in tab.decorations)
+        [view removeFromSuperview];
+    tab.decorations = nil;
+    NSMutableArray<UIView *> *decorations = [NSMutableArray new];
     tab.accessibilityLabel = session.displayTitle;
     tab.accessibilityValue = session.attentionReason.length ? [NSString stringWithFormat:@"Needs attention, %@", session.attentionReason] : nil;
     if (session.attentionReason.length > 0) {
@@ -232,6 +334,8 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         dot.backgroundColor = UIColor.systemOrangeColor;
         dot.layer.cornerRadius = 3.5;
         [tab addSubview:dot];
+        [decorations addObject:dot];
+        tab.decorations = decorations;
         [NSLayoutConstraint activateConstraints:@[
             [dot.widthAnchor constraintEqualToConstant:7],
             [dot.heightAnchor constraintEqualToConstant:7],
@@ -250,6 +354,8 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : self.tintColor;
     [track addSubview:bar];
     [tab addSubview:track];
+    [decorations addObject:track];
+    tab.decorations = decorations;
     CGFloat fraction = state == 3 ? 1 : MAX(0.02, MIN(1, session.terminal.progressValue / 100.0));
     if (state == 3)
         bar.alpha = 0.5;
@@ -268,9 +374,8 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     tab.accessibilityValue = tab.accessibilityValue ? [NSString stringWithFormat:@"%@, %@", progress, tab.accessibilityValue] : progress;
 }
 
-- (void)select:(UIButton *)tab {
-    if (tab.tag >= 0 && (NSUInteger) tab.tag < self.sessions.count)
-        [self.delegate selectSession:self.sessions[(NSUInteger) tab.tag]];
+- (void)select:(TerminalSessionTab *)tab {
+    [self.delegate selectSession:tab.session];
 }
 
 - (void)add:(id)sender {
@@ -381,7 +486,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     cell.accessibilityLabel = [NSString stringWithFormat:@"%@%@", session.displayTitle,
                                session.attentionReason.length ? @", needs attention" : @""];
     cell.accessibilityValue = [@[status ?: @"", preview ?: @""] componentsJoinedByString:@", "];
-    cell.accessibilityTraits = session == self.active ? UIAccessibilityTraitSelected : UIAccessibilityTraitNone;
+    cell.accessibilityTraits = UIAccessibilityTraitButton | (session == self.active ? UIAccessibilityTraitSelected : 0);
     return cell;
 }
 

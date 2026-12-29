@@ -93,7 +93,6 @@ static void scheduleSigningExpiryNotification(void);
 @property (nonatomic) TerminalSession *activeSession;
 @property (readonly) Terminal *sessionTerminal;
 @property NSUInteger sessionCounter;
-@property int lastStartedPid;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
@@ -151,15 +150,21 @@ static void scheduleSigningExpiryNotification(void);
         NSString *message = [NSString stringWithFormat:@"could not boot"];
         NSString *subtitle = [NSString stringWithFormat:@"error code %d", bootError];
         if (bootError == _EINVAL)
-            subtitle = [subtitle stringByAppendingString:@"\n(try reinstalling the app, see release notes for details)"];
+            subtitle = [NSString stringWithFormat:@"Linux could not start (error %d). Install the newest build over this one. Do not delete Termios: that deletes your files.", bootError];
         if (bootError == _E2BIG)
             subtitle = @"The boot command is too long: with its arguments it must fit in 4096 bytes. Shorten it in Settings.";
+        if (bootError == _ENOSPC)
+            subtitle = @"There is no space left on this device to open the Linux file system. Nothing in it was changed. Free some space, then close Termios and open it again.";
         [self showMessage:message subtitle:subtitle];
         NSLog(@"boot failed with code %d", bootError);
     }
 #endif
 
     self.terminal = self.terminal;
+    __weak TerminalViewController *weakController = self;
+    self.termView.terminalTaken = ^{
+        [weakController terminalWasTaken];
+    };
     [self.termView becomeFirstResponder];
 
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -268,9 +273,21 @@ static const NSUInteger kMaximumSessions = 9;
 - (NSMutableArray<TerminalSession *> *)sessions {
     if (_sessions == nil) {
         _sessions = [NSMutableArray new];
-        [TerminalSessionRegistry registerGroup:_sessions];
+        [TerminalSessionRegistry registerGroup:_sessions window:self.sceneSession.persistentIdentifier];
     }
     return _sessions;
+}
+
+- (void)setSceneSession:(UISceneSession *)sceneSession {
+    _sceneSession = sceneSession;
+    if (_sessions != nil)
+        [TerminalSessionRegistry registerGroup:_sessions window:sceneSession.persistentIdentifier];
+}
+
+// The window's terminal went to another window: back to its own session.
+- (void)terminalWasTaken {
+    if (self.activeSession != nil && self.terminal != self.activeSession.terminal)
+        self.terminal = self.activeSession.terminal;
 }
 
 - (Terminal *)sessionTerminal {
@@ -279,6 +296,15 @@ static const NSUInteger kMaximumSessions = 9;
 
 // Called when the window connects and when its last session ends.
 - (void)startNewSession {
+#if !ISH_LINUX
+    // Without a file system nothing can start: viewDidLoad says why, and the
+    // saved screens stay for the next launch.
+    lock(&pids_lock);
+    BOOL booted = pid_get_task(1) != NULL;
+    unlock(&pids_lock);
+    if ([AppDelegate bootError] < 0 && !booted)
+        return;
+#endif
     if ([self restoreSavedSessions])
         return;
     // A new Linux system shows its setup screen before the first session.
@@ -308,6 +334,9 @@ static const NSUInteger kMaximumSessions = 9;
 
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid {
     NSMutableArray<TerminalSession *> *group = uuid ? [TerminalSessionRegistry groupContainingTerminalUUID:uuid] : nil;
+    // The session on screen when the window last said so may have ended since.
+    if (group.count == 0)
+        group = [TerminalSessionRegistry groupForWindow:self.sceneSession.persistentIdentifier];
     if (group.count == 0) {
         [self startNewSession];
         return;
@@ -315,6 +344,21 @@ static const NSUInteger kMaximumSessions = 9;
     if (_sessions != nil && _sessions != group)
         [TerminalSessionRegistry unregisterGroup:_sessions];
     _sessions = group;
+    [TerminalSessionRegistry registerGroup:group window:self.sceneSession.persistentIdentifier];
+    for (TerminalSession *session in group)
+        self.sessionCounter = MAX(self.sessionCounter, session.number);
+    // Sessions that ended while there was no window for them.
+    for (TerminalSession *session in [group copy]) {
+        if (!session.ended)
+            continue;
+        [session.terminal destroy];
+        [group removeObjectIdenticalTo:session];
+        [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
+    }
+    if (group.count == 0) {
+        [self openSessionPreparing:nil];
+        return;
+    }
     TerminalSession *active = group.firstObject;
     for (TerminalSession *session in group) {
         if ([session.terminal.uuid isEqual:uuid])
@@ -454,6 +498,27 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 }
 #endif
 
+#if !ISH_LINUX
+// The task that current still names on the main thread, for all windows: the
+// one that started it can be gone when it exits, and current must not outlive
+// it. Main thread only.
+static int lastStartedPid;
+
+static void remember_started_pid(int pid) {
+    lastStartedPid = pid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:ProcessExitedNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            if ([notification.userInfo[@"pid"] intValue] != lastStartedPid || lastStartedPid == 0)
+                return;
+            current = NULL; // it's been freed
+            lastStartedPid = 0;
+        }];
+    });
+}
+#endif
+
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = linux_setup_launch_command();
     if (command.count == 0) {
@@ -482,9 +547,12 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     [self setInitialWindowSizeForTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    // The session's standard streams hold the tty now, or nothing does.
+    lock(&ttys_lock);
+    tty_release(tty);
+    unlock(&ttys_lock);
     if (err < 0)
         return err;
-    tty_release(tty);
     // The user Set Up asked for, for login-as to create.
     linux_setup_write_request();
 
@@ -516,7 +584,7 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
         [self reloadSessionStrip];
         return err;
     }
-    self.lastStartedPid = pid;
+    remember_started_pid(pid);
 #else
     const char *argv_arr[command.count + 1];
     for (NSUInteger i = 0; i < command.count; i++)
@@ -607,8 +675,14 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     [self activateSession:session];
 }
 
+// The setup screen of a new Linux system is up: the first session opens when
+// it is done, as the user it makes. One opened behind it would run as root.
+- (BOOL)waitsForSetup {
+    return self.sessions.count == 0 && linux_setup_needed();
+}
+
 - (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory {
-    if (self.sessions.count >= kMaximumSessions)
+    if (self.sessions.count >= kMaximumSessions || self.waitsForSetup)
         return NO;
     self.pendingStartDirectory = directory;
     self.pendingStartCommand = command;
@@ -633,6 +707,8 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
 }
 
 - (void)addSession {
+    if (self.waitsForSetup)
+        return;
     if (self.sessions.count >= kMaximumSessions) {
         [self showMessage:@"Too many sessions" subtitle:[NSString stringWithFormat:@"Close one first; a window holds up to %lu.", (unsigned long) kMaximumSessions]];
         return;
@@ -973,7 +1049,17 @@ static const int kSnapshotScrollback = 2000;
 static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
 
 - (NSURL *)snapshotDirectory {
-    NSString *identifier = self.sceneSession.persistentIdentifier ?: @"default";
+    return [TerminalViewController snapshotDirectoryForWindow:self.sceneSession.persistentIdentifier ?: @"default"];
+}
+
++ (void)removeSavedScreensForWindow:(NSString *)identifier {
+    NSURL *directory = identifier.length > 0 ? [self snapshotDirectoryForWindow:identifier] : nil;
+    // Never the folder that holds the screens of all windows.
+    if (directory != nil && ![directory.lastPathComponent isEqualToString:@"terminal-snapshots"])
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+}
+
++ (NSURL *)snapshotDirectoryForWindow:(NSString *)identifier {
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
                                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"];
     identifier = [[identifier componentsSeparatedByCharactersInSet:allowed.invertedSet] componentsJoinedByString:@""];
@@ -1111,24 +1197,7 @@ static BOOL previousRunEndedUncleanly(void) {
         [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
         return;
     }
-    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
-    NSMutableArray *entries = [NSMutableArray new];
-    for (TerminalSession *session in self.sessions) {
-        NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
-        if (session.customTitle != nil)
-            entry[@"custom"] = @YES;
-        if (session.terminal.workingDirectory.length > 0)
-            entry[@"cwd"] = session.terminal.workingDirectory;
-        [entries addObject:entry];
-    }
-    NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
-    NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
-    // Screen contents: readable only while the phone is unlocked, and kept
-    // out of backups.
-    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
-    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
-
+    NSDataWritingOptions options = [self writeSessionIndex];
     UIApplication *application = UIApplication.sharedApplication;
     __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithName:@"Save terminal screens" expirationHandler:^{
         [application endBackgroundTask:task];
@@ -1148,7 +1217,9 @@ static BOOL previousRunEndedUncleanly(void) {
         NSURL *url = [self snapshotURLForSession:session];
         NSUInteger outputCount = session.terminal.outputCount;
         [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
-            session.savedOutputCount = outputCount;
+            // No screen from a page that is still loading: try again next time.
+            if (snapshot != nil)
+                session.savedOutputCount = outputCount;
             NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
             if (data.length > 0 && data.length <= kSnapshotLimit)
                 [data writeToURL:url options:options error:nil];
@@ -1158,6 +1229,30 @@ static BOOL previousRunEndedUncleanly(void) {
             }
         }];
     }
+}
+
+// The list of this window's sessions, which names their saved screens.
+// Returns the options to write those with.
+- (NSDataWritingOptions)writeSessionIndex {
+    NSURL *directory = self.snapshotDirectory;
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray *entries = [NSMutableArray new];
+    for (TerminalSession *session in self.sessions) {
+        NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
+        if (session.customTitle != nil)
+            entry[@"custom"] = @YES;
+        NSString *working = session.terminal.workingDirectory;
+        entry[@"cwd"] = working.length > 0 ? working : session.restoredDirectory;
+        [entries addObject:entry];
+    }
+    NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
+    NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
+    // Screen contents: readable only while the phone is unlocked, and kept
+    // out of backups.
+    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
+    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
+    return options;
 }
 
 // Opens the sessions saved by the previous run of this window, once per
@@ -1192,6 +1287,7 @@ static BOOL previousRunEndedUncleanly(void) {
 
     NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
     TerminalSession *active = nil;
+    NSMutableSet<NSString *> *kept = [NSMutableSet setWithObject:@"index.json"];
     for (id entry in [entries subarrayWithRange:NSMakeRange(0, MIN(entries.count, kMaximumSessions))]) {
         if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"id"] isKindOfClass:NSString.class])
             continue;
@@ -1221,12 +1317,25 @@ static BOOL previousRunEndedUncleanly(void) {
                 [opened.terminal restoreSnapshot:snapshot note:note];
         }];
         self.pendingStartDirectory = nil;
+        if (session == nil)
+            continue;
+        session.restoredDirectory = [entry[@"cwd"] isKindOfClass:NSString.class] ? entry[@"cwd"] : nil;
+        // The saved screen stays, as this session's, until its next save: the
+        // app can be ended again before that.
+        if (snapshot.length > 0 && [NSFileManager.defaultManager moveItemAtURL:url
+                toURL:[self snapshotURLForSession:session] error:nil])
+            [kept addObject:[self snapshotURLForSession:session].lastPathComponent];
         if ([entry[@"id"] isEqual:index[@"active"]])
             active = session;
     }
-    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
     if (active != nil)
         [self activateSession:active];
+    if (self.sessions.count > 0)
+        [self writeSessionIndex];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory.path error:nil]) {
+        if (![kept containsObject:name])
+            [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathComponent:name] error:nil];
+    }
     return self.sessions.count > 0;
 }
 
@@ -1253,10 +1362,6 @@ static BOOL previousRunEndedUncleanly(void) {
 #if !ISH_LINUX
 - (void)processExited:(NSNotification *)notif {
     int pid = [notif.userInfo[@"pid"] intValue];
-    if (pid == self.lastStartedPid) {
-        current = NULL; // it's been freed
-        self.lastStartedPid = 0;
-    }
     TerminalSession *session = [self sessionWithPid:pid];
     if (session == nil)
         return;
@@ -1271,7 +1376,7 @@ static BOOL previousRunEndedUncleanly(void) {
 #if ISH_LINUX
 - (void)kernelPanicked:(NSNotification *)notif {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"panik" message:notif.userInfo[@"message"] preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"k" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 #endif
@@ -1279,11 +1384,27 @@ static BOOL previousRunEndedUncleanly(void) {
 - (void)showMessage:(NSString *)message subtitle:(NSString *)subtitle {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:subtitle preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"k"
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        [self presentMessage:alert tries:20];
     });
+}
+
+// Over whatever screen is open, since a controller presents only one; and
+// after one that is just opening or closing, which would swallow the alert.
+- (void)presentMessage:(UIAlertController *)alert tries:(int)tries {
+    UIViewController *top = self;
+    while (top.presentedViewController != nil && !top.isBeingPresented && !top.presentedViewController.isBeingDismissed)
+        top = top.presentedViewController;
+    if ((top.isBeingPresented || top.presentedViewController != nil) && tries > 0) {
+        __weak TerminalViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (NSEC_PER_SEC / 10)), dispatch_get_main_queue(), ^{
+            [weakSelf presentMessage:alert tries:tries - 1];
+        });
+        return;
+    }
+    [top presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
@@ -1805,6 +1926,10 @@ static void scheduleSigningExpiryNotification(void) {
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    // The strip's height follows the text size.
+    if (![previousTraitCollection.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory])
+        [self reloadSessionStrip];
     // Hack to resolve a layering mismatch between the UI and preferences.
     if (@available(iOS 12.0, *)) {
         if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
@@ -2124,6 +2249,12 @@ static void scheduleSigningExpiryNotification(void) {
         self.composeView.translatesAutoresizingMaskIntoConstraints = NO;
     }
     TerminalComposeView *compose = self.composeView;
+    // A drag that has only just ended still holds the terminal's bottom edge.
+    if (self.frozenTerminalBottom != nil) {
+        self.frozenTerminalBottom.active = NO;
+        self.frozenTerminalBottom = nil;
+        self.termView.extensionBelow = 0;
+    }
     [self.view addSubview:compose];
     self.terminalAboveKeyboard.active = NO;
     [NSLayoutConstraint activateConstraints:@[

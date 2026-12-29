@@ -12,15 +12,29 @@
 # runs attacks.c natively as root (sudo): the host kernel as the oracle for
 # the expected answers. WORK=1 then runs work.sh (needs the network):
 # ordinary work as root and as the user. Exits non-zero when any check fails.
+# PREPARE=dir only builds the fixtures, into dir; FIXTURES=dir uses them (on a
+# Mac, which cannot build them).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=$(cd "$HERE/../.." && pwd)
 SRC=${SRC:-$PROJECT}
+fixtures="attacks raised raise-mem raise-race raise-share runas race"
+build_fixtures() {
+    for f in $fixtures; do
+        "$GUEST_CC" -O1 -static -Wall -Wextra -Werror -Wno-unused-function "$HERE/$f.c" -o "$1/$f"
+    done
+}
+GUEST_CC=${GUEST_CC:-$(command -v musl-gcc || true)}
+FIXTURES=${FIXTURES:-}
+test -n "$FIXTURES" || test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC)' >&2; exit 2; }
+if [ -n "${PREPARE:-}" ]; then
+    mkdir -p "$PREPARE"
+    build_fixtures "$PREPARE"
+    exit
+fi
 ISH_BIN=${ISH_BIN:?set ISH_BIN to the command-line runtime}
 FAKEFSIFY=${FAKEFSIFY:-$(dirname "$ISH_BIN")/tools/fakefsify}
-GUEST_CC=${GUEST_CC:-$(command -v musl-gcc || true)}
 TIMEOUT_S=${TIMEOUT_S:-600}
-test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC)' >&2; exit 2; }
 test -x "$ISH_BIN" || { echo "missing $ISH_BIN" >&2; exit 2; }
 test -x "$FAKEFSIFY" || { echo "missing $FAKEFSIFY" >&2; exit 2; }
 TMP=$(mktemp -d)
@@ -39,9 +53,11 @@ fi
 
 stage=$TMP/stage
 mkdir -p "$stage/ub/bin" "$stage/ub/src/tools" "$stage/ub/src/app/RootfsPatch.bundle/files/etc/profile.d"
-for f in attacks raised raise-mem raise-share runas race; do
-    "$GUEST_CC" -O1 -static -Wall -Wextra -Werror -Wno-unused-function "$HERE/$f.c" -o "$stage/ub/bin/$f"
-done
+if [ -n "$FIXTURES" ]; then
+    for f in $fixtures; do cp "$FIXTURES/$f" "$stage/ub/bin/"; done
+else
+    build_fixtures "$stage/ub/bin"
+fi
 cp "$HERE/guest.sh" "$HERE/work.sh" "$stage/ub/"
 cp -R "$SRC/tools/setup" "$SRC/tools/keep" "$SRC/tools/guest" "$SRC/tools/inbound" "$stage/ub/src/tools/"
 cp "$SRC/app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh" \
@@ -72,7 +88,7 @@ if [ "${NATIVE:-0}" = 1 ]; then
         echo 'native: some expectations differ from the host kernel'
         status=1
     fi
-    sudo umount /tmp/ub/mnt 2>/dev/null || true
+    sudo umount /tmp/ub/mnt /tmp/ub/nosuid /tmp/ub/noexec 2>/dev/null || true
     sudo rm -rf /tmp/ub /etc/ub-victim
 fi
 exit "$status"

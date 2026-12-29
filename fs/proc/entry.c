@@ -30,7 +30,14 @@ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat) {
     // Owned by the effective ids, as on Linux; a process that raised its ids
     // (a setuid program, sudo's command) belongs to root, so its memory and
     // descriptors stay closed to the user who started it.
-    if (task != NULL && !(task->group != NULL && task->group->not_dumpable)) {
+    // Its own descriptors stay open to the process itself.
+    const char *name = entry->meta->name;
+    if (task != NULL && current != NULL && task->group == current->group &&
+            (entry->meta == &proc_pid_fdinfo ||
+             (name != NULL && (strcmp(name, "fd") == 0 || strcmp(name, "fdinfo") == 0)))) {
+        stat->uid = current->fsuid;
+        stat->gid = current->fsgid;
+    } else if (task != NULL && !(task->group != NULL && task->group->not_dumpable)) {
         stat->uid = task->euid;
         stat->gid = task->egid;
     } // else the memset above will have initialized memory to zero, which is the root uid/gid
@@ -38,6 +45,9 @@ int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat) {
     unlock(&pids_lock);
 
     stat->inode = entry->meta->inode | entry->pid << 16 | (uint64_t) entry->fd << 48;
+    // Another process's directory is another file, also with the same number.
+    if (entry->meta == &proc_pid)
+        stat->inode = UINT64_C(1) << 47 | (uint64_t) entry->pid << 16 | (entry->pid_serial & 0xffff);
     return 0;
 }
 

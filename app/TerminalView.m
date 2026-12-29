@@ -18,6 +18,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestConsent.h"
 #import "ImportedFonts.h"
+#import "InboundFiles.h"
 #define HAVE_IMPORTED_FONTS 1
 #endif
 
@@ -387,10 +388,17 @@ static BOOL towardsStart(NSInteger direction) {
             self->_keyCommands = nil;
         });
     }];
-    [prefs observe:@[@"colorScheme", @"fontFamily", @"fontSize", @"theme", @"cursorStyle", @"blinkCursor", @"accent"]
+    [prefs observe:@[@"colorScheme", @"fontFamily", @"theme", @"cursorStyle", @"blinkCursor", @"accent"]
            options:0 owner:self usingBlock:^(typeof(self) self) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self _updateStyle];
+        });
+    }];
+    // A size chosen in Settings applies to every window, also to one whose
+    // size was pinched before; it would seem to do nothing there otherwise.
+    [prefs observe:@[@"fontSize"] options:0 owner:self usingBlock:^(typeof(self) self) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.overrideFontSize = 0;
         });
     }];
 
@@ -456,7 +464,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
             self.extensionBelow = 0;
         // The session left behind loses focus (a focus-out report, an
         // unfocused cursor).
-        if (_terminal != terminal && _terminal.loaded)
+        if (_terminal != terminal && _terminal.loaded && self.terminalInstalled)
             [_terminal.webView evaluateJavaScript:@"exports.setFocused(false); exports.clearSelection?.()" completionHandler:nil];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
@@ -475,13 +483,26 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
     [_terminal addObserver:self forKeyPath:@"applicationScroll" options:NSKeyValueObservingOptionInitial context:nil];
     [self installTerminalView];
+    // The page was told it lost the focus when it was left; a page that is
+    // still loading asks once it is ready.
+    if (_terminal.loaded)
+        [self syncTerminalRenderFocus];
 }
 
 - (void)installTerminalView {
     UIView *superview = self.terminal.webView.superview;
-    if (superview != nil) {
-        NSAssert(superview == self.scrollbarView, @"installing terminal that is already installed elsewhere");
+    if (superview == self.scrollbarView)
         return;
+    // A page has one place. A console terminal chosen in a second window
+    // moves there; without this both windows would stay blank.
+    for (UIView *view = superview; view != nil; view = view.superview) {
+        if ([view isKindOfClass:TerminalView.class]) {
+            TerminalView *other = (TerminalView *) view;
+            other.terminal = nil;
+            if (other.terminalTaken != nil)
+                other.terminalTaken();
+            break;
+        }
     }
 
     WKWebView *webView = _terminal.webView;
@@ -502,16 +523,19 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     self.scrollbarView.contentView = webView;
     [self.scrollbarView addSubview:webView];
-    _terminal.onScreen = YES;
+    // A session can be put on screen while the app is in the background, when
+    // the one before it ended. WebKit stops its page there, so its program
+    // must not wait for it; sceneWillEnterForeground: marks it shown.
+    UIWindowScene *scene = self.window.windowScene;
+    _terminal.onScreen = scene != nil ? scene.activationState != UISceneActivationStateBackground :
+        UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
 }
 
 - (void)uninstallTerminalView {
     // remove old terminal
     UIView *superview = _terminal.webView.superview;
-    if (superview != self.scrollbarView) {
-        NSAssert(superview == nil, @"uninstalling terminal that is installed elsewhere");
+    if (superview != self.scrollbarView)
         return;
-    }
 
     [_terminal.webView removeFromSuperview];
     _terminal.onScreen = NO;
@@ -701,6 +725,8 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     return [super becomeFirstResponder];
 }
 - (BOOL)resignFirstResponder {
+    // The key's release goes to whatever has the keyboard then.
+    self.capsLockHeld = NO;
     [self syncTerminalRenderFocus];
     return [super resignFirstResponder];
 }
@@ -734,6 +760,7 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     [self syncTerminalRenderFocus];
 }
 - (void)applicationWillResignActive:(NSNotification *)notif {
+    self.capsLockHeld = NO;
     self.terminalFocused = NO;
 }
 
@@ -761,6 +788,15 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
                        name:UIWindowDidResignKeyNotification
                      object:newWindow];
     }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    // Installed before there was a window, the terminal went by the app's
+    // state; now the window's own is known.
+    UIWindowScene *scene = self.window.windowScene;
+    if (scene != nil && self.terminalInstalled)
+        self.terminal.onScreen = scene.activationState != UISceneActivationStateBackground;
 }
 
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
@@ -1221,7 +1257,20 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark IME Input and Selection
 
 - (void)setMarkedText:(nullable NSString *)markedText selectedRange:(NSRange)selectedRange {
-    self.markedText = markedText;
+    // An emptied composition is over.
+    self.markedText = markedText.length > 0 ? markedText : nil;
+}
+
+// Sends text still being composed as it stands, and tells the keyboard that
+// the composition is over: a key of the key bar or a paste comes after it.
+- (void)commitMarkedText {
+    NSString *text = self.markedText;
+    if (text == nil)
+        return;
+    [self.inputDelegate textWillChange:self];
+    self.markedText = nil;
+    [self.inputDelegate textDidChange:self];
+    [self sendUserInput:[text dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 - (void)unmarkText {
@@ -1263,6 +1312,13 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark Keyboard Actions
 
 - (void)paste:(id)sender {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // Asked without reading the clipboard, so iOS shows no question of its own.
+    if (!UIPasteboard.generalPasteboard.hasStrings && !UIPasteboard.generalPasteboard.hasURLs) {
+        inbound_files_show_notice(@"The clipboard holds no text");
+        return;
+    }
+#endif
     [self pasteText:UIPasteboard.generalPasteboard.string];
 }
 
@@ -1293,9 +1349,10 @@ static BOOL consumeStickyKey(UIButton *key) {
     size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
     preview.length = previewLength;
     NSString *previewText = [[NSString alloc] initWithData:preview encoding:NSUTF8StringEncoding] ?: @"";
-    NSUInteger lines = [string componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet].count;
+    size_t lines = terminal_paste_lines(utf8.bytes, utf8.length);
     NSString *title = bracketed ? @"Paste Escape Characters?" :
-        lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
+        lines > 1 ? [NSString stringWithFormat:@"Paste %zu Lines?", lines] :
+        lines == 1 ? @"Paste 1 Line?" : @"Paste Control Characters?";
     NSString *message = [NSString stringWithFormat:@"%@\n\n%@", bracketed ?
                          @"The text holds escape characters, which could act as terminal commands; they will be left out." :
                          @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.",
@@ -1367,8 +1424,11 @@ static BOOL consumeStickyKey(UIButton *key) {
 }
 
 - (void)selectTerminalText:(UILongPressGestureRecognizer *)gesture {
-    if (!self.terminal.loaded)
+    if (!self.terminal.loaded) {
+        // The page went away under the finger; scrolling must come back.
+        [self updateApplicationScroll];
         return;
+    }
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
@@ -1796,6 +1856,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (struct rowcol)rowcolFromPoint:(CGPoint)point {
     CGSize sensitivity = self.actualFloatingCursorSensitivity;
+    // Not known until the page has loaded and told the size of a character.
+    if (sensitivity.width <= 0 || sensitivity.height <= 0 || !isfinite(point.x) || !isfinite(point.y))
+        return (struct rowcol) {};
     return (struct rowcol) {
         .row = (int) (-point.y / sensitivity.height),
         .col = (int) (point.x / sensitivity.width),
@@ -1818,7 +1881,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     for (int i = 0; i < abs(colDiff); i++) {
         [arrows appendString:[self.terminal arrow:colDiff > 0 ? 'C': 'D']];
     }
-    [self insertText:arrows];
+    // Not as typed text, which would take a latched Alt or Control.
+    if (arrows.length > 0)
+        [self sendString:arrows];
     self.floatingCursor = newPos;
 }
 
@@ -1909,7 +1974,7 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 // Sends bytes as they are, without the sticky modifiers and newline
 // translation insertText: applies to typed text.
 - (void)sendString:(NSString *)string {
-    self.markedText = nil;
+    [self commitMarkedText];
     NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length > 0)
         [self sendUserInput:data];
@@ -1945,7 +2010,9 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     // While another view in this one has the keyboard (the find field),
     // terminal keys must not take its arrows, Tab or Control keys; only the
     // Command shortcuts stay.
-    if (!self.isFirstResponder) {
+    // So it is while text is being composed (Chinese, Japanese, accents): the
+    // arrows, Tab, Return, and Escape belong to the list of candidates.
+    if (!self.isFirstResponder || self.markedText.length > 0) {
         NSMutableArray<UIKeyCommand *> *commands = [NSMutableArray new];
         for (UIKeyCommand *command in [self allKeyCommands]) {
             if (command.modifierFlags & UIKeyModifierCommand)

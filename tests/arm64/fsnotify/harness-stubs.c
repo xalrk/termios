@@ -10,6 +10,7 @@
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/poll.h"
 #include "fs/proc.h"
 
@@ -31,6 +32,19 @@ bool inode_in_use(struct mount *mount, ino_t ino) {
     return false;
 }
 
+void inode_name_gone(struct mount *mount, ino_t ino, ino_t dir, const char *name) {
+    (void) mount;
+    (void) ino;
+    (void) dir;
+    (void) name;
+}
+
+bool inode_gone_name(struct inode_data *inode, struct gone_name *out) {
+    (void) inode;
+    (void) out;
+    return false;
+}
+
 bool is_adhoc_fd(struct fd *fd) {
     (void) fd;
     return true;
@@ -40,6 +54,27 @@ void poll_wakeup(struct fd *fd, int events) {
     (void) fd;
     (void) events;
     atomic_fetch_add(&harness_poll_wakeups, 1);
+}
+
+// F_NOTIFY's signals: not part of these tests.
+void fd_async_note(struct fd *fd, int events) {
+    (void) fd;
+    (void) events;
+}
+
+int fd_async_set_directory(struct fd *fd, fd_t f, bool on) {
+    (void) fd;
+    (void) f;
+    (void) on;
+    return 0;
+}
+
+int fd_owner_set(struct fd *fd, int who, bool is_thread, bool force) {
+    (void) fd;
+    (void) who;
+    (void) is_thread;
+    (void) force;
+    return 0;
 }
 
 void proc_printf(struct proc_data *buf, const char *format, ...) {

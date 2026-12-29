@@ -23,6 +23,10 @@
 #include <unistd.h>
 
 #define PG 4096
+// The mapping starts two pages into the file, so that the first page past the
+// file's end is also the first of a page of 16 KB: a host with such pages
+// (the iPhone) has the rest of the file's last one as zeros.
+#define SKIP (2 * PG)
 static int fd;
 static char *p;  // the file mapped 16 pages; it is cut to 2 pages per case
 static volatile uint64_t counters[2];
@@ -36,7 +40,7 @@ static void on_bus(int sig, siginfo_t *info, void *context) {
     seen_code = info->si_code;
     seen_addr = (uintptr_t) info->si_addr;
     seen_pc = (uintptr_t) uc->uc_mcontext.pc;
-    if (ftruncate(fd, 16 * PG) != 0)
+    if (ftruncate(fd, SKIP + 16 * PG) != 0)
         _exit(3);
 }
 
@@ -154,7 +158,7 @@ static const struct {
 static int run_case(size_t i) {
     char *base = p;
     uintptr_t label = cases[i].label ? (uintptr_t) cases[i].label : (uintptr_t) adrp_code + ADRP_LDR_AT;
-    if (ftruncate(fd, 2 * PG) != 0) {
+    if (ftruncate(fd, SKIP + 2 * PG) != 0) {
         perror("ftruncate");
         return 1;
     }
@@ -195,11 +199,11 @@ int main(int argc, char **argv) {
     char path[512];
     snprintf(path, sizeof(path), "%s/fault-resume-file", argv[1]);
     fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || ftruncate(fd, 2 * PG) != 0) {
+    if (fd < 0 || ftruncate(fd, SKIP + 2 * PG) != 0) {
         perror("file");
         return 1;
     }
-    p = mmap(NULL, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    p = mmap(NULL, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, SKIP);
     if (p == MAP_FAILED || build_adrp_ldr(p + 2 * PG) != 0) {
         perror("mmap");
         return 1;

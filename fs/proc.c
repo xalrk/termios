@@ -4,6 +4,7 @@
 #include "kernel/fs.h"
 #include "fs/proc.h"
 #include "fs/path.h"
+#include "fs/poll.h"
 
 static int proc_lookup(const char *path, struct proc_entry *entry) {
     entry->meta = &proc_root;
@@ -54,18 +55,61 @@ found:
 
 extern const struct fd_ops procfs_fdops;
 
-static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int UNUSED(flags), int UNUSED(mode)) {
+// The tables of mounts are always readable, and poll as changed (POLLPRI and
+// POLLERR), once for each open file, after something was mounted or unmounted.
+// Lock order: mounts_fds_lock before a descriptor's poll_lock.
+static const struct fd_ops proc_mounts_fdops;
+static int proc_close(struct fd *fd);
+static atomic_uint mounts_changes;
+static lock_t mounts_fds_lock = LOCK_INITIALIZER;
+static struct list mounts_fds = LIST_INITIALIZER(mounts_fds);
+
+static int proc_mounts_poll(struct fd *fd) {
+    unsigned now = atomic_load(&mounts_changes);
+    return POLL_READ | (atomic_exchange(&fd->proc.mounts_seen, now) != now ? POLL_ERR | POLL_PRI : 0);
+}
+
+void proc_mounts_changed(void) {
+    atomic_fetch_add(&mounts_changes, 1);
+    lock(&mounts_fds_lock);
+    struct fd *fd;
+    list_for_each_entry(&mounts_fds, fd, proc.mounts_link)
+        poll_wakeup(fd, POLL_ERR | POLL_PRI);
+    unlock(&mounts_fds_lock);
+}
+
+static int proc_mounts_close(struct fd *fd) {
+    lock(&mounts_fds_lock);
+    list_remove(&fd->proc.mounts_link);
+    unlock(&mounts_fds_lock);
+    return proc_close(fd);
+}
+
+static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int flags, int UNUSED(mode)) {
     struct proc_entry entry = {0};
     int err = proc_lookup(path, &entry);
     if (err < 0)
         return ERR_PTR(err);
+    if ((flags & O_CREAT_) && (flags & O_EXCL_)) {
+        proc_entry_cleanup(&entry);
+        return ERR_PTR(_EEXIST);
+    }
     if (entry.meta->open != NULL && (err = entry.meta->open(&entry)) < 0) {
         proc_entry_cleanup(&entry);
         return ERR_PTR(err);
     }
-    struct fd *fd = fd_create(&procfs_fdops);
+    // Entries that are named by a function have no name here.
+    const char *name = entry.meta->name;
+    bool mounts = name != NULL && (strcmp(name, "mounts") == 0 || strcmp(name, "mountinfo") == 0);
+    struct fd *fd = fd_create(mounts ? &proc_mounts_fdops : &procfs_fdops);
     fd->proc.entry = entry;
     fd->proc.data.data = NULL;
+    if (mounts) {
+        lock(&mounts_fds_lock);
+        atomic_store(&fd->proc.mounts_seen, atomic_load(&mounts_changes));
+        list_add(&mounts_fds, &fd->proc.mounts_link);
+        unlock(&mounts_fds_lock);
+    }
     return fd;
 }
 
@@ -102,11 +146,13 @@ static int proc_fstat(struct fd *fd, struct statbuf *stat) {
     return proc_entry_stat(&fd->proc.entry, stat);
 }
 
-static int proc_refresh_data(struct fd *fd) {
+static int proc_refresh_data(struct fd *fd, off_t off) {
     mode_t_ mode = proc_entry_mode(&fd->proc.entry);
     if (S_ISDIR(mode))
         return _EISDIR;
     assert(S_ISREG(mode));
+    if (fd->proc.entry.meta->kept && off != 0 && fd->proc.data.data != NULL)
+        return 0;
 
     if (fd->proc.data.data == NULL) {
         fd->proc.data.capacity = 4096;
@@ -131,7 +177,7 @@ static off_t_ proc_seek(struct fd *fd, off_t_ off, int whence) {
         return (off_t_) position;
     }
 
-    int err = proc_refresh_data(fd);
+    int err = proc_refresh_data(fd, fd->offset);
     if (err < 0)
         return err;
 
@@ -148,7 +194,7 @@ static ssize_t proc_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
         return fd->proc.entry.meta->pread(&fd->proc.entry, &data, off);
     }
     
-    int err = proc_refresh_data(fd);
+    int err = proc_refresh_data(fd, off);
     if (err < 0)
         return err;
 
@@ -234,6 +280,14 @@ const struct fd_ops procfs_fdops = {
     .lseek = proc_seek,
     .readdir = proc_readdir,
     .close = proc_close,
+};
+
+static const struct fd_ops proc_mounts_fdops = {
+    .pread = proc_pread,
+    .pwrite = proc_pwrite,
+    .lseek = proc_seek,
+    .poll = proc_mounts_poll,
+    .close = proc_mounts_close,
 };
 
 static ssize_t proc_readlink(struct mount *UNUSED(mount), const char *path, char *buf, size_t bufsize) {
