@@ -832,6 +832,10 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
     if (one && total > RW_MESSAGE_MAX_)
         return _EMSGSIZE;
     size_t limit = write && !positional && (fd->flags & O_APPEND_) && S_ISREG(fd->type) ? RW_APPEND_CHUNK_ : RW_CHUNK_;
+    // No more than its size comes out of a pipe at once: the rest of a large
+    // buffer need not be looked at for each of many small pieces.
+    if (!write && total > PAGE_SIZE && fd_pipe(fd) != NULL)
+        limit = (size_t) pipe_get_capacity(fd_pipe(fd));
     size_t chunk = total < limit || one ? total : limit;
     char *buf = malloc(chunk ? chunk : 1);
     if (buf == NULL)

@@ -8,9 +8,32 @@ struct real_poll {
 
 struct poll {
     struct list poll_fds;
+    // The host's poller: -1 in the set of a poll or select none of whose
+    // members has a host descriptor.
     struct real_poll real;
+    // Threads in poll_wait, and what they are told with (fs/poll.c). A thread
+    // sleeps on a condition of its own, for which nothing has to be made,
+    // unless a member has a host descriptor: then it sleeps in the host's
+    // poller, and what this kernel has to say goes through notify_pipe.
+    int waiters;
+    struct list waiting;
+    int host_waiters; // those of them asleep in the host's poller
+    bool notified;    // there is a byte in notify_pipe
+    // -1 until a thread first sleeps in the host's poller. An epoll then keeps
+    // it: a program with one waits again and again, and making and closing the
+    // pipe took longer than the rest of a wait. That costs the host two
+    // descriptors for each epoll in use with sockets or host files. The set
+    // of a poll or select is gone after the call and borrows the pipe its
+    // thread keeps for futexes.
     int notify_pipe[2];
-    int waiters; // if nonzero, notify_pipe exists
+    bool for_call; // the set of a poll or select, only this thread's
+#ifdef __APPLE__
+    // Set for good once the epoll is a member of another with EPOLLET
+    // (poll_tell_arrivals in fs/poll.c), and how often its members have had
+    // news since.
+    bool tells_arrivals;
+    atomic_uint arrivals;
+#endif
 
     // This is used to solve the race/UaF described here: https://lwn.net/Articles/520012/
     // thread 1: calls poll_wait, real_poll_wait returns an event with a pointer to a poll_fd
@@ -63,6 +86,9 @@ struct poll_fd {
     // poll_wakeup walks fd->poll_fds under fd->poll_lock, so the tty input
     // thread would race the free and crash. Written under poll->lock.
     bool oneshot_fired;
+#ifdef __APPLE__
+    unsigned arrivals; // of an epoll that is the member, when last looked at
+#endif
     // A file without a poll operation (Linux DEFAULT_POLLMASK): a host fd
     // the host poller cannot watch (see host_fd_unpollable_by_type in
     // fs/poll.c), or an emulated fd whose ops have no poll (procfs, tmpfs).
@@ -101,6 +127,9 @@ struct poll_event {
     int types;
 };
 struct poll *poll_create(void);
+// The set of one poll or select: only the thread that made it waits on it. It
+// has no host descriptor of its own before a member needs one.
+struct poll *poll_create_for_call(void);
 // Registrations are keyed on the (guest fd number, struct fd) pair to match
 // Linux epoll semantics; fd_no is the guest fd number the caller used.
 bool poll_has_fd(struct poll *poll, struct fd *fd, int fd_no);
@@ -122,6 +151,20 @@ int poll_add_nested(struct poll *poll, struct fd *fd, int fd_no, int types, unio
 // generate a new edge-triggered notification.
 // please do not call this while holding any locks you would acquire in your poll operation
 void poll_wakeup(struct fd *fd, int events);
+// Wakes the waiters of poll for another look at its members. poll->lock held.
+void poll_notify_locked(struct poll *poll);
+// Between two looks at what another thread is about to change.
+static inline void spin_pause(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("isb");
+#elif defined(__x86_64__)
+    __asm__ volatile("pause");
+#endif
+}
+// Before a sleep on cond: looks for a few microseconds, if that has paid
+// lately, whether a notify comes after the seen ones (cond->notified, taken
+// before the caller last looked at what it waits for). Call it with no lock.
+bool spin_for_notify(cond_t *cond, unsigned long seen);
 // Waits for events on the fds in this poll, and calls the callback for each one found.
 // Returns the number of times the callback returned 1, or negative for error.
 typedef int (*poll_callback_t)(void *context, int types, union poll_fd_info info);

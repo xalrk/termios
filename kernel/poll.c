@@ -83,7 +83,7 @@ static dword_t select_sets(fd_t nfds, char *sets, addr_t readfds_addr, addr_t wr
            timeout_addr, timeout_addr ? timeout_addr->tv_sec : 0,
            timeout_addr ? timeout_addr->tv_nsec : 0);
 
-    struct poll *poll = poll_create();
+    struct poll *poll = poll_create_for_call();
     if (IS_ERR(poll))
         return PTR_ERR(poll);
 
@@ -219,7 +219,7 @@ static dword_t poll_entries(addr_t fds, dword_t nfds, struct timespec *timeout, 
     if (fds != 0 || nfds != 0)
         if (user_read(fds, polls, sizeof(struct pollfd_) * nfds))
             return _EFAULT;
-    struct poll *poll = poll_create();
+    struct poll *poll = poll_create_for_call();
     if (IS_ERR(poll))
         return PTR_ERR(poll);
 
