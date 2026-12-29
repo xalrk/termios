@@ -32,6 +32,7 @@ run_fixture "1: attacks of an ordinary user" "$B/attacks"
 
 # 2. /proc/PID/mem opened before the raise.
 run_fixture "2: /proc/PID/mem across a raise" "$B/raise-mem" /tmp/ub/suid
+run_fixture "2r: writes that race the raise" "$B/raise-race" /tmp/ub/suid
 
 # 3. A shared descriptor table and fs across a raise.
 echo secret > /tmp/ub/secret && chmod 600 /tmp/ub/secret

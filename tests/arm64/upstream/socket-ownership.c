@@ -14,6 +14,7 @@
 #include "kernel/calls.h"
 #include "kernel/resource.h"
 #include "fs/fd.h"
+#include "fs/poll.h"
 #include "fs/real.h"
 #include "fs/sock.h"
 #include "fs/netlink.h"
@@ -167,9 +168,9 @@ static void constructor_rollback(bool pipe_case, bool second_failure, bool repla
     int result = pipe_case ? sys_pipe2(1, O_NONBLOCK_) :
         sys_socketpair(AF_LOCAL_, SOCK_STREAM_, 0, 1);
     reuse_install = 0;
-    assert(result == (second_failure ? _EMFILE : _EFAULT) && installs == 2 && raw_count == 2);
+    assert(result == (second_failure ? _EMFILE : _EFAULT) && installs == 2 && raw_count == (pipe_case ? 0 : 2));
     end();
-    for (int i = 0; i < 2; i++) assert(fcntl(raw[i], F_GETFD) == -1 && errno == EBADF);
+    for (int i = 0; i < raw_count; i++) assert(fcntl(raw[i], F_GETFD) == -1 && errno == EBADF);
     assert(f_get(replacement_num) == replacement && atomic_load(&replacement->refcount) == 1);
     assert(bit_test(replacement_num, current->files->cloexec));
     assert(fcntl(replacement->real_fd, F_GETFD) >= 0 && !(fd_getflags(replacement) & O_NONBLOCK_));
@@ -182,12 +183,19 @@ static void constructor_rollback(bool pipe_case, bool second_failure, bool repla
     }
     assert(!f_close(replacement_num));
 }
+// A guest pipe has no host descriptors to count. The read end sees whether
+// the write end was closed.
+static void one_end_left(struct fd *read_end) {
+    assert(raw_count == 0 && read_end->ops->poll(read_end) == POLL_HUP);
+}
 static void same_object_rollback(bool pipe_case, bool second_failure) {
     begin(second_failure ? 1 : 8, 0); reuse_install = 3;
     assert((pipe_case ? sys_pipe2(1, 0) : sys_socketpair(AF_LOCAL_, SOCK_STREAM_, 0, 1)) ==
         (second_failure ? _EMFILE : _EFAULT));
     reuse_install = 0;
-    assert(installs == 2 && raw_count == 2 && closes[0] == 0 && closes[1] == 1);
+    assert(installs == 2);
+    if (pipe_case) one_end_left(original[0]);
+    else assert(raw_count == 2 && closes[0] == 0 && closes[1] == 1);
     assert(f_get(replacement_num) == original[0] && replacement == original[0]);
     assert(atomic_load(&replacement->refcount) == 1);
     assert(bit_test(replacement_num, current->files->cloexec));
@@ -200,7 +208,9 @@ static void changed_table_rollback(bool pipe_case) {
     reuse_install = 0;
     // The old-table publication was rolled back, not the copied publication.
     assert(f_get(0) == original[0] && atomic_load(&original[0]->refcount) == 1);
-    assert(!f_get(1) && closes[0] == 0 && closes[1] == 1);
+    assert(!f_get(1));
+    if (pipe_case) one_end_left(original[0]);
+    else assert(closes[0] == 0 && closes[1] == 1);
     assert(atomic_load(&current->files->refcount) == 1);
     assert(!f_close(0)); end();
 }
@@ -286,7 +296,7 @@ static void normal_pairs(void) {
     a = f_get(sv[0]); b = f_get(sv[1]); assert(a && b);
     assert(fd_getflags(a) & O_NONBLOCK_); assert(fd_getflags(b) & O_NONBLOCK_);
     assert(bit_test(sv[0], current->files->cloexec) && bit_test(sv[1], current->files->cloexec));
-    assert(write(b->real_fd, "p", 1) == 1 && read(a->real_fd, &byte, 1) == 1 && byte == 'p');
+    assert(b->ops->write(b, "p", 1) == 1 && a->ops->read(a, &byte, 1) == 1 && byte == 'p');
     assert(!f_close(sv[0]) && !f_close(sv[1])); end();
 }
 static void accept_errors(void) {

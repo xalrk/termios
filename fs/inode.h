@@ -22,6 +22,7 @@ struct inode_data {
     // protected by inodes_lock. While it is not zero, the file cannot be
     // opened for writing or truncated by name (ETXTBSY), as on Linux.
     unsigned executing;
+    unsigned writers; // descriptors open for writing (fs/generic.c), same lock
 
     lock_t lock;
 };
@@ -87,6 +88,7 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block, bool ofd, struc
 
 // locks the inode internally
 void file_lock_remove_owned_by(struct fd *fd, void *owner);
+void file_lock_move_owned_by(struct fd *fd, void *owner, void *new_owner);
 
 // flock(2) for a file whose file system has no flock (fs/lock.c), and the
 // release of its lock at the last close of the open file description.

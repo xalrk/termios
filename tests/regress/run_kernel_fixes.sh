@@ -5,7 +5,13 @@
 # lane, on the fakefs at ROOTFS). A fixture passes when it exits 0 and prints
 # its exact marker line on stdout. Host-linked fixtures link the build's
 # libraries (headers from HOST_SRC, default this tree). With RESULTS set, one
-# "label|lane|ok-or-FAIL" line per run is appended there.
+# "label|lane|ok-or-FAIL" line per run is appended there. ONLY, a regular
+# expression, picks fixtures by name.
+#
+# A Mac can neither build the guest fixtures nor run them natively. With
+# PREPARE=1 on Linux this script only builds them, runs their native lane, and
+# leaves both the programs and what they printed in FIXTURES; with FIXTURES
+# alone it takes them from there and runs the other lanes (run_darwin.sh).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -18,13 +24,19 @@ HOST_SRC="${HOST_SRC:-$PROJECT}"
 if [ -z "${GUEST_CC:-}" ]; then
     GUEST_CC=$(command -v musl-gcc || true)
 fi
-test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC to a static-capable C compiler)' >&2; exit 1; }
+PREPARE="${PREPARE:-}"
+FIXTURES="${FIXTURES:-}"
+if [ -n "$PREPARE" ]; then
+    mkdir -p "${FIXTURES:?set FIXTURES to a directory}/bin" "$FIXTURES/native"
+fi
+prebuilt() { [ -n "$FIXTURES" ] && [ -z "$PREPARE" ]; }
+prebuilt || test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC to a static-capable C compiler)' >&2; exit 1; }
 TIMEOUT_S="${TIMEOUT_S:-60}"
 EINTR_TIMEOUT_S="${EINTR_TIMEOUT_S:-900}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-test "$(uname -m)" = aarch64 || { echo 'native AArch64 oracle required' >&2; exit 1; }
-test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
+prebuilt || test "$(uname -m)" = aarch64 || { echo 'native AArch64 oracle required' >&2; exit 1; }
+test -n "$PREPARE" || test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
 # The realfs root's host path contains "minis": release builds used to print
 # bind-mount diagnostics for such paths (regress_fd_path checks stderr).
 ROOT="$TMP/minis-root"
@@ -34,9 +46,24 @@ mkdir -p "$ROOT/tmp" "$ROOT/proc"
 "$CC" -O2 -Wall "$HERE/host_block_sigusr1.c" -o "$TMP/block-sigusr1"
 failed=0
 
+wanted() { [ -z "${ONLY:-}" ] || [[ "$1" =~ $ONLY ]]; }
+
+# from_fixtures <name>: the program made on Linux, if this run uses those.
+from_fixtures() {
+    prebuilt || return 1
+    cp "$FIXTURES/bin/$1" "$ROOT/$1"
+}
+
+to_fixtures() {
+    if [ -n "$PREPARE" ]; then cp "$ROOT/$1" "$FIXTURES/bin/"; fi
+}
+
 build() {
     local name=$1; shift
+    wanted "$name" || return 0
+    from_fixtures "$name" && return
     "$GUEST_CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$ROOT/$name"
+    to_fixtures "$name"
 }
 
 # build_glibc <output name> <fixture> static|dynamic: the same fixture against
@@ -44,8 +71,19 @@ build() {
 build_glibc() {
     local out=$1 name=$2 mode=$3
     local flags=()
+    wanted "$name" || return 0
+    from_fixtures "$out" && return
     [ "$mode" = static ] && flags=(-static)
     "$CC" -O0 -Wall -pthread "${flags[@]}" "$HERE/$name.c" -o "$ROOT/$out"
+    to_fixtures "$out"
+}
+
+now_ms() {
+    if [ "$(uname)" = Darwin ]; then
+        perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
+    else
+        echo $(($(date +%s%N) / 1000000))
+    fi
 }
 
 result() {
@@ -56,12 +94,20 @@ result() {
 # the build's libraries and run it on the host.
 host_check() {
     local name=$1 marker=$2; shift 2
-    local defs=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1) wraps=() symbol status=0
+    local defs=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1) wraps=(-pthread) libs symbol status=0
+    if [ -n "$PREPARE" ] || ! wanted "$name"; then return 0; fi
+    libs=("$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a")
+    if [ "$(uname)" = Darwin ]; then
+        # Apple's linker cannot put a test's function in the place of another.
+        if [ "$#" != 0 ]; then echo "skip $name (host, needs --wrap)"; return; fi
+        defs+=(-D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE)
+    else
+        libs=(-Wl,--start-group "${libs[@]}" -Wl,--end-group -lrt)
+    fi
     if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then defs+=(-DISH_JIT=1); fi
     for symbol in "$@"; do wraps+=("-Wl,--wrap=$symbol"); done
-    if ! "$CC" -O2 -Wall "${defs[@]}" -I"$HOST_SRC" -I"$BUILD_DIR" -pthread "$HERE/$name.c" "${wraps[@]}" \
-            -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" \
-            -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/$name" > "$TMP/$name.build" 2>&1; then
+    if ! "$CC" -O2 -Wall "${defs[@]}" -I"$HOST_SRC" -I"$BUILD_DIR" "$HERE/$name.c" "${wraps[@]}" \
+            "${libs[@]}" -lm -ldl -lsqlite3 -o "$TMP/$name" > "$TMP/$name.build" 2>&1; then
         echo "FAIL $name (host, does not build)"; cat "$TMP/$name.build"; failed=1
         result "$name" host FAIL
         return
@@ -88,9 +134,16 @@ check() {
     local name=$1 marker=$2; shift 2
     local label="$name${*:+ $*}"
     local lane status log start ms
+    wanted "$name" || return 0
     for lane in ${LANES:-native guest}; do
         log="$TMP/$name-$lane.log"
         local cmd=("$ROOT/$name" "$@")
+        if [ "$lane" = native ] && prebuilt; then
+            [ -z "${SAME_AS_NATIVE:-}" ] || cp "$FIXTURES/native/$name.log" "$log"
+            continue
+        elif [ "$lane" != native ] && [ -n "$PREPARE" ]; then
+            continue
+        fi
         case "$lane" in
             guest) cmd=("$ISH_BIN" -r "$ROOT" "/$name" "$@") ;;
             guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$ROOT" "/$name" "$@") ;;
@@ -104,9 +157,10 @@ check() {
                 cmd=("$ISH_BIN" -f "$ROOTFS" "/tmp/kernel-fixes/$name" "$@") ;;
         esac
         status=0
-        start=$(date +%s%N)
+        start=$(now_ms)
         timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2> "$log.err" || status=$?
-        ms=$(( ($(date +%s%N) - start) / 1000000 ))
+        ms=$(($(now_ms) - start))
+        if [ -n "$PREPARE" ] && [ -n "${SAME_AS_NATIVE:-}" ]; then cp "$log" "$FIXTURES/native/$name.log"; fi
         local same=1 clean=1
         if [ -n "${SAME_AS_NATIVE:-}" ] && [ "$lane" != native ] &&
                 ! cmp -s "$TMP/$name-native.log" "$log"; then
@@ -188,7 +242,8 @@ check regress_signal_thread 'signal-thread: 0 failure(s)'
 
 # Signals against blocking calls: iSH must print what the host prints.
 build regress_signal_eintr
-if ! diff "$HERE/regress_signal_eintr.expected" - < <("$ROOT/regress_signal_eintr" 2>/dev/null) > "$TMP/eintr-expected.diff"; then
+if ! prebuilt && wanted regress_signal_eintr &&
+        ! diff "$HERE/regress_signal_eintr.expected" - < <("$ROOT/regress_signal_eintr" 2>/dev/null) > "$TMP/eintr-expected.diff"; then
     echo "note: this host differs from the recorded arm64 Alpine output:"
     cat "$TMP/eintr-expected.diff"
 fi
@@ -238,12 +293,20 @@ LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 fa
 # host address space beyond what it uses at rest, and reserve 3 GiB.
 build regress_prot_none_reserve
 check regress_prot_none_reserve 'prot-none-reserve: 0 failure(s)'
-"$ISH_BIN" -r "$ROOT" /regress_prot_none_reserve wait > /dev/null 2>&1 &
-ish_pid=$!
-sleep 1
-rest_kb=$(awk '/^VmSize:/ { print $2 }' "/proc/$ish_pid/status" 2>/dev/null || echo 0)
-wait "$ish_pid" || true
-if [ "${rest_kb:-0}" -gt 0 ]; then
+# Only Linux has such a limit, and only there does /proc give the size at rest.
+on_linux=
+if [ -z "$PREPARE" ] && [ "$(uname)" = Linux ]; then on_linux=1; fi
+rest_kb=0
+if [ -n "$on_linux" ] && wanted regress_prot_none_reserve; then
+    "$ISH_BIN" -r "$ROOT" /regress_prot_none_reserve wait > /dev/null 2>&1 &
+    ish_pid=$!
+    sleep 1
+    rest_kb=$(awk '/^VmSize:/ { print $2 }' "/proc/$ish_pid/status" 2>/dev/null || echo 0)
+    wait "$ish_pid" || true
+fi
+if [ -z "$on_linux" ] || ! wanted regress_prot_none_reserve; then
+    :
+elif [ "${rest_kb:-0}" -gt 0 ]; then
     echo "iSH at rest: ${rest_kb} KiB of host address space"
     AS_LIMIT_KB=$((rest_kb + 1048576)) LANES=guest-as-limit \
         check regress_prot_none_reserve 'prot-none-reserve: 0 failure(s)'
@@ -331,6 +394,7 @@ LANES='native guest guest-fakefs' check regress_group_exit 'group-exit: 0 failur
 # threads spin in guest code (cases 3 and 4) hangs under iSH. Record where
 # iSH's host threads and each guest task are after 20 s.
 for spin_case in 3 4; do
+    if [ -z "$on_linux" ] || ! wanted regress_group_exit; then break; fi
     ISH_SYSTRACE=1 "$ISH_BIN" -r "$ROOT" /regress_group_exit "$spin_case" > "$TMP/group-exit-$spin_case.log" 2> "$TMP/group-exit-$spin_case.trace" &
     probe_pid=$!
     for _ in $(seq 1 20); do kill -0 "$probe_pid" 2> /dev/null || break; sleep 1; done
@@ -346,8 +410,14 @@ for spin_case in 3 4; do
     fi
     wait "$probe_pid" 2> /dev/null || true
 done
-if command -v go > /dev/null; then
+if ! wanted regress_go_exit; then
+    :
+elif prebuilt && [ -e "$FIXTURES/bin/regress_go_exit" ]; then
+    build regress_go_exit
+    EXPECT_STATUS=1 LANES='guest guest-fakefs' check regress_go_exit 'go-exit: exiting with 1'
+elif ! prebuilt && command -v go > /dev/null; then
     (cd "$HERE" && CGO_ENABLED=0 GOARCH=arm64 go build -o "$ROOT/regress_go_exit" regress_go_exit.go)
+    to_fixtures regress_go_exit
     EXPECT_STATUS=1 LANES='native guest guest-fakefs' check regress_go_exit 'go-exit: exiting with 1'
 else
     echo 'note: no Go toolchain; the Go exit-status check did not run'
@@ -689,6 +759,25 @@ host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# Extended attributes in that database: upgrades, rebuilds, a full disk.
+host_check host_fakefs_xattr fakefs-xattr-ok
+# And in root archives, imported and exported.
+if [ -n "$PREPARE" ] || ! wanted fakefs_xattr_archive; then
+    :
+elif bash "$HERE/fakefs_xattr_archive.sh" "$BUILD_DIR/tools/fakefsify"; then
+    echo "ok   fakefs_xattr_archive (host)"
+    result fakefs_xattr_archive host ok
+else
+    echo "FAIL fakefs_xattr_archive (host)"; failed=1
+    result fakefs_xattr_archive host FAIL
+fi
+# What Linux answers at the edges of its calls: processes, memory, files,
+# mounts, extended attributes, signals about descriptors, pipes, mappings changed by
+# many threads, and what a Darwin host does otherwise.
+for edges in process memory files mounts xattrs signals pipes speed review darwin mem2; do
+    build "edges_$edges"
+    LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
+done
 # With no folder mounted, fakefs operations skip the mounted-folder table.
 host_check host_fakefs_nobind fakefs-nobind-ok pthread_rwlock_rdlock
 # A mount point is mounted, for the guest, from the moment its link exists.
@@ -698,13 +787,18 @@ host_check host_bind_mount_link bind-mount-link-ok symlinkat
 host_check host_vdso_private vdso-private-ok
 # A reader behind a retrying writer waits about a millisecond of time, not a
 # number of pauses that timer coalescing stretches.
-host_check host_reader_pause reader-pause-ok
+if [ "$(uname)" = Darwin ]; then
+    echo 'skip host_reader_pause (host, sets the timer slack of Linux)'
+else
+    host_check host_reader_pause reader-pause-ok
+fi
 # getsockopt(SO_ERROR) of a socket XNU took away (host EBADF): ECONNRESET.
 host_check host_sock_so_error sock-so-error-ok getsockopt
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
-if [ -d "${ROOTFS:-}" ]; then
-    if ISH_BIN="$ISH_BIN" ROOTFS="$ROOTFS" GUEST_CC="$GUEST_CC" bash "$HERE/run_fakefs_meta.sh"; then
+build regress_fakefs_meta -O1
+if [ -z "$PREPARE" ] && [ -d "${ROOTFS:-}" ] && wanted regress_fakefs_meta; then
+    if ISH_BIN="$ISH_BIN" ROOTFS="$ROOTFS" FIXTURE="$ROOT/regress_fakefs_meta" bash "$HERE/run_fakefs_meta.sh"; then
         result fakefs_meta guest-fakefs ok
     else
         echo "FAIL run_fakefs_meta.sh"

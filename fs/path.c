@@ -1,6 +1,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include "kernel/calls.h"
 #include "fs/path.h"
 #include "misc.h"
@@ -11,35 +12,48 @@
 // which answers EEXIST or ENOENT (or opens the existing file). In a sticky
 // directory (S_ISVTX, such as /tmp) only the owner of the entry or of the
 // directory may remove it or rename it, or replace it by a rename.
+// On a read-only mount nobody creates or removes anything: EROFS, which Linux
+// finds before it looks at write permission on the directory, for root too.
 static int check_parent_write(const char *path, int flags) {
-    if (superuser())
-        return 0;
     const char *slash = strrchr(path, '/');
     if (slash == NULL)
         return 0; // the root itself
+    char parent[MAX_PATH];
+    size_t len = slash - path;
+    memcpy(parent, path, len);
+    parent[len] = '\0';
+    struct mount *at, *mount = mount_lookup(parent, &at);
+    bool writable = mount_writable(at);
+    mount_release(at);
+    if (writable && fs_superuser()) {
+        mount_release(mount);
+        return 0;
+    }
     int want = flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE);
     char buf[MAX_PATH];
     struct statbuf stat, entry;
-    struct mount *mount;
     strcpy(buf, path);
-    mount = find_mount_and_trim_path(buf);
-    bool exists = mount->fs->stat(mount, buf, &entry) >= 0;
-    mount_release(mount);
-    if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE))
+    struct mount *entry_mount = find_mount_and_trim_path(buf);
+    bool exists = entry_mount->fs->stat(entry_mount, buf, &entry) >= 0;
+    mount_release(entry_mount);
+    if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE) && exists != (want == N_PARENT_DIR_REMOVE)) {
+        mount_release(mount);
         return 0;
-    size_t len = slash - path;
-    memcpy(buf, path, len);
-    buf[len] = '\0';
-    mount = find_mount_and_trim_path(buf);
-    int err = mount->fs->stat(mount, buf, &stat);
+    }
+    int err = mount->fs->stat(mount, parent, &stat);
     mount_release(mount);
     if (err < 0)
         return err;
-    err = access_check(&stat, AC_W | AC_X);
+    err = access_check(&stat, AC_X);
+    if (err < 0)
+        return err;
+    if (!writable)
+        return _EROFS;
+    err = access_check(&stat, AC_W);
     if (err < 0)
         return err;
     if ((want & N_PARENT_DIR_REMOVE) && exists && (stat.mode & S_ISVTX) &&
-            current->euid != entry.uid && current->euid != stat.uid)
+            current->fsuid != entry.uid && current->fsuid != stat.uid)
         return _EPERM;
     return 0;
 }
@@ -66,13 +80,66 @@ static int may_follow_link(struct mount *mount, const char *link_path) {
         return 0;
     if (mount->fs->stat(mount, link_path, &link) < 0)
         return 0;
-    if (link.uid == current->euid || link.uid == dir.uid)
+    if (link.uid == current->fsuid || link.uid == dir.uid)
         return 0;
     return _EACCES;
 }
 
+// Linux's limits on one name and on the links followed in one walk.
+#define COMPONENT_MAX 255
+#define MAX_SYMLINKS 40
+
+// A link of /proc that names an open file rather than a path.
+static bool is_magic_link(struct mount *mount, const char *path) {
+    if (mount->fs != &procfs)
+        return false;
+    const char *name = strrchr(path, '/');
+    if (name == NULL)
+        return false;
+    name++;
+    return strstr(path, "/fd/") != NULL || strcmp(name, "exe") == 0 || strcmp(name, "cwd") == 0 ||
+        strcmp(name, "root") == 0;
+}
+
+// Whether two normalized paths are on the same mount.
+static bool same_mount(const char *a, const char *b) {
+    char buf[MAX_PATH];
+    strcpy(buf, a);
+    struct mount *first = mount_find(buf);
+    strcpy(buf, b);
+    struct mount *second = mount_find(buf);
+    bool same = first == second;
+    mount_release(first);
+    mount_release(second);
+    return same;
+}
+
+__thread int path_link_pid, path_link_fd;
+
+// Whether a link of /proc, the last of a path, names a file that cannot be
+// found by the link's text; then says which in path_link_pid.
+static bool ends_at_open_file(struct mount *mount, const char *path, const char *target) {
+    if (mount->fs != &procfs || (target[0] == '/' && strncmp(target, "/memfd:", 7) != 0))
+        return false;
+    int pid, tid, n, end = 0;
+    if (sscanf(path, "/%d/task/%d/fd/%d%n", &pid, &tid, &n, &end) == 3)
+        pid = tid;
+    else if (sscanf(path, "/%d/fd/%d%n", &pid, &n, &end) != 2)
+        return false;
+    if (path[end] != '\0')
+        return false;
+    path_link_pid = pid;
+    path_link_fd = n;
+    return true;
+}
+
 static int __path_normalize(const char *at_path, const char *path, char *out,
-        int flags, int levels, const char *root_path) {
+        int flags, const char *root_path) {
+    char expanded[MAX_PATH];
+    int levels = 0;
+    path_link_pid = 0;
+    const char *start = at_path != NULL ? at_path : "";
+restart:;
     // you must choose one
     if (flags & N_SYMLINK_FOLLOW)
         assert(!(flags & N_SYMLINK_NOFOLLOW));
@@ -99,6 +166,19 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
     while (*p == '/')
         p++;
 
+    // A search goes through the directory it starts in too (root may enter
+    // any).
+    if (at_path != NULL && *p != '\0' && !fs_superuser() && *at_path != '\0' && strcmp(at_path, "/") != 0) {
+        char start_path[MAX_PATH];
+        strcpy(start_path, out);
+        struct mount *mount = find_mount_and_trim_path(start_path);
+        struct statbuf stat;
+        int err = mount->fs->stat != NULL ? mount->fs->stat(mount, start_path, &stat) : _ENOSYS;
+        mount_release(mount);
+        if (err >= 0 && S_ISDIR(stat.mode) && (err = access_check(&stat, AC_X)) < 0)
+            return err;
+    }
+
     while (*p != '\0') {
         if (p[0] == '.') {
             if (p[1] == '\0' || p[1] == '/') {
@@ -110,6 +190,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
             } else if (p[1] == '.' && (p[2] == '\0' || p[2] == '/')) {
                 // double dot path component, delete the last component
                 size_t floor = root_path ? strlen(root_path) : 0;
+                if ((flags & N_BENEATH) && (size_t) (o - out) <= floor)
+                    return _EXDEV;
                 if ((size_t)(o - out) > floor) {
                     do {
                         o--;
@@ -128,6 +210,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
             return _ENAMETOOLONG;
         *o++ = '/'; n--;
         char *c = o;
+        if (strcspn(p, "/") > COMPONENT_MAX)
+            return _ENAMETOOLONG;
         // copy up to a slash or null
         while (*p != '/' && *p != '\0' && --n > 0)
             *o++ = *p++;
@@ -138,24 +222,44 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
         if (n <= 0)
             return _ENAMETOOLONG;
 
-        if ((flags & N_SYMLINK_FOLLOW) || *p != '\0') {
+        // A slash after the last name asks for a directory: a link there is
+        // followed, except by the calls that make or remove the name, which
+        // answer ENOTDIR for a link below.
+        bool last = *p == '\0';
+        bool wants_dir = *(p - 1) == '/';
+        bool keep_link = last && (flags & N_SYMLINK_NOFOLLOW) &&
+            (!wants_dir || (flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE)));
+        if (!keep_link || wants_dir) {
             // this buffer is used to store the path that we're readlinking, then
             // if it turns out to point to a symlink it's reused as the buffer
             // passed to the next path_normalize call
             char possible_symlink[MAX_PATH];
             *o = '\0';
             strcpy(possible_symlink, out);
-            struct mount *mount = find_mount_and_trim_path(possible_symlink);
+            int mount_flags;
+            bool mount_point;
+            struct mount *mount = mount_lookup_step(possible_symlink, &mount_flags, &mount_point);
             assert(path_is_normalized(possible_symlink));
             int res = _EINVAL;
-            if (mount->fs->readlink)
+            // A mount point is a directory; its file system is not asked.
+            if (mount->fs->readlink && !keep_link && !mount_point)
                 res = mount->fs->readlink(mount, possible_symlink, c, MAX_PATH - (c - out));
             if (res >= 0) {
                 int denied = may_follow_link(mount, possible_symlink);
+                if ((flags & N_NO_SYMLINKS) || (mount_flags & MS_NOSYMFOLLOW_) ||
+                        ((flags & N_NO_MAGICLINKS) && is_magic_link(mount, possible_symlink)))
+                    denied = _ELOOP;
+                bool open_file = false;
+                if (denied == 0 && last && !wants_dir && (size_t) res < MAX_PATH - (size_t) (c - out)) {
+                    c[res] = '\0';
+                    open_file = ends_at_open_file(mount, possible_symlink, c);
+                }
                 mount_release(mount);
                 if (denied < 0)
                     return denied;
-                if (levels >= 5)
+                if (open_file)
+                    return _ENOENT;
+                if (levels++ >= MAX_SYMLINKS)
                     return _ELOOP;
                 // readlink does not null terminate. A full-buffer result leaves
                 // no room for the terminator in out/possible_symlink.
@@ -164,6 +268,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
                     return _ENAMETOOLONG;
                 c[res] = '\0';
                 // if we should restart from the root, copy down
+                if (*c == '/' && (flags & N_BENEATH))
+                    return _EXDEV;
                 if (*c == '/') {
                     if (root_path && *root_path) {
                         size_t root_len = strlen(root_path), link_len = strlen(c);
@@ -186,12 +292,15 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
                     expanded_path[out_len] = '/';
                     memcpy(expanded_path + out_len + 1, p, rest_len + 1);
                 }
-                return __path_normalize(NULL, expanded_path, out, flags, levels + 1, root_path);
+                strcpy(expanded, expanded_path);
+                at_path = NULL;
+                path = expanded;
+                goto restart;
             }
 
             // if there's a slash after this component, ensure that if it
             // exists, it's a directory and that we have execute perms on it
-            if (*(p - 1) == '/') {
+            if (wants_dir) {
                 struct statbuf stat;
                 int err = mount->fs->stat(mount, possible_symlink, &stat);
                 mount_release(mount);
@@ -210,6 +319,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
 
     *o = '\0';
     assert(path_is_normalized(out));
+    if ((flags & N_NO_XDEV) && !same_mount(start, out))
+        return _EXDEV;
 
     if (flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE))
         return check_parent_write(out, flags);
@@ -217,7 +328,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
 }
 
 int path_normalize(struct fd *at, const char *path, char *out, int flags) {
-    if (strcmp(path, "") == 0)
+    // Without a task, as when the app could not open the root, there is no path.
+    if (strcmp(path, "") == 0 || current == NULL)
         return _ENOENT;
 
     // start with root or cwd, depending on whether it starts with a slash;
@@ -239,6 +351,10 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
     if (at != NULL && IS_ERR(at))
         return PTR_ERR(at);
 
+    // Only a directory can be started from. (The working directory and the
+    // root always are one.)
+    if (at != NULL && held == NULL && !S_ISDIR(at->type))
+        return _ENOTDIR;
     char at_path[MAX_PATH];
     if (at != NULL) {
         int err = generic_getpath(at, at_path);
@@ -252,7 +368,7 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
             return _ENOTDIR;
     }
 
-    return __path_normalize(at != NULL ? at_path : NULL, path, out, flags, 0, NULL);
+    return __path_normalize(at != NULL ? at_path : NULL, path, out, flags, NULL);
 }
 
 int path_normalize_in_fs(struct fs_info *fs, struct fd *at,
@@ -272,7 +388,31 @@ int path_normalize_in_fs(struct fs_info *fs, struct fd *at,
     size_t n = strlen(root_path);
     if (strncmp(at_path, root_path, n) || (at_path[n] && at_path[n] != '/'))
         return _EXDEV;
-    return __path_normalize(at_path, path, out, flags, 0, root_path);
+    return __path_normalize(at_path, path, out, flags, root_path);
+}
+
+int path_normalize_how(struct fd *at, const char *path, char *out, int flags, bool in_root) {
+    if (!in_root && !(flags & N_BENEATH))
+        return path_normalize(at, path, out, flags);
+    if (path[0] == '\0')
+        return _ENOENT;
+    if (path[0] == '/' && !in_root)
+        return _EXDEV;
+    struct fd *held = NULL;
+    if (at == AT_PWD) {
+        lock(&current->fs->lock);
+        at = held = fd_retain(current->fs->pwd);
+        unlock(&current->fs->lock);
+    }
+    char base[MAX_PATH];
+    int err = S_ISDIR(at->type) ? generic_getpath(at, base) : _ENOTDIR;
+    if (held != NULL)
+        fd_close(held);
+    if (err < 0)
+        return err;
+    if (strcmp(base, "/") == 0)
+        base[0] = '\0';
+    return __path_normalize(base, path, out, flags, base);
 }
 
 

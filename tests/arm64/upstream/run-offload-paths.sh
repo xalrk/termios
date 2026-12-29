@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Guest paths handed to a native program stay inside the guest's tree and its
 # mounted folders (tests/arm64/upstream/offload-paths.c), with the portable
-# offload source on Linux: the program runs in the guest's working directory
+# offload source on Linux, never through a read-only mount, and what it writes
+# gets the name the guest finds it by: the program runs in the guest's working directory
 # (its thread's), never the process's. The pure rules are in offload-policy.c.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,7 +54,7 @@ for c in abs-inside abs-new abs-dotdot abs-guest-link abs-link abs-through-link 
     url-loopback url-vpn lock-other-thread lock-no-descriptor \
     rg-pattern-abs rg-pattern-url rg-e-paths rg-glob rg-dir-slash rg-files rg-file-option rg-dashdash \
     rg-path-link rg-path-through-link rg-decline rg-decline-bundle rg-decline-long rg-decline-env \
-    rg-other-env rg-unshowable dir-types; do
+    rg-other-env rg-unshowable dir-types mounts; do
     if ! (cd "$TMP/app" && timeout -k 3 30 "$TMP/offload-paths" "$c" "$TMP/fake/data" "$TMP/folder") > "$TMP/$c.log" 2>&1 ||
             ! grep -q "^offload-paths-ok $c\$" "$TMP/$c.log"; then
         status=1

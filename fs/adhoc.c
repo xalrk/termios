@@ -3,6 +3,7 @@
 #include "debug.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
+#include "fs/pipe.h"
 #include "kernel/errno.h"
 
 static struct mount adhoc_mount;
@@ -18,29 +19,40 @@ struct fd *adhoc_fd_create(const struct fd_ops *ops) {
 }
 
 static int adhoc_fstat(struct fd *fd, struct statbuf *stat) {
+    if (fd_pipe(fd) != NULL) {
+        pipe_get_stat(fd_pipe(fd), stat);
+        return 0;
+    }
     *stat = fd->stat;
     return 0;
 }
 
 static int adhoc_fsetattr(struct fd *fd, struct attr attr) {
+    // Both ends of a pipe are one file: a new owner or mode is the other's too.
+    struct statbuf stat;
+    adhoc_fstat(fd, &stat);
     switch (attr.type) {
         case attr_uid:
-            fd->stat.uid = attr.uid;
+            stat.uid = attr.uid;
             break;
         case attr_gid:
-            fd->stat.gid = attr.gid;
+            stat.gid = attr.gid;
             break;
         case attr_mode:
-            fd->stat.mode = (fd->stat.mode & S_IFMT) | (attr.mode & ~S_IFMT);
+            stat.mode = (stat.mode & S_IFMT) | (attr.mode & ~S_IFMT);
             break;
         case attr_size:
             return _EINVAL;
     }
+    if (fd_pipe(fd) != NULL)
+        pipe_set_stat(fd_pipe(fd), &stat);
+    else
+        fd->stat = stat;
     return 0;
 }
 
 static int adhoc_getpath(struct fd *fd, char *buf) {
-    const char *type = "unknown"; // TODO allow this to be customized
+    const char *type = fd_pipe(fd) != NULL ? "pipe" : "unknown"; // TODO allow this to be customized
     if (fd->stat.inode == 0)
         sprintf(buf, "anon_inode:[%s]", type);
     else

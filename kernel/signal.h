@@ -30,7 +30,7 @@ struct sigaction_ {
     sigset_t_ mask;
 } __attribute__((packed));
 
-#define NUM_SIGS 64
+#define NUM_SIGS 65 // 1 to 64; there is no signal 0
 
 #define	SIGHUP_    1
 #define	SIGINT_    2
@@ -68,6 +68,8 @@ struct sigaction_ {
 #define SI_USER_ 0
 #define SI_QUEUE_ -1
 #define SI_TIMER_ -2
+#define SI_MESGQ_ -3
+#define SI_SIGIO_ -5
 #define SI_TKILL_ -6
 #define SI_KERNEL_ 128
 // si_code values for SIGCHLD (see waitid(2))
@@ -77,6 +79,13 @@ struct sigaction_ {
 #define CLD_TRAPPED_ 4
 #define CLD_STOPPED_ 5
 #define CLD_CONTINUED_ 6
+// si_code values for SIGIO; the system headers have macros of these names.
+#define IO_IN_ 1
+#define IO_OUT_ 2
+#define IO_MSG_ 3
+#define IO_ERR_ 4
+#define IO_PRI_ 5
+#define IO_HUP_ 6
 #define TRAP_TRACE_ 2
 #define SEGV_MAPERR_ 1
 #define SEGV_ACCERR_ 2
@@ -124,6 +133,14 @@ struct siginfo_ {
             int_t syscall;
         } sigsys;
         struct {
+#if defined(GUEST_ARM64)
+            sqword_t band;
+#else
+            int_t band;
+#endif
+            int_t fd;
+        } io;
+        struct {
             int_t timer;
             int_t overrun;
             union sigval_ value;
@@ -135,6 +152,7 @@ struct siginfo_ {
 // AArch64 Linux: si_utime and si_stime are longs at offsets 32 and 40.
 _Static_assert(offsetof(struct siginfo_, child.utime) == 32, "siginfo si_utime on AArch64");
 _Static_assert(offsetof(struct siginfo_, child.stime) == 40, "siginfo si_stime on AArch64");
+_Static_assert(offsetof(struct siginfo_, io.fd) == 24, "siginfo si_fd on AArch64");
 #endif
 
 // a reasonable default siginfo
@@ -149,6 +167,10 @@ struct sigqueue {
     // sent before a later SIGCONT or SIGKILL is not applied (send_signal).
     unsigned cont_gen;
 };
+
+#define SIGEV_SIGNAL_ 0
+#define SIGEV_NONE_ 1
+#define SIGEV_THREAD_ 2
 
 struct sigevent_ {
     union sigval_ value;  // offset 0, size 8
@@ -208,6 +230,9 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
 // Sends to the process of task, as kill(2) does, also when task is a thread
 // that has exited. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
+// Whether a signal of the POSIX timer is still queued, for the thread or its
+// process.
+bool signal_timer_queued(struct task *task, int_t timer_id);
 // kill() of the process task belongs to with a caller-made siginfo
 // (pidfd_send_signal), permission checked, with pids_lock held. Returns
 // _EAGAIN for a real-time signal past the queue limit.
@@ -217,6 +242,13 @@ void signal_group_flush(struct tgroup *group);
 // An exiting thread, its slot emptied and sighand locked: the shared
 // signals it did not block go to a thread that takes them.
 void signal_retarget_exiting(struct task *task, struct sighand *sighand);
+// Tells the owner of a descriptor (fcntl F_SETOWN) of IO_IN_ to IO_HUP_ on
+// it: the signal F_SETSIG chose, with number as si_fd, or SIGIO. Takes
+// pids_lock.
+struct fd_owner;
+void send_io_signal(const struct fd_owner *owner, int_t number, int reason);
+// SIGURG for urgent data on a socket, to the same owner.
+void send_urgent_signal(const struct fd_owner *owner);
 // kill() of the process task belongs to (permission checked), with pids_lock
 // held.
 int kill_process_locked(struct task *task, int sig);
@@ -297,6 +329,7 @@ struct stack_t_ {
 #endif
 #define SS_ONSTACK_ 1
 #define SS_DISABLE_ 2
+#define SS_AUTODISARM_ (1u << 31)
 dword_t sys_sigaltstack(addr_t ss, addr_t old_ss);
 
 int_t sys_rt_sigsuspend(addr_t mask_addr, uint_t size);

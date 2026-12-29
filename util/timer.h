@@ -2,6 +2,7 @@
 #define UTIL_TIMER_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <time.h>
 #include <pthread.h>
 #include <assert.h>
@@ -67,6 +68,14 @@ static inline struct timespec timespec_normalize(struct timespec ts) {
     return ts;
 }
 
+static inline __int128 timespec_ns(struct timespec ts) {
+    return (__int128) ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static inline struct timespec timespec_from_ns(__int128 ns) {
+    return (struct timespec) {.tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000};
+}
+
 typedef void (*timer_callback_t)(void *data);
 struct timer {
     clockid_t clockid;
@@ -83,6 +92,12 @@ struct timer {
     // What timer_set and timer_free wake the timer's thread with, with lock
     // held.
     cond_t cond;
+
+    // How many periods the running callback stands for: more than one when
+    // the timer's thread came late to an interval timer.
+    uint64_t expirations;
+    // Counts the calls of timer_set: the callback may set its own timer.
+    unsigned sets;
 
     bool dead; // set by timer_free, the thread will free the timer if this is set when it finishes
 };

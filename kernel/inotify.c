@@ -45,7 +45,7 @@ fd_t sys_inotify_init(void) {
     return sys_inotify_init1(0);
 }
 
-static struct fsnotify_group *inotify_group(struct fd *fd) {
+struct fsnotify_group *inotify_group(struct fd *fd) {
     if (fd->ops != &inotify_ops)
         return NULL;
     return fd->data;

@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,8 @@
 #include "fs/poll.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/pipe.h"
+#include "fs/real.h"
 #include "kernel/fsnotify.h"
 
 struct fd *fd_create(const struct fd_ops *ops) {
@@ -35,14 +38,20 @@ struct fd *fd_retain(struct fd *fd) {
 
 int fd_close(struct fd *fd) {
     int err = 0;
+    // Read first: once this reference is gone another thread may drop the last
+    // one and free fd. A message that takes or gives up its hold in between
+    // has a reference of its own to drop later, which looks again.
+    unsigned in_messages = fd->ops == &socket_fdops ? atomic_load(&fd->scm_refs) : 0;
     unsigned left = --fd->refcount;
     // The last reference outside descriptor-passing messages is gone: the
     // socket may now be held only in a circle of messages.
-    if (left != 0 && left == atomic_load(&fd->scm_refs) && fd->ops == &socket_fdops)
+    if (left != 0 && left <= in_messages)
         sock_scm_collect();
     if (left == 0) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
             fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
+        dnotify_forget(fd, NULL);
+        fd_async_forget(fd);
         poll_cleanup_fd(fd);
         // The last reference to the open file description: its OFD locks go.
         if (fd->inode)
@@ -58,6 +67,7 @@ int fd_close(struct fd *fd) {
         }
 
         free(fd->fsnotify_cache);
+        fd_mount_put(fd);
         if (fd->inode)
             inode_release(fd->inode);
         if (fd->mount)
@@ -103,6 +113,83 @@ void fdtable_release(struct fdtable *table) {
         pthread_mutex_destroy(&table->lock.m);
         free(table);
     }
+}
+
+struct fdtable *fdtable_retain_task(struct task *task) {
+    // An ending task may already have released it.
+    if (task->exiting || task->files == NULL)
+        return NULL;
+    atomic_fetch_add(&task->files->refcount, 1);
+    return task->files;
+}
+
+struct fd *fdtable_take(struct fdtable *table, fd_t f, bool *cloexec) {
+    if (table == NULL)
+        return NULL;
+    lock(&table->lock);
+    struct fd *fd = fdtable_get(table, f);
+    if (fd != NULL) {
+        fd_retain(fd);
+        if (cloexec != NULL)
+            *cloexec = bit_test(f, table->cloexec);
+    }
+    unlock(&table->lock);
+    fdtable_release(table);
+    return fd;
+}
+
+struct fd *task_fd_take(pid_t_ pid, fd_t f, atomic_bool *exited, bool *cloexec, int *err) {
+    for (;;) {
+        lock(&pids_lock);
+        struct task *task = exited != NULL && atomic_load(exited) ? NULL : pid_get_task(pid);
+        // A process whose first thread has ended lives on in the others.
+        if (task != NULL && task->exiting && task->group != NULL && task_is_leader(task)) {
+            struct task *thread;
+            list_for_each_entry(&task->group->threads, thread, group_links) {
+                if (!thread->exiting) {
+                    task = thread;
+                    break;
+                }
+            }
+        }
+        *err = 0;
+        if (task == NULL)
+            *err = _ESRCH;
+        else if (!task_may_access(task))
+            *err = _EPERM;
+        else if (task->exiting || task->files == NULL)
+            *err = _ESRCH;
+        if (*err < 0) {
+            unlock(&pids_lock);
+            return NULL;
+        }
+        // Only tried: a close holds this lock and may then take pids_lock.
+        struct fdtable *table = task->files;
+        if (trylock(&table->lock) == 0) {
+            struct fd *fd = fdtable_get(table, f);
+            if (fd != NULL) {
+                fd_retain(fd);
+                if (cloexec != NULL)
+                    *cloexec = bit_test(f, table->cloexec);
+            } else {
+                *err = _EBADF;
+            }
+            unlock(&table->lock);
+            unlock(&pids_lock);
+            return fd;
+        }
+        unlock(&pids_lock);
+        const struct timespec pause = {0, 20 * 1000};
+        nanosleep(&pause, NULL);
+    }
+}
+
+void fdtable_move_locks(struct fdtable *from, struct fdtable *to) {
+    lock(&to->lock);
+    for (fd_t f = 0; (unsigned) f < to->size; f++)
+        if (to->files[f] != NULL && to->files[f]->inode != NULL)
+            file_lock_move_owned_by(to->files[f], from, to);
+    unlock(&to->lock);
 }
 
 static int fdtable_resize(struct fdtable *table, unsigned size) {
@@ -254,6 +341,18 @@ static fd_t f_install_start(struct fdtable *table, struct fd *fd, fd_t start) {
     return f;
 }
 
+int fd_check_free(void) {
+    struct fdtable *table = current->files;
+    rlim_t_ limit = rlimit(RLIMIT_NOFILE_);
+    lock(&table->lock);
+    unsigned size = limit < table->size ? limit : table->size;
+    bool room = limit > table->size;
+    for (unsigned f = 0; !room && f < size; f++)
+        room = table->files[f] == NULL;
+    unlock(&table->lock);
+    return room ? 0 : _EMFILE;
+}
+
 static fd_t f_install_common(struct fd *fd, int flags, struct fd_install_token *token) {
     struct fdtable *table = current->files;
     if (token)
@@ -263,8 +362,11 @@ static fd_t f_install_common(struct fd *fd, int flags, struct fd_install_token *
     if (f >= 0) {
         if (flags & O_CLOEXEC_)
             bit_set(f, table->cloexec);
-        if (flags & O_NONBLOCK_)
-            fd_setflags(fd, O_NONBLOCK_);
+        // Beside the flags it was opened with: O_APPEND, a pipe's O_DIRECT.
+        if (flags & O_NONBLOCK_) {
+            int have = fd_getflags(fd);
+            fd_setflags(fd, (have > 0 ? have : 0) | O_NONBLOCK_);
+        }
         if (token) {
             // Capture and pin DURING publication, before any unlock/rebind.
             table->refcount++;
@@ -326,6 +428,9 @@ static int fdtable_close(struct fdtable *table, fd_t f) {
         return _EBADF;
     if (fd->inode != NULL) // temporary hack for files like sockets that right now don't have inodes but will eventually
         file_lock_remove_owned_by(fd, table);
+    // Asked for by a program that has now closed it, whoever else has it open.
+    dnotify_forget(fd, table);
+    mq_descriptor_closed(fd);
     int err = fd_close(fd);
     table->files[f] = NULL;
     bit_clear(f, table->cloexec);
@@ -354,6 +459,11 @@ dword_t sys_close_range(uint_t first, uint_t last, uint_t flags) {
         return _EINVAL;
     if (first > last)
         return _EINVAL;
+    if (flags & CLOSE_RANGE_UNSHARE_) {
+        int err = exec_unshare_files_fs(false);
+        if (err < 0)
+            return err;
+    }
 
     struct fdtable *table = current->files;
     lock(&table->lock);
@@ -415,6 +525,54 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_OFD_SETLKW_ 38
 
 #define F_DUPFD_CLOEXEC_ 1030
+#define F_SETSIG_ 10
+#define F_GETSIG_ 11
+#define F_SETPIPE_SZ_ 1031
+#define F_GETPIPE_SZ_ 1032
+#define F_NOTIFY_ 1026
+#define F_ADD_SEALS_ 1033
+#define F_GET_SEALS_ 1034
+
+struct f_owner_ex_ {
+    int_t type;
+    pid_t_ pid;
+};
+#define F_OWNER_TID_ 0
+#define F_OWNER_PID_ 1
+#define F_OWNER_PGRP_ 2
+
+// A host's pipe (a FIFO, or the app's standard input or output): Darwin gives
+// one size only.
+#define HOST_PIPE_SIZE 65536
+static int pipe_get_size(struct fd *fd) {
+    if (fd_pipe(fd) != NULL)
+        return pipe_get_capacity(fd_pipe(fd));
+#if defined(__linux__)
+    int size = fcntl(fd->real_fd, 1032 /* F_GETPIPE_SZ */);
+    return size < 0 ? errno_map() : size;
+#else
+    return HOST_PIPE_SIZE;
+#endif
+}
+
+static int pipe_set_size(struct fd *fd, dword_t size) {
+    if (fd_pipe(fd) != NULL)
+        return pipe_set_capacity(fd_pipe(fd), size);
+    if (size > INT_MAX)
+        return _EINVAL;
+    if (size > PIPE_SIZE_MAX_ || (size > (dword_t) pipe_size_max && !superuser()))
+        return _EPERM;
+#if defined(__linux__)
+    int res = fcntl(fd->real_fd, 1031 /* F_SETPIPE_SZ */, (int) size);
+    return res < 0 ? errno_map() : res;
+#else
+    return HOST_PIPE_SIZE;
+#endif
+}
+
+static bool fd_is_pipe(struct fd *fd) {
+    return fd_pipe(fd) != NULL || fd_is_host_pipe(fd);
+}
 
 #ifdef GUEST_ARM64
 // struct flock as AArch64 Linux lays it out for F_GETLK, F_SETLK and
@@ -488,9 +646,12 @@ int fd_getflags(struct fd *fd) {
     // a host O_PATH one whose flags cannot be changed): report the guest's.
     if (fd->flags & O_PATH_)
         return fd->flags & ~O_CLOEXEC_;
-    if (fd->ops->getflags)
-        return fd->ops->getflags(fd);
-    return fd->flags;
+    int async = fd->async_on ? O_ASYNC_ : 0;
+    if (fd->ops->getflags) {
+        int flags = fd->ops->getflags(fd);
+        return flags < 0 ? flags : flags | async;
+    }
+    return fd->flags | async;
 }
 
 #define FD_ALLOWED_FLAGS (O_APPEND_ | O_NONBLOCK_)
@@ -559,41 +720,77 @@ dup_out:
             return fd_getflags(fd);
         case F_SETFL_:
             STRACE("fcntl(%d, F_SETFL, %#x)", f, arg);
-            return fd_setflags(fd, arg);
+            err = fd_setflags(fd, arg);
+            // Without an error on a file that cannot tell, as on Linux.
+            if (err >= 0 && fd_takes_async(fd))
+                err = fd_async_set(fd, f, arg & O_ASYNC_);
+            return err;
 
-        // The owner that SIGIO and SIGURG would go to. It is kept and
-        // reported, and those signals are not sent for it (O_ASYNC is not
-        // kept either), as nginx needs for the channel to its workers. An
-        // O_PATH descriptor has no owner: EBADF, as on Linux.
+        // The owner that SIGIO and SIGURG go to (fs/poll.c). An O_PATH
+        // descriptor has none: EBADF, as on Linux.
         case F_GETOWN_:
             STRACE("fcntl(%d, F_GETOWN)", f);
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            return atomic_load(&fd->owner);
-        case F_SETOWN_: {
+            return fd_owner_get(fd).id;
+        case F_SETOWN_:
             STRACE("fcntl(%d, F_SETOWN, %d)", f, (int) arg);
             if (fd->flags & O_PATH_)
                 return _EBADF;
-            int who = (int) arg;
-            if (who == INT_MIN)
+            if ((int) arg == INT_MIN)
                 return _EINVAL;
-            if (who != 0) {
-                lock(&pids_lock);
-                bool found = pid_get(who < 0 ? -who : who) != NULL;
-                unlock(&pids_lock);
-                if (!found)
-                    return _ESRCH;
-            }
-            atomic_store(&fd->owner, who);
-            return 0;
+            return fd_owner_set(fd, (int) arg, false, true);
+        case F_SETOWN_EX_: {
+            STRACE("fcntl(%d, F_SETOWN_EX)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            struct f_owner_ex_ ex;
+            if (user_get(arg, ex))
+                return _EFAULT;
+            if (ex.type != F_OWNER_TID_ && ex.type != F_OWNER_PID_ && ex.type != F_OWNER_PGRP_)
+                return _EINVAL;
+            if (ex.pid < 0)
+                return _EINVAL;
+            return fd_owner_set(fd, ex.type == F_OWNER_PGRP_ ? -ex.pid : ex.pid, ex.type == F_OWNER_TID_, true);
         }
-        // Not implemented (EINVAL), except on an O_PATH descriptor: musl's
-        // F_GETOWN asks for F_GETOWN_EX first and returns any error other
-        // than EINVAL, so this one has to be EBADF too, as on Linux.
-        case F_SETOWN_EX_:
-        case F_GETOWN_EX_:
-            STRACE("fcntl(%d, %s)", f, cmd == F_GETOWN_EX_ ? "F_GETOWN_EX" : "F_SETOWN_EX");
-            return fd->flags & O_PATH_ ? _EBADF : _EINVAL;
+        case F_GETOWN_EX_: {
+            STRACE("fcntl(%d, F_GETOWN_EX)", f);
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            struct fd_owner owner = fd_owner_get(fd);
+            struct f_owner_ex_ ex = {
+                .type = owner.id < 0 ? F_OWNER_PGRP_ : owner.is_thread ? F_OWNER_TID_ : F_OWNER_PID_,
+                .pid = owner.id < 0 ? -owner.id : owner.id,
+            };
+            return user_put(arg, ex) ? _EFAULT : 0;
+        }
+        case F_SETSIG_:
+            if (fd->flags & O_PATH_)
+                return _EBADF;
+            if (arg >= NUM_SIGS)
+                return _EINVAL;
+            fd_owner_set_signal(fd, (int) arg);
+            return 0;
+        case F_GETSIG_:
+            return fd->flags & O_PATH_ ? _EBADF : fd_owner_get(fd).signal;
+
+        case F_NOTIFY_:
+            STRACE("fcntl(%d, F_NOTIFY, %#x)", f, (dword_t) arg);
+            return fd->flags & O_PATH_ ? _EBADF : dnotify_set(fd, f, (dword_t) arg);
+
+        case F_SETPIPE_SZ_:
+            STRACE("fcntl(%d, F_SETPIPE_SZ, %#x)", f, arg);
+            return !fd_is_pipe(fd) ? _EBADF : arg > UINT32_MAX ? _EINVAL : pipe_set_size(fd, arg);
+        case F_GETPIPE_SZ_:
+            STRACE("fcntl(%d, F_GETPIPE_SZ)", f);
+            return !fd_is_pipe(fd) ? _EBADF : pipe_get_size(fd);
+
+        case F_ADD_SEALS_:
+            STRACE("fcntl(%d, F_ADD_SEALS, %#x)", f, arg);
+            return tmpfs_add_seals(fd, arg);
+        case F_GET_SEALS_:
+            STRACE("fcntl(%d, F_GET_SEALS)", f);
+            return tmpfs_get_seals(fd);
 
 #ifdef GUEST_ARM64
         case F_GETLK_:

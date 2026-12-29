@@ -191,6 +191,10 @@ filesystem's metadata database, keyed by path:
 | Renames across the mount boundary | `rename` and `link` between a mount and the rest of the guest, or another mount, fail with `EXDEV`, as across file systems on Linux; `mv` then copies. A host link in the folder therefore never moves into the rest of the guest's tree. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
 | Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown` (also through a descriptor), setting times, and making hard links to files on the mount fail with `EROFS`. Switching a mount to read-only applies to files opened afterwards: descriptors and shared mappings already open for writing keep working until closed. |
 
+A bind mount that root makes in the guest (`mount --bind`) of a mounted folder,
+or of a directory above it, follows the same rules: the folder stays read-only
+when it is, whatever the bind mount is remounted as.
+
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same
 filesystem code, and the "Mount tests" workflow runs it on every change to the
 filesystem; its summary lists each result.
