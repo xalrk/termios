@@ -570,6 +570,55 @@ static void limits(void) {
     CHECK(protect(text, page, RW) == 0, "with leave to");
 }
 
+static void faulting(void) {
+    // An access over the end of a page faults where the next one begins.
+    char *at = room(3);
+    map_at(at, 1, RW, ANON | MAP_FIXED, -1, 0);
+    char *edge = at + page - 4;
+    int ok = 0;
+    if (sigsetjmp(back, 1) == 0)
+        *(volatile uint64_t *) edge = 1;
+    else
+        ok = fault_signal == SIGSEGV && fault_code == SEGV_MAPERR && fault_at == at + page;
+    CHECK(ok, "write over the end of a mapping");
+    map_at(at + page, 1, PROT_NONE, ANON | MAP_FIXED, -1, 0);
+    ok = 0;
+    if (sigsetjmp(back, 1) == 0)
+        (void) *(volatile uint64_t *) edge;
+    else
+        ok = fault_signal == SIGSEGV && fault_code == SEGV_ACCERR && fault_at == at + page;
+    CHECK(ok, "read over the end of what may be read");
+    leave(at, 3);
+    CHECK(faults((char *) 8, 1, SIGSEGV, SEGV_MAPERR), "write near address 0");
+    CHECK(faults((char *) 8, 0, SIGSEGV, SEGV_MAPERR), "read there");
+    CHECK(faults((char *) 0x7ffff0000008, 1, SIGSEGV, SEGV_MAPERR), "write far from everything");
+
+    // Advice and locks over several mappings.
+    at = anon(3, RW);
+    memset(at, 'x', 3 * page);
+    mlock(at + page, page);
+    FAILS(madvise(at, 3 * page, MADV_DONTNEED), EINVAL, "drop with a locked page between");
+    CHECK(at[0] == 0 && at[page] == 'x' && at[2 * page] == 'x', "only what is before it is dropped");
+    munmap(at, 3 * page);
+    at = anon(2, PROT_NONE);
+    FAILS(mlock(at, page), ENOMEM, "lock a page without access");
+    munmap(at, 2 * page);
+
+    // Pages had in advance.
+    unsigned char in[2] = {0};
+    at = map_at(NULL, 2, RW, ANON | MAP_POPULATE, -1, 0);
+    CHECK(mincore(at, 2 * page, in) == 0 && (in[0] & 1) && (in[1] & 1), "map with all pages");
+    munmap(at, 2 * page);
+    at = anon(2, RW);
+    CHECK(madvise(at, 2 * page, 23 /* MADV_POPULATE_WRITE */) == 0 && mincore(at, 2 * page, in) == 0 &&
+        (in[0] & 1) && (in[1] & 1), "ask for all pages");
+    protect(at, page, PROT_READ);
+    FAILS(madvise(at, page, 23), EINVAL, "to write where one may not");
+    munmap(at + page, page);
+    FAILS(madvise(at, 2 * page, 22 /* MADV_POPULATE_READ */), ENOMEM, "over a hole");
+    munmap(at, page);
+}
+
 // The same by many threads at once: each has its own pages, and finds in
 // them what it put there.
 #define ROUNDS 150
@@ -681,6 +730,7 @@ int main(void) {
     in_child(stacks);
     in_child(limits);
     crowd();
+    faulting();
     pid_t pid = fork();
     if (pid == 0) {
         stray();

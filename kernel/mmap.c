@@ -335,10 +335,12 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, st
 }
 
 #define MMAP_LOCKED 0x2000
+#define MMAP_POPULATE 0x8000
+#define MMAP_NONBLOCK 0x10000
 // Every flag Linux knows; MAP_SHARED_VALIDATE refuses the others.
 #define MMAP_KNOWN_FLAGS (0x0f | MMAP_FIXED | MMAP_ANONYMOUS | MMAP_NORESERVE | MMAP_FIXED_NOREPLACE | \
         MMAP_GROWSDOWN | 0x0800 /* DENYWRITE */ | 0x1000 /* EXECUTABLE */ | MMAP_LOCKED | \
-        0x8000 /* POPULATE */ | 0x10000 /* NONBLOCK */ | 0x20000 /* STACK */ | 0x40000 /* HUGETLB */)
+        MMAP_POPULATE | MMAP_NONBLOCK | 0x20000 /* STACK */ | 0x40000 /* HUGETLB */)
 #define MMAP_TYPE 0x0f
 #define MMAP_SHARED_VALIDATE 3
 #define PROT_SEM_ 8
@@ -354,6 +356,23 @@ static page_t mmap_hint_page(addr_t addr, pages_t pages) {
             (page < 0x100000 && page + pages > STACK_TOP_PAGE))
         return 0;
     return page;
+}
+
+// Has the pages of a range counted as written now, so that no later write to
+// them is refused for lack of memory. Returns 0, or what stopped it.
+static int populate(page_t start, page_t end) {
+    struct mem *mem = current->mem;
+    int err = 0;
+    for (page_t page = start; page < end && err == 0; ) {
+        // Other threads that wait to change mappings get their turn.
+        page_t pause = end - page > 1024 ? page + 1024 : end;
+        read_wrlock(&mem->lock);
+        for (; page < pause && err == 0; page++)
+            if (mem_ptr(mem, page << PAGE_BITS, MEM_WRITE) == NULL)
+                err = mem_take_charge_refusal() ? _ENOMEM : _EFAULT;
+        read_wrunlock(&mem->lock);
+    }
+    return err;
 }
 
 static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd_t fd_no, off_t_ offset) {
@@ -395,8 +414,11 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
         if ((prot & P_WRITE) && !anon_range_can_fit(pages))
             return _ENOMEM;
         int64_t page = mem_map_anywhere(current->mem, mmap_hint_page(addr, pages), pages, prot);
-        if (page >= 0)
+        if (page >= 0) {
+            if ((flags & (MMAP_POPULATE | MMAP_NONBLOCK)) == MMAP_POPULATE && (prot & P_WRITE))
+                populate(page, page + pages);
             return (addr_t) page << PAGE_BITS;
+        }
         // do_mmap has another way for memory without access.
         if (page != _ENOMEM || (prot & P_RWX))
             return page;
@@ -417,6 +439,10 @@ static addr_t mmap_common(addr_t addr, uint64_t len, dword_t prot, dword_t flags
     prof_add(PROF_MMAP_HOLD_NS, prof_now_ns() - held_from);
 #endif
     write_wrunlock(&current->mem->lock);
+    // A page that cannot be had in advance is no error, as on Linux.
+    if ((flags & (MMAP_POPULATE | MMAP_NONBLOCK | MMAP_PRIVATE | MMAP_ANONYMOUS)) ==
+            (MMAP_POPULATE | MMAP_PRIVATE | MMAP_ANONYMOUS) && (prot & P_WRITE) && PGOFFSET(res) == 0)
+        populate(PAGE(res), PAGE(res) + PAGE_ROUND_UP(len));
     return res;
 }
 
@@ -792,6 +818,8 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
 #define MADV_DOFORK_ 11
 #define MADV_WIPEONFORK_ 18
 #define MADV_KEEPONFORK_ 19
+#define MADV_POPULATE_READ_ 22
+#define MADV_POPULATE_WRITE_ 23
 #define MADV_COLLAPSE_ 25
 #define MADV_DONTNEED_LOCKED_ 24
 #define MADV_HWPOISON_ 100
@@ -850,6 +878,23 @@ static int madvise_remove(page_t start, pages_t pages) {
     return err;
 }
 
+static int madvise_populate(page_t start, page_t end, bool write) {
+    struct mem *mem = current->mem;
+    read_wrlock(&mem->lock);
+    page_t stop = mem_mapped_end(mem, start, end);
+    int err = stop < end ? _ENOMEM : 0;
+    struct mem_run run;
+    for (page_t page = start; page < stop && mem_next_run(mem, page, &run) && run.start < stop; page = run.end)
+        if (!(run.flags & (write ? P_WRITE : P_RWX))) {
+            stop = run.start;
+            err = _EINVAL;
+        }
+    read_wrunlock(&mem->lock);
+    // For reading there is nothing to do: a page nobody wrote takes no memory.
+    int populated = write ? populate(start, stop) : 0;
+    return populated < 0 ? populated : err;
+}
+
 int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
     STRACE("madvise(0x%llx, 0x%llx, %d)", (unsigned long long)addr, (unsigned long long)len, advice);
     if (advice == MADV_HWPOISON_ || advice == MADV_SOFT_OFFLINE_)
@@ -866,6 +911,8 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
         return _ENOMEM;
     if (advice == MADV_REMOVE_)
         return madvise_remove(PAGE(addr), PAGE_ROUND_UP(len));
+    if (advice == MADV_POPULATE_READ_ || advice == MADV_POPULATE_WRITE_)
+        return madvise_populate(PAGE(addr), PAGE(addr) + PAGE_ROUND_UP(len), advice == MADV_POPULATE_WRITE_);
     bool drop_locked = advice == MADV_DONTNEED_LOCKED_;
     if (drop_locked)
         advice = MADV_DONTNEED_;
@@ -885,20 +932,25 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
     // Only written anonymous pages (and writable pages without a file) can
     // hold anything that MADV_DONTNEED must drop. Untouched reservations and
     // deferred pages, which have no entries, are stepped over.
-    // MADV_FREE is for private anonymous memory.
+    // MADV_FREE is for private anonymous memory. What comes before a locked
+    // page is dropped all the same.
     bool refused = false;
-    for (page_t page = start; page < end && !written && !refused; mem_next_present(current->mem, &page)) {
+    page_t stop = end;
+    for (page_t page = start; page < end && !refused; mem_next_present(current->mem, &page)) {
         struct pt_entry *pt = mem_pt_present(current->mem, page);
         unsigned flags = pt != NULL ? pt_entry_flags(pt) : 0;
         if (advice == MADV_DONTNEED_)
             refused = (flags & P_LOCKED) && !drop_locked;
         else if (advice == MADV_FREE_)
             refused = pt != NULL && (flags & (P_ANONYMOUS | P_SHARED)) != P_ANONYMOUS;
-        written = pt != NULL && advice == MADV_DONTNEED_ && anon_page_is_charged(flags);
+        if (refused)
+            stop = page;
+        else if (pt != NULL && advice == MADV_DONTNEED_ && anon_page_is_charged(flags))
+            written = true;
     }
     read_wrunlock(&current->mem->lock);
     if (refused)
-        return _EINVAL;
+        result = _EINVAL;
 
     // MADV_FREE (8) is purely advisory: the kernel MAY reclaim the pages under
     // memory pressure, but until then reads still return the old contents.
@@ -916,7 +968,7 @@ int_t sys_madvise(addr_t addr, addr_t len, dword_t advice) {
         // lock for the whole range: the uncharge must not race a write
         // through another thread's TLB. A range nobody has written skips it.
         write_wrlock(&current->mem->lock);
-        int err = mem_discard_pages(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
+        int err = mem_discard_pages(current->mem, start, stop - start);
         write_wrunlock(&current->mem->lock);
         if (err < 0)
             return err;
@@ -949,6 +1001,12 @@ static int mlock_range(addr_t addr, addr_t len, unsigned set) {
     bool mapped = mem_range_is_mapped(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
     pt_change_flags(current->mem, PAGE(addr), PAGE_ROUND_UP(len), set, (P_LOCKED | P_LOCKED_ONFAULT) & ~set);
     mem_changed_pub(current->mem); // the counts for /proc are made again
+    // Pages without access are locked, but cannot be brought in.
+    struct mem_run run;
+    page_t end = PAGE(addr) + PAGE_ROUND_UP(len);
+    for (page_t page = PAGE(addr); set == P_LOCKED && mapped && page < end &&
+            mem_next_run(current->mem, page, &run) && run.start < end; page = run.end)
+        mapped = run.flags & P_RWX;
     write_wrunlock(&current->mem->lock);
     return mapped ? 0 : _ENOMEM;
 }
