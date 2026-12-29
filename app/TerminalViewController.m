@@ -1833,6 +1833,10 @@ static void scheduleSigningExpiryNotification(void) {
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    // The strip's height follows the text size.
+    if (![previousTraitCollection.preferredContentSizeCategory isEqualToString:self.traitCollection.preferredContentSizeCategory])
+        [self reloadSessionStrip];
     // Hack to resolve a layering mismatch between the UI and preferences.
     if (@available(iOS 12.0, *)) {
         if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
