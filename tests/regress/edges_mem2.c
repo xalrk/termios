@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -784,6 +785,58 @@ static void crowd(void) {
     close(crowd_file);
 }
 
+// Forks one after another by two threads make every page shared again and
+// again, while others have the kernel write to theirs, also a signal's frame
+// on the stack: neither ever finds a page it may not write.
+static atomic_int forkers;
+static volatile sig_atomic_t signals;
+static void on_usr1(int sig) {
+    (void) sig;
+    signals++;
+}
+static void *forks_often(void *arg) {
+    for (int i = 0; i < 150; i++) {
+        pid_t pid = fork();
+        if (pid == 0)
+            _exit(0);
+        if (pid > 0)
+            waitpid(pid, NULL, 0);
+    }
+    forkers--;
+    return arg;
+}
+static void *kernel_writes(void *arg) {
+    int zero = open("/dev/zero", O_RDONLY);
+    char *at = anon(8, RW);
+    while (forkers > 0) {
+        for (int i = 0; i < 8; i++) {
+            at[i * page + 1] = 'k';
+            if (read(zero, at + i * page, 1) != 1 || at[i * page + 1] != 'k') {
+                arg = "a write by the kernel while others fork";
+                goto out;
+            }
+        }
+        pthread_kill(pthread_self(), SIGUSR1);
+    }
+out:
+    munmap(at, 8 * page);
+    close(zero);
+    return arg;
+}
+static void forked_writes(void) {
+    signal(SIGUSR1, on_usr1);
+    pthread_t threads[6];
+    forkers = 2;
+    for (int i = 0; i < 6; i++)
+        pthread_create(&threads[i], NULL, i < 2 ? forks_often : kernel_writes, NULL);
+    for (int i = 0; i < 6; i++) {
+        void *wrong;
+        pthread_join(threads[i], &wrong);
+        CHECK(wrong == NULL, (char *) wrong);
+    }
+    CHECK(signals > 0, "signals while others fork");
+}
+
 static void stray(void) {
     signal(SIGSEGV, SIG_DFL);
     char *at = room(3);
@@ -806,6 +859,7 @@ int main(void) {
     in_child(stacks);
     in_child(limits);
     crowd();
+    in_child(forked_writes);
     faulting();
     pid_t pid = fork();
     if (pid == 0) {
