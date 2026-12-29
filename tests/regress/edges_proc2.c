@@ -192,6 +192,9 @@ static void reaping(void) {
 
 // What has ended is still a process until it is waited for.
 static void ended(void) {
+    // As the first process, this one has adopted some by now.
+    while (waitpid(-1, NULL, 0) > 0)
+        continue;
     pid_t first = fork();
     if (first == 0)
         _exit(1);

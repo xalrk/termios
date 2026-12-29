@@ -159,9 +159,13 @@ static void hang_up_orphaned_locked(pid_t_ pgid) {
 static void reparent_children(struct task *task, struct task *new_parent) {
     struct task *child, *tmp;
     list_for_each_entry_safe(&task->children, child, tmp, siblings) {
-        child->parent = new_parent;
-        list_remove(&child->siblings);
-        list_add_tail(&new_parent->children, &child->siblings);
+        // An init that ends keeps its own: put back at the end of the list
+        // walked here, they would come by again for ever.
+        if (new_parent != task) {
+            child->parent = new_parent;
+            list_remove(&child->siblings);
+            list_add_tail(&new_parent->children, &child->siblings);
+        }
         // The signal the child's end was to send was the old process's choice.
         if (new_parent->group != task->group)
             child->exit_signal = SIGCHLD_;
