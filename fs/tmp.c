@@ -2130,9 +2130,8 @@ static void set_time(dword_t *sec, dword_t *nsec, struct timespec t) {
 static int inode_utime(struct tmp_inode *inode, struct timespec atime, struct timespec mtime) {
     int err = 0;
     lock(&inode->lock);
-    // Setting times to now needs write access; any other time, ownership.
-    bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
-        (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_);
+    // Setting both times to now needs write access; anything else, ownership.
+    bool only_now = atime.tv_nsec == UTIME_NOW_ && mtime.tv_nsec == UTIME_NOW_;
     if (!fs_superuser() && current->fsuid != inode->stat.uid &&
             (!only_now || access_check(&inode->stat, AC_W) < 0)) {
         err = only_now ? _EACCES : _EPERM;

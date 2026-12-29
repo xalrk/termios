@@ -261,6 +261,9 @@ static struct fd *reopen_own_fd(const char *path, int flags) {
     if (flags & O_NOFOLLOW_)
         return NULL;
     struct fd *old FD_REF = own_fd_named(path);
+    // A link opened itself (O_PATH with O_NOFOLLOW) is not followed further.
+    if (old != NULL && S_ISLNK(old->type) && !(flags & O_PATH_))
+        return ERR_PTR(_ELOOP);
     return old == NULL ? NULL : reopen_fd(old, flags);
 }
 
@@ -1777,10 +1780,11 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
     const char *target = path[0] == '\0' && (flags & AT_EMPTY_PATH_) ? "." : path;
     // As on Linux: the owner (or root) may set any times; anyone with write
-    // permission may set them to the current time.
+    // permission may set both to the current time.
+    now = now || (atime.tv_nsec == UTIME_NOW_ && mtime.tv_nsec == UTIME_NOW_);
+    if (now)
+        atime.tv_nsec = mtime.tv_nsec = UTIME_NOW_;
     if (!fs_superuser()) {
-        now = now || ((atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
-                (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_));
         struct statbuf stat;
         int err = by_fd ? at->mount->fs->fstat(at, &stat) : generic_statat(at, target, &stat, follow_links);
         if (err < 0)
