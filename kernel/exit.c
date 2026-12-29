@@ -427,17 +427,9 @@ noreturn void do_exit(int status) {
         jit_report();
 #endif
 
-    // Block SIGSEGV during exit to prevent cosmetic crashes from host
-    // pthread stack unwinding (especially with many threads exiting at once).
-    if (current->group->doing_group_exit) {
-        sigset_t set;
-        sigemptyset(&set);
-        sigaddset(&set, SIGSEGV);
-        sigaddset(&set, SIGBUS);
-        pthread_sigmask(SIG_BLOCK, &set, NULL);
-    }
-
-    // has to happen before mm_release
+    // Has to happen before mm_release. SIGSEGV and SIGBUS stay unblocked: the
+    // list may lie past the end of a mapped file, and the copy recovers from
+    // the fault only through their handler (kernel/user.c).
     futex_exit_robust_list();
 
     // Unpublish under the same lock used by procfs before destroying mm
