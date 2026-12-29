@@ -64,9 +64,9 @@ GADGET_TEXT
  * Macro: indirect_lookup miss
  * Indirect branch to the guest PC in x10, which the caller has already stored
  * in CPU_pc: look it up in the per-thread block cache the way the run loop
- * does (cpu_step_to_interrupt: same hash, same staleness checks) and enter
+ * does (cpu_step_to_interrupt: same hash, and never a retired block) and enter
  * the block on a hit, with the bookkeeping of a chained branch. Everything else
- * goes to \miss, which returns to the run loop: a stale, retired or missing entry, the
+ * goes to \miss, which returns to the run loop: a retired or missing entry, the
  * periodic timer exit, a pending poke, and a target on the page this thread
  * wrote last (the run loop drops that page's blocks first, see
  * tlb->dirty_page). Uses x8, x9, x11, x12, x13.
@@ -75,15 +75,9 @@ GADGET_TEXT
 #if defined(DISABLE_BLOCK_CHAINING) || defined(DISABLE_INDIRECT_LOOKUP)
     b \miss
 #else
-    // Stale cache: tlb->block_cache_gen != mmu->asbestos->invalidate_gen
-    ldr x12, [_tlb, #(-TLB_entries + TLB_mmu)]
-    ldr x12, [x12, #MMU_asbestos]
-    ldr w12, [x12, #ASBESTOS_invalidate_gen]
-    add x13, _tlb, #((((TLB_block_cache_gen - TLB_entries) >> 12) & 0xfff)), lsl #12
-    add x13, x13, #((TLB_block_cache_gen - TLB_entries) & 0xfff)
-    ldr w11, [x13]
-    cmp w11, w12
-    b.ne \miss
+    // Freed blocks need no check here: none is freed while this thread runs
+    // guest code, and the run loop wiped the cache if any were freed before
+    // (asbestos.h, rule 3).
     // Target on the page written last: let the run loop invalidate it first.
     and x11, x10, #0xfffffffffffff000
     ldr x12, [_tlb, #(-TLB_entries + TLB_dirty_page)]
