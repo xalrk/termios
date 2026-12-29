@@ -482,6 +482,10 @@ int realfs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     if (fstat(fd->real_fd, &real_stat) < 0)
         return errno_map();
     copy_stat(fake_stat, &real_stat);
+#ifdef __APPLE__
+    if (S_ISDIR(real_stat.st_mode) && realfs_dir_gone(fd))
+        fake_stat->nlink = 0;
+#endif
 
     // For fakefs/rootfs images we often ship placeholder regular files under
     // /dev rather than real device nodes. Preserve the Linux-visible device
@@ -735,6 +739,10 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
 #endif
     else
         return _EINVAL;
+#if defined(__APPLE__)
+    if (offset < 0 && (whence == SEEK_DATA || whence == SEEK_HOLE))
+        return _ENXIO; // EINVAL there
+#endif
     off_t res = lseek(fd->real_fd, offset, whence);
     if (res < 0)
         return errno_map();
@@ -767,11 +775,25 @@ int realfs_poll(struct fd *fd) {
     // this is the "WTF is apple smoking" section
 
     // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
-    if (p.revents & POLLHUP)
+    if (p.revents & POLLHUP && fd->ops == &socket_fdops) {
+        // Either direction of a socket that has ended is a hang-up here. On
+        // Linux it is one once both have; until then the end of what the peer
+        // sends is POLLRDHUP, and the end of what we send is room to write.
+        struct pollfd in = {.fd = fd->real_fd, .events = POLLIN}, out = {.fd = fd->real_fd, .events = POLLOUT};
+        poll(&in, 1, 0);
+        poll(&out, 1, 0);
+        p.revents &= ~(POLLHUP | POLLOUT);
+        if (in.revents & POLLHUP)
+            p.revents |= POLLIN | 0x2000; // POLL_RDHUP (fs/poll.h)
+        if (out.revents & (POLLHUP | POLLOUT))
+            p.revents |= POLLOUT;
+        if (in.revents & out.revents & POLLHUP)
+            p.revents |= POLLHUP;
+        if (p.revents & POLLHUP && atomic_load(&fd->socket.peer_reset))
+            p.revents |= POLLERR;
+    } else if (p.revents & POLLHUP) {
         p.revents |= POLLOUT;
-    // The hang-up of a socket is the end of what its peer sends.
-    if (p.revents & POLLHUP && fd->ops == &socket_fdops)
-        p.revents |= 0x2000; // POLL_RDHUP (fs/poll.h)
+    }
     // A connection that could not be made is only POLLHUP here. Linux adds
     // the error, which is what programs look for, and that calls do not wait.
     if (fd->ops == &socket_fdops && fd->socket.connecting) {
@@ -919,6 +941,48 @@ ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t
 }
 
 #ifdef __APPLE__
+// The host's path of an open file. Darwin tells the old one of a folder that is
+// gone, and there may be another folder of that name by now: what a program
+// does in the old one must not happen in the new one. *gone says so, and the
+// path gets the ending that Linux gives it. Of a deleted file Darwin may have
+// forgotten the name.
+static int realfs_darwin_path(int real_fd, char *buf, bool *gone) {
+    struct stat self, named;
+    *gone = false;
+    if (fstat(real_fd, &self) < 0)
+        return errno_map();
+    for (int tries = 0;; tries++) {
+        errno = 0;
+        if (platform_fd_get_path(real_fd, buf, MAX_PATH) < 0) {
+            if (errno == ENOENT && !S_ISDIR(self.st_mode) && self.st_nlink == 0) {
+                *gone = true;
+                strcpy(buf, "/");
+                return 0;
+            }
+            return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
+        }
+        if (!S_ISDIR(self.st_mode)) {
+            *gone = self.st_nlink == 0;
+            return 0;
+        }
+        if (lstat(buf, &named) == 0 ? self.st_ino == named.st_ino && self.st_dev == named.st_dev :
+                errno != ENOENT && errno != ENOTDIR)
+            return 0;
+        // Renamed between the two looks, or gone: then the path stays.
+        char again[MAX_PATH];
+        if (tries == 3 || (platform_fd_get_path(real_fd, again, sizeof(again)) == 0 && strcmp(buf, again) == 0)) {
+            *gone = true;
+            return 0;
+        }
+    }
+}
+
+bool realfs_dir_gone(struct fd *fd) {
+    char path[MAX_PATH];
+    bool gone;
+    return realfs_darwin_path(fd->real_fd, path, &gone) == 0 && gone;
+}
+
 // The path of a folder below the mount's root that Darwin has no path for:
 // F_GETPATH gives at most 1024 bytes. Its name in its parent, that one's in
 // the next, and so on.
@@ -980,22 +1044,19 @@ static int realfs_long_path(struct fd *fd, char *buf) {
 
 int realfs_getpath(struct fd *fd, char *buf) {
     errno = 0;
-    int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
 #ifdef __APPLE__
-    if (err < 0 && (errno == ENOSPC || errno == ENAMETOOLONG))
+    bool gone;
+    int err = realfs_darwin_path(fd->real_fd, buf, &gone);
+    if (err == _ENOSPC || err == _ENAMETOOLONG)
         return realfs_long_path(fd, buf);
-#endif
+    if (err < 0)
+        return err;
+    if (gone)
+        strlcat(buf, " (deleted)", MAX_PATH);
+#else
+    int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
     if (err < 0)
         return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
-#ifdef __APPLE__
-    // Darwin goes on telling the old path of a folder that is gone, and there
-    // may be another one of that name: what a program does in the old one must
-    // not happen in the new one.
-    struct stat self, named;
-    if (fstat(fd->real_fd, &self) == 0 && S_ISDIR(self.st_mode) &&
-            (lstat(buf, &named) < 0 ? errno == ENOENT || errno == ENOTDIR :
-             self.st_ino != named.st_ino || self.st_dev != named.st_dev))
-        return _ENOENT;
 #endif
 
     /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
