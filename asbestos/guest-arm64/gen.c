@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "asbestos/gen.h"
+#include "asbestos/frame.h"
 #ifdef ISH_JIT
 #include "asbestos/guest-arm64/jit.h"
 #endif
@@ -154,21 +155,10 @@ extern void gadget_store_reg(void);
 extern void gadget_store_addr_to_reg(void);  // Store _addr to guest register
 extern void gadget_movz(void);
 extern void gadget_movk(void);
-extern void gadget_movn(void);
 extern void gadget_add_imm(void);
 extern void gadget_sub_imm(void);
-extern void gadget_add_reg(void);
-extern void gadget_sub_reg(void);
 extern void gadget_adc_reg(void);
 extern void gadget_sbc_reg(void);
-extern void gadget_and_reg(void);
-extern void gadget_orr_reg(void);
-extern void gadget_orr_reg_shifted(void);
-extern void gadget_and_reg_shifted(void);
-extern void gadget_eor_reg_shifted(void);
-extern void gadget_eor_reg(void);
-extern void gadget_mov_reg(void);
-extern void gadget_mov_reg32(void);
 extern void gadget_and_imm(void);
 extern void gadget_orr_imm(void);
 extern void gadget_eor_imm(void);
@@ -210,25 +200,9 @@ extern void gadget_bcond(void);
 extern void gadget_svc(void);
 
 // Flag-setting gadgets
-extern void gadget_subs_reg(void);
-extern void gadget_adds_reg(void);
 
 // Specialized ALU gadgets (64-bit fast paths)
-extern void gadget_add_imm_64(void);
-extern void gadget_sub_imm_64(void);
-extern void gadget_add_imm_sp_src_64(void);
-extern void gadget_sub_imm_sp_src_64(void);
-extern void gadget_adds_imm_64(void);
-extern void gadget_subs_imm_64(void);
-extern void gadget_adds_imm_64_sh(void);
-extern void gadget_subs_imm_64_sh(void);
-extern void gadget_add_imm_64_sh(void);
-extern void gadget_sub_imm_64_sh(void);
 // 32-bit specialized add/sub immediate gadgets
-extern void gadget_add_imm_32(void);
-extern void gadget_sub_imm_32(void);
-extern void gadget_adds_imm_32(void);
-extern void gadget_subs_imm_32(void);
 extern void gadget_fused_addsub_cbz(void);
 extern void gadget_fused_addsub_cbnz(void);
 extern void gadget_fused_addsub_ldr64_imm(void);
@@ -253,10 +227,6 @@ extern void gadget_fused_ldr16_cbz_imm(void);
 extern void gadget_fused_ldr16_cbnz_imm(void);
 extern void gadget_fused_ldr8_cbz_imm(void);
 extern void gadget_fused_ldr8_cbnz_imm(void);
-extern void gadget_adds_reg_64_nshift(void);
-extern void gadget_subs_reg_64_nshift(void);
-extern void gadget_add_reg_64_nshift(void);
-extern void gadget_sub_reg_64_nshift(void);
 
 // Per-condition bcond gadgets
 extern void gadget_bcond_eq(void);
@@ -815,9 +785,6 @@ extern void gadget_crc32cb(void);
 extern void gadget_crc32ch(void);
 extern void gadget_crc32cw(void);
 extern void gadget_crc32cx(void);
-extern void gadget_lslv_64(void);
-extern void gadget_lsrv_64(void);
-extern void gadget_asrv_64(void);
 
 // Add/subtract extended register
 extern void gadget_add_ext(void);
@@ -984,6 +951,61 @@ extern void gadget_fused_subs_reg_bcond_lt(void);
 extern void gadget_fused_subs_reg_bcond_gt(void);
 extern void gadget_fused_subs_reg_bcond_le(void);
 
+// Integer operations on operand slots (the end of math.S). A slot is a place in
+// struct fiber_frame in units of 8 bytes; register 31 is SP, zero or nothing.
+#define SLOT_AT(field) (offsetof(struct fiber_frame, field) / 8)
+#define SLOT(r) (SLOT_AT(cpu.regs) + (r))
+#define SLOT_SP SLOT_AT(cpu.sp)
+#define SLOT_ZERO SLOT_AT(zero)
+#define SLOT_DISCARD SLOT_AT(discard)
+_Static_assert(SLOT_DISCARD < 256 && offsetof(struct fiber_frame, zero) % 8 == 0 &&
+               offsetof(struct fiber_frame, cpu.regs) % 8 == 0, "a slot takes a byte of the code stream");
+_Static_assert(SLOT(31) == SLOT_SP, "SP follows X30");
+static inline uint64_t slot_src(uint32_t r) { return r == 31 ? SLOT_ZERO : SLOT(r); }
+static inline uint64_t slot_dst(uint32_t r) { return r == 31 ? SLOT_DISCARD : SLOT(r); }
+
+#define G(name) extern void gadget_slot_##name(void);
+#define EACH_SHIFT(M, op) M(op) M(op##_lsl) M(op##_lsr) M(op##_asr) M(op##_ror)
+#define EACH_OP(M) M(and) M(bic) M(orr) M(orn) M(eor) M(eon) M(ands) M(bics) M(add) M(sub) M(adds) M(subs)
+#define DECLARE_OP(op) EACH_SHIFT(G, op##_x) EACH_SHIFT(G, op##_w)
+EACH_OP(DECLARE_OP)
+G(const) G(mov_x) G(mov_w) G(addsi_x) G(addsi_w) G(subsi_x) G(subsi_w) G(addi_x) G(addi_w) G(addi_sp)
+G(andi_x) G(orri_x) G(eori_x) G(andsi_x) G(andi_w) G(orri_w) G(eori_w) G(andsi_w)
+G(lsl_x) G(lsr_x) G(asr_x) G(ror_x) G(udiv_x) G(sdiv_x)
+G(lsl_w) G(lsr_w) G(asr_w) G(ror_w) G(udiv_w) G(sdiv_w)
+G(ext_add_x_u) G(ext_add_x_s) G(ext_add_w_u) G(ext_add_w_s)
+G(ext_sub_x_u) G(ext_sub_x_s) G(ext_sub_w_u) G(ext_sub_w_s)
+G(ext_adds_x_u) G(ext_adds_x_s) G(ext_adds_w_u) G(ext_adds_w_s)
+G(ext_subs_x_u) G(ext_subs_x_s) G(ext_subs_w_u) G(ext_subs_w_s)
+G(ubfm) G(sbfm_x) G(sbfm_w) G(bfm)
+G(madd_x) G(madd_w) G(msub_x) G(msub_w) G(smaddl) G(smsubl) G(umaddl) G(umsubl)
+#define EACH_COND(M, op) M(op##_eq) M(op##_ne) M(op##_cs) M(op##_cc) M(op##_mi) M(op##_pl) M(op##_vs) \
+    M(op##_vc) M(op##_hi) M(op##_ls) M(op##_ge) M(op##_lt) M(op##_gt) M(op##_le)
+EACH_COND(G, csel_x) EACH_COND(G, csel_w) EACH_COND(G, csinc_x) EACH_COND(G, csinc_w)
+EACH_COND(G, csinv_x) EACH_COND(G, csinv_w) EACH_COND(G, csneg_x) EACH_COND(G, csneg_w)
+EACH_COND(G, ccmp_x) EACH_COND(G, ccmp_w) EACH_COND(G, ccmpi_x) EACH_COND(G, ccmpi_w)
+#undef G
+
+#define P(name) gadget_slot_##name,
+enum { OP_AND, OP_BIC, OP_ORR, OP_ORN, OP_EOR, OP_EON, OP_ANDS, OP_BICS, OP_ADD, OP_SUB, OP_ADDS, OP_SUBS };
+// [operation][64 bits][0 without a shift, or 1 + the shift type]
+#define OP_ROW(op) {{EACH_SHIFT(P, op##_w)}, {EACH_SHIFT(P, op##_x)}},
+static void (*const slot_ops[12][2][5])(void) = {EACH_OP(OP_ROW)};
+// [select, increment, invert, negate][64 bits][condition]
+static void (*const slot_select[4][2][14])(void) = {
+    {{EACH_COND(P, csel_w)}, {EACH_COND(P, csel_x)}}, {{EACH_COND(P, csinc_w)}, {EACH_COND(P, csinc_x)}},
+    {{EACH_COND(P, csinv_w)}, {EACH_COND(P, csinv_x)}}, {{EACH_COND(P, csneg_w)}, {EACH_COND(P, csneg_x)}}};
+// [immediate][64 bits][condition]
+static void (*const slot_ccmp[2][2][14])(void) = {
+    {{EACH_COND(P, ccmp_w)}, {EACH_COND(P, ccmp_x)}}, {{EACH_COND(P, ccmpi_w)}, {EACH_COND(P, ccmpi_x)}}};
+// [subtract][flags][64 bits][signed]
+static void (*const slot_ext[2][2][2][2])(void) = {
+    {{{P(ext_add_w_u) P(ext_add_w_s)}, {P(ext_add_x_u) P(ext_add_x_s)}},
+     {{P(ext_adds_w_u) P(ext_adds_w_s)}, {P(ext_adds_x_u) P(ext_adds_x_s)}}},
+    {{{P(ext_sub_w_u) P(ext_sub_w_s)}, {P(ext_sub_x_u) P(ext_sub_x_s)}},
+     {{P(ext_subs_w_u) P(ext_subs_w_s)}, {P(ext_subs_x_u) P(ext_subs_x_s)}}}};
+#undef P
+
 static void gen(struct gen_state *state, unsigned long thing) {
     if (state->oom)
         return;
@@ -1015,6 +1037,18 @@ static void gen_mem(struct gen_state *state, void *gadget) {
         gen(state, (unsigned long) gadget);
     }
     state->saved_pc_end = 0;
+}
+
+static void gen2(struct gen_state *state, void (*gadget)(void), uint64_t operands) {
+    gen(state, (unsigned long) gadget);
+    gen(state, operands);
+}
+
+static void gen_const(struct gen_state *state, uint32_t rd, uint64_t value) {
+    if (rd == 31)
+        return;
+    gen2(state, gadget_slot_const, SLOT(rd));
+    gen(state, value);
 }
 
 static bool gen_record_internal_continue_patch(struct gen_state *state, unsigned patch_ip, unsigned target_ip) {
@@ -2187,69 +2221,24 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
                 return 1;
         }
 
-        // Try specialized 64-bit fast paths (no SP/XZR source)
-        bool can_specialize_imm = sf && !sh && rn != 31;
-        bool can_specialize_imm_sh = sf && sh && rn != 31;
-        if (can_specialize_imm && S) {
-            // ADDS/SUBS imm 64-bit (rd=31 allowed for CMP/CMN)
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_subs_imm_64 : gadget_adds_imm_64));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
+        // Register 31 is SP here, except as the destination of ADDS and SUBS.
+        uint64_t operands = SLOT(rn) << 8;
+        uint32_t imm = imm12 << (sh ? 12 : 0);
+        if (S) {
+            static void (*const ops[2][2])(void) = {
+                {gadget_slot_addsi_w, gadget_slot_addsi_x}, {gadget_slot_subsi_w, gadget_slot_subsi_x}};
+            gen2(state, ops[op][sf], slot_dst(rd) | operands | (uint64_t) imm << 16);
             return 1;
         }
-        if (can_specialize_imm_sh && S) {
-            // ADDS/SUBS imm 64-bit with LSL#12 (rd=31 allowed for CMP/CMN)
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_subs_imm_64_sh : gadget_adds_imm_64_sh));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
-            return 1;
-        }
-        if (can_specialize_imm && !S && rd != 31) {
-            // ADD/SUB imm 64-bit, no flags, no SP
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_sub_imm_64 : gadget_add_imm_64));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
-            return 1;
-        }
-        if (can_specialize_imm_sh && !S && rd != 31) {
-            // ADD/SUB imm 64-bit with LSL#12, no flags, no SP
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_sub_imm_64_sh : gadget_add_imm_64_sh));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
+        if (rd != 31 || sf) {
+            int64_t add = op ? -(int64_t) imm : imm;
+            gen2(state, rd == 31 ? gadget_slot_addi_sp : sf ? gadget_slot_addi_x : gadget_slot_addi_w,
+                 SLOT(rd) | operands | (uint64_t) add << 16);
             return 1;
         }
 
-        // Try specialized 32-bit fast paths (no SP/XZR source, no shift)
-        bool can_specialize_32 = !sf && !sh && rn != 31;
-        if (can_specialize_32 && S) {
-            // ADDS/SUBS imm 32-bit (rd=31 allowed for CMP/CMN)
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_subs_imm_32 : gadget_adds_imm_32));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
-            return 1;
-        }
-        if (can_specialize_32 && !S && rd != 31) {
-            // ADD/SUB imm 32-bit, no flags, no SP
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_sub_imm_32 : gadget_add_imm_32));
-            gen(state, rd | (rn << 8) | ((uint64_t)imm12 << 16));
-            return 1;
-        }
-
-        // SP-source specialization: ADD/SUB Xd, SP, #imm (sf=1, S=0, sh=0, rn==31, rd!=31)
-        if (sf && !sh && rn == 31 && !S && rd != 31) {
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_sub_imm_sp_src_64 : gadget_add_imm_sp_src_64));
-            gen(state, rd | ((uint64_t)imm12 << 16));
-            return 1;
-        }
-
-        // Generic path: handles remaining SP cases, LSL#12 with 32-bit, etc.
-        if (op == 0) {
-            gen(state, (unsigned long) gadget_add_imm);
-        } else {
-            gen(state, (unsigned long) gadget_sub_imm);
-        }
+        // A 32-bit result in SP.
+        gen(state, (unsigned long) (op ? gadget_sub_imm : gadget_add_imm));
         // Pack parameters: rd, rn, imm12, sf, S, sh
         // Layout: [0:4]=rd, [8:12]=rn, [16:27]=imm12, [28]=sf, [29]=S, [30]=sh
         uint64_t packed = rd | (rn << 8) | ((uint64_t)imm12 << 16) | ((uint64_t)sf << 28) | ((uint64_t)S << 29) | ((uint64_t)sh << 30);
@@ -2287,6 +2276,20 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
+        // Register 31 is SP as the destination, except for ANDS.
+        if (rd != 31 || opc == 3) {
+            static void (*const ops[4][2])(void) = {
+                {gadget_slot_andi_w, gadget_slot_andi_x}, {gadget_slot_orri_w, gadget_slot_orri_x},
+                {gadget_slot_eori_w, gadget_slot_eori_x}, {gadget_slot_andsi_w, gadget_slot_andsi_x}};
+            if (opc == 1 && rn == 31) { // MOV of a bitmask
+                gen_const(state, rd, sf ? imm : (uint32_t) imm);
+                return 1;
+            }
+            gen2(state, ops[opc][sf], slot_dst(rd) | slot_src(rn) << 8);
+            gen(state, imm);
+            return 1;
+        }
+
         void *gadget;
         switch (opc) {
             case 0: gadget = gadget_and_imm; break;  // AND
@@ -2319,17 +2322,32 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        void *gadget;
-        switch (opc) {
-            case 0: gadget = gadget_movn; break;
-            case 2: gadget = gadget_movz; break;
-            case 3: gadget = gadget_movk; break;
-            default:
-                gen_interrupt(state, INT_UNDEFINED);
-                return 0;
+        if (opc == 0 || opc == 2) {
+            uint64_t value = (uint64_t) imm16 << (hw * 16);
+            if (opc == 0)
+                value = ~value;
+            if (!sf)
+                value = (uint32_t) value;
+            // The MOVKs that complete a constant come with it.
+            uint32_t next;
+            while (rd != 31 && PAGE(state->orig_ip) == PAGE(state->ip) &&
+                    gen_peek_next_insn(state, &next) &&
+                    (next & 0x7f80001f) == (0x72800000 | rd) && (next >> 31 || !(next & 0x400000))) {
+                unsigned at = ((next >> 21) & 3) * 16;
+                value = (value & ~(0xffffull << at)) | (uint64_t) ((next >> 5) & 0xffff) << at;
+                if (!(next >> 31))
+                    value = (uint32_t) value;
+                state->ip += 4;
+            }
+            gen_const(state, rd, value);
+            return 1;
         }
 
-        gen(state, (unsigned long) gadget);
+        if (opc != 3) {
+            gen_interrupt(state, INT_UNDEFINED);
+            return 0;
+        }
+        gen(state, (unsigned long) gadget_movk);
         gen(state, rd | (hw << 8) | ((uint64_t)imm16 << 16) | ((uint64_t)sf << 32));
         return 1;
     }
@@ -2344,6 +2362,23 @@ static int gen_dp_imm(struct gen_state *state, uint32_t insn) {
         uint32_t imms = (insn >> 10) & 0x3f;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rd = insn & 0x1f;
+
+        if (opc != 3 && (sf || ((immr | imms) & 0x20) == 0)) {
+            // The field goes to the top of 64 bits and then down to its place.
+            unsigned left = 63 - imms;
+            unsigned place = imms >= immr ? 0 : (sf ? 64 : 32) - immr;
+            unsigned width = imms >= immr ? imms - immr + 1 : imms + 1;
+            uint64_t operands = slot_dst(rd) | slot_src(rn) << 8 | (uint64_t) left << 24 |
+                                (uint64_t) (64 - width - place) << 32;
+            if (opc == 1) {
+                uint64_t field = (width == 64 ? ~0ull : (1ull << width) - 1) << place;
+                gen2(state, gadget_slot_bfm, operands);
+                gen(state, ~field & (sf ? ~0ull : 0xffffffffull));
+            } else {
+                gen2(state, opc == 2 ? gadget_slot_ubfm : sf ? gadget_slot_sbfm_x : gadget_slot_sbfm_w, operands);
+            }
+            return 1;
+        }
 
         // Fused parameter for UBFM/SBFM: immr | imms<<8 | sf<<16 | rn<<20 | rd<<28
         uint64_t fused_param = immr | (imms << 8) | ((uint64_t)sf << 16)
@@ -4293,69 +4328,18 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        // Handle shifted case for logical ops
-        if (shift != 0 || imm6 != 0) {
-            void *gadget = NULL;
-            switch (opc) {
-                case 0: gadget = gadget_and_reg_shifted; break; // AND/BIC
-                case 1: gadget = gadget_orr_reg_shifted; break; // ORR/ORN
-                case 2: gadget = gadget_eor_reg_shifted; break; // EOR/EON
-                case 3: gadget = gadget_and_reg_shifted; break; // ANDS/BICS
-                default:
-                    gen_interrupt(state, INT_UNDEFINED);
-                    return 0;
-            }
-
-            gen(state, (unsigned long) gadget);
-            // Pack: rd(0-4), rn(8-12), rm(16-20), sf(24), S(25), N(26), shift_type(27-28)
-            uint64_t param = rd | (rn << 8) | (rm << 16) | ((uint64_t)sf << 24)
-                | ((opc == 3) ? (1UL << 25) : 0) | ((uint64_t)N << 26) | ((uint64_t)shift << 27);
-            gen(state, param);
-            gen(state, imm6);  // shift amount as second parameter
+        if (opc == 1 && rn == 31 && imm6 == 0 && !N) {
+            if (rm == 31)
+                gen_const(state, rd, 0);
+            else if (rd != 31)
+                gen2(state, sf ? gadget_slot_mov_x : gadget_slot_mov_w, SLOT(rd) | SLOT(rm) << 8);
             return 1;
         }
 
-        // Fast path: MOV Xd, Xm is ORR Xd, XZR, Xm (opc=1, N=0, rn=31)
-        if (opc == 1 && N == 0 && rn == 31 && rd != 31 && rm != 31) {
-            gen(state, (unsigned long)(sf ? gadget_mov_reg : gadget_mov_reg32));
-            gen(state, rd | (rm << 16));
-            return 1;
-        }
-
-        // Fast path: EOR/ORR/AND Xd, Xn, Xn (rn==rm, N=0) → known result
-        // EOR: Xd = Xn ^ Xn = 0 (clear register)
-        // ORR: Xd = Xn | Xn = Xn (MOV)
-        // AND: Xd = Xn & Xn = Xn (MOV)
-        if (rn == rm && N == 0 && opc != 3) {
-            if (opc == 2 && rd != 31) {
-                // EOR Xd, Xn, Xn → Xd = 0
-                gen(state, (unsigned long) gadget_movz);
-                gen(state, rd | (0 << 8) | (0ULL << 16) | ((uint64_t)sf << 32));
-                return 1;
-            }
-            if ((opc == 0 || opc == 1) && rd != 31 && rn != 31) {
-                // AND/ORR Xd, Xn, Xn → Xd = Xn (MOV)
-                gen(state, (unsigned long)(sf ? gadget_mov_reg : gadget_mov_reg32));
-                gen(state, rd | (rn << 16));
-                return 1;
-            }
-        }
-
-        void *gadget;
-        switch (opc) {
-            case 0: gadget = N ? gadget_and_reg : gadget_and_reg; break;  // AND/BIC
-            case 1: gadget = N ? gadget_orr_reg : gadget_orr_reg; break;  // ORR/ORN
-            case 2: gadget = N ? gadget_eor_reg : gadget_eor_reg; break;  // EOR/EON
-            case 3: gadget = N ? gadget_and_reg : gadget_and_reg; break;  // ANDS/BICS
-            default:
-                gen_interrupt(state, INT_UNDEFINED);
-                return 0;
-        }
-
-        gen(state, (unsigned long) gadget);
-        // Pack: rd(0-4), rn(8-12), rm(16-20), sf(24), S(25), N(26)
-        uint64_t param = rd | (rn << 8) | (rm << 16) | ((uint64_t)sf << 24) | ((opc == 3) ? (1UL << 25) : 0) | ((uint64_t)N << 26);
-        gen(state, param);
+        // AND, ORR, EOR, ANDS, each also with Rm inverted
+        static const uint8_t ops[4] = {OP_AND, OP_ORR, OP_EOR, OP_ANDS};
+        gen2(state, slot_ops[ops[opc] + N][sf][imm6 != 0 ? 1 + shift : 0],
+             slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24);
         return 1;
     }
 
@@ -4389,30 +4373,8 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
             int fused = try_fuse_subs_reg_bcond(state, rd, rn, rm);
             if (fused == 0) return 0;
         }
-        if (can_spec_reg && S) {
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_subs_reg_64_nshift : gadget_adds_reg_64_nshift));
-            gen(state, rd | (rn << 8) | (rm << 16));
-            return 1;
-        }
-        if (can_spec_reg && !S && rd != 31) {
-            ARM64_FUSION_STAT_INC(arm64_fusion_addsub_fast_count);
-            gen(state, (unsigned long)(op ? gadget_sub_reg_64_nshift : gadget_add_reg_64_nshift));
-            gen(state, rd | (rn << 8) | (rm << 16));
-            return 1;
-        }
-
-        // Generic path: handles 32-bit, shifted, XZR/SP cases
-        void *gadget;
-        if (S) {
-            // Flag-setting versions (ADDS, SUBS, CMP, CMN)
-            gadget = op ? gadget_subs_reg : gadget_adds_reg;
-        } else {
-            gadget = op ? gadget_sub_reg : gadget_add_reg;
-        }
-        gen(state, (unsigned long) gadget);
-        // Pack: rd | rn<<8 | rm<<16 | sf<<24 | S<<25 | shift_type<<26 | imm6<<32
-        gen(state, rd | (rn << 8) | (rm << 16) | ((uint64_t)sf << 24) | ((uint64_t)S << 25) | ((uint64_t)shift << 26) | ((uint64_t)imm6 << 32));
+        gen2(state, slot_ops[(S ? OP_ADDS : OP_ADD) + op][sf][imm6 != 0 ? 1 + shift : 0],
+             slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | (uint64_t) imm6 << 24);
         return 1;
     }
 
@@ -4427,6 +4389,16 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
         uint32_t imm3 = (insn >> 10) & 0x7;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rd = insn & 0x1f;
+
+        if ((rd != 31 || S) && imm3 <= 4) {
+            // Rm goes to the top and comes back down, less the shift
+            // (UXTX and SXTX take all of it). Register 31 is SP as Rn.
+            unsigned bits = 8u << (option & 3);
+            unsigned left = bits == 64 ? imm3 : 64 - bits, right = bits == 64 ? 0 : 64 - bits - imm3;
+            gen2(state, slot_ext[op][S][sf][option >> 2],
+                 slot_dst(rd) | SLOT(rn) << 8 | slot_src(rm) << 16 | (uint64_t) left << 24 | (uint64_t) right << 32);
+            return 1;
+        }
 
         // Select gadget based on op and S bits
         void *gadget;
@@ -4473,6 +4445,12 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t nzcv = insn & 0xf;
 
+        if (op && cond < 14) {
+            gen2(state, slot_ccmp[is_imm][sf][cond], slot_src(rn) << 8 |
+                 (is_imm ? rm_or_imm5 : slot_src(rm_or_imm5)) << 16 | (uint64_t) nzcv << 28);
+            return 1;
+        }
+
         void *gadget = NULL;
         if (is_imm) {
             gadget = op ? gadget_ccmp_imm : gadget_ccmn_imm;
@@ -4506,6 +4484,10 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
 
         void *gadget = NULL;
         uint32_t variant = (op << 1) | op2_sel;
+        if (op2_sel < 2 && cond < 14) {
+            gen2(state, slot_select[variant][sf][cond], slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16);
+            return 1;
+        }
         switch (variant) {
             case 0: gadget = gadget_csel; break;   // op=0, op2=0: CSEL
             case 1: gadget = gadget_csinc; break;  // op=0, op2=1: CSINC
@@ -4534,20 +4516,13 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
             return 0;
         }
 
-        // Try 64-bit fast path for shifts (sf=1, rd/rn/rm != 31)
-        bool shift_fast = sf && rd != 31 && rn != 31 && rm != 31;
-        if (shift_fast) {
-            void *fast = NULL;
-            switch (opcode) {
-                case 0x08: fast = gadget_lslv_64; break;
-                case 0x09: fast = gadget_lsrv_64; break;
-                case 0x0a: fast = gadget_asrv_64; break;
-            }
-            if (fast) {
-                gen(state, (unsigned long) fast);
-                gen(state, rd | (rn << 8) | (rm << 16));
-                return 1;
-            }
+        static void (*const ops[2][6])(void) = {
+            {gadget_slot_udiv_w, gadget_slot_sdiv_w, gadget_slot_lsl_w, gadget_slot_lsr_w, gadget_slot_asr_w, gadget_slot_ror_w},
+            {gadget_slot_udiv_x, gadget_slot_sdiv_x, gadget_slot_lsl_x, gadget_slot_lsr_x, gadget_slot_asr_x, gadget_slot_ror_x}};
+        if (opcode == 2 || opcode == 3 || (opcode >= 8 && opcode < 12)) {
+            gen2(state, ops[sf][opcode < 4 ? opcode - 2 : opcode - 6],
+                 slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16);
+            return 1;
         }
 
         // Generic path
@@ -4647,6 +4622,15 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
         uint32_t ra = (insn >> 10) & 0x1f;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rd = insn & 0x1f;
+
+        if (op54 == 0 && (op31 == 0 || (sf && (op31 == 1 || op31 == 5)))) {
+            static void (*const ops[4][2])(void) = {{gadget_slot_madd_w, gadget_slot_msub_w},
+                {gadget_slot_madd_x, gadget_slot_msub_x}, {gadget_slot_smaddl, gadget_slot_smsubl},
+                {gadget_slot_umaddl, gadget_slot_umsubl}};
+            gen2(state, ops[op31 == 0 ? sf : op31 == 1 ? 2 : 3][o0],
+                 slot_dst(rd) | slot_src(rn) << 8 | slot_src(rm) << 16 | slot_src(ra) << 24);
+            return 1;
+        }
 
         void *gadget = NULL;
 

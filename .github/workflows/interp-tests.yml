@@ -54,7 +54,11 @@ jobs:
           echo "$ALPINE_SHA256  $RUNNER_TEMP/alpine.tar.gz" | sha256sum -c -
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/alpine.tar.gz" alpine-arm64-fakefs
 
+      - name: Integer instructions against native results
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/int-ops/run-sweep.sh
+
       - name: Fixed-point SIMD conversions
+        if: ${{ !cancelled() }}
         run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/fp/run-fixpt-convert.sh
 
       - name: AdvSIMD instructions against native results
