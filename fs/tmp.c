@@ -655,6 +655,46 @@ static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint6
     return freed;
 }
 
+// Frees the data pages from first to before end below node, and returns how
+// many. Nodes stay: the file keeps its length.
+static uint64_t page_tree_punch(void **slot, unsigned level, uint64_t base, uint64_t first, uint64_t end) {
+    if (*slot == NULL)
+        return 0;
+    if (level == 0) {
+        free(*slot);
+        *slot = NULL;
+        return 1;
+    }
+    uint64_t span = 1ull << (PAGE_TREE_SHIFT * (level - 1));
+    uint64_t freed = 0;
+    for (unsigned i = 0; i < PAGE_TREE_FANOUT; i++) {
+        uint64_t child = base + i * span;
+        if (child + span > first && child < end)
+            freed += page_tree_punch(&((struct page_node *) *slot)->slot[i], level - 1, child, first, end);
+    }
+    return freed;
+}
+
+// The first index from from on with a data page, or without one, below node,
+// which covers span indexes from base on; UINT64_MAX if there is none.
+static uint64_t page_tree_next(void *node, unsigned level, uint64_t base, uint64_t from, bool data) {
+    uint64_t start = from > base ? from : base;
+    if (node == NULL)
+        return data ? UINT64_MAX : start;
+    if (level == 0)
+        return data ? start : UINT64_MAX;
+    uint64_t span = 1ull << (PAGE_TREE_SHIFT * (level - 1));
+    for (unsigned i = 0; i < PAGE_TREE_FANOUT; i++) {
+        uint64_t child = base + i * span;
+        if (child + span <= from)
+            continue;
+        uint64_t found = page_tree_next(((struct page_node *) node)->slot[i], level - 1, child, from, data);
+        if (found != UINT64_MAX)
+            return found;
+    }
+    return UINT64_MAX;
+}
+
 // Frees every data page and the charge of the file. Caller holds the inode's
 // lock or the last reference.
 static void touched_free(struct tmp_inode *inode);
@@ -915,6 +955,68 @@ static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
     // Growing allocates nothing: a hole reads as zeros.
     file_set_size_locked(inode, size);
     return 0;
+}
+
+// Makes from..to read as zeros and gives the room of whole pages back. That
+// of a mapped file stays charged, as in file_host_resize_locked.
+static int file_punch_locked(struct tmp_inode *inode, uint64_t from, uint64_t to) {
+    if (inode->host_fd >= 0) {
+        uint64_t end = to < inode->host_length ? to : inode->host_length;
+        return from < end ? host_zero_range(inode->host_fd, from, end) : 0;
+    }
+    uint64_t first = size_blocks(from), end = to / TMPFS_BLOCK;
+    if (first < end && first < page_tree_span(inode->pages_height)) {
+        uint64_t freed = page_tree_punch(&inode->pages, inode->pages_height, 0, first, end);
+        pages_uncharge(inode->fs, freed);
+        inode->charged -= freed;
+    }
+    // The ends, inside a page each, or both in one.
+    char *page;
+    if (from % TMPFS_BLOCK != 0 && (page = page_lookup(inode, from / TMPFS_BLOCK)) != NULL) {
+        size_t in = from % TMPFS_BLOCK;
+        memset(page + in, 0, to - from < TMPFS_BLOCK - in ? to - from : TMPFS_BLOCK - in);
+    }
+    if (to % TMPFS_BLOCK != 0 && (from % TMPFS_BLOCK == 0 || to / TMPFS_BLOCK != from / TMPFS_BLOCK) &&
+            (page = page_lookup(inode, to / TMPFS_BLOCK)) != NULL)
+        memset(page, 0, to % TMPFS_BLOCK);
+    file_set_size_locked(inode, inode->stat.size);
+    return 0;
+}
+
+// Takes the room for from..to. What could be had stays when the rest cannot.
+static int file_reserve_locked(struct tmp_inode *inode, uint64_t from, uint64_t to) {
+    if (inode->host_fd >= 0) {
+        int err = file_host_cover_locked(inode, to);
+        if (err == 0 && inode->touch_charge)
+            err = touched_charge_locked(inode, from, to);
+        return err;
+    }
+    uint64_t first = from / TMPFS_BLOCK, end = size_blocks(to);
+    if (end - first > inode->fs->size_limit / TMPFS_BLOCK)
+        return _ENOSPC;
+    uint64_t missing = 0;
+    for (uint64_t index = first; index < end; index++)
+        missing += page_lookup(inode, index) == NULL;
+    int err = pages_charge(inode->fs, missing);
+    if (err < 0)
+        return err;
+    for (uint64_t index = first; index < end && missing > 0; index++) {
+        void **slot = page_slot(inode, index, &err);
+        if (slot == NULL)
+            break;
+        if (*slot != NULL)
+            continue;
+        *slot = calloc(1, TMPFS_BLOCK);
+        if (*slot == NULL) {
+            err = _ENOMEM;
+            break;
+        }
+        inode->charged++;
+        missing--;
+    }
+    pages_uncharge(inode->fs, missing);
+    file_set_size_locked(inode, inode->stat.size);
+    return err;
 }
 
 static ssize_t file_read_locked(struct tmp_inode *inode, void *buf, size_t bufsize, uint64_t off) {
@@ -2185,6 +2287,9 @@ static ssize_t tmpfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_
     if (off < 0)
         return _EINVAL;
     lock(&inode->lock);
+    // At the end with O_APPEND, whatever the offset, as on Linux.
+    if (fd->flags & O_APPEND_)
+        off = (off_t) inode->stat.size;
     ssize_t res = file_write_sealed_locked(inode, buf, bufsize, (uint64_t) off);
     if (res > 0)
         inode_touch_locked(inode, TOUCH_M | TOUCH_C);
@@ -2220,8 +2325,66 @@ static ssize_t tmpfs_write(struct fd *fd, const void *buf, size_t bufsize) {
     return res;
 }
 
+static int tmpfs_fallocate(struct fd *fd, int mode, off_t_ offset, off_t_ len) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    uint64_t from = (uint64_t) offset, to = from + (uint64_t) len;
+    if (to > (uint64_t) LLONG_MAX / 2)
+        return _EFBIG;
+    lock(&inode->lock);
+    int err = mode & (FALLOC_FL_PUNCH_HOLE_ | FALLOC_FL_ZERO_RANGE_) ?
+        file_punch_locked(inode, from, to) : file_reserve_locked(inode, from, to);
+    if (err == 0)
+        inode_touch_locked(inode, mode != 0 ? TOUCH_M | TOUCH_C : TOUCH_C);
+    unlock(&inode->lock);
+    return err;
+}
+
+// SEEK_DATA and SEEK_HOLE: where the next data or hole from off on begins. The
+// end of the file counts as a hole.
+static off_t_ file_seek_data(struct tmp_inode *inode, off_t_ off, bool data) {
+    lock(&inode->lock);
+    off_t_ size = (off_t_) inode->stat.size, found = _ENXIO;
+    if (off >= 0 && off < size) {
+        if (inode->host_fd >= 0) {
+#if defined(__linux__)
+            found = lseek(inode->host_fd, (off_t) off, data ? LSEEK_DATA : LSEEK_HOLE);
+#elif defined(SEEK_DATA) && defined(SEEK_HOLE)
+            found = lseek(inode->host_fd, (off_t) off, data ? SEEK_DATA : SEEK_HOLE);
+#else
+            found = -1, errno = EINVAL;
+#endif
+            // A host that cannot tell: all of it is data.
+            if (found < 0)
+                found = errno == ENXIO ? (data ? _ENXIO : size) : data ? off : size;
+        } else {
+            uint64_t index = (uint64_t) off / TMPFS_BLOCK, next = UINT64_MAX;
+            if (index < page_tree_span(inode->pages_height))
+                next = page_tree_next(inode->pages, inode->pages_height, 0, index, data);
+            // Past the last page of the tree all is hole.
+            if (!data && next == UINT64_MAX) {
+                uint64_t span = page_tree_span(inode->pages_height);
+                next = index > span ? index : span;
+            }
+            if (next == UINT64_MAX)
+                found = data ? _ENXIO : size;
+            else
+                found = next == index ? off : (off_t_) (next * TMPFS_BLOCK);
+        }
+        if (found >= size)
+            found = data ? _ENXIO : size;
+    }
+    unlock(&inode->lock);
+    return found;
+}
+
 static off_t_ tmpfs_lseek(struct fd *fd, off_t_ off, int whence) {
     struct tmp_inode *inode = fd->tmpfs.inode;
+    if ((whence == LSEEK_DATA || whence == LSEEK_HOLE) && S_ISREG(inode->stat.mode)) {
+        off_t_ found = file_seek_data(inode, off, whence == LSEEK_DATA);
+        if (found >= 0)
+            fd->offset = found;
+        return found;
+    }
     qword_t size = 0;
     if (whence == LSEEK_END) {
         lock(&inode->lock);
@@ -2520,5 +2683,6 @@ const struct fd_ops tmpfs_fdops = {
     .readdir = tmpfs_readdir,
     .mmap = tmpfs_mmap,
     .charge_write = tmpfs_charge_write,
+    .fallocate = tmpfs_fallocate,
     .fsync = tmpfs_fsync,
 };

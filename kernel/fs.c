@@ -277,7 +277,7 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
         return path_err;
     STRACE("openat(%d, \"%s\", 0x%x, 0x%x)", at_f, path, flags, mode);
 
-    if (flags & O_CREAT_)
+    if (flags & (O_CREAT_ | O_TMPFILE_BIT_))
         apply_umask(&mode);
 
     struct fd *at FD_REF = at_fd(at_f, how != NULL && (how->in_root || (how->flags & N_BENEATH)) ? "" : path);
@@ -335,7 +335,6 @@ struct open_how_ {
 #define VALID_OPEN_FLAGS_ (O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_NOCTTY_ | O_TRUNC_ | O_APPEND_ | O_NONBLOCK_ | \
         O_DIRECTORY_ | O_NOFOLLOW_ | O_DIRECT_ | O_LARGEFILE_ | O_NOATIME_ | O_CLOEXEC_ | O_PATH_ | \
         (1 << 12) | (1 << 13) | (1 << 20) | (1 << 22))
-#define O_TMPFILE_BIT_ (1 << 22)
 
 fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     STRACE("openat2(%d, %#x, %#x, %#zx)", at_f, path_addr, how_addr, size);
@@ -1851,10 +1850,6 @@ static mode_t_ fd_file_type(struct fd *fd) {
     return type;
 }
 
-#define FALLOC_FL_KEEP_SIZE_ 0x01
-#define FALLOC_FL_PUNCH_HOLE_ 0x02
-#define FALLOC_FL_ZERO_RANGE_ 0x10
-
 // Makes a range of a file inside its size read as zeros. What is a hole
 // already is left one.
 static int zero_range(struct fd *fd, off_t_ start, off_t_ end) {
@@ -1923,18 +1918,22 @@ dword_t sys_fallocate(fd_t f, dword_t mode, off_t_ offset, off_t_ len) {
     if (seals > 0 && (((punch || zero) && (seals & (F_SEAL_WRITE_ | F_SEAL_FUTURE_WRITE_))) ||
             ((seals & F_SEAL_GROW_) && !keep && end > size)))
         return _EPERM;
-    if (punch || zero) {
-        fd_priv_written(fd);
-        err = zero_range(fd, offset, end < size ? end : size);
-        fd_priv_written(fd);
-        if (err < 0)
-            return err;
-    }
-    if (keep || end <= size)
-        return 0;
-    if (fsize_exceeded(end))
+    bool grows = !keep && end > size;
+    if (grows && fsize_exceeded(end))
         return _EFBIG;
-    return generic_fsetattr(fd, make_attr(size, end));
+    fd_priv_written(fd);
+    err = fd->ops->fallocate == NULL ? _EOPNOTSUPP :
+        fd->ops->fallocate(fd, mode & ~(dword_t) FALLOC_FL_KEEP_SIZE_, offset, len);
+    if (err == _EOPNOTSUPP)
+        err = punch || zero ? zero_range(fd, offset, end < size ? end : size) : 0;
+    fd_priv_written(fd);
+    if (err < 0)
+        return err;
+    if (grows)
+        return generic_fsetattr(fd, make_attr(size, end));
+    if (fsnotify_active())
+        fsnotify_fd_event(fd, IN_MODIFY_);
+    return 0;
 }
 
 dword_t sys_mkdirat(fd_t at_f, addr_t path_addr, mode_t_ mode) {
@@ -2160,6 +2159,18 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
         return in_off_addr == 0 ? in_pos : len > 0 ? _EOVERFLOW : _EINVAL;
     if (out_pos < 0)
         return out_off_addr == 0 ? out_pos : len > 0 ? _EOVERFLOW : _EINVAL;
+    // A file is not copied over the part it is read from, which ends with the
+    // file.
+    struct statbuf in_stat, out_stat;
+    if (in->mount != NULL && in->mount == out->mount && in->mount->fs->fstat != NULL &&
+            in->mount->fs->fstat(in, &in_stat) == 0 && out->mount->fs->fstat(out, &out_stat) == 0 &&
+            in_stat.inode == out_stat.inode) {
+        uint64_t rest = (uint64_t) in_pos < in_stat.size ? in_stat.size - (uint64_t) in_pos : 0;
+        if (len > rest)
+            len = rest;
+        if ((uint64_t) out_pos < (uint64_t) in_pos + len && (uint64_t) in_pos < (uint64_t) out_pos + len)
+            return _EINVAL;
+    }
     if (len > COPY_FILE_RANGE_MAX_)
         len = COPY_FILE_RANGE_MAX_;
 

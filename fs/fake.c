@@ -1078,6 +1078,11 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         db_rollback(fs);
         return _EEXIST;
     }
+    // Two names of one file: both stay, as POSIX has it.
+    if (!(flags & RENAME_EXCHANGE_) && replaced != 0 && replaced == path_get_inode(fs, src)) {
+        db_rollback(fs);
+        return 0;
+    }
     int err;
     if (flags & RENAME_EXCHANGE_) {
         // By way of a name no guest path can have: "//" is never in one.
@@ -1299,6 +1304,30 @@ static void fake_stat_setattr(struct ish_stat *ishstat, struct attr attr) {
     }
 }
 
+// The change time is the host file's, which a chmod to the mode it has moves.
+// A file of a mounted folder keeps its own: the change is not one to the
+// user's file, and must not look like one to iCloud or a backup.
+static void change_time_move(struct mount *mount, const char *path, struct fd *fd, bool bound) {
+    struct stat host;
+    if (bound)
+        return;
+    if (fd != NULL) {
+        if (fstat(fd->real_fd, &host) == 0)
+            fchmod(fd->real_fd, host.st_mode & 07777);
+    } else if (realfs_host_lstat(mount, path, &host) == 0) {
+        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
+    }
+}
+
+// Whether the file is in a mounted folder. fd's path is read into fd_path.
+static bool change_is_bound(struct mount *mount, const char **path, struct fd *fd, char *fd_path) {
+    if (bind_none() || mount != g_fakefs_mount)
+        return false;
+    if (fd != NULL)
+        *path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
+    return *path != NULL && is_under_bind_mount(*path);
+}
+
 static int fakefs_setattr(struct mount *mount, const char *path, struct attr attr) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
@@ -1338,6 +1367,7 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, inode, &ishstat);
     db_commit(fs);
+    change_time_move(mount, path, NULL, change_is_bound(mount, &path, NULL, NULL));
     return 0;
 }
 
@@ -1365,6 +1395,8 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, fd->fake_inode, &ishstat);
     db_commit(fs);
+    const char *name = NULL;
+    change_time_move(fd->mount, NULL, fd, change_is_bound(fd->mount, &name, fd, path));
     return 0;
 }
 
@@ -1425,33 +1457,13 @@ static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd
     return db_finish(&mount->fakefs, res);
 }
 
-// The change time is the host file's, which a chmod to the mode it has moves.
-// A file of a mounted folder keeps its own: the change is not one to the
-// user's file, and must not look like one to iCloud or a backup.
-static void xattr_changed(struct mount *mount, const char *path, struct fd *fd, bool bound) {
-    struct stat host;
-    if (bound)
-        return;
-    if (fd != NULL) {
-        if (fstat(fd->real_fd, &host) == 0)
-            fchmod(fd->real_fd, host.st_mode & 07777);
-    } else if (realfs_host_lstat(mount, path, &host) == 0) {
-        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
-    }
-}
-
 // Sets name to value, or removes it when value is NULL.
 static int xattr_change(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
         size_t size, int flags) {
-    bool bound = false;
-    if (!bind_none() && mount == g_fakefs_mount) {
-        char fd_path[MAX_PATH];
-        if (fd != NULL)
-            path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
-        bound = path != NULL && is_under_bind_mount(path);
-        if (bound && is_under_readonly_bind_mount(path))
-            return _EROFS;
-    }
+    char fd_path[MAX_PATH];
+    bool bound = change_is_bound(mount, &path, fd, fd_path);
+    if (bound && is_under_readonly_bind_mount(path))
+        return _EROFS;
     inode_t inode;
     int err = xattr_begin(mount, path, fd, name, true, &inode);
     if (err == 0)
@@ -1459,7 +1471,7 @@ static int xattr_change(struct mount *mount, const char *path, struct fd *fd, co
                 inode_xattr_remove(&mount->fakefs, inode, name);
     err = (int) db_finish(&mount->fakefs, err);
     if (err == 0)
-        xattr_changed(mount, path, fd, bound);
+        change_time_move(mount, path, fd, bound);
     return err;
 }
 

@@ -251,6 +251,11 @@ bool mount_param_flag(const char *info, const char *flag);
 #define O_NOATIME_ (1 << 18)
 #define O_CLOEXEC_ (1 << 19)
 #define O_PATH_ (1 << 21)
+#define O_TMPFILE_BIT_ (1 << 22) // O_TMPFILE is this with O_DIRECTORY
+
+#define FALLOC_FL_KEEP_SIZE_ 0x01
+#define FALLOC_FL_PUNCH_HOLE_ 0x02
+#define FALLOC_FL_ZERO_RANGE_ 0x10
 
 // generic ioctls
 #define FIONREAD_ 0x541b

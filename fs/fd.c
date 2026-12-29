@@ -650,11 +650,17 @@ int fd_getflags(struct fd *fd) {
     if (fd->flags & O_PATH_)
         return fd->flags & ~O_CLOEXEC_;
     int async = fd->async_on ? O_ASYNC_ : 0;
+    int flags = fd->flags;
     if (fd->ops->getflags) {
-        int flags = fd->ops->getflags(fd);
-        return flags < 0 ? flags : flags | async;
+        flags = fd->ops->getflags(fd);
+        if (flags < 0)
+            return flags;
+        // What only the guest's side of the open file knows.
+        const int kept = O_DIRECTORY_ | O_NOFOLLOW_ | O_DIRECT_ | O_NOATIME_;
+        flags = (flags & ~kept) | (fd->flags & kept);
     }
-    return fd->flags | async;
+    // What was for the open itself is over.
+    return (flags & ~(O_CREAT_ | O_EXCL_ | O_NOCTTY_ | O_TRUNC_ | O_CLOEXEC_)) | async;
 }
 
 #define FD_ALLOWED_FLAGS (O_APPEND_ | O_NONBLOCK_)

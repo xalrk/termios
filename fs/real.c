@@ -548,6 +548,15 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
         whence = SEEK_CUR;
     else if (whence == LSEEK_END)
         whence = SEEK_END;
+#if defined(__linux__)
+    else if ((whence == LSEEK_DATA || whence == LSEEK_HOLE) && fd->dir == NULL)
+        ; // the host's own numbers
+#elif defined(SEEK_DATA) && defined(SEEK_HOLE)
+    else if (whence == LSEEK_DATA && fd->dir == NULL)
+        whence = SEEK_DATA;
+    else if (whence == LSEEK_HOLE && fd->dir == NULL)
+        whence = SEEK_HOLE;
+#endif
     else
         return _EINVAL;
     off_t res = lseek(fd->real_fd, offset, whence);
@@ -1168,7 +1177,68 @@ int realfs_setflags(struct fd *fd, dword_t flags) {
     int ret = fcntl(fd->real_fd, F_SETFL, open_flags_real_from_fake(flags));
     if (ret < 0)
         return errno_map();
+    fd->flags = (fd->flags & ~(O_APPEND_ | O_NONBLOCK_)) | (flags & (O_APPEND_ | O_NONBLOCK_));
     return 0;
+}
+
+#ifdef __APPLE__
+// Zeros written over from..to, for the ends of a range that whole blocks do
+// not cover.
+static int host_write_zeros(int fd, off_t from, off_t to) {
+    static const char zeros[4096];
+    while (from < to) {
+        size_t n = to - from < (off_t) sizeof(zeros) ? (size_t) (to - from) : sizeof(zeros);
+        ssize_t done = pwrite(fd, zeros, n, from);
+        if (done < 0 && errno == EINTR)
+            continue;
+        if (done < 0)
+            return errno_map();
+        from += done;
+    }
+    return 0;
+}
+#endif
+
+int realfs_fallocate(struct fd *fd, int mode, off_t_ offset, off_t_ len) {
+#if defined(__linux__)
+    // The numbers are the host's own. The size is the caller's to change.
+    long res;
+    do {
+        res = syscall(SYS_fallocate, fd->real_fd, mode | FALLOC_FL_KEEP_SIZE_, (off_t) offset, (off_t) len);
+    } while (res < 0 && errno == EINTR && !realfs_should_surface_eintr());
+    return res < 0 ? errno_map() : 0;
+#elif defined(__APPLE__)
+    struct stat stat;
+    if (fstat(fd->real_fd, &stat) < 0)
+        return errno_map();
+    off_t end = offset + len;
+    if (mode & (FALLOC_FL_PUNCH_HOLE_ | FALLOC_FL_ZERO_RANGE_)) {
+        if (end > stat.st_size)
+            end = stat.st_size;
+        const off_t block = stat.st_blksize > 0 ? stat.st_blksize : 4096;
+        off_t first = (offset + block - 1) / block * block, last = end / block * block;
+        if (offset >= end)
+            return 0;
+        // An append-only descriptor may put the zeros elsewhere.
+        if (first >= last || (fd->flags & O_APPEND_))
+            return _EOPNOTSUPP;
+        fpunchhole_t hole = {.fp_offset = first, .fp_length = last - first};
+        if (fcntl(fd->real_fd, F_PUNCHHOLE, &hole) < 0)
+            return _EOPNOTSUPP;
+        int err = host_write_zeros(fd->real_fd, offset, first);
+        return err < 0 ? err : host_write_zeros(fd->real_fd, last, end);
+    }
+    // Room can only be had after what the file has already.
+    off_t have = (off_t) stat.st_blocks * 512;
+    if (end <= have || end <= stat.st_size)
+        return 0;
+    fstore_t store = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = end - have};
+    if (fcntl(fd->real_fd, F_PREALLOCATE, &store) < 0)
+        return errno == ENOSPC || errno == EDQUOT ? errno_map() : _EOPNOTSUPP;
+    return 0;
+#else
+    return _EOPNOTSUPP;
+#endif
 }
 
 ssize_t realfs_ioctl_size(int cmd) {
@@ -1272,6 +1342,7 @@ const struct fd_ops realfs_fdops = {
     .ioctl_size = realfs_ioctl_size,
     .ioctl = realfs_ioctl,
     .fsync = realfs_fsync,
+    .fallocate = realfs_fallocate,
     .close = realfs_close,
     .getflags = realfs_getflags,
     .setflags = realfs_setflags,
