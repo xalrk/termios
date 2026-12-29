@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "TerminalOutputBuffer.h"
+#include "TerminalPageRetry.h"
 
 static int failures = 0;
 
@@ -43,7 +44,17 @@ static void test_reset_memory(void) {
     terminal_output_free(&b);
 }
 
+static void test_page_retry(void) {
+    static const double visible[] = {0, 1, 2, 4, 8, 16, 16}, hidden[] = {30, 60, 120, 240, 480, 600, 600};
+    for (unsigned i = 0; i < 7; i++) {
+        CHECK(terminal_page_retry_delay(i, true) == visible[i], "visible page, failure %u", i);
+        CHECK(terminal_page_retry_delay(i, false) == hidden[i], "hidden page, failure %u", i);
+    }
+    CHECK(terminal_page_retry_delay(4000000000u, true) == 16, "many failures");
+}
+
 int main(void) {
+    test_page_retry();
     test_reset_memory();
     // On screen: everything is kept and the writer waits above the threshold.
     TerminalOutputBuffer b;
