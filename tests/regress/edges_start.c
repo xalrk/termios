@@ -7,12 +7,15 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 static int failures;
@@ -483,6 +486,257 @@ static void memory(void) {
     munmap(own, size), munmap(shared, size);
 }
 
+#ifdef __aarch64__
+// Loads and stores of every width and form. Each meets a page it may not
+// touch: the signal names the instruction itself, with its registers as they
+// were, and once the page is there the instruction runs once and in full.
+static struct {
+    char *pages;
+    uint64_t pc, base, first, second; // as the handler saw them
+    int faults;
+} seen;
+
+static void give_pages(int sig, siginfo_t *info, void *context) {
+    (void) sig, (void) info;
+    ucontext_t *uc = context;
+    if (++seen.faults > 1)
+        _exit(9);
+    seen.pc = uc->uc_mcontext.pc;
+    seen.base = uc->uc_mcontext.regs[9];
+    seen.first = uc->uc_mcontext.regs[10];
+    seen.second = uc->uc_mcontext.regs[11];
+    mprotect(seen.pages, 8192, PROT_READ | PROT_WRITE);
+}
+
+// x9 is the base (and SP, for the SP forms, until x12 brings it back), x10
+// and x11 hold the values.
+struct regs { uint64_t base, first, second, pc; };
+#define ACCESS(before, insn, after) ({ \
+    register uint64_t x9_ __asm__("x9") = r.base, x10_ __asm__("x10") = r.first, x11_ __asm__("x11") = r.second; \
+    register uint64_t x13_ __asm__("x13"); \
+    __asm__ volatile(before "adr x13, 1f\n1: " insn "\n" after \
+        : "+r"(x9_), "+r"(x10_), "+r"(x11_), "=r"(x13_) : : "x12", "memory", "cc"); \
+    r.base = x9_, r.first = x10_, r.second = x11_, r.pc = x13_; })
+#define PLAIN(n, insn) static struct regs form_##n(struct regs r) { ACCESS("", insn, ""); return r; }
+#define ON_SP(n, insn) static struct regs form_##n(struct regs r) { \
+    ACCESS("mov x12, sp\nmov sp, x9\n", insn, "mov x9, sp\nmov sp, x12\n"); return r; }
+
+// name: what is run, offset: of the access from the base, wb: the change of
+// the base, size: of one register, count: registers, kind: 'l' load, 's' load
+// with sign to 64 bits, 'h' load with sign to 32 bits, 't' store, 'z' store of
+// zero, aligned: only whole addresses.
+struct form { const char *name; struct regs (*run)(struct regs); int offset, wb, size, count; char kind; int aligned; };
+PLAIN(0, "ldur x10, [x9, #-9]")
+PLAIN(1, "ldur w10, [x9, #-7]")
+PLAIN(2, "ldurh w10, [x9, #-255]")
+PLAIN(3, "ldurb w10, [x9, #-256]")
+PLAIN(4, "ldursw x10, [x9, #-5]")
+PLAIN(5, "ldursh x10, [x9, #-5]")
+PLAIN(6, "ldursb w10, [x9, #-5]")
+PLAIN(7, "stur x10, [x9, #-9]")
+PLAIN(8, "stur w10, [x9, #-7]")
+PLAIN(9, "sturh w10, [x9, #-255]")
+PLAIN(10, "sturb w10, [x9, #-256]")
+PLAIN(11, "stur xzr, [x9, #-9]")
+PLAIN(12, "stur wzr, [x9, #255]")
+PLAIN(13, "ldr x10, [x9, #-8]!")
+PLAIN(14, "ldr x10, [x9], #7")
+PLAIN(15, "str x10, [x9, #13]!")
+PLAIN(16, "str x10, [x9], #-1")
+PLAIN(17, "ldr x10, [x9, #24]")
+PLAIN(18, "str x10, [x9, #24]")
+PLAIN(19, "ldar x10, [x9]")
+PLAIN(20, "stlr x10, [x9]")
+PLAIN(21, "ldr w10, [x9, #-8]!")
+PLAIN(22, "ldr w10, [x9], #7")
+PLAIN(23, "str w10, [x9, #13]!")
+PLAIN(24, "str w10, [x9], #-1")
+PLAIN(25, "ldr w10, [x9, #12]")
+PLAIN(26, "str w10, [x9, #12]")
+PLAIN(27, "ldar w10, [x9]")
+PLAIN(28, "stlr w10, [x9]")
+PLAIN(29, "ldrh w10, [x9, #-8]!")
+PLAIN(30, "ldrh w10, [x9], #7")
+PLAIN(31, "strh w10, [x9, #13]!")
+PLAIN(32, "strh w10, [x9], #-1")
+PLAIN(33, "ldrh w10, [x9, #6]")
+PLAIN(34, "strh w10, [x9, #6]")
+PLAIN(35, "ldarh w10, [x9]")
+PLAIN(36, "stlrh w10, [x9]")
+PLAIN(37, "ldrb w10, [x9, #-8]!")
+PLAIN(38, "ldrb w10, [x9], #7")
+PLAIN(39, "strb w10, [x9, #13]!")
+PLAIN(40, "strb w10, [x9], #-1")
+PLAIN(41, "ldrb w10, [x9, #3]")
+PLAIN(42, "strb w10, [x9, #3]")
+PLAIN(43, "ldarb w10, [x9]")
+PLAIN(44, "stlrb w10, [x9]")
+PLAIN(45, "ldrsw x10, [x9], #4")
+PLAIN(46, "ldrsh w10, [x9, #6]!")
+PLAIN(47, "str xzr, [x9], #8")
+ON_SP(48, "ldr x10, [sp, #-16]!")
+ON_SP(49, "ldr x10, [sp], #16")
+ON_SP(50, "str x10, [sp, #-16]!")
+ON_SP(51, "str w10, [sp], #32")
+ON_SP(52, "ldur x10, [sp, #-5]")
+ON_SP(53, "stur w10, [sp, #-3]")
+ON_SP(54, "ldr w10, [sp, #8]")
+ON_SP(55, "str x10, [sp, #8]")
+ON_SP(56, "stp x10, x11, [sp, #-32]!")
+ON_SP(57, "ldp x10, x11, [sp], #48")
+ON_SP(58, "stp x10, x11, [sp], #-64")
+ON_SP(59, "ldp x10, x11, [sp, #16]!")
+ON_SP(60, "stp x10, x11, [sp, #16]")
+ON_SP(61, "ldp w10, w11, [sp, #-4]")
+ON_SP(62, "stp xzr, xzr, [sp, #-512]!")
+PLAIN(63, "stp x10, x11, [x9, #-24]")
+PLAIN(64, "ldp x10, x11, [x9, #40]")
+PLAIN(65, "stp w10, w11, [x9, #-24]!")
+PLAIN(66, "ldp w10, w11, [x9], #8")
+PLAIN(67, "ldpsw x10, x11, [x9, #-8]")
+PLAIN(68, "ldp x10, x11, [x9, #-16]!")
+static const struct form forms[] = {
+    {"ldur x10, [x9, #-9]", form_0, -9, 0, 8, 1, 'l', 0},
+    {"ldur w10, [x9, #-7]", form_1, -7, 0, 4, 1, 'l', 0},
+    {"ldurh w10, [x9, #-255]", form_2, -255, 0, 2, 1, 'l', 0},
+    {"ldurb w10, [x9, #-256]", form_3, -256, 0, 1, 1, 'l', 0},
+    {"ldursw x10, [x9, #-5]", form_4, -5, 0, 4, 1, 's', 0},
+    {"ldursh x10, [x9, #-5]", form_5, -5, 0, 2, 1, 's', 0},
+    {"ldursb w10, [x9, #-5]", form_6, -5, 0, 1, 1, 'h', 0},
+    {"stur x10, [x9, #-9]", form_7, -9, 0, 8, 1, 't', 0},
+    {"stur w10, [x9, #-7]", form_8, -7, 0, 4, 1, 't', 0},
+    {"sturh w10, [x9, #-255]", form_9, -255, 0, 2, 1, 't', 0},
+    {"sturb w10, [x9, #-256]", form_10, -256, 0, 1, 1, 't', 0},
+    {"stur xzr, [x9, #-9]", form_11, -9, 0, 8, 1, 'z', 0},
+    {"stur wzr, [x9, #255]", form_12, 255, 0, 4, 1, 'z', 0},
+    {"ldr x10, [x9, #-8]!", form_13, -8, -8, 8, 1, 'l', 0},
+    {"ldr x10, [x9], #7", form_14, 0, 7, 8, 1, 'l', 0},
+    {"str x10, [x9, #13]!", form_15, 13, 13, 8, 1, 't', 0},
+    {"str x10, [x9], #-1", form_16, 0, -1, 8, 1, 't', 0},
+    {"ldr x10, [x9, #24]", form_17, 24, 0, 8, 1, 'l', 0},
+    {"str x10, [x9, #24]", form_18, 24, 0, 8, 1, 't', 0},
+    {"ldar x10, [x9]", form_19, 0, 0, 8, 1, 'l', 1},
+    {"stlr x10, [x9]", form_20, 0, 0, 8, 1, 't', 1},
+    {"ldr w10, [x9, #-8]!", form_21, -8, -8, 4, 1, 'l', 0},
+    {"ldr w10, [x9], #7", form_22, 0, 7, 4, 1, 'l', 0},
+    {"str w10, [x9, #13]!", form_23, 13, 13, 4, 1, 't', 0},
+    {"str w10, [x9], #-1", form_24, 0, -1, 4, 1, 't', 0},
+    {"ldr w10, [x9, #12]", form_25, 12, 0, 4, 1, 'l', 0},
+    {"str w10, [x9, #12]", form_26, 12, 0, 4, 1, 't', 0},
+    {"ldar w10, [x9]", form_27, 0, 0, 4, 1, 'l', 1},
+    {"stlr w10, [x9]", form_28, 0, 0, 4, 1, 't', 1},
+    {"ldrh w10, [x9, #-8]!", form_29, -8, -8, 2, 1, 'l', 0},
+    {"ldrh w10, [x9], #7", form_30, 0, 7, 2, 1, 'l', 0},
+    {"strh w10, [x9, #13]!", form_31, 13, 13, 2, 1, 't', 0},
+    {"strh w10, [x9], #-1", form_32, 0, -1, 2, 1, 't', 0},
+    {"ldrh w10, [x9, #6]", form_33, 6, 0, 2, 1, 'l', 0},
+    {"strh w10, [x9, #6]", form_34, 6, 0, 2, 1, 't', 0},
+    {"ldarh w10, [x9]", form_35, 0, 0, 2, 1, 'l', 1},
+    {"stlrh w10, [x9]", form_36, 0, 0, 2, 1, 't', 1},
+    {"ldrb w10, [x9, #-8]!", form_37, -8, -8, 1, 1, 'l', 0},
+    {"ldrb w10, [x9], #7", form_38, 0, 7, 1, 1, 'l', 0},
+    {"strb w10, [x9, #13]!", form_39, 13, 13, 1, 1, 't', 0},
+    {"strb w10, [x9], #-1", form_40, 0, -1, 1, 1, 't', 0},
+    {"ldrb w10, [x9, #3]", form_41, 3, 0, 1, 1, 'l', 0},
+    {"strb w10, [x9, #3]", form_42, 3, 0, 1, 1, 't', 0},
+    {"ldarb w10, [x9]", form_43, 0, 0, 1, 1, 'l', 1},
+    {"stlrb w10, [x9]", form_44, 0, 0, 1, 1, 't', 1},
+    {"ldrsw x10, [x9], #4", form_45, 0, 4, 4, 1, 's', 0},
+    {"ldrsh w10, [x9, #6]!", form_46, 6, 6, 2, 1, 'h', 0},
+    {"str xzr, [x9], #8", form_47, 0, 8, 8, 1, 'z', 0},
+    {"ldr x10, [sp, #-16]!", form_48, -16, -16, 8, 1, 'l', 0},
+    {"ldr x10, [sp], #16", form_49, 0, 16, 8, 1, 'l', 0},
+    {"str x10, [sp, #-16]!", form_50, -16, -16, 8, 1, 't', 0},
+    {"str w10, [sp], #32", form_51, 0, 32, 4, 1, 't', 0},
+    {"ldur x10, [sp, #-5]", form_52, -5, 0, 8, 1, 'l', 0},
+    {"stur w10, [sp, #-3]", form_53, -3, 0, 4, 1, 't', 0},
+    {"ldr w10, [sp, #8]", form_54, 8, 0, 4, 1, 'l', 0},
+    {"str x10, [sp, #8]", form_55, 8, 0, 8, 1, 't', 0},
+    {"stp x10, x11, [sp, #-32]!", form_56, -32, -32, 8, 2, 't', 0},
+    {"ldp x10, x11, [sp], #48", form_57, 0, 48, 8, 2, 'l', 0},
+    {"stp x10, x11, [sp], #-64", form_58, 0, -64, 8, 2, 't', 0},
+    {"ldp x10, x11, [sp, #16]!", form_59, 16, 16, 8, 2, 'l', 0},
+    {"stp x10, x11, [sp, #16]", form_60, 16, 0, 8, 2, 't', 0},
+    {"ldp w10, w11, [sp, #-4]", form_61, -4, 0, 4, 2, 'l', 0},
+    {"stp xzr, xzr, [sp, #-512]!", form_62, -512, -512, 8, 2, 'z', 0},
+    {"stp x10, x11, [x9, #-24]", form_63, -24, 0, 8, 2, 't', 0},
+    {"ldp x10, x11, [x9, #40]", form_64, 40, 0, 8, 2, 'l', 0},
+    {"stp w10, w11, [x9, #-24]!", form_65, -24, -24, 4, 2, 't', 0},
+    {"ldp w10, w11, [x9], #8", form_66, 0, 8, 4, 2, 'l', 0},
+    {"ldpsw x10, x11, [x9, #-8]", form_67, -8, 0, 4, 2, 's', 0},
+    {"ldp x10, x11, [x9, #-16]!", form_68, -16, -16, 8, 2, 'l', 0},
+};
+
+static void access_at(const struct form *f, char *base, const char *where) {
+    static const unsigned char pattern[16] = {0x81, 0xf2, 0x93, 0xe4, 0xa5, 0xd6, 0xb7, 0xc8,
+                                              0x99, 0x8a, 0xfb, 0x7c, 0xed, 0x9e, 0xdf, 0x80};
+    char *at = base + f->offset, what[96];
+    unsigned char want[16];
+    memset(seen.pages, 0x55, 8192);
+    memcpy(want, pattern, sizeof(want));
+    int load = f->kind != 't' && f->kind != 'z';
+    if (load)
+        memcpy(at, pattern, f->size * f->count);
+    struct regs r = {(uintptr_t) base, 0x1122334455667788, 0x99aabbccddeeff01, 0}, before = r;
+    mprotect(seen.pages, 8192, PROT_NONE);
+    seen.faults = 0;
+    r = f->run(r);
+    snprintf(what, sizeof(what), "%s, %s", f->name, where);
+    CHECK(seen.faults == 1 && seen.pc == r.pc, what);
+    CHECK(seen.base == before.base && seen.first == before.first && seen.second == before.second, what);
+    CHECK(r.base == before.base + f->wb, what);
+    uint64_t got[2] = {r.first, r.second}, was[2] = {before.first, before.second};
+    for (int i = 0; i < f->count; i++) {
+        uint64_t value = 0;
+        if (load) {
+            memcpy(&value, pattern + i * f->size, f->size);
+            if (f->kind != 'l')
+                value = (uint64_t) ((int64_t) (value << (64 - f->size * 8)) >> (64 - f->size * 8));
+            if (f->kind == 'h')
+                value = (uint32_t) value;
+            CHECK(got[i] == value, what);
+        } else {
+            value = f->kind == 'z' ? 0 : was[i];
+            CHECK(got[i] == was[i], what);
+            CHECK(memcmp(at + i * f->size, &value, f->size) == 0, what);
+        }
+    }
+    if (!load)
+        CHECK(at[-1] == 0x55 && at[f->size * f->count] == 0x55, what);
+}
+
+static void accesses(void) {
+    static char stack[65536];
+    stack_t alt = {.ss_sp = stack, .ss_size = sizeof(stack)}, old_alt;
+    struct sigaction act = {.sa_sigaction = give_pages, .sa_flags = SA_SIGINFO | SA_ONSTACK}, old;
+    seen.pages = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    sigaltstack(&alt, &old_alt);
+    sigaction(SIGSEGV, &act, &old);
+    for (unsigned i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
+        const struct form *f = &forms[i];
+        for (int again = 0; again < 2; again++) {
+            access_at(f, seen.pages + 2048, "inside a page");
+            if (f->aligned)
+                continue;
+            // SP keeps to multiples of 16
+            int sp = strstr(f->name, "[sp") != NULL, bytes = f->size * f->count;
+            if (!sp)
+                access_at(f, seen.pages + 2048 + 3, "at an odd address");
+            if (!sp && bytes > 1)
+                access_at(f, seen.pages + 4096 - 1 - f->offset, "across two pages");
+            if (sp && f->offset < 0 && f->offset + bytes > 0)
+                access_at(f, seen.pages + 4096, "across two pages");
+        }
+    }
+    sigaction(SIGSEGV, &old, NULL);
+    old_alt.ss_size = old_alt.ss_flags & SS_DISABLE ? MINSIGSTKSZ : old_alt.ss_size;
+    sigaltstack(&old_alt, NULL);
+    munmap(seen.pages, 8192);
+}
+#else
+static void accesses(void) {}
+#endif
+
 int main(int argc, char **argv, char **envp) {
     if (argc > 1 && strcmp(argv[1], "args") == 0)
         return started(argc, argv, envp);
@@ -499,6 +753,7 @@ int main(int argc, char **argv, char **envp) {
     race();
     arguments();
     memory();
+    elsewhere(accesses);
     elsewhere(permissions);
     CHECK(chdir("/") == 0 && rmdir(base) == 0, "nothing is left behind");
     if (failures == 0)
