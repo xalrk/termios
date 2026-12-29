@@ -171,3 +171,61 @@ jobs:
             timeout 60 $perf record -o perf.data -F 5000 $d/build-arm64-linux/ish -r root /pipebench $what > /dev/null 2>&1 || true
             $perf report -i perf.data --stdio --percent-limit 0.8 2> /dev/null | grep -v '^#' | grep -v '^$' | head -45 || true
           done; done
+  mac-programs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: ref
+        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          mkdir root
+          musl-gcc -O1 -static rig/speed/pipebench.c -o root/pipebench
+          for p in poll pipes; do musl-gcc -O1 -static -pthread new/tests/regress/edges_$p.c -o root/edges_$p; done
+          tar -czf root.tar.gz root
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: mac-programs, path: root.tar.gz, retention-days: 2}
+  mac:
+    needs: mac-programs
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: ref
+        run: echo "ref=$(cat rig/ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, ref: 734a410ec24fb646038f0a8ee3e83803c3196686, path: before}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: mac-programs}
+      - env: {HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1'}
+        run: |
+          tar -xzf root.tar.gz && mkdir -p root/tmp root/proc root/dev
+          sh new/tools/ci/install-meson.sh
+          brew install libarchive lld
+          export PATH="$PATH:$RUNNER_TEMP/meson/bin"
+          for d in before new; do
+            (cd $d && meson setup build . -Dguest_arch=arm64 -Djit=false -Djit_emit=false -Dbuildtype=debugoptimized > setup.log 2>&1 || tail -30 setup.log
+             ninja -C build > build.log 2>&1 || { grep -A5 error build.log | head -40; exit 1; })
+          done
+      - name: The tests
+        run: |
+          status=0
+          for i in 1 2 3; do
+            perl -e 'alarm 120; exec @ARGV' new/build/ish -r root /edges_poll || { echo "failed $?"; status=1; }
+          done
+          perl -e 'alarm 120; exec @ARGV' new/build/ish -r root /edges_pipes || { echo "failed $?"; status=1; }
+          exit $status
+      - name: The speed
+        if: ${{ !cancelled() }}
+        run: |
+          for round in 1 2; do for d in before new; do
+            echo "== $d"; perl -e 'alarm 300; exec @ARGV' $d/build/ish -r root /pipebench || echo "failed $?"
+          done; done
