@@ -502,7 +502,12 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     self.scrollbarView.contentView = webView;
     [self.scrollbarView addSubview:webView];
-    _terminal.onScreen = YES;
+    // A session can be put on screen while the app is in the background, when
+    // the one before it ended. WebKit stops its page there, so its program
+    // must not wait for it; sceneWillEnterForeground: marks it shown.
+    UIWindowScene *scene = self.window.windowScene;
+    _terminal.onScreen = scene != nil ? scene.activationState != UISceneActivationStateBackground :
+        UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
 }
 
 - (void)uninstallTerminalView {
@@ -761,6 +766,15 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
                        name:UIWindowDidResignKeyNotification
                      object:newWindow];
     }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    // Installed before there was a window, the terminal went by the app's
+    // state; now the window's own is known.
+    UIWindowScene *scene = self.window.windowScene;
+    if (scene != nil && self.terminalInstalled)
+        self.terminal.onScreen = scene.activationState != UISceneActivationStateBackground;
 }
 
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
