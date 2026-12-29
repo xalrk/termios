@@ -776,6 +776,9 @@ int fsnotify_group_add_watch(struct fsnotify_group *g, struct mount *mount,
     bool keep_mount = false;
     bool want_host = false;
 
+    // Released last, so that the end of a mount unmounted meanwhile is seen
+    // after the new watch was counted.
+    mount_retain(mount);
     lock(&registry_lock);
     struct fsn_inode *in = inode_find(mount, ino);
     if (in != NULL) {
@@ -890,6 +893,7 @@ out:
             }
         }
     }
+    mount_release(mount);
     return result;
 }
 

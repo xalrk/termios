@@ -934,6 +934,46 @@ static void watching(void) {
     rmdir("dir");
 }
 
+// Watches do not hold a file system: they end once nothing else uses it.
+static void unmounting(void) {
+    char names[512];
+    if (geteuid() != 0 || strcmp(place, "main") != 0)
+        return;
+    mkdir("on", 0755), mkdir("too", 0755);
+    static const struct { int flags, open, bound; const char *what; } all[] = {
+        {0, 0, 0, "unmounted"}, {MNT_DETACH, 0, 0, "unmounted lazily"}, {MNT_DETACH, 1, 0, "with a file open"},
+        {MNT_DETACH, 0, 1, "with a bind mount left"}, {0, 0, 1, "and not lazily"},
+    };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        if (mount("tmpfs", "on", "tmpfs", 0, NULL) != 0)
+            break;
+        make("on/file", "x");
+        int watch = inotify_init1(IN_NONBLOCK), fd = all[i].open ? open("on/file", O_WRONLY) : -1;
+        if (watch < 0 && errno == EMFILE) { // the user has as many as allowed
+            close(fd), umount2("on", MNT_DETACH);
+            break;
+        }
+        inotify_add_watch(watch, "on", IN_MODIFY), inotify_add_watch(watch, "on/file", IN_MODIFY);
+        if (all[i].bound)
+            CHECK(mount("on", "too", NULL, MS_BIND, NULL) == 0, "a bind mount");
+        CHECK(umount2("on", all[i].flags) == 0, all[i].what);
+        if (all[i].open) {
+            CHECK(events(watch, names, sizeof(names)) == 0, "the open file holds it");
+            CHECK(write(fd, "y", 1) == 1 && events(watch, names, sizeof(names)) == 2, "and is watched");
+            close(fd);
+        }
+        if (all[i].bound) {
+            CHECK(events(watch, names, sizeof(names)) == 0, "the bind mount holds it");
+            CHECK(umount("too") == 0, "the last one unmounted");
+        }
+        // IN_UNMOUNT and IN_IGNORED for each of the two.
+        CHECK(events(watch, names, sizeof(names)) == 4 && strstr(names, "2000:") != NULL && strstr(names, "8000:") != NULL, all[i].what);
+        FAILS(inotify_rm_watch(watch, 1), EINVAL, "the watch is over");
+        close(watch);
+    }
+    rmdir("on"), rmdir("too");
+}
+
 struct handle {
     unsigned bytes;
     int type;
@@ -1003,7 +1043,7 @@ static void run_in(const char *base, const char *what) {
     static const struct { const char *name; void (*run)(void); } parts[] = {
         {"opening", opening}, {"appending", appending}, {"renaming", renaming}, {"unlinked", unlinked},
         {"holes", holes}, {"reading directories", reading_directories}, {"path_only", path_only}, {"again", again}, {"refused", refused}, {"strangers", strangers}, {"through", through}, {"grouped", grouped}, {"times", times}, {"reading", reading}, {"mounted", mounted}, {"modes", modes},
-        {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"handles", handles},
+        {"locking", locking}, {"names", names}, {"leases", leases}, {"watching", watching}, {"unmounting", unmounting}, {"handles", handles},
     };
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
         if (getenv("EDGES_ONLY") == NULL || strcmp(getenv("EDGES_ONLY"), parts[i].name) == 0)
