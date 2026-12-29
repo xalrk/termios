@@ -1361,6 +1361,55 @@ static void test_always_allow(void) {
     }
 }
 
+static enum guest_verdict page(enum guest_capability capability, bool saved_signins, double now) {
+    return guest_policy_decide_signed_in(&policy, &session, capability, "github.com", "", "", saved_signins, now)
+            .verdict;
+}
+
+static void answer_page(enum guest_capability capability, bool saved_signins, double now) {
+    guest_session_record_signed_in(&session, capability, "github.com", "", "", saved_signins, true, true,
+            GUEST_ANSWER_SESSION, now);
+}
+
+// A session grant covers a page with the saved sign-ins only when its question
+// named them.
+static void test_signed_in_grants(void) {
+    const double idle = GUEST_SESSION_IDLE_SECONDS;
+    const enum guest_capability pages[] = {GUEST_CAP_WEB_REMOTE, GUEST_CAP_PREVIEW_REMOTE};
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+        enum guest_capability cap = pages[i];
+        reset();
+        answer_page(cap, false, 0);
+        CHECK(page(cap, false, 1) == GUEST_VERDICT_ALLOW);
+        CHECK(page(cap, true, 1) == GUEST_VERDICT_PROMPT);
+        // Asked for and given: both, and a later answer without them takes
+        // nothing away while it lasts.
+        answer_page(cap, true, 20);
+        CHECK(page(cap, true, 21) == GUEST_VERDICT_ALLOW && page(cap, false, 21) == GUEST_VERDICT_ALLOW);
+        answer_page(cap, false, 40);
+        CHECK(page(cap, true, 41) == GUEST_VERDICT_ALLOW);
+        // Once it has ended, a new one for the plain page is only that.
+        answer_page(cap, false, 40 + idle);
+        CHECK(page(cap, false, 41 + idle) == GUEST_VERDICT_ALLOW);
+        CHECK(page(cap, true, 41 + idle) == GUEST_VERDICT_PROMPT);
+        // Allow Once with them leaves nothing.
+        reset();
+        guest_session_record_signed_in(&session, cap, "github.com", "", "", true, true, true, GUEST_ANSWER_ONCE, 0);
+        CHECK(page(cap, true, 1) == GUEST_VERDICT_PROMPT && page(cap, false, 1) == GUEST_VERDICT_PROMPT);
+        // A lasting grant (self-test mode) asked nothing.
+        reset();
+        guest_session_add_grant(&session, cap, "github.com", 0, true);
+        CHECK(page(cap, false, 1) == GUEST_VERDICT_ALLOW && page(cap, true, 1) == GUEST_VERDICT_PROMPT);
+        // "Deny for now" refuses both, and ends a grant for both.
+        reset();
+        answer_page(cap, true, 0);
+        guest_session_record_signed_in(&session, cap, "github.com", "", "", false, false, true, GUEST_ANSWER_HOLD, 1);
+        CHECK(page(cap, true, 2) == GUEST_VERDICT_DENY && page(cap, false, 2) == GUEST_VERDICT_DENY);
+        answer_page(cap, false, 1 + idle);
+        CHECK(page(cap, true, 2 + idle) == GUEST_VERDICT_PROMPT);
+    }
+}
+
 static void test_all(void);
 
 int main(int argc, char **argv) {
@@ -1384,6 +1433,7 @@ static void test_all(void) {
     test_defaults();
     test_session_grants();
     test_session_grant_end();
+    test_signed_in_grants();
     test_deny_hold();
     test_lists();
     test_safe_mode();

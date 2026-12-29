@@ -614,21 +614,26 @@ static bool grant_live(const struct guest_session_grant *grant, double now) {
     return grant != NULL && (grant->lasting || now - grant->last_used < GUEST_SESSION_IDLE_SECONDS);
 }
 
+// A page with the saved sign-ins needs a grant whose question named them.
+static bool grant_covers(const struct guest_session_grant *grant, bool saved_signins) {
+    return !grant->hold && (grant->saved_signins || !saved_signins);
+}
+
 static bool has_grant_scoped(const struct guest_session *session, enum guest_capability capability,
-        const char *key, const char *scope, double now) {
+        const char *key, const char *scope, bool saved_signins, double now) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     const struct guest_session_grant *grant = scope_usable(info, scope) ?
             grant_find_scoped(session, capability, key, grant_scope(info, scope)) : NULL;
-    if (grant_live(grant, now) && !grant->hold)
+    if (grant_live(grant, now) && grant_covers(grant, saved_signins))
         return true;
     // A lasting grant (self-test mode) without a scope covers every scope.
     grant = grant_find(session, capability, key);
-    return grant != NULL && grant->lasting && !grant->hold;
+    return grant != NULL && grant->lasting && grant_covers(grant, saved_signins);
 }
 
 bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now) {
-    return has_grant_scoped(session, capability, key, "", now);
+    return has_grant_scoped(session, capability, key, "", false, now);
 }
 
 bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
@@ -673,10 +678,12 @@ static struct guest_session_grant *grant_slot(struct guest_session *session, enu
 }
 
 static void add_grant_scoped(struct guest_session *session, enum guest_capability capability, const char *key,
-        const char *scope, double now, bool lasting) {
+        const char *scope, bool saved_signins, double now, bool lasting) {
     if (strlen(key) >= GUEST_POLICY_KEY_MAX || strlen(scope) >= GUEST_SCOPE_MAX)
         return;
     struct guest_session_grant *grant = grant_slot(session, capability, key, scope);
+    // What the grant in force already covers stays covered.
+    grant->saved_signins = saved_signins || (grant_live(grant, now) && !grant->hold && grant->saved_signins);
     grant->lasting = (grant->lasting && !grant->hold) || lasting;
     grant->hold = grant->hold_logged = false;
     grant->last_used = now;
@@ -684,7 +691,7 @@ static void add_grant_scoped(struct guest_session *session, enum guest_capabilit
 
 void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
         double now, bool lasting) {
-    add_grant_scoped(session, capability, key, "", now, lasting);
+    add_grant_scoped(session, capability, key, "", false, now, lasting);
 }
 
 static void hold_add(struct guest_session *session, enum guest_capability capability, const char *key,
@@ -694,6 +701,7 @@ static void hold_add(struct guest_session *session, enum guest_capability capabi
     struct guest_session_grant *grant = grant_slot(session, capability, key, "");
     grant->lasting = false;
     grant->hold = true;
+    grant->saved_signins = false;
     grant->hold_logged = false;
     grant->last_used = now;
 }
@@ -845,7 +853,7 @@ struct guest_decision guest_policy_decide_signed_in(const struct guest_policy *p
         decision.reason = GUEST_REASON_ALWAYS;
         return decision;
     }
-    if (level == GUEST_LEVEL_SESSION && has_grant_scoped(session, capability, key, scope, now)) {
+    if (level == GUEST_LEVEL_SESSION && has_grant_scoped(session, capability, key, scope, saved_signins, now)) {
         decision.verdict = GUEST_VERDICT_ALLOW;
         decision.reason = GUEST_REASON_SESSION;
         decision.needs_auth = false;
@@ -887,6 +895,12 @@ void guest_session_record_for(struct guest_session *session, enum guest_capabili
 
 void guest_session_record_scoped(struct guest_session *session, enum guest_capability capability, const char *key,
         const char *requester, const char *scope, bool allowed, bool prompted, enum guest_answer answer, double now) {
+    guest_session_record_signed_in(session, capability, key, requester, scope, false, allowed, prompted, answer, now);
+}
+
+void guest_session_record_signed_in(struct guest_session *session, enum guest_capability capability, const char *key,
+        const char *requester, const char *scope, bool saved_signins, bool allowed, bool prompted,
+        enum guest_answer answer, double now) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     if (requester == NULL)
         requester = "";
@@ -914,11 +928,11 @@ void guest_session_record_scoped(struct guest_session *session, enum guest_capab
         if (info->rate > 0)
             bucket_take(&session->buckets[capability], info->rate, info->burst, now);
         if (prompted && answer == GUEST_ANSWER_SESSION && info->offer_session && scope_usable(info, scope)) {
-            add_grant_scoped(session, capability, key, grant_scope(info, scope), now, false);
+            add_grant_scoped(session, capability, key, grant_scope(info, scope), saved_signins, now, false);
         } else if (!prompted) {
             struct guest_session_grant *grant = scope_usable(info, scope) ?
                     grant_find_scoped(session, capability, key, grant_scope(info, scope)) : NULL;
-            if (grant_live(grant, now))
+            if (grant_live(grant, now) && grant_covers(grant, saved_signins))
                 grant->last_used = now;
         }
         return;

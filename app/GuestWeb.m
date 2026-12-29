@@ -818,7 +818,7 @@ static NSNumber *number_value(id value) {
     // host the guest's command was approved for, the broker must already
     // allow the destination (it never prompts here).
     if (allowed && main_frame && web && ![url.host.lowercaseString isEqualToString:self.approvedHost] &&
-            !guest_policy_web_navigation_allowed(url.absoluteString.UTF8String))
+            !guest_policy_web_navigation_allowed(url.absoluteString.UTF8String, self.persistent))
         allowed = false;
     if (!allowed && self.blocked.count < 20)
         [self.blocked addObject:string_value(url.absoluteString, 200)];

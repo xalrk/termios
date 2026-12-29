@@ -559,11 +559,11 @@ static void test_commands(void) {
     CHECK(prompts == 2 && strcmp(seen.target, "sub.example.org") == 0 &&
             strcmp(seen.detail, "https://sub.example.org/path") == 0);
     CHECK([loaded.absoluteString isEqualToString:@"https://sub.example.org/path"]);
-    CHECK(!guest_policy_web_navigation_allowed("https://other.example.org/"));
-    CHECK(!guest_policy_web_navigation_allowed("https://sub.example.org@other.example.org/"));
-    CHECK(!guest_policy_web_navigation_allowed("data:text/html,x") && !guest_policy_web_navigation_allowed(NULL));
-    CHECK(guest_policy_web_navigation_allowed("http://127.0.0.1:8000/") &&
-            guest_policy_web_navigation_allowed("about:blank"));
+    CHECK(!guest_policy_web_navigation_allowed("https://other.example.org/", false));
+    CHECK(!guest_policy_web_navigation_allowed("https://sub.example.org@other.example.org/", false));
+    CHECK(!guest_policy_web_navigation_allowed("data:text/html,x", false) && !guest_policy_web_navigation_allowed(NULL, false));
+    CHECK(guest_policy_web_navigation_allowed("http://127.0.0.1:8000/", false) &&
+            guest_policy_web_navigation_allowed("about:blank", false));
     CHECK(prompts == 2);
     CHECK(on_thread(^int {
         char *argv[] = {"termios-info", NULL};
@@ -1072,6 +1072,8 @@ static void test_web_sessions(void) {
     CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/x", false); }) == 0);
     CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/y", false); }) == 0);
     CHECK(prompts == 4);
+    CHECK(guest_policy_web_navigation_allowed("https://github.com/z", false));
+    CHECK(!guest_policy_web_navigation_allowed("https://github.com/z", true));
     guest_policy_clear_session();
     next_answer = GUEST_ANSWER_ONCE;
 
