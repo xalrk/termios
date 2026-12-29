@@ -101,17 +101,14 @@ static int same(const char *a, const char *b) {
 // The rebuild, as at a start after the system was copied: the file system is
 // opened once more, and meta.db says that it had another inode number.
 static void rebuild(void) {
+    char root_path[] = "";
+    struct mount *root = mount_find(root_path);
+    assert(root->fs->umount(root) == 0);
     sqlite3 *db;
     assert(sqlite3_open_v2(in(dir, "meta.db"), &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
     assert(sqlite3_exec(db, "update meta set db_inode = db_inode + 1", NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
-    char root_path[] = "";
-    struct mount *root = mount_find(root_path);
-    int root_fd = open(data, O_RDONLY | O_DIRECTORY);
-    assert(root_fd >= 0);
-    assert(fake_db_deinit(&root->fakefs) == 0);
-    assert(fake_db_init(&root->fakefs, in(dir, "meta.db"), root_fd) == 0);
-    close(root_fd);
+    assert(root->fs->mount(root) == 0);
     mount_release(root);
 }
 
@@ -154,6 +151,7 @@ int main(void) {
     put(in(data, "copy"), "");
     assert(rename(in(data, "copy"), in(data, "two")) == 0);
     rebuild();
+    assert(fakefs_bind_mount("/mnt/f", folder, false) == 0);
     check(holds(in(folder, "a"), "old") && holds(in(folder, "b"), "the user's new text"), "a replaced file keeps its text");
     check(!same(in(folder, "a"), in(folder, "b")), "and stays a file of its own");
     check(is("/mnt/f/secret", 0, 0600) && is("/mnt/f/script", 1000, 0755), "owners and modes in the folder stay");
@@ -168,6 +166,7 @@ int main(void) {
     assert(unlink(in(data, "mnt/f")) == 0);
     rebuild();
     assert(symlink(link_to, in(data, "mnt/f")) == 0);
+    assert(fakefs_bind_mount("/mnt/f", folder, false) == 0);
     check(holds(in(folder, "c"), "old") && holds(in(folder, "d"), "the user's new text"), "a folder not mounted, too");
     check(is("/mnt/f/secret", 0, 0600) && is("/mnt/f/script", 1000, 0755), "and its owners and modes stay");
     check(is("/mnt/f/d", 1000, 0644), "a replaced file is the login user's");
