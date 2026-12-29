@@ -355,11 +355,10 @@ static void fuse_mount_of_user(void) {
 // A file that root makes while the user opens the same name with O_CREAT or
 // O_TRUNC: the user's open finds it missing, then there, and must be refused
 // as for any other file of root.
-#define RACE W "/made-by-root"
-static void race_of_user(int flags) {
+static void race_of_user(const char *name, int flags) {
     long opened = 0;
     for (;;) {
-        int fd = open(RACE, flags, 0600);
+        int fd = open(name, flags, 0600);
         if (fd < 0)
             continue;
         struct stat st;
@@ -369,12 +368,12 @@ static void race_of_user(int flags) {
             _exit(1);
         }
         close(fd);
-        unlink(RACE);
+        unlink(name);
         opened++;
     }
 }
 
-static void creation_race(void) {
+static void creation_race(const char *name) {
     static const int flags[] = {O_CREAT | O_RDWR, O_CREAT | O_RDWR | O_TRUNC, O_WRONLY | O_TRUNC, O_RDONLY | O_TRUNC};
     enum { USERS = sizeof(flags) / sizeof(flags[0]) };
     pid_t users[USERS];
@@ -386,13 +385,13 @@ static void creation_race(void) {
             if (setgroups(0, NULL) < 0 || setgid(GROUP) < 0 || setuid(USER) < 0)
                 _exit(2);
             prctl(PR_SET_PDEATHSIG, SIGKILL);
-            race_of_user(flags[i]);
+            race_of_user(name, flags[i]);
         }
     }
-    int made = 0, emptied = 0, owner = 0;
-    time_t end = time(NULL) + 8;
+    int made = 0, emptied = 0, owner = 0, removed = 0;
+    time_t end = time(NULL) + 6;
     while (time(NULL) < end) {
-        int fd = open(RACE, O_CREAT | O_EXCL | O_RDWR, 0600);
+        int fd = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
         if (fd < 0)
             continue;
         struct stat st;
@@ -402,8 +401,9 @@ static void creation_race(void) {
         owner += st.st_uid != 0;
         sched_yield();
         emptied += fstat(fd, &st) < 0 || st.st_size != 6;
+        removed += st.st_nlink == 0;
         close(fd);
-        unlink(RACE);
+        unlink(name);
     }
     int taken = 0;
     for (int i = 0; i < USERS; i++) {
@@ -412,12 +412,13 @@ static void creation_race(void) {
         waitpid(users[i], &status, 0);
         taken += !WIFSIGNALED(status);
     }
-    unlink(RACE);
-    printf("creation race: root made %d files\n", made);
+    unlink(name);
+    printf("creation race of %s: root made %d files\n", name, made);
     check("race: root made files", made > 0, NULL);
     check("race: the user never has a new file of root's open", taken == 0, NULL);
     check("race: a new file of root's is root's", owner == 0, NULL);
     check("race: the user never empties a new file of root's", emptied == 0, NULL);
+    check("race: the user never removes a new file of root's", removed == 0, NULL);
 }
 
 int main(void) {
@@ -429,7 +430,9 @@ int main(void) {
     setup();
     in_child(user_phase);
     root_phase();
-    creation_race();
+    creation_race(W "/made-by-root");
+    chmod(W "/mnt", 01777);
+    creation_race(W "/mnt/made-by-root");
     kept_descriptor();
     fuse_mount_of_user();
     printf("attacks: %d failure(s)\n", failures);
