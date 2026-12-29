@@ -239,6 +239,9 @@ static inline byte_t dirent_type_from_mode(mode_t_ mode) {
 #define LSEEK_HOLE 4
 
 struct fd_ops {
+    // Its poll knows POLLIN and POLLOUT, not POLLRDNORM and POLLWRNORM: an
+    // eventfd and its like.
+    bool poll_plain;
     // required for files
     // TODO make optional for non-files
     ssize_t (*read)(struct fd *fd, void *buf, size_t bufsize);

@@ -255,6 +255,26 @@ bool poll_has_fd(struct poll *poll, struct fd *fd, int fd_no) {
     return found;
 }
 
+// The other names of POLL_READ and POLL_WRITE. Linux's files report them
+// together, so whoever asks for one of these alone waits for the plain one.
+static int poll_also(struct fd *fd, int types) {
+    if (fd->ops->poll_plain)
+        return 0;
+    return (types & POLL_READ ? POLL_RDNORM : 0) |
+        (types & POLL_WRITE ? POLL_WRNORM | (fd->ops == &socket_fdops ? POLL_WRBAND : 0) : 0);
+}
+static void poll_set_types(struct poll_fd *poll_fd, int types) {
+    poll_fd->asked = poll_fd->types = types;
+    if (types & poll_also(poll_fd->fd, POLL_READ))
+        poll_fd->types |= POLL_READ;
+    if (types & poll_also(poll_fd->fd, POLL_WRITE))
+        poll_fd->types |= POLL_WRITE;
+}
+// What to tell the program of these.
+static int poll_told_types(struct poll_fd *poll_fd, int types) {
+    return (types | poll_also(poll_fd->fd, types)) & (poll_fd->asked | POLL_ERR | POLL_HUP);
+}
+
 int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info) {
     return poll_add_fd_flags(poll, fd, fd_no, types, info, 0);
 }
@@ -282,7 +302,7 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
     poll_fd->fd = fd;
     poll_fd->fd_no = fd_no;
     poll_fd->poll = poll;
-    poll_fd->types = types;
+    poll_set_types(poll_fd, types);
     poll_fd->info = info;
     poll_fd->triggered_types = 0;
     poll_fd->oneshot_fired = false;
@@ -396,7 +416,7 @@ int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     }
 
     int old_types = poll_fd_is_real(poll_fd) ? poll_real_types(poll, fd) : 0;
-    poll_fd->types = types;
+    poll_set_types(poll_fd, types);
     poll_fd->info = info;
     poll_fd->triggered_types = 0; // MOD re-arms even an already-ready ET fd
     poll_fd->oneshot_fired = false; // EPOLL_CTL_MOD re-arms a fired oneshot
@@ -928,7 +948,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
                 have_own = true;
             int poll_types = poll_fd_ready_types(poll_fd);
             if (poll_types) {
-                if (callback(context, poll_types, poll_fd->info) != 1)
+                if (callback(context, poll_told_types(poll_fd, poll_types), poll_fd->info) != 1)
                     continue; // A full result buffer must not consume an edge.
                 res++;
                 last_told = poll_fd;

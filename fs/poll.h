@@ -71,6 +71,9 @@ struct poll_fd {
     int fd_no;
     struct list fds;
     int types;
+    // What the program asked for: types has POLL_READ where that was
+    // POLL_RDNORM alone, and so on.
+    int asked;
     union poll_fd_info {
         void *ptr;
         int fd;
@@ -115,6 +118,9 @@ struct poll_fd {
 #define POLL_ERR 8
 #define POLL_HUP 16
 #define POLL_NVAL 32
+#define POLL_RDNORM 0x40  // comes with POLL_READ
+#define POLL_WRNORM 0x100 // comes with POLL_WRITE
+#define POLL_WRBAND 0x200 // too, for a socket
 #define POLL_RDHUP 0x2000 // the peer sends no more
 // epoll's EPOLLEXCLUSIVE: kept on the registration, so that a later
 // EPOLL_CTL_MOD fails as on Linux, and never given to the host. Every waiter

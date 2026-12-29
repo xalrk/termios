@@ -854,13 +854,17 @@ ssize_t pipe_to_pipe(struct pipe *in, struct pipe *out, size_t size, bool nonblo
         lock(&in->lock);
         int ready = wait_readable(in, nonblock);
         unlock(&in->lock);
-        if (ready <= 0)
+        if (ready < 0)
             return ready;
+        // Also at the end of the input: a full output, or one without a
+        // reader, comes first.
         lock(&out->lock);
         int err = wait_writable(out, nonblock);
         unlock(&out->lock);
         if (err < 0)
             return err == _EPIPE ? broken_pipe() : err;
+        if (ready == 0)
+            return 0;
 
         lock_both(in, out);
         // Someone else may have been quicker at either.

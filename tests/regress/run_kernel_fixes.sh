@@ -773,7 +773,7 @@ else
 fi
 # What Linux answers at the edges of its calls: processes, memory, files,
 # signals, sockets, programs, and the rest, each in a fixture of its own.
-for edges in process memory files mounts xattrs signals pipes speed review darwin poll start mem2 proc2; do
+for edges in process memory files mounts xattrs signals pipes speed review darwin poll start mem2 proc2 fuzz; do
     build "edges_$edges"
     LANES="native guest-fakefs" check "edges_$edges" "edges_$edges: ok"
 done

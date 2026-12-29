@@ -84,6 +84,7 @@ static int eventfd_poll(struct fd *fd) {
 }
 
 static struct fd_ops eventfd_ops = {
+    .poll_plain = true,
     .read = eventfd_read,
     .write = eventfd_write,
     .poll = eventfd_poll,

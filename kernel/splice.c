@@ -338,6 +338,32 @@ static ssize_t pipe_to_vector(struct pipe *pipe, struct iovec_ *iov, unsigned co
     return total > 0 ? (ssize_t) total : res;
 }
 
+// Into a host's pipe without waiting: as long as there is room, and no more at
+// a time than ready to write means.
+static ssize_t vector_to_host_pipe(struct iovec_ *iov, unsigned count, size_t size, struct fd *fd) {
+    char buf[PIPE_BUF];
+    size_t total = 0;
+    ssize_t res = 0;
+    while (total < size) {
+        if (!(fd->ops->poll(fd) & (POLL_WRITE | POLL_ERR | POLL_HUP))) {
+            res = _EAGAIN;
+            break;
+        }
+        size_t got = vector_copy(iov, count, total, buf, size - total < sizeof(buf) ? size - total : sizeof(buf), false);
+        if (got == 0) {
+            res = _EFAULT;
+            break;
+        }
+        res = rw_call(fd, buf, got, true, false, 0);
+        if (res <= 0)
+            break;
+        total += res;
+        if ((size_t) res < got)
+            break;
+    }
+    return total > 0 ? (ssize_t) total : res;
+}
+
 dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags) {
     STRACE("vmsplice(%d, %#llx, %zu, %#x)", f, (unsigned long long) iov_addr, count, flags);
     if (flags & ~SPLICE_F_ALL_)
@@ -366,7 +392,9 @@ dword_t sys_vmsplice(fd_t f, addr_t iov_addr, size_t count, dword_t flags) {
             pipe_to_vector(pipe, iov, count, size, nonblock);
     } else if (!fd_is_host_pipe(fd)) {
         res = _EBADF;
-    } else if (nonblock && !(fd->ops->poll(fd) & ((write ? POLL_WRITE : POLL_READ) | POLL_ERR | POLL_HUP))) {
+    } else if (nonblock && write) {
+        res = vector_to_host_pipe(iov, count, size, fd);
+    } else if (nonblock && !(fd->ops->poll(fd) & (POLL_READ | POLL_ERR | POLL_HUP))) {
         res = _EAGAIN;
     } else {
         res = (int_t) (write ? sys_writev(f, iov_addr, count) : sys_readv(f, iov_addr, count));
