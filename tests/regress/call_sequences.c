@@ -1728,8 +1728,14 @@ static void do_itimer(const uint32_t *a) {
     sigset_t all, before;
     sigfillset(&all);
     sigprocmask(SIG_BLOCK, &all, &before);
+    // While its signal waits, Linux does not start the next period.
+    sigset_t waiting;
+    sigpending(&waiting);
     ret(setitimer(ITIMER_REAL, &value, &old));
-    R(" was %ld every %ld", rounded(old.it_value.tv_sec), (long) old.it_interval.tv_sec);
+    if (sigismember(&waiting, SIGALRM))
+        R(" was waiting to be taken");
+    else
+        R(" was %ld every %ld", rounded(old.it_value.tv_sec), (long) old.it_interval.tv_sec);
     sigprocmask(SIG_SETMASK, &before, NULL);
     // Awake, as a sleep of this length would be taken for a wait.
     for (long start = now_ms(); now_ms() - start < (value.it_value.tv_usec ? 20 : 3);)

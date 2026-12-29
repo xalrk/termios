@@ -191,6 +191,9 @@ void handle_interrupt(int interrupt) {
                             break;
                         case 72:  // pselect6
                         case 73:  // ppoll: their timeout was written back
+                        case 133: // rt_sigsuspend
+                        case 188: // msgrcv
+                        case 189: // msgsnd
                             current->syscall_restartable = true;
                             current->syscall_restart_nohand = true;
                             break;

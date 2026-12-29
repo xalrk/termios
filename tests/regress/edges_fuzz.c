@@ -9,6 +9,9 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -94,6 +97,38 @@ static void ended_input(void) {
     close(out[1]);
 }
 
+// A stop and a SIGCONT without a handler do not end sigsuspend or msgrcv.
+static volatile sig_atomic_t handled;
+static void on_usr1(int sig) {
+    handled = sig;
+}
+static void stopped_waits(void) {
+    for (int way = 0; way < 2; way++) {
+        const char *name = way ? "msgrcv over a stop" : "sigsuspend over a stop";
+        int queue = msgget(IPC_PRIVATE, 0600), status;
+        CHECK(queue >= 0, "msgget");
+        pid_t pid = fork();
+        if (pid == 0) {
+            struct sigaction action = {.sa_handler = on_usr1};
+            sigaction(SIGUSR1, &action, NULL);
+            alarm(20);
+            sigset_t none;
+            sigemptyset(&none);
+            struct { long type; char data[8]; } message;
+            int res = way ? (int) msgrcv(queue, &message, 8, 0, 0) : sigsuspend(&none);
+            _exit(res == -1 && errno == EINTR && handled == SIGUSR1 ? 0 : 1);
+        }
+        usleep(100000);
+        kill(pid, SIGSTOP);
+        CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status), name);
+        kill(pid, SIGCONT);
+        usleep(100000);
+        kill(pid, SIGUSR1);
+        CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, name);
+        msgctl(queue, IPC_RMID, NULL);
+    }
+}
+
 // POLLRDNORM and POLLWRNORM are other names of POLLIN and POLLOUT, for all but
 // eventfds; a socket has POLLWRBAND too.
 static int polled(int fd, int events) {
@@ -125,6 +160,7 @@ int main(void) {
     new_timers();
     full_fifo();
     ended_input();
+    stopped_waits();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
     return failures != 0;
