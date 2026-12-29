@@ -79,6 +79,22 @@ static inline bool terminal_paste_needs_confirmation(const char *text, size_t le
     return false;
 }
 
+// How many lines a paste enters: CR LF, LF, and CR each end one, and a break
+// at the very end starts no further line. 0 when there is no line break.
+static inline size_t terminal_paste_lines(const char *text, size_t length) {
+    size_t breaks = 0;
+    bool ended = false;
+    for (size_t i = 0; i < length; i++) {
+        ended = text[i] == '\n' || text[i] == '\r';
+        if (!ended)
+            continue;
+        breaks++;
+        if (text[i] == '\r' && i + 1 < length && text[i + 1] == '\n')
+            i++;
+    }
+    return breaks == 0 || ended ? breaks : breaks + 1;
+}
+
 // A preview of at most maxChars characters of text for the confirmation,
 // with control characters written as escapes (\n, \r, \t, \e, \xHH) so
 // they can be seen. Returns the bytes written to out, which must hold
