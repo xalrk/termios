@@ -808,6 +808,25 @@ if [ -z "$PREPARE" ] && [ -d "${ROOTFS:-}" ] && wanted regress_fakefs_meta; then
     fi
 fi
 
+# Random sequences of calls, with a sum of what Linux printed for each: the
+# seeds of call_sequences.expected (needs ROOTFS; made with --record).
+if [ "$(uname)" = Darwin ]; then
+    echo 'skip call_sequences (its list is for a Linux host)'
+elif [ -z "$PREPARE" ] && [ -d "${ROOTFS:-}" ] && wanted call_sequences; then
+    build call_sequences -O1
+    tar -C "$ROOT" -cf - call_sequences | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
+        /bin/sh -c 'mkdir -p /tmp/kernel-fixes && tar -xf - -C /tmp/kernel-fixes' > /dev/null 2>&1
+    if timeout -k 5 120 python3 "$HERE/call_sequences.py" --guest "$ISH_BIN -f $ROOTFS /tmp/kernel-fixes/call_sequences" \
+            --expected "$HERE/call_sequences.expected"; then
+        echo 'ok   call_sequences (guest-fakefs)'
+        result call_sequences guest-fakefs ok
+    else
+        echo 'FAIL call_sequences (guest-fakefs)'
+        result call_sequences guest-fakefs FAIL
+        failed=1
+    fi
+fi
+
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
     exit 1
