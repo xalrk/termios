@@ -133,9 +133,26 @@ jobs:
           sudo debootstrap --arch=arm64 --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg trixie "$RUNNER_TEMP/root" http://deb.debian.org/debian > /dev/null
           sudo tar --numeric-owner -C "$RUNNER_TEMP/root" -cf "$RUNNER_TEMP/root.tar" .
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/root.tar" "$RUNNER_TEMP/fakefs"
+      - name: Integer sweep
+        working-directory: src
+        run: ROOTFS="$RUNNER_TEMP/fakefs" bash tests/arm64/int-ops/run-sweep.sh
+      - name: Paths of native commands
+        if: ${{ !cancelled() }}
+        working-directory: src
+        run: make test-arm64-offload-paths CC=clang
       - name: Fixes
+        if: ${{ !cancelled() }}
         working-directory: src
         run: env CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh
+      - name: The same three again, with the runtime from before
+        if: ${{ !cancelled() }}
+        working-directory: src
+        run: |
+          git fetch -q --depth 1 origin a312ecf585b696225d2bf4816f15a85b5fdb73a1
+          git worktree add --detach ../before a312ecf585b696225d2bf4816f15a85b5fdb73a1
+          (cd ../before && make build-arm64-linux CC=clang > /dev/null 2>&1)
+          for i in 1 2 3; do for d in ../src ../before; do echo "== $d"
+            (cd $d && env ONLY='^edges_(programs|mem2|speed)$' CC=clang BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$RUNNER_TEMP/fakefs" bash tests/regress/run_kernel_fixes.sh || true); done; done
 
   speed:
     runs-on: ubuntu-24.04-arm
@@ -148,7 +165,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, ref: "${{ steps.ref.outputs.ref }}", path: new}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false, ref: 376d0fdf0b33c4fe287fe64a5dc7e2372a9092af, path: old}
+        with: {persist-credentials: false, ref: a312ecf585b696225d2bf4816f15a85b5fdb73a1, path: old}
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config file libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring strace
