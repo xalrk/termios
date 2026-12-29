@@ -602,7 +602,7 @@ static void sizes_of_signal_sets(void) {
         CHECK(size > 8 ? result == -1 && errno == EINVAL : result == 0, "rt_sigpending with another size");
         for (size_t at = size > 8 ? 0 : size; at < sizeof(set); at++)
             if (((unsigned char *) set)[at] != 0xff) {
-                CHECK(false, "rt_sigpending wrote more than asked for");
+                CHECK(0, "rt_sigpending wrote more than asked for");
                 break;
             }
         memset(set, 0, sizeof(set));
