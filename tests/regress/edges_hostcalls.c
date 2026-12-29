@@ -10,6 +10,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -17,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -458,6 +461,55 @@ static void many_timers(void) {
     CHECK(fired == n, "each timer fires once");
 }
 
+// A signal that ends a program finds it however short a time it has been in a
+// call that waits in the host.
+static void signal_at_the_door(void) {
+    struct sockaddr_in name;
+    int listener = tcp_listener(&name, 5);
+    int locked = open("lock", O_CREAT | O_RDWR, 0644);
+    CHECK(flock(locked, LOCK_EX) == 0, "a lock");
+    atomic_int *here = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    static const char *const calls[] = {"accept", "flock"};
+    for (int call = 0; call < 2; call++) {
+        int stuck = 0;
+        for (int i = 0; i < 400 && stuck < 3; i++) {
+            *here = 0;
+            pid_t pid = fork();
+            if (pid == 0) {
+                int again = call == 1 ? open("lock", O_RDWR) : -1;
+                *here = 1;
+                if (call == 0)
+                    accept(listener, NULL, NULL);
+                else
+                    flock(again, LOCK_EX);
+                _exit(1);
+            }
+            while (*here == 0)
+                sched_yield();
+            for (volatile int spin = 0; spin < (i % 50) * 10; spin++)
+                ;
+            kill(pid, SIGTERM);
+            int status = 0;
+            pid_t gone = 0;
+            for (long end = now_ms() + 2000; (gone = waitpid(pid, &status, WNOHANG)) == 0 && now_ms() < end;)
+                usleep(100);
+            if (gone == 0) {
+                stuck++;
+                kill(pid, SIGKILL);
+                waitpid(pid, &status, 0);
+            }
+        }
+        if (stuck != 0) {
+            printf("FAIL SIGTERM is lost on the way into %s\n", calls[call]);
+            failures++;
+        }
+    }
+    munmap(here, 4096);
+    close(locked);
+    close(listener);
+    unlink("lock");
+}
+
 int main(void) {
     alarm(120);
     char dir[] = "/tmp/edges-hostcalls-XXXXXX";
@@ -478,6 +530,7 @@ int main(void) {
     interrupted_connect(false);
     connected_once();
     many_timers();
+    signal_at_the_door();
     host_descriptors();
     CHECK(chdir("/") == 0 && rmdir(dir) == 0, "nothing else left");
     if (failures == 0)

@@ -9,6 +9,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include "kernel/random.h"
 #include "kernel/calls.h"
 #include "fs/fd.h"
@@ -414,9 +417,11 @@ static void sock_send_unconnected(struct fd *sock) {
 static long sock_get_timeout_ms(int real_fd, int optname);
 static long monotonic_ms(void);
 static int sock_wait_for(struct fd *sock, short events, int timeout_opt);
-#ifdef __APPLE__
-static bool sock_is_tcp(struct fd *sock);
-#endif
+
+static bool sock_is_tcp(struct fd *sock) {
+    return sock->socket.type == SOCK_STREAM_ &&
+        (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_);
+}
 
 // Whether a wait of the current thread must end: for a signal, or as its
 // process ends or has given it up.
@@ -1353,6 +1358,35 @@ static int sock_connect_again(struct fd *sock, int error) {
 }
 #endif
 
+// The host's connect for a TCP socket, which may wait for long. A signal ends
+// the wait, but the connection goes on being made, so it must have begun.
+static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
+    int flags = fcntl(sock->real_fd, F_GETFL), err;
+    if (flags < 0 || flags & O_NONBLOCK)
+        return connect(sock->real_fd, sockaddr, len);
+    for (;;) {
+        HOST_WAIT(err, sock_wait_over(), connect(sock->real_fd, sockaddr, len));
+        if (err == 0 || errno != EINTR)
+            return err;
+        fcntl(sock->real_fd, F_SETFL, flags | O_NONBLOCK);
+        err = connect(sock->real_fd, sockaddr, len);
+        int error = errno;
+        fcntl(sock->real_fd, F_SETFL, flags);
+        errno = error;
+        if (err == 0 || error == EISCONN)
+            return 0;
+        if (error != EINPROGRESS && error != EALREADY)
+            return err;
+#ifdef __APPLE__
+        sock->socket.connecting = true;
+#endif
+        if (sock_wait_over()) {
+            errno = EINTR;
+            return -1;
+        }
+    }
+}
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1396,7 +1430,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // A listener shut down before (sys_shutdown) is a socket that connects
     // now: poll reports the connection's own state from here on.
     sock->socket.listen_shut = 0;
-    err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+    if (sock_is_tcp(sock))
+        err = sock_connect_host(sock, &sockaddr, sockaddr_len);
+    else
+        err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
 #ifdef __APPLE__
     // Darwin has no more use for a TCP socket after a connection that failed.
     // On Linux it is ready for the next attempt, once the program has been
@@ -1495,6 +1532,51 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     return err;
 }
 
+// Before a listener's accept, which may wait: until a connection is there, or
+// a signal, for which SIGUSR1 is kept back but for the wait itself (one that
+// came just before accept waited was lost). Returns 0, or a host's error code.
+static int sock_accept_wait(struct fd *sock) {
+    int fd = sock->real_fd, flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || flags & O_NONBLOCK)
+        return 0;
+    sigset_t usr1, old, waiting;
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &usr1, &old);
+    waiting = old;
+    sigdelset(&waiting, SIGUSR1);
+    int err = 0;
+    // A listener shut down meanwhile has another host socket (sys_shutdown),
+    // on which only accept has an answer.
+    if (sock_wait_over()) {
+        err = EINTR;
+    } else if (sock_listening(sock)) {
+        long timeout_ms = sock_get_timeout_ms(fd, SO_RCVTIMEO);
+        struct timespec timeout = {timeout_ms / 1000, timeout_ms % 1000 * 1000000};
+        current->blocking = true;
+#ifdef __APPLE__
+        // No ppoll; and descriptors go past FD_SETSIZE.
+        int32_t few[FD_SETSIZE / 32] = {0}, *set = few;
+        if (fd >= FD_SETSIZE)
+            set = calloc(fd / 32 + 1, sizeof(*set));
+        if (set != NULL) {
+            set[fd / 32] |= (int32_t) (1u << (fd % 32));
+            int ready = pselect(fd + 1, (fd_set *) set, NULL, NULL, timeout_ms > 0 ? &timeout : NULL, &waiting);
+            err = ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
+            if (set != few)
+                free(set);
+        }
+#else
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        int count = (int) syscall(SYS_ppoll, &ready, 1, timeout_ms > 0 ? &timeout : NULL, &waiting, 8L);
+        err = count > 0 ? 0 : count == 0 ? EAGAIN : errno;
+#endif
+        current->blocking = false;
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return err;
+}
+
 int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1516,10 +1598,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     int client;
     do {
         sockrestart_begin_listen_wait(sock);
-        errno = 0;
-        client = accept(sock->real_fd,
-                sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
-                sockaddr_addr != 0 ? &sockaddr_len : NULL);
+        client = -1;
+        errno = sock_accept_wait(sock);
+        if (errno == 0)
+            client = accept(sock->real_fd,
+                    sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
+                    sockaddr_addr != 0 ? &sockaddr_len : NULL);
         sockrestart_end_listen_wait(sock);
     } while (sockrestart_should_restart_listen_wait() && errno == EINTR);
     if (client < 0) {
@@ -2407,13 +2491,6 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
 }
 
 #define DEFAULT_TCP_CONGESTION "cubic"
-
-#if defined(__APPLE__)
-static bool sock_is_tcp(struct fd *sock) {
-    return sock->socket.type == SOCK_STREAM_ &&
-        (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_);
-}
-#endif
 
 int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_addr, dword_t value_len) {
     STRACE("setsockopt(%d, %d, %d, 0x%x, %d)", sock_fd, level, option, value_addr, value_len);

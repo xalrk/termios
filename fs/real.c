@@ -1284,6 +1284,14 @@ int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     return err;
 }
 
+static int realfs_flock_wait(int fd, int operation) {
+    int res;
+    do {
+        HOST_WAIT(res, realfs_should_surface_eintr(), flock(fd, operation));
+    } while (res < 0 && errno == EINTR && !realfs_should_surface_eintr());
+    return res;
+}
+
 int realfs_flock(struct fd *fd, int operation) {
     // One of the three, as Linux checks it: Darwin has another error for none.
     int kind = operation & ~LOCK_NB_;
@@ -1294,7 +1302,8 @@ int realfs_flock(struct fd *fd, int operation) {
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
     if (operation & LOCK_UN_) real_op |= LOCK_UN;
     if (operation & LOCK_NB_) real_op |= LOCK_NB;
-    if (flock(fd->real_fd, real_op) < 0)
+    int res = real_op & (LOCK_NB | LOCK_UN) ? flock(fd->real_fd, real_op) : realfs_flock_wait(fd->real_fd, real_op);
+    if (res < 0)
         return errno_map(); // a raw -1 reads as EPERM in the guest
     return 0;
 }
