@@ -490,6 +490,9 @@ static void mounted(void) {
     uint64_t proc_id = 0, dir_id = 0, file_id = 0;
     make("file", "");
     CHECK(is_mounted("/proc", &proc_id) == 1, "/proc is mounted");
+    int top = open("/proc", O_RDONLY), own = open("/proc/self", O_RDONLY);
+    CHECK(top >= 0 && own >= 0, "open the folders of /proc");
+    close(top), close(own);
     CHECK(is_mounted(".", &dir_id) == 0 && is_mounted("file", &file_id) == 0 && dir_id == file_id && dir_id != proc_id,
             "a folder on a mount is not");
     char name[64], text[256] = "", *line;

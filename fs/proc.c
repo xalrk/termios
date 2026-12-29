@@ -98,7 +98,9 @@ static struct fd *proc_open(struct mount *UNUSED(mount), const char *path, int f
         proc_entry_cleanup(&entry);
         return ERR_PTR(err);
     }
-    bool mounts = strcmp(entry.meta->name, "mounts") == 0 || strcmp(entry.meta->name, "mountinfo") == 0;
+    // Entries that are named by a function have no name here.
+    const char *name = entry.meta->name;
+    bool mounts = name != NULL && (strcmp(name, "mounts") == 0 || strcmp(name, "mountinfo") == 0);
     struct fd *fd = fd_create(mounts ? &proc_mounts_fdops : &procfs_fdops);
     fd->proc.entry = entry;
     fd->proc.data.data = NULL;
