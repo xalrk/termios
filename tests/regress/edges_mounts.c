@@ -19,6 +19,7 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 static int failures;
@@ -110,6 +111,10 @@ static void nothing_changes(void) {
     FAILS(fchmod(fd, 0600), EROFS, "ro: fchmod");
     FAILS(fchown(fd, -1, getegid()), EROFS, "ro: fchown");
     FAILS(futimens(fd, now), EROFS, "ro: futimens");
+    FAILS(setxattr("f", "user.a", "1", 1, 0), EROFS, "ro: setxattr");
+    FAILS(fsetxattr(fd, "user.a", "1", 1, 0), EROFS, "ro: fsetxattr");
+    FAILS(removexattr("f", "user.a"), EROFS, "ro: removexattr");
+    FAILS(fremovexattr(fd, "user.a"), EROFS, "ro: fremovexattr");
     close(fd);
     FAILS(link("f", "n"), EROFS, "ro: link");
     FAILS(link("f", "d"), EEXIST, "ro: link to a name that is there");

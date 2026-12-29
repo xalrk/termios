@@ -2102,32 +2102,6 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
     return total;
 }
 
-// No file system here has extended attributes, but a file that is not there
-// or cannot be reached is still that.
-static dword_t xattr_path(addr_t path_addr, bool follow) {
-    char path[MAX_PATH];
-    int err = user_read_path(path_addr, path, sizeof(path));
-    struct statbuf stat;
-    if (err == 0)
-        err = generic_statat(AT_PWD, path, &stat, follow);
-    return err < 0 ? err : _EOPNOTSUPP;
-}
-dword_t sys_xattr_path(addr_t path_addr) {
-    return xattr_path(path_addr, true);
-}
-dword_t sys_xattr_lpath(addr_t path_addr) {
-    return xattr_path(path_addr, false);
-}
-dword_t sys_xattr_fd(fd_t f) {
-    struct fd *fd FD_REF = f_get_retained(f);
-    return fd == NULL || (fd->flags & O_PATH_) ? _EBADF : _EOPNOTSUPP;
-}
-
-dword_t sys_xattr_stub(addr_t UNUSED(path_addr), addr_t UNUSED(name_addr),
-        addr_t UNUSED(value_addr), dword_t UNUSED(size), dword_t UNUSED(flags)) {
-    return _ENOTSUP;
-}
-
 // ARM64: posix_fadvise64 (syscall 223)
 // Advises the kernel about file access patterns.
 // Since we don't do kernel I/O optimization, we can safely ignore these hints.

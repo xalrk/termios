@@ -4,6 +4,7 @@
 #include <sqlite3.h>
 #include "fs/fix_path.h"
 #include "misc.h"
+#include "kernel/xattr.h"
 
 struct fakefs_db {
     sqlite3 *db;
@@ -24,6 +25,12 @@ struct fakefs_db {
         sqlite3_stmt *path_from_inode;
         sqlite3_stmt *try_cleanup_inode;
         sqlite3_stmt *data_version;
+        sqlite3_stmt *xattr_get;
+        sqlite3_stmt *xattr_length;
+        sqlite3_stmt *xattr_list;
+        sqlite3_stmt *xattr_total;
+        sqlite3_stmt *xattr_set;
+        sqlite3_stmt *xattr_remove;
     } stmt;
     sqlite3_mutex *lock;
     // Metadata cache (fs/fake-db.c); NULL when it is turned off. The fields
@@ -87,5 +94,30 @@ inode_t path_unlink(struct fakefs_db *fs, const char *path);
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
 // Deletes the stats row of inode when no path names it any more.
 void inode_try_cleanup(struct fakefs_db *fs, inode_t inode);
+
+// Extended attributes, kept by inode, so that every hard link has them and a
+// rename changes nothing. The trigger deletes them with the inode's stats
+// row, before the number can be used again. "if not exists": an import
+// (tools/fakefs.c) makes the table itself when the archive has attributes.
+#define FAKEFS_XATTRS_SQL \
+    "create table if not exists xattrs (inode integer not null, name blob not null, value blob not null, " \
+        "primary key (inode, name)) without rowid;" \
+    "create trigger if not exists xattrs_cleanup after delete on stats " \
+    "begin delete from xattrs where inode = old.inode; end;"
+// What one inode's values may add up to.
+#define FAKEFS_XATTRS_MAX (1 << 20)
+
+// The results are those of the operations in struct fs_ops (kernel/fs.h).
+// They never end the app: a guest can fill the disk with values, and is told
+// ENOSPC. After an error the section must end with db_finish, whose result
+// is the operation's.
+ssize_t inode_xattr_get(struct fakefs_db *fs, inode_t inode, const char *name, void *value, size_t size);
+int inode_xattr_set(struct fakefs_db *fs, inode_t inode, const char *name, const void *value, size_t size, int flags);
+int inode_xattr_remove(struct fakefs_db *fs, inode_t inode, const char *name);
+// listed picks the names to tell; NULL for all.
+ssize_t inode_xattr_list(struct fakefs_db *fs, inode_t inode, char *list, size_t size, bool (*listed)(const char *name));
+// Ends a section: commits when res is not negative, else rolls back. Returns
+// res, or the error of a commit that failed (nothing was changed then).
+ssize_t db_finish(struct fakefs_db *fs, ssize_t res);
 
 #endif

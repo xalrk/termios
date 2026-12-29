@@ -35,6 +35,7 @@
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 #include "../../../fs/fuse_kernel.h"
@@ -85,6 +86,16 @@ static struct {
     unsigned long long lookups, forgets, forgotten, interrupts, entry_replies;
     int live;
 } D = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+// Extended attributes of the first daemon; the other knows no request for
+// them (ENOSYS).
+static struct attribute {
+    char *name; // NULL: free
+    uint64_t node, gen;
+    char *value;
+    size_t size;
+} attributes[64];
+static bool knows_xattrs;
 
 static bool use_clone;
 static unsigned long long clone_reads;
@@ -255,6 +266,72 @@ static int resize(struct node *n, size_t size) {
         memset(n->data + n->size, 0, size - n->size);
     n->size = size;
     return 0;
+}
+
+static struct attribute *attribute_find(uint64_t id, const char *name) {
+    for (int i = 0; i < 64; i++) {
+        struct attribute *a = &attributes[i];
+        if (a->name != NULL && a->node == id && a->gen == D.nodes[id].gen && strcmp(a->name, name) == 0)
+            return a;
+    }
+    return NULL;
+}
+
+// Answers GETXATTR and LISTXATTR: the length alone for size 0.
+static void reply_sized(uint64_t unique, uint32_t size, const char *data, size_t len) {
+    struct fuse_getxattr_out o = {.size = (uint32_t) len};
+    if (size == 0)
+        reply(unique, 0, &o, sizeof(o));
+    else if (len > size)
+        reply(unique, -ERANGE, NULL, 0);
+    else
+        reply(unique, 0, data, len);
+}
+
+static void handle_xattr(uint32_t opcode, uint64_t id, uint64_t u, char *arg) {
+    if (!knows_xattrs) {
+        reply(u, -ENOSYS, NULL, 0);
+        return;
+    }
+    if (opcode == FUSE_LISTXATTR) {
+        static char list[64 * 256];
+        size_t len = 0;
+        for (int i = 0; i < 64; i++)
+            if (attributes[i].name != NULL && attributes[i].node == id && attributes[i].gen == D.nodes[id].gen)
+                len += (size_t) sprintf(list + len, "%s", attributes[i].name) + 1;
+        reply_sized(u, ((struct fuse_getxattr_in *) arg)->size, list, len);
+        return;
+    }
+    if (opcode == FUSE_SETXATTR) {
+        struct fuse_setxattr_in *in = (void *) arg;
+        const char *name = arg + FUSE_COMPAT_SETXATTR_IN_SIZE, *value = name + strlen(name) + 1;
+        struct attribute *a = attribute_find(id, name);
+        int err = a != NULL && (in->flags & XATTR_CREATE) ? -EEXIST : a == NULL && (in->flags & XATTR_REPLACE) ? -ENODATA : 0;
+        for (int i = 0; i < 64 && err == 0 && a == NULL; i++)
+            if (attributes[i].name == NULL)
+                a = &attributes[i];
+        if (err == 0 && a == NULL)
+            err = -ENOSPC;
+        if (err == 0) {
+            free(a->name), free(a->value);
+            *a = (struct attribute) {strdup(name), id, D.nodes[id].gen, malloc(in->size + 1), in->size};
+            memcpy(a->value, value, in->size);
+            clock_gettime(CLOCK_REALTIME, &D.nodes[id].ctime);
+        }
+        reply(u, err, NULL, 0);
+        return;
+    }
+    const char *name = opcode == FUSE_GETXATTR ? arg + sizeof(struct fuse_getxattr_in) : arg;
+    struct attribute *a = attribute_find(id, name);
+    if (a == NULL) {
+        reply(u, -ENODATA, NULL, 0);
+    } else if (opcode == FUSE_GETXATTR) {
+        reply_sized(u, ((struct fuse_getxattr_in *) arg)->size, a->value, a->size);
+    } else {
+        free(a->name), free(a->value);
+        a->name = NULL;
+        reply(u, 0, NULL, 0);
+    }
 }
 
 static bool interrupted_early(uint64_t unique) {
@@ -675,6 +752,9 @@ static void handle(char *buf, size_t len) {
             D.early_intr[D.nearly++] = in->unique;
         break; // no reply to INTERRUPT itself
     }
+    case FUSE_SETXATTR: case FUSE_GETXATTR: case FUSE_LISTXATTR: case FUSE_REMOVEXATTR:
+        handle_xattr(h->opcode, id, u, arg);
+        break;
     default:
         reply(u, -ENOSYS, NULL, 0);
         break;
@@ -805,7 +885,7 @@ static pid_t start_daemon(int fd, int threads, bool poll_mode) {
     if (pid != 0)
         return pid;
     D.fd = fd;
-    use_clone = threads > 1;
+    use_clone = knows_xattrs = threads > 1;
     use_poll = poll_mode;
     daemon_setup();
     pthread_t t;
@@ -1381,6 +1461,47 @@ static void t_forget(void) {
     CHECK("forget-counts", forgotten1 - forgotten0 >= 20, "forgot %llu lookups", forgotten1 - forgotten0);
 }
 
+// The daemon decides about extended attributes, and one that does not know
+// the requests is a file system without any.
+static void t_xattr(void) {
+    char buf[70000], big[20000];
+    const char *file = pth(A, "dir/sub");
+    struct stat before, after;
+    stat(file, &before);
+    usleep(20000);
+    errno = 0;
+    CHECK("xattr-absent", getxattr(file, "user.a", buf, 10) == -1 && errno == ENODATA, "errno %d", errno);
+    CHECK("xattr-set", setxattr(file, "user.a", "value", 5, XATTR_CREATE) == 0, "errno %d", errno);
+    CHECK("xattr-ctime", stat(file, &after) == 0 && (after.st_ctim.tv_sec != before.st_ctim.tv_sec ||
+            after.st_ctim.tv_nsec != before.st_ctim.tv_nsec), "unchanged");
+    errno = 0;
+    CHECK("xattr-create", setxattr(file, "user.a", "v", 1, XATTR_CREATE) == -1 && errno == EEXIST, "errno %d", errno);
+    CHECK("xattr-get", getxattr(file, "user.a", NULL, 0) == 5 && getxattr(file, "user.a", buf, sizeof(buf)) == 5 &&
+            memcmp(buf, "value", 5) == 0, "errno %d", errno);
+    errno = 0;
+    CHECK("xattr-erange", getxattr(file, "user.a", buf, 4) == -1 && errno == ERANGE, "errno %d", errno);
+    for (size_t i = 0; i < sizeof(big); i++)
+        big[i] = (char) big_byte(i);
+    int fd = open(file, O_RDONLY);
+    CHECK("xattr-fd", fsetxattr(fd, "trusted.big", big, sizeof(big), 0) == 0 &&
+            fgetxattr(fd, "trusted.big", buf, sizeof(buf)) == sizeof(big) && memcmp(buf, big, sizeof(big)) == 0,
+            "errno %d", errno);
+    close(fd);
+    CHECK("xattr-list", listxattr(file, NULL, 0) == 19 && listxattr(file, buf, sizeof(buf)) == 19 &&
+            memcmp(buf, "user.a\0trusted.big", 19) == 0, "errno %d", errno);
+    CHECK("xattr-remove", removexattr(file, "trusted.big") == 0 && removexattr(file, "user.a") == 0 &&
+            listxattr(file, buf, sizeof(buf)) == 0, "errno %d", errno);
+    const char *other = pth(B, "hello");
+    int fine = 1;
+    for (int i = 0; i < 2; i++) {
+        fine &= getxattr(other, "user.a", buf, 9) == -1 && errno == EOPNOTSUPP;
+        fine &= setxattr(other, "user.a", "", 0, 0) == -1 && errno == EOPNOTSUPP;
+        fine &= listxattr(other, buf, 9) == -1 && errno == EOPNOTSUPP;
+        fine &= removexattr(other, "user.a") == -1 && errno == EOPNOTSUPP;
+    }
+    CHECK("xattr-enosys", fine, "errno %d", errno);
+}
+
 static void t_two_mounts(void) {
     char buf[64];
     ssize_t n = read_file(pth(A, "hello"), buf, sizeof(buf));
@@ -1527,6 +1648,7 @@ static int run_all(const char *a, const char *b) {
     t_forget();
     t_allow_other();
     t_clone_fd();
+    t_xattr();
     t_two_mounts();
     t_mountinfo_stopped_daemon(db);
     t_daemon_death(db);

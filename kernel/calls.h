@@ -293,7 +293,18 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
 dword_t sys_mount(addr_t source_addr, addr_t target_addr, addr_t type_addr, dword_t flags, addr_t data_addr);
 dword_t sys_umount2(addr_t target_addr, dword_t flags);
 
-dword_t sys_xattr_stub(addr_t path_addr, addr_t name_addr, addr_t value_addr, dword_t size, dword_t flags);
+dword_t sys_setxattr(addr_t path, addr_t name, addr_t value, qword_t size, dword_t flags);
+dword_t sys_lsetxattr(addr_t path, addr_t name, addr_t value, qword_t size, dword_t flags);
+dword_t sys_fsetxattr(fd_t f, addr_t name, addr_t value, qword_t size, dword_t flags);
+dword_t sys_getxattr(addr_t path, addr_t name, addr_t value, qword_t size);
+dword_t sys_lgetxattr(addr_t path, addr_t name, addr_t value, qword_t size);
+dword_t sys_fgetxattr(fd_t f, addr_t name, addr_t value, qword_t size);
+dword_t sys_listxattr(addr_t path, addr_t list, qword_t size);
+dword_t sys_llistxattr(addr_t path, addr_t list, qword_t size);
+dword_t sys_flistxattr(fd_t f, addr_t list, qword_t size);
+dword_t sys_removexattr(addr_t path, addr_t name);
+dword_t sys_lremovexattr(addr_t path, addr_t name);
+dword_t sys_fremovexattr(fd_t f, addr_t name);
 
 // process information
 pid_t_ sys_getpid(void);
@@ -400,9 +411,6 @@ dword_t syscall_stub(void);
 dword_t sys_restart_syscall(void);
 dword_t syscall_silent_stub(void);
 dword_t syscall_success_stub(void);
-dword_t sys_xattr_path(addr_t path_addr);
-dword_t sys_xattr_lpath(addr_t path_addr);
-dword_t sys_xattr_fd(fd_t f);
 int_t sys_munlockall(void);
 dword_t syscall_eperm_stub(void);
 dword_t syscall_eacces_stub(void);

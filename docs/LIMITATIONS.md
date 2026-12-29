@@ -56,7 +56,7 @@ Some calls that exist answer less than Linux does:
 - `splice`, `tee`, and `vmsplice` fail with `EINVAL`, and `O_TMPFILE`, file leases, and directory notification (`F_NOTIFY`) are refused;
 - `SIGIO` is never sent for a descriptor, and `mq_notify` cannot start a thread;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
-- no file system has extended attributes;
+- extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;
 - the number of mappings is not limited (`vm.max_map_count`);
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;

@@ -8,6 +8,7 @@
 #include "fs/fake-db.h"
 #include "fs/fix_path.h"
 #include "kernel/memory.h"
+#include "kernel/xattr.h"
 #include <dirent.h>
 #include <sqlite3.h>
 
@@ -287,6 +288,20 @@ struct fs_ops {
     int (*getpath)(struct fd *fd, char *buf); // required
 
     int (*flock)(struct fd *fd, int operation);
+
+    // Extended attributes (kernel/xattr.c, which checks names, sizes and
+    // permissions): of the open regular file or directory fd, or, when fd is
+    // NULL, of the file at path. A file system has all four or none; without
+    // them the calls answer ENOTSUP, and the list is empty. getxattr returns
+    // the value's length and listxattr that of the names, each with its zero
+    // byte, without those xattr_listed hides; both only that when size is 0,
+    // and ERANGE when size is too small. ENODATA for a name the file does not
+    // have. setxattr's flags are XATTR_CREATE_ and XATTR_REPLACE_.
+    ssize_t (*getxattr)(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value, size_t size);
+    int (*setxattr)(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+            size_t size, int flags);
+    ssize_t (*listxattr)(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size);
+    int (*removexattr)(struct mount *mount, const char *path, struct fd *fd, const char *name);
 
     // If present, called when all references to an inode_data for this
     // filesystem go away.

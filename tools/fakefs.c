@@ -85,6 +85,46 @@ static const char *schema = Q(
     pragma user_version=3;
 );
 
+// Whether the kernel keeps an attribute of this name (kernel/xattr.c). It
+// refuses security.capability, which gives no capabilities there.
+static bool xattr_importable(const char *name, mode_t mode) {
+    if (strlen(name) > XATTR_NAME_MAX_ || strcmp(name, "security.capability") == 0)
+        return false;
+    if (strncmp(name, "user.", 5) == 0)
+        return name[5] != '\0' && (S_ISREG(mode) || S_ISDIR(mode));
+    return (strncmp(name, "trusted.", 8) == 0 && name[8] != '\0') ||
+        (strncmp(name, "security.", 9) == 0 && name[9] != '\0');
+}
+
+// Stores the entry's extended attributes for its inode. *insert is prepared,
+// and the table made, for the first one of the archive: a root without
+// attributes has the schema it always had.
+static bool import_xattrs(sqlite3 *db, sqlite3_stmt **insert, struct archive_entry *entry, sqlite3_int64 inode,
+        struct fakefsify_error *err_out) {
+    int err;
+    const char *name;
+    const void *value;
+    size_t size, names = 0, values = 0;
+    archive_entry_xattr_reset(entry);
+    while (archive_entry_xattr_next(entry, &name, &value, &size) == ARCHIVE_OK) {
+        if (name == NULL || !xattr_importable(name, archive_entry_mode(entry)) || size > XATTR_SIZE_MAX_)
+            continue;
+        names += strlen(name) + 1;
+        values += size;
+        if (names > XATTR_LIST_MAX_ || values > FAKEFS_XATTRS_MAX)
+            break;
+        if (*insert == NULL) {
+            EXEC(FAKEFS_XATTRS_SQL);
+            *insert = PREPARE("insert or replace into xattrs (inode, name, value) values (?, ?, ?)");
+        }
+        sqlite3_bind_int64(*insert, 1, inode);
+        sqlite3_bind_blob64(*insert, 2, name, strlen(name), SQLITE_TRANSIENT);
+        sqlite3_bind_blob64(*insert, 3, size == 0 ? "" : value, size, SQLITE_TRANSIENT);
+        STEP_RESET(*insert);
+    }
+    return true;
+}
+
 bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_error *err_out, struct progress p) {
     int err = mkdir(fs, 0777);
     if (err < 0)
@@ -124,6 +164,8 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
     sqlite3_stmt *insert_stat = PREPARE("insert into stats (stat) values (?)");
     sqlite3_stmt *insert_path = PREPARE("insert or replace into paths values (?, ?)");
     sqlite3_stmt *insert_hardlink = PREPARE("insert or replace into paths values (?, (select inode from paths where path = ? limit 1))");
+
+    sqlite3_stmt *insert_xattr = NULL;
 
     bool archive_has_root = false;
 
@@ -243,9 +285,12 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
         };
         sqlite3_bind_blob64(insert_stat, 1, &stat, sizeof(stat), SQLITE_TRANSIENT);
         STEP_RESET(insert_stat);
+        sqlite3_int64 inode = sqlite3_last_insert_rowid(db);
         sqlite3_bind_blob64(insert_path, 1, entry_path, strlen(entry_path), SQLITE_TRANSIENT);
-        sqlite3_bind_int64(insert_path, 2, sqlite3_last_insert_rowid(db));
+        sqlite3_bind_int64(insert_path, 2, inode);
         STEP_RESET(insert_path);
+        if (!import_xattrs(db, &insert_xattr, entry, inode, err_out))
+            return false;
     }
     if (err != ARCHIVE_EOF)
         ARCHIVE_ERR(archive);
@@ -263,6 +308,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
     FINALIZE(insert_stat);
     FINALIZE(insert_path);
     FINALIZE(insert_hardlink);
+    FINALIZE(insert_xattr);
     EXEC("commit");
     sqlite3_close(db);
     close(root_fd);
@@ -301,6 +347,14 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
     int64_t paths_total = sqlite3_column_int64(count_stmt, 0);
     FINALIZE(count_stmt);
     int64_t paths_done = 0;
+
+    // A root not opened since extended attributes came to be has no
+    // table of them.
+    sqlite3_stmt *has_xattrs = PREPARE("select 1 from sqlite_master where type = 'table' and name = 'xattrs'");
+    sqlite3_stmt *xattrs = NULL;
+    if (STEP(has_xattrs))
+        xattrs = PREPARE("select name, value from xattrs where inode = ?");
+    FINALIZE(has_xattrs);
 
     struct archive_entry_linkresolver *linkresolver = archive_entry_linkresolver_new();
     archive_entry_linkresolver_set_strategy(linkresolver, ARCHIVE_FORMAT_TAR_PAX_INTERCHANGE);
@@ -345,6 +399,21 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
         archive_entry_set_mtime(entry, real_stat.st_mtime, real_stat.TIMESPEC(m).tv_nsec);
         archive_entry_set_ctime(entry, real_stat.st_ctime, real_stat.TIMESPEC(c).tv_nsec);
 
+        if (xattrs != NULL) {
+            sqlite3_bind_int64(xattrs, 1, sqlite3_column_int64(query, 1));
+            while (STEP(xattrs)) {
+                char name[XATTR_NAME_MAX_ + 1];
+                size_t name_len = sqlite3_column_bytes(xattrs, 0);
+                if (name_len > XATTR_NAME_MAX_)
+                    continue;
+                memcpy(name, sqlite3_column_blob(xattrs, 0), name_len);
+                name[name_len] = '\0';
+                const void *value = sqlite3_column_blob(xattrs, 1); // NULL for an empty one
+                archive_entry_xattr_add_entry(entry, name, value != NULL ? value : "", sqlite3_column_bytes(xattrs, 1));
+            }
+            RESET(xattrs);
+        }
+
         int fd = -1;
         S_IFMT;
         if (S_ISREG(stat.mode) || S_ISLNK(stat.mode))
@@ -388,6 +457,7 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
     }
 
     FINALIZE(query);
+    FINALIZE(xattrs);
     archive_entry_linkresolver_free(linkresolver);
     sqlite3_close(db);
     close(root_fd);

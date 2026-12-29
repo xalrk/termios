@@ -1250,6 +1250,11 @@ const struct fs_ops realfs = {
     .getpath = realfs_getpath,
     .flock = realfs_flock,
 
+    // No extended attributes (ENOTSUP). The files are the user's, and on
+    // Darwin theirs are Finder's and iCloud's: cp -a or tar would copy them
+    // into places they do not belong, or drop them. A guest has no names of
+    // its own to keep beside them there, as Darwin has no user.* and knows
+    // nothing of who may see trusted.*.
     .mkdir = realfs_mkdir,
 };
 

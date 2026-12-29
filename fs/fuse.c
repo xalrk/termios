@@ -1529,6 +1529,123 @@ static int fuse_futime(struct fd *fd, struct timespec atime, struct timespec mti
     return in.valid != 0 ? setattr_request(conn, ff->node, &in) : 0;
 }
 
+// ===== extended attributes =====
+//
+// Passed on to the daemon, whatever the name. As in Linux, one that does not
+// know a request (ENOSYS) is not asked again, and the calls answer ENOTSUP.
+
+static int xattr_node(struct mount *mount, const char *path, struct fd *fd, struct fuse_node **n) {
+    struct fuse_conn *conn = mount_conn(mount);
+    int err = check_allow(conn);
+    if (err < 0)
+        return err;
+    if (fd == NULL)
+        return resolve(conn, path, n);
+    struct fuse_file *ff = fd->fs_data;
+    if (ff == NULL)
+        return _EBADF;
+    lock(&conn->lock);
+    ff->node->refs++;
+    unlock(&conn->lock);
+    *n = ff->node;
+    return 0;
+}
+
+static int xattr_result(struct fuse_conn *conn, int err, bool *missing) {
+    if (err != _ENOSYS)
+        return err;
+    lock(&conn->lock);
+    *missing = true;
+    unlock(&conn->lock);
+    return _ENOTSUP;
+}
+
+static bool xattr_missing(struct fuse_conn *conn, bool *missing) {
+    lock(&conn->lock);
+    bool res = *missing;
+    unlock(&conn->lock);
+    return res;
+}
+
+// GETXATTR, or LISTXATTR without a name. With size 0 the reply is the length
+// alone.
+static ssize_t xattr_read(struct mount *mount, const char *path, struct fd *fd, const char *name, char *buf,
+        size_t size) {
+    struct fuse_conn *conn = mount_conn(mount);
+    bool *missing = name != NULL ? &conn->no_getxattr : &conn->no_listxattr;
+    if (xattr_missing(conn, missing))
+        return _ENOTSUP;
+    struct fuse_node *n;
+    int err = xattr_node(mount, path, fd, &n);
+    if (err < 0)
+        return err;
+    struct fuse_getxattr_in in = {.size = (uint32_t) size};
+    struct fuse_getxattr_out length = {0};
+    size_t got = 0;
+    err = simple_request(conn, name != NULL ? FUSE_GETXATTR : FUSE_LISTXATTR, n->nodeid, &in, sizeof(in),
+            name, name != NULL ? strlen(name) + 1 : 0, NULL, 0,
+            size == 0 ? (void *) &length : buf, size == 0 ? sizeof(length) : size, size != 0, &got);
+    node_put(conn, n);
+    if (err < 0)
+        return xattr_result(conn, err, missing);
+    if (size == 0)
+        return length.size < XATTR_SIZE_MAX_ ? length.size : XATTR_SIZE_MAX_;
+    return (ssize_t) got;
+}
+
+static ssize_t fuse_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
+        size_t size) {
+    return xattr_read(mount, path, fd, name, value, size);
+}
+
+static ssize_t fuse_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
+    ssize_t res = xattr_read(mount, path, fd, NULL, list, size);
+    // Programs step through the list by its zero bytes: each name has one,
+    // and none is empty.
+    if (res > 0 && size != 0) {
+        for (ssize_t at = 0; at < res;) {
+            size_t length = strnlen(list + at, res - at);
+            if (length == 0 || length == (size_t) (res - at))
+                return _EIO;
+            at += (ssize_t) length + 1;
+        }
+    }
+    return res;
+}
+
+static int fuse_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    struct fuse_conn *conn = mount_conn(mount);
+    if (xattr_missing(conn, &conn->no_setxattr))
+        return _ENOTSUP;
+    struct fuse_node *n;
+    int err = xattr_node(mount, path, fd, &n);
+    if (err < 0)
+        return err;
+    // The short form: FUSE_SETXATTR_EXT is not offered in INIT.
+    struct fuse_setxattr_in in = {.size = (uint32_t) size, .flags = (uint32_t) flags};
+    err = simple_request(conn, FUSE_SETXATTR, n->nodeid, &in, FUSE_COMPAT_SETXATTR_IN_SIZE,
+            name, strlen(name) + 1, value, size, NULL, 0, false, NULL);
+    inval_attr(conn, n); // the change time
+    node_put(conn, n);
+    return xattr_result(conn, err, &conn->no_setxattr);
+}
+
+static int fuse_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
+    struct fuse_conn *conn = mount_conn(mount);
+    if (xattr_missing(conn, &conn->no_removexattr))
+        return _ENOTSUP;
+    struct fuse_node *n;
+    int err = xattr_node(mount, path, fd, &n);
+    if (err < 0)
+        return err;
+    err = simple_request(conn, FUSE_REMOVEXATTR, n->nodeid, name, strlen(name) + 1, NULL, 0, NULL, 0,
+            NULL, 0, false, NULL);
+    inval_attr(conn, n);
+    node_put(conn, n);
+    return xattr_result(conn, err, &conn->no_removexattr);
+}
+
 static int fuse_statfs(struct mount *mount, struct statfsbuf *st) {
     struct fuse_conn *conn = mount_conn(mount);
     int err = check_allow(conn);
@@ -1782,6 +1899,10 @@ const struct fs_ops fusefs = {
     .fsetattr = fuse_fsetattr,
     .utime = fuse_utime,
     .futime = fuse_futime,
+    .getxattr = fuse_getxattr,
+    .setxattr = fuse_setxattr,
+    .listxattr = fuse_listxattr,
+    .removexattr = fuse_removexattr,
     .getpath = fuse_getpath,
     .flock = fuse_flock,
 };
