@@ -192,7 +192,10 @@ static void other_names(void) {
     CHECK(polled(sv[0], POLLRDNORM | POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of a socket");
     CHECK(polled(number, POLLRDNORM | POLLWRNORM) == 0, "POLLRDNORM of an eventfd");
     int tcp = socket(AF_INET, SOCK_STREAM, 0), udp = socket(AF_INET, SOCK_DGRAM, 0), file = open("/proc/self/exe", O_RDONLY);
-    CHECK(polled(tcp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLHUP), "POLLWRNORM of a new TCP socket");
+    int fresh = polled(tcp, POLLWRNORM | POLLWRBAND), all = polled(tcp, 0x7fff);
+    CHECK(fresh == (POLLWRNORM | POLLHUP), "POLLWRNORM of a new TCP socket");
+    if (fresh != (POLLWRNORM | POLLHUP))
+        printf("FAIL it has %#x, and %#x of all\n", fresh, all);
     CHECK(polled(udp, POLLWRNORM | POLLWRBAND) == (POLLWRNORM | POLLWRBAND), "POLLWRNORM and POLLWRBAND of UDP");
     CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, file, NULL) == -1 && errno == EPERM, "EPOLL_CTL_DEL of a file");
     CHECK(epoll_ctl(tcp, EPOLL_CTL_ADD, file, NULL) == -1 && errno == EFAULT, "epoll_ctl without an event");
