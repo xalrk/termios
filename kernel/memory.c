@@ -1950,17 +1950,24 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         // READ from their task_run_current, so write_wrlock deadlocks.
         // Use trylock: if contended, return NULL for INT_GPF retry from
         // handle_interrupt where the lock upgrade is safe.
+        if (mem_upgrade_no_wait) {
+            // The translator holds asbestos->lock, which a thread that writes
+            // mem->lock may take: letting go of the read lock here would let
+            // that thread in, to wait for the translator, which would then
+            // wait for it.
+            mem_upgrade_refused = true;
+            return NULL;
+        }
 #ifndef NDEBUG
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit || mem_upgrade_no_wait) {
+        if (in_jit) {
             if (!write_wrtrylock(&mem->lock)) {
                 // Can't get write lock — other threads hold/read-wait on this
                 // writer-preferred rwlock. Re-acquire read without blocking a
                 // queued writer, then return NULL for GPF retry outside JIT.
                 reacquire_read_after_failed_jit_upgrade(&mem->lock);
-                mem_upgrade_refused = mem_upgrade_no_wait;
                 return NULL;
             }
         } else {
@@ -2001,14 +2008,21 @@ check_reservation: ;
                 charge_refused = true;
             return NULL;
         }
+        if (mem_upgrade_no_wait) {
+            // The translator holds asbestos->lock, which a thread that writes
+            // mem->lock may take: letting go of the read lock here would let
+            // that thread in, to wait for the translator, which would then
+            // wait for it.
+            mem_upgrade_refused = true;
+            return NULL;
+        }
 #ifndef NDEBUG
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit || mem_upgrade_no_wait) {
+        if (in_jit) {
             if (!write_wrtrylock(&mem->lock)) {
                 reacquire_read_after_failed_jit_upgrade(&mem->lock);
-                mem_upgrade_refused = mem_upgrade_no_wait;
                 return NULL;
             }
         } else {

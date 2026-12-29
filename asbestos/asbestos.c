@@ -1699,7 +1699,21 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             tlb->dirty_page = TLB_PAGE_EMPTY;
         }
 
-        // (debug trace removed)
+        // Code that could not be fetched was translated as a fault. Mapping a
+        // page where there was none drops no blocks, so that translation goes
+        // now, with the one that may run into the page. The same fault twice
+        // in a row may be one whose page has come since it was translated.
+        if (interrupt == INT_GPF) {
+            static __thread addr_t last_fault_pc;
+            addr_t pc = frame->cpu.pc;
+            uint32_t insn;
+            if (pc == last_fault_pc || !tlb_read_insn(tlb, pc, &insn)) {
+                asbestos_invalidate_page(asbestos, PAGE(pc));
+                if (PGOFFSET(pc) == 0 && pc != 0)
+                    asbestos_invalidate_page(asbestos, PAGE(pc - 4));
+            }
+            last_fault_pc = pc;
+        }
 
         // Check if page table changed (mmap/munmap by another thread) EVERY BLOCK.
         if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
