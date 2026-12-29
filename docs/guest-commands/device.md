@@ -137,9 +137,9 @@ while it runs and never keeps Termios running in the background by itself.
 
 `--watch` stops with status 5 as soon as the permission no longer allows it:
 when the session grant ends, when the setting is lowered so that it would ask
-again, or, for a watch approved once, when the setting is switched off. Any
-wait stops the same way when `termios keepalive location-data off` withdraws
-location data.
+again, or, for a watch approved once, when Termios goes to the background or
+the setting is switched off. Any wait stops the same way when
+`termios keepalive location-data off` withdraws location data.
 
 ## termios ble
 

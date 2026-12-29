@@ -840,6 +840,14 @@ static void test_host_bus_requests(void) {
             &one); }) == 0);
     end_grants_in_prompt = false;
     CHECK(prompts == 3 && !guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
+    // What was allowed once meanwhile counts as from before the app was left.
+    end_grants_in_prompt = true;
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_CLIPBOARD_READ, "", NULL);
+        return status == 0 && guest_policy_departures_at_request() + 1 == guest_policy_departures() ? 0 : 1;
+    }) == 0);
+    end_grants_in_prompt = false;
+    prompts = 3;
     guest_policy_clear_session();
     CHECK(!guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF));

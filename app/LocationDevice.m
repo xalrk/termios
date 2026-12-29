@@ -44,7 +44,7 @@ static BOOL background_start = NO;
 }
 @property (readonly) enum location_approval approval;
 // How often Termios had gone to the background before the question.
-@property (readonly) unsigned departures;
+@property (readonly) unsigned long departures;
 // The open file, for programs waiting in poll; NULL for the command. Under
 // readers_lock, which closing the file takes before the file goes away.
 @property struct fd *fd;
@@ -52,7 +52,7 @@ static BOOL background_start = NO;
 
 @implementation LocationReader
 
-- (instancetype)initWithApproval:(enum location_approval)approval departures:(unsigned)departures fd:(struct fd *)fd {
+- (instancetype)initWithApproval:(enum location_approval)approval departures:(unsigned long)departures fd:(struct fd *)fd {
     if (self = [super init]) {
         atomic_init(&ended, false);
         _approval = approval;
@@ -68,7 +68,6 @@ static BOOL background_start = NO;
 // tracker's lock; waking a poll takes the file's poll lock inside it.
 static lock_t readers_lock = LOCK_INITIALIZER;
 static NSMutableArray<LocationReader *> *open_readers;
-static atomic_uint app_departures;
 
 static void readers_add(LocationReader *reader) {
     lock(&readers_lock);
@@ -105,8 +104,9 @@ static void readers_end(NSArray<LocationReader *> *readers);
 // The permission as it is now. Takes the policy's lock and may read the
 // Keychain, so never on the main thread.
 static struct location_permission_now permission_now(void) {
-    struct location_permission_now now = {.departures = atomic_load(&app_departures)};
+    struct location_permission_now now = {0};
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    now.departures = guest_policy_departures();
     now.off = guest_policy_level_now(GUEST_CAP_LOCATION) == GUEST_LEVEL_OFF;
     now.without_asking = guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
 #else
@@ -159,29 +159,20 @@ static void readers_check_regularly(void) {
     });
 }
 
-// Both notifications come on the main thread, which only passes them on.
-// Called before the first question, so that leaving Termios while it is open
-// counts.
+// Leaving Termios and a changed setting both end grants, which is announced on
+// the main thread; that only passes it on.
 static void watch_permission(void) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        void (^check)(void) = ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil
+                                                         queue:nil usingBlock:^(NSNotification *note) {
             dispatch_async(check_queue(), ^{
                 readers_check(readers_now());
             });
-        };
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil
-                                                         queue:nil usingBlock:^(NSNotification *note) {
-            atomic_fetch_add(&app_departures, 1);
-            check();
         }];
-#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-        [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil
-                                                         queue:nil usingBlock:^(NSNotification *note) {
-            check();
-        }];
-#endif
     });
+#endif
 }
 
 @interface LocationTracker : NSObject <CLLocationManagerDelegate>
@@ -528,11 +519,12 @@ bool location_data_allowed(void) {
 
 static int location_open(int major, int minor, struct fd *fd) {
     watch_permission();
-    unsigned departures = atomic_load(&app_departures);
+    unsigned long departures = 0;
     enum location_approval approval = LOCATION_APPROVAL_STANDING;
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
     if (guest_policy_device_open(GUEST_CAP_LOCATION) != 0)
         return _EACCES;
+    departures = guest_policy_departures_at_request();
     // Allowed, but a new request would ask: this one was allowed once.
     if (!guest_policy_allowed_now(GUEST_CAP_LOCATION, ""))
         approval = LOCATION_APPROVAL_ONCE;
@@ -752,7 +744,14 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     }
 
     // A reader of the shared tracker, as an open /dev/location is.
-    LocationReader *reader = [[LocationReader alloc] initWithApproval:LOCATION_APPROVAL_COMMAND departures:0 fd:NULL];
+    // A watch approved once ends as such an open file does. The question came
+    // before this function (guest_policy_command_gate), on this thread.
+    bool without_asking = watch && guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    bool once = watch && !without_asking;
+    watch_permission();
+    LocationReader *reader = [[LocationReader alloc]
+            initWithApproval:once ? LOCATION_APPROVAL_ONCE : LOCATION_APPROVAL_COMMAND
+                  departures:guest_policy_departures_at_request() fd:NULL];
     readers_add(reader);
     __block LocationTracker *tracker = nil;
     run_on_main(^{
@@ -762,8 +761,8 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     // --watch ends as soon as the permission no longer allows it, however
     // it was granted: allowed without asking (always, or for the session)
     // while that lasts, as termios midi monitor does; approved once, until
-    // the permission is switched off, which also ends the wait for one position.
-    bool without_asking = watch && guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+    // Termios goes to the background or the permission is switched off,
+    // which also ends the wait for one position.
     CLLocation *printed = last ? nil : [tracker latestLocation];
     double start = NSDate.date.timeIntervalSince1970;
     CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
@@ -790,6 +789,8 @@ int guest_location_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             status = 1;
             break;
         }
+        if (once)
+            readers_check(@[reader]);
         if (atomic_load(&reader->ended) || !guest_policy_still_allowed(GUEST_CAP_LOCATION, without_asking)) {
             guest_printf(stderr_fd, "%s: the permission to read the location has ended\n", name);
             status = GUEST_EXIT_DENIED;

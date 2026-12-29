@@ -117,6 +117,14 @@ bool guest_policy_allowed_always(enum guest_capability capability, const char *t
 // turned off, safe mode included. Asks nothing, records nothing.
 bool guest_policy_still_allowed(enum guest_capability capability, bool without_asking);
 
+// For a use that was allowed once and goes on for a while, but no longer than
+// "Allow All Programs for Now" would: how often such grants have been ended by
+// leaving the app. at_request is the count when the calling thread's latest
+// request began, before its question; the use ends once the count of now is
+// another. Any thread.
+unsigned long guest_policy_departures(void);
+unsigned long guest_policy_departures_at_request(void);
+
 // Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
 int guest_policy_device_open(enum guest_capability capability);
 

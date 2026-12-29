@@ -40,6 +40,10 @@ int main(void) {
     expect("once ends when off, whatever else is said",
             location_access_continues(LOCATION_APPROVAL_ONCE, 3, &off_and_allowed), false);
 
+    // A watch asks before it starts, so the count is from before its question.
+    expect("a watch approved once ends on leaving, with the keep-alive too",
+            location_access_continues(LOCATION_APPROVAL_ONCE, 3, &left_always), false);
+
     expect("the command decides for itself", location_access_continues(LOCATION_APPROVAL_COMMAND, 0, &off), true);
 
     expect("no reader and no keep-alive", location_updates_wanted(0, false), false);

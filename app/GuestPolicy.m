@@ -73,6 +73,9 @@ static struct guest_session session;
 // Counts the times session grants and holds were ended, by leaving the app or by
 // a changed setting; under policy_lock.
 static unsigned long grant_epoch;
+// See guest_policy_departures in the header; written under policy_lock.
+static _Atomic unsigned long departures;
+static __thread unsigned long request_departures;
 static bool loaded;
 static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
 static OSStatus storage_status;
@@ -593,6 +596,7 @@ static int request(enum guest_capability capability, const char *target, const c
     if (prompted != NULL)
         *prompted = false;
     thread_requests++;
+    request_departures = departures;
     last_status_text[0] = '\0';
     if (info == NULL) {
         snprintf(last_denial, sizeof(last_denial), "unknown capability");
@@ -955,6 +959,14 @@ int guest_policy_command_done(const char *command, int status) {
     return status;
 }
 
+unsigned long guest_policy_departures(void) {
+    return departures;
+}
+
+unsigned long guest_policy_departures_at_request(void) {
+    return request_departures;
+}
+
 int guest_policy_device_open(enum guest_capability capability) {
     return guest_policy_request(capability, "", NULL) == 0 ? 0 : _EACCES;
 }
@@ -1260,6 +1272,7 @@ void guest_policy_clear_session(void) {
 void guest_policy_end_session_grants(void) {
     pthread_mutex_lock(&policy_lock);
     grant_epoch++;
+    departures++;
     guest_session_end_grants(&session);
     pthread_mutex_unlock(&policy_lock);
     dispatch_async(dispatch_get_main_queue(), ^{
