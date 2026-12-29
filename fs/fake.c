@@ -411,8 +411,9 @@ struct host_identity {
 static void host_identity(const struct stat *host, int fd, const char *host_path, struct host_identity *id);
 static void host_identity_add_birth(int fd, const char *host_path, struct host_identity *id);
 static void bind_meta_put_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id);
-static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id,
-        char *old_path, size_t size);
+static bool bind_host_path(const char *path, const char *host_abs, char *real, size_t size);
+static inode_t bind_entry_new_locked(struct fakefs_db *fs, inode_t gone, const char *path, const char *real,
+        const struct host_identity *id, const struct stat *host);
 
 /* The guest mode of a host file that has no metadata yet. */
 static uint32_t bind_default_mode(const char *path, const struct stat *host_stat) {
@@ -482,34 +483,26 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
         return 0;
     }
 
-    struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
     bool recorded = mount == g_fakefs_mount && is_under_bind_mount(path);
-    if (recorded)
-        bind_default_owner(path, &ishstat);
-    struct host_identity id;
-    if (recorded) {
-        host_identity(&host_stat, -1, host_abs, &id);
-        host_identity_add_birth(-1, host_abs, &id);
-    }
-    char old_path[MAX_PATH];
-    db_begin_write(fs);
-    /* Someone may have moved another file here since, whose entry stays. */
-    ino = path_get_inode(fs, path);
-    if (ino != 0 || (recorded && !bind_host_is(mount, path, &id))) {
+    if (!recorded) {
+        struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
+        db_begin_write(fs);
+        ino = path_get_inode(fs, path);
+        if (ino == 0)
+            ino = path_create(fs, path, &ishstat);
         db_commit(fs);
         return ino;
     }
-    /* A host file another app renamed keeps the entry of its old name. */
-    inode_t moved = recorded ? bind_meta_moved_from_locked(fs, 0, &id, old_path, sizeof(old_path)) : 0;
-    if (moved != 0) {
-        path_link(fs, old_path, path);
-        path_unlink(fs, old_path);
-        ino = moved;
-    } else {
-        ino = path_create(fs, path, &ishstat);
-    }
-    if (ino != 0 && recorded)
-        bind_meta_put_locked(fs, ino, &id);
+    struct host_identity id;
+    host_identity(&host_stat, -1, host_abs, &id);
+    host_identity_add_birth(-1, host_abs, &id);
+    char real[MAX_PATH];
+    bool known = bind_host_path(path, host_abs, real, sizeof(real));
+    db_begin_write(fs);
+    /* Someone may have moved another file here since, whose entry stays. */
+    ino = path_get_inode(fs, path);
+    if (ino == 0 && bind_host_is(mount, path, &id))
+        ino = bind_entry_new_locked(fs, 0, path, known ? real : NULL, &id, &host_stat);
     db_commit(fs);
     return ino;
 }
@@ -528,6 +521,10 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
  *     longer exists on the host was renamed by another app: the path takes
  *     over that entry, mode and owner included;
  *   - otherwise the file is new to the guest and gets default metadata.
+ * A host file can have more names than one: hard links, and on a volume that
+ * takes names without regard to case or Unicode form, every other spelling of
+ * a name or of a folder on the way. They share one entry, as the names of one
+ * file do on Linux (bind_entry_new_locked).
  * Entries made before bind_meta existed are trusted and recorded. The
  * statements are used only with the database lock held, and only for
  * g_fakefs_mount, the one fakefs with bind mounts. Records confirmed in this
@@ -598,7 +595,8 @@ static void host_identity_add_birth(int fd, const char *host_path, struct host_i
 #endif
 }
 
-enum bind_meta_verdict { BIND_META_SAME, BIND_META_RECORD, BIND_META_OTHER };
+/* CONTENT: another host file, of the same size and time. */
+enum bind_meta_verdict { BIND_META_SAME, BIND_META_RECORD, BIND_META_CONTENT, BIND_META_OTHER };
 
 static void bind_meta_finalize(void) {
     sqlite3_finalize(g_bind_meta.get);
@@ -659,7 +657,7 @@ static enum bind_meta_verdict bind_meta_verdict_locked(struct fakefs_db *fs, ino
         if (same_file)
             verdict = same_content && birth == id->birth_ns ? BIND_META_SAME : BIND_META_RECORD;
         else
-            verdict = same_content ? BIND_META_RECORD : BIND_META_OTHER;
+            verdict = same_content ? BIND_META_CONTENT : BIND_META_OTHER;
     }
     sqlite3_reset(get);
     if (verdict == BIND_META_SAME)
@@ -667,38 +665,272 @@ static enum bind_meta_verdict bind_meta_verdict_locked(struct fakefs_db *fs, ino
     return verdict;
 }
 
-/* An entry recorded for this host file whose paths no longer exist on the
- * host, or 0. Fills old_path with one of them. */
-static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id,
-        char *old_path, size_t size) {
-    if (!bind_meta_ready_locked(fs))
-        return 0;
+/* The guest path of a host file as the host itself spells it, every folder
+ * included, or false when the host does not tell. */
+static bool bind_host_path(const char *path, const char *host_abs, char *real, size_t size) {
+    char found[MAX_PATH], normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    // Two ways to ask: a link or a socket cannot be opened for the first.
+    for (int way = 0; way < 2; way++) {
+#ifdef __APPLE__
+        if (way == 0) {
+            int fd = open(host_abs, O_EVTONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            int err = fd < 0 ? -1 : platform_fd_get_path(fd, found, sizeof(found));
+            if (fd >= 0)
+                close(fd);
+            if (err < 0)
+                continue;
+        } else {
+            struct attrlist wanted = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_FULLPATH};
+            struct {
+                u_int32_t length;
+                attrreference_t path;
+                char room[MAX_PATH];
+            } __attribute__((aligned(4), packed)) attrs;
+            if (getattrlist(host_abs, &wanted, &attrs, sizeof(attrs), FSOPT_NOFOLLOW) < 0 ||
+                    attrs.length > sizeof(attrs))
+                continue;
+            strlcpy(found, (const char *) &attrs.path + attrs.path.attr_dataoffset, sizeof(found));
+        }
+#else
+        int fd = way == 0 ? open(host_abs, O_PATH | O_NOFOLLOW | O_CLOEXEC) : -1;
+        int err = fd < 0 ? -1 : platform_fd_get_path(fd, found, sizeof(found));
+        if (fd >= 0)
+            close(fd);
+        if (err < 0)
+            continue;
+#endif
+        bool told = false;
+        host_rwlock_rdlock(&g_bind_lock);
+        int i = bind_find_locked(cmp_path, false);
+        const char *rest = i >= 0 ? bind_host_rest(&g_bind_mounts[i], found) : NULL;
+        if (rest != NULL)
+            told = (size_t) snprintf(real, size, "%s%s", g_bind_mounts[i].path, rest) < size;
+        host_rwlock_unlock(&g_bind_lock);
+        if (told)
+            return true;
+    }
+    return false;
+}
+
+/* Copies up to max paths of inode, all of them if there are fewer. */
+static int inode_paths_locked(struct fakefs_db *fs, inode_t inode, char (*paths)[MAX_PATH], int max, int skip) {
     db_ensure_txn(fs);
+    sqlite3_stmt *stmt = fs->stmt.path_from_inode;
+    sqlite3_bind_int64(stmt, 1, (sqlite3_int64) inode);
+    int count = 0;
+    while (count < max && sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *found = (const char *) sqlite3_column_text(stmt, 0);
+        if (skip-- > 0 || found == NULL || strlen(found) >= MAX_PATH)
+            continue;
+        strcpy(paths[count++], found);
+    }
+    sqlite3_reset(stmt);
+    return count;
+}
+
+/* Whether no other name of inode leads to another file than id's: only then
+ * can a file of the same size and time be taken for the entry's own. */
+static bool bind_names_agree_locked(struct fakefs_db *fs, inode_t inode, const char *path,
+        const struct host_identity *id) {
+    char name[1][MAX_PATH];
+    struct stat st;
+    for (int i = 0; inode_paths_locked(fs, inode, name, 1, i) == 1; i++) {
+        if (strcmp(name[0], path) != 0 && realfs_host_lstat(g_fakefs_mount, name[0], &st) != _ENOENT &&
+                !bind_host_is(g_fakefs_mount, name[0], id))
+            return false;
+    }
+    return true;
+}
+
+/* After a name of inode is gone or leads to another file: so do its other
+ * spellings, whose entries go too. id is the host file of inode. */
+static void bind_names_drop_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id) {
+    char name[1][MAX_PATH];
+    for (int i = 0; inode != 0 && inode_paths_locked(fs, inode, name, 1, i) == 1;) {
+        if (is_under_bind_mount(name[0]) && !bind_host_is(g_fakefs_mount, name[0], id))
+            path_unlink(fs, name[0]);
+        else
+            i++;
+    }
+}
+
+/* The file at path before a change of its name, for bind_names_drop_locked.
+ * False outside bind mounts and when there is none. */
+static bool bind_names_begin(struct mount *mount, const char *path, struct host_identity *id) {
+    struct stat host;
+    if (mount != g_fakefs_mount || !is_under_bind_mount(path) || realfs_host_lstat(mount, path, &host) < 0)
+        return false;
+    host_identity(&host, -1, NULL, id);
+    return true;
+}
+
+/* Records the host file just made at path for its new entry, so that its
+ * other names find the entry. */
+static void bind_meta_made_locked(struct mount *mount, const char *path, inode_t inode) {
+    struct stat host;
+    char host_abs[PATH_MAX];
+    if (mount != g_fakefs_mount || !bind_mount_translate_path(path, host_abs, sizeof(host_abs)) ||
+            realfs_host_lstat(mount, path, &host) < 0)
+        return;
+    struct host_identity id;
+    host_identity(&host, -1, host_abs, &id);
+    host_identity_add_birth(-1, host_abs, &id);
+    bind_meta_put_locked(&mount->fakefs, inode, &id);
+}
+
+/* The entry recorded for the host file id describes, other than inode's, with
+ * one of its paths in found. ELSEWHERE: a path in another mount. GONE: the
+ * host has nothing there any more. LIVE: the path leads to the file. The last
+ * of these that is found counts. */
+enum bind_match { BIND_NO_MATCH, BIND_ELSEWHERE, BIND_GONE, BIND_LIVE };
+static enum bind_match bind_meta_find_locked(struct fakefs_db *fs, inode_t inode, const char *path,
+        const struct host_identity *id, inode_t *match, char *found) {
+    if (!bind_meta_ready_locked(fs))
+        return BIND_NO_MATCH;
+    db_ensure_txn(fs);
+    int slot = bind_mount_slot(path);
+    enum bind_match result = BIND_NO_MATCH;
     sqlite3_stmt *by_host = g_bind_meta.by_host;
     sqlite3_bind_int64(by_host, 1, id->dev);
     sqlite3_bind_int64(by_host, 2, id->ino);
     sqlite3_bind_int64(by_host, 3, (sqlite3_int64) inode);
     sqlite3_bind_int64(by_host, 4, id->birth_ns);
-    inode_t found = 0;
-    while (found == 0 && sqlite3_step(by_host) == SQLITE_ROW) {
+    while (result != BIND_LIVE && sqlite3_step(by_host) == SQLITE_ROW) {
         inode_t candidate = (inode_t) sqlite3_column_int64(by_host, 0);
-        sqlite3_stmt *paths = fs->stmt.path_from_inode;
-        sqlite3_bind_int64(paths, 1, (sqlite3_int64) candidate);
-        while (found == 0 && sqlite3_step(paths) == SQLITE_ROW) {
-            const char *candidate_path = (const char *) sqlite3_column_text(paths, 0);
-            char host_abs[PATH_MAX];
+        char name[1][MAX_PATH];
+        for (int i = 0; result != BIND_LIVE && inode_paths_locked(fs, candidate, name, 1, i) == 1; i++) {
             struct stat st;
-            if (candidate_path != NULL && bind_mount_translate_path(candidate_path, host_abs, sizeof(host_abs)) &&
-                    host_abs[0] != '\0' &&
-                    realfs_host_lstat(g_fakefs_mount, candidate_path, &st) == _ENOENT) {
-                strlcpy(old_path, candidate_path, size);
-                found = candidate;
-            }
+            int candidate_slot = bind_mount_slot(name[0]);
+            if (candidate_slot < 0 || strcmp(name[0], path) == 0)
+                continue;
+            enum bind_match kind = BIND_NO_MATCH;
+            if (realfs_host_lstat(g_fakefs_mount, name[0], &st) == _ENOENT)
+                kind = candidate_slot == slot ? BIND_GONE : BIND_ELSEWHERE;
+            else if (bind_host_is(g_fakefs_mount, name[0], id))
+                kind = candidate_slot == slot ? BIND_LIVE : BIND_ELSEWHERE;
+            if (kind <= result)
+                continue;
+            result = kind;
+            *match = candidate;
+            strcpy(found, name[0]);
         }
-        sqlite3_reset(paths);
     }
     sqlite3_reset(by_host);
-    return found;
+    return result;
+}
+
+/* Entries under bind mounts whose record is missing, or was made when the
+ * volume had another device number, are recorded as their files are now.
+ * Needed only for a file with several names, and once for each set of mounts:
+ * new entries are recorded as they are made. */
+static bool g_bind_all_recorded; // in the database's section
+static void bind_meta_record_all_locked(struct fakefs_db *fs) {
+    if (g_bind_all_recorded || !bind_meta_ready_locked(fs))
+        return;
+    g_bind_all_recorded = true;
+    db_ensure_txn(fs);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
+        char from[PATH_MAX + 1], to[PATH_MAX + 1];
+        host_rwlock_rdlock(&g_bind_lock);
+        bool active = g_bind_mounts[i].active;
+        snprintf(from, sizeof(from), "%s/", g_bind_mounts[i].path);
+        snprintf(to, sizeof(to), "%s0", g_bind_mounts[i].path); // '0' follows '/'
+        host_rwlock_unlock(&g_bind_lock);
+        if (!active)
+            continue;
+        sqlite3_stmt *rows = NULL;
+        if (sqlite3_prepare_v2(fs->db, "select paths.path, paths.inode, b.host_dev, b.host_ino, b.birth_ns from paths "
+                "left join bind_meta b on b.inode = paths.inode where paths.path > ?1 and paths.path < ?2 "
+                "order by paths.path", -1, &rows, NULL) != SQLITE_OK) {
+            sqlite3_finalize(rows);
+            continue;
+        }
+        sqlite3_bind_blob(rows, 1, from, (int) strlen(from), SQLITE_TRANSIENT);
+        sqlite3_bind_blob(rows, 2, to, (int) strlen(to), SQLITE_TRANSIENT);
+        // Only records are written meanwhile, and only those of rows read.
+        while (sqlite3_step(rows) == SQLITE_ROW) {
+            const char *name = (const char *) sqlite3_column_text(rows, 0);
+            struct stat host;
+            if (name == NULL || strlen(name) >= MAX_PATH)
+                continue;
+            bool recorded = sqlite3_column_type(rows, 2) != SQLITE_NULL;
+            if (realfs_host_lstat(g_fakefs_mount, name, &host) < 0 || S_ISDIR(host.st_mode))
+                continue;
+            struct host_identity id;
+            host_identity(&host, -1, NULL, &id);
+            if (recorded && (sqlite3_column_int64(rows, 2) == id.dev || sqlite3_column_int64(rows, 3) != id.ino))
+                continue;
+            char host_abs[PATH_MAX];
+            if (bind_mount_translate_path(name, host_abs, sizeof(host_abs)))
+                host_identity_add_birth(-1, host_abs, &id);
+            sqlite3_int64 birth = sqlite3_column_int64(rows, 4);
+            if (!recorded || birth == 0 || id.birth_ns == 0 || birth == id.birth_ns)
+                bind_meta_put_locked(fs, (inode_t) sqlite3_column_int64(rows, 1), &id);
+        }
+        sqlite3_finalize(rows);
+    }
+}
+
+/* Makes the entry of the host file at path, which has none. real is the path
+ * as the host spells it, NULL if unknown; gone is an entry path had, which is
+ * not this file's. A file that has an entry by another name shares it, so that
+ * a chmod or chown by any name holds for all; one another app renamed takes
+ * its entry along. Only a file certain to be new to the guest gets the login
+ * user as owner. In a database transaction that writes. */
+static inode_t bind_entry_new_locked(struct fakefs_db *fs, inode_t gone, const char *path, const char *real,
+        const struct host_identity *id, const struct stat *host) {
+    char other[MAX_PATH];
+    inode_t inode = 0;
+    enum bind_match match = bind_meta_find_locked(fs, gone, path, id, &inode, other);
+    if (match == BIND_NO_MATCH && !S_ISDIR(host->st_mode) && host->st_nlink > 1) {
+        bind_meta_record_all_locked(fs);
+        match = bind_meta_find_locked(fs, gone, path, id, &inode, other);
+    }
+    if (match != BIND_LIVE && real != NULL && strcmp(real, path) != 0 && bind_host_is(g_fakefs_mount, real, id)) {
+        // Another spelling: the entry is that of the host's own.
+        inode = path_get_inode(fs, real);
+        if (inode != 0) {
+            enum bind_meta_verdict verdict = bind_meta_verdict_locked(fs, inode, id);
+            if (verdict == BIND_META_OTHER ||
+                    (verdict == BIND_META_CONTENT && !bind_names_agree_locked(fs, inode, real, id))) {
+                path_unlink(fs, real);
+                inode = 0;
+            }
+        }
+        if (inode == 0)
+            inode = bind_entry_new_locked(fs, gone, real, real, id, host);
+        match = BIND_LIVE;
+        strcpy(other, real);
+    }
+    if (match == BIND_LIVE || match == BIND_GONE) {
+        path_link(fs, other, path);
+        if (match == BIND_GONE)
+            path_unlink(fs, other);
+    } else {
+        struct ish_stat fresh = {.mode = bind_default_mode(path, host)}, shared;
+        if (real != NULL)
+            bind_default_owner(path, &fresh);
+        else if (!S_ISLNK(fresh.mode))
+            fresh.mode &= ~(uint32_t) 0077; // it may be anyone's
+        // The folder is mounted twice, or the file has come from another
+        // mount. Each mount keeps entries of its own, and this one starts as
+        // the other is, but root's where all is root's.
+        if (match == BIND_ELSEWHERE && inode_read_stat_if_exist(fs, inode, &shared) &&
+                (shared.mode & S_IFMT) == (fresh.mode & S_IFMT)) {
+            if (fresh.uid == 0 && shared.uid != 0) {
+                fresh.mode &= S_IFMT | (shared.mode & 0777);
+            } else {
+                fresh.uid = shared.uid;
+                fresh.gid = shared.gid;
+                fresh.mode = is_under_readonly_bind_mount(path) ? shared.mode & ~(uint32_t) 0222 : shared.mode;
+            }
+        }
+        inode = path_create(fs, path, &fresh);
+    }
+    if (inode != 0)
+        bind_meta_put_locked(fs, inode, id);
+    return inode;
 }
 
 /* Checks the entry for a path under a bind mount against the host file now
@@ -723,6 +955,9 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
     if (verdict == BIND_META_SAME)
         return;
 
+    char real[MAX_PATH], host_abs[PATH_MAX];
+    bool known = verdict >= BIND_META_CONTENT && bind_mount_translate_path(path, host_abs, sizeof(host_abs)) &&
+        bind_host_path(path, host_abs, real, sizeof(real));
     inode_t old_inode = *inode, new_inode = *inode;
     db_begin_write(fs);
     if (path_get_inode(fs, path) != old_inode || !bind_host_is(mount, path, id)) {
@@ -732,26 +967,15 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
     /* Decide again: another thread may have corrected the entry. */
     if (!type_changed)
         verdict = bind_meta_verdict_locked(fs, *inode, id);
-    if (verdict == BIND_META_OTHER) {
-        char old_path[MAX_PATH];
-        struct stat host = {0};
-        inode_t moved = bind_meta_moved_from_locked(fs, old_inode, id, old_path, sizeof(old_path));
+    if (verdict == BIND_META_CONTENT)
+        verdict = bind_names_agree_locked(fs, old_inode, path, id) ? BIND_META_RECORD : BIND_META_OTHER;
+    struct stat host;
+    if (verdict == BIND_META_OTHER && realfs_host_lstat(mount, path, &host) == 0) {
         path_unlink(fs, path);
-        if (moved != 0) {
-            path_link(fs, old_path, path);
-            path_unlink(fs, old_path);
-            new_inode = moved;
-        } else {
-            char host_abs[PATH_MAX];
-            if (bind_mount_translate_path(path, host_abs, sizeof(host_abs)))
-                realfs_host_lstat(mount, path, &host);
-            struct ish_stat fresh = {.mode = bind_default_mode(path, &host), .uid = 0, .gid = 0, .rdev = 0};
-            bind_default_owner(path, &fresh);
-            new_inode = path_create(fs, path, &fresh);
-        }
+        new_inode = bind_entry_new_locked(fs, old_inode, path, known ? real : NULL, id, &host);
+    } else if (verdict == BIND_META_RECORD) {
+        bind_meta_put_locked(fs, old_inode, id);
     }
-    if (verdict != BIND_META_SAME && new_inode != 0)
-        bind_meta_put_locked(fs, new_inode, id);
     if (ishstat != NULL && new_inode != old_inode)
         inode_read_stat_if_exist(fs, new_inode, ishstat);
     db_commit(fs);
@@ -783,10 +1007,10 @@ static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
         return false;
     }
     if (!path_read_stat(fs, path, &ishstat, &inode)) {
-        struct ish_stat link = {.mode = S_IFLNK | 0777, .uid = 0, .gid = 0, .rdev = 0};
-        bind_default_owner(path, &link);
-        path_create(fs, path, &link);
-    } else if (!S_ISLNK(ishstat.mode)) {
+        db_commit(fs);
+        return bind_mount_ensure_inode(fs, g_fakefs_mount, path) != 0;
+    }
+    if (!S_ISLNK(ishstat.mode)) {
         ishstat.mode = S_IFLNK | 0777;
         inode_write_stat(fs, inode, &ishstat);
     }
@@ -818,8 +1042,8 @@ static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *i
 }
 
 // What is at path. In a mounted folder other apps make and remove files too:
-// the host tells whether there is one, and one without an entry has what it
-// would get.
+// the host tells whether there is one. One without an entry came after the
+// path was looked up, and counts as root's.
 static bool name_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *ishstat) {
     ino_t inode;
     if (g_fakefs_mount == NULL || fs != &g_fakefs_mount->fakefs || !is_under_bind_mount(path))
@@ -828,8 +1052,7 @@ static bool name_read_stat(struct fakefs_db *fs, const char *path, struct ish_st
     if (realfs_host_lstat(g_fakefs_mount, path, &host) < 0)
         return false;
     if (!path_read_stat(fs, path, ishstat, &inode)) {
-        ishstat->mode = bind_default_mode(path, &host);
-        bind_default_owner(path, ishstat);
+        *ishstat = (struct ish_stat) {.mode = bind_default_mode(path, &host)};
     }
     return true;
 }
@@ -1080,6 +1303,7 @@ static struct fd *fakefs_open_once(struct mount *mount, const char *path, int fl
         if (fd->fake_inode == 0 && (creates || !is_under_bind_mount(path))) {
             new_owner(fs, path, &ishstat);
             fd->fake_inode = path_create(fs, path, &ishstat);
+            bind_meta_made_locked(mount, path, fd->fake_inode);
         }
     }
     db_commit(fs);
@@ -1229,12 +1453,16 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
         db_rollback(fs);
         return denied;
     }
+    struct host_identity id;
+    bool bound = bind_names_begin(mount, path, &id);
     int err = realfs.unlink(mount, path);
     if (err < 0) {
         db_rollback(fs);
         return err;
     }
     ino_t ino = path_unlink(fs, path);
+    if (bound)
+        bind_names_drop_locked(fs, ino, &id);
     bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
     if (!finished)
@@ -1258,6 +1486,8 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
         db_rollback(fs);
         return denied;
     }
+    struct host_identity id;
+    bool bound = bind_names_begin(mount, path, &id);
     int err = realfs.rmdir(mount, path);
     if (err < 0) {
         db_rollback(fs);
@@ -1265,6 +1495,8 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     }
     fake_db_places_changed(fs);
     ino_t ino = path_unlink(fs, path);
+    if (bound)
+        bind_names_drop_locked(fs, ino, &id);
     bool finished = removal_finish(fs, &removal, ino);
     db_commit(fs);
     if (!finished)
@@ -1308,11 +1540,15 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         db_rollback(fs);
         return _EEXIST;
     }
-    // Two names of one file: both stay, as POSIX has it.
-    if (!(flags & RENAME_EXCHANGE_) && replaced != 0 && replaced == path_get_inode(fs, src)) {
+    // Two names of one file: both stay, as POSIX has it. In a mounted folder
+    // they may be two spellings of one name, which the host knows to change.
+    if (!is_under_bind_mount(dst) && !(flags & RENAME_EXCHANGE_) && replaced != 0 && replaced == path_get_inode(fs, src)) {
         db_rollback(fs);
         return 0;
     }
+    struct host_identity src_id, dst_id;
+    bool src_bound = bind_names_begin(mount, src, &src_id), dst_bound = bind_names_begin(mount, dst, &dst_id);
+    inode_t moved = src_bound ? path_get_inode(fs, src) : 0, covered = dst_bound ? replaced : 0;
     int err;
     if (flags & RENAME_EXCHANGE_) {
         // By way of a name no guest path can have: "//" is never in one.
@@ -1330,6 +1566,9 @@ static int fakefs_rename2(struct mount *mount, const char *src, const char *dst,
         db_rollback(fs);
         return err;
     }
+    bind_names_drop_locked(fs, moved, &src_id);
+    if (covered != moved)
+        bind_names_drop_locked(fs, covered, &dst_id);
     bool finished = removal_finish(fs, &removal, replaced);
     db_commit(fs);
     if (!finished)
@@ -1368,7 +1607,7 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     ishstat.mode = S_IFLNK | 0777; // symlinks always have full permissions
     ishstat.rdev = 0;
     new_owner(fs, link, &ishstat);
-    path_create(fs, link, &ishstat);
+    bind_meta_made_locked(mount, link, path_create(fs, link, &ishstat));
     db_commit(fs);
     return 0;
 }
@@ -1401,7 +1640,7 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
-    path_create(fs, path, &stat);
+    bind_meta_made_locked(mount, path, path_create(fs, path, &stat));
     db_commit(fs);
     return 0;
 }
@@ -1800,7 +2039,7 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     ishstat.mode = mode | S_IFDIR;
     ishstat.rdev = 0;
     new_owner(fs, path, &ishstat);
-    path_create(fs, path, &ishstat);
+    bind_meta_made_locked(mount, path, path_create(fs, path, &ishstat));
     db_commit(fs);
     return 0;
 }
@@ -2205,6 +2444,9 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
         return _EINVAL;
     }
 
+    db_begin_write(&g_fakefs_mount->fakefs);
+    g_bind_all_recorded = false; // entries of an earlier session may be back
+    db_commit(&g_fakefs_mount->fakefs);
     bind_mount_set_top_mode(linux_path, top_mode, for_owner);
     return 0;
 }
