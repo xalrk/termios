@@ -11,6 +11,8 @@ struct timer *timer_new(clockid_t clockid, timer_callback_t callback, void *data
     timer->data = data;
     timer->active = false;
     timer->thread_running = false;
+    // Read before the first set: the guest saw what the memory held.
+    timer->start = timer->end = timer->interval = (struct timespec) {0};
     lock_init(&timer->lock);
     cond_init(&timer->cond);
     timer->expirations = 0;

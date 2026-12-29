@@ -19,7 +19,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-LINE = re.compile(r'(\d+) ([A-E]) (.*?) = ((?:-1 E|ok|sleeps|ends|stops|-?\d|SIG|0x|not mapped|pid\[|group|other|unknown| ).*|)$')
+LINE = re.compile(r'(\d+) ([A-E]) (.*) = ((?:-1 E|ok|sleeps|ends|stops|-?\d|SIG|0x|not mapped|pid\[|group|other|unknown| ).*|)$')
 
 
 class Lane:

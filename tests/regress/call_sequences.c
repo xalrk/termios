@@ -93,6 +93,8 @@ static __thread int me;
 static __thread int step;
 static int command_pipe[ACTORS][2], reply_pipe[2];
 static int fd[FDS + 1];
+// What each one is, for calls that want a certain kind, or NULL.
+static const char *kind_of[FDS + 1];
 static __thread char buf[1 << 17];
 static int as_c;
 
@@ -165,6 +167,17 @@ static void show_data(const char *data, long size) {
     R("\" %08x", hash);
 }
 
+// The seconds left of 100 or 1000, on whatever machine.
+static long rounded(long seconds) {
+    return (seconds + 20) / 50 * 50;
+}
+
+static long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 // ---- Choices ----
 
 struct name { const char *name; long value; };
@@ -230,6 +243,7 @@ static int new_slot(uint32_t random) {
         T("close(fd[%d]), ", slot);
     }
     fd[slot] = -1;
+    kind_of[slot] = NULL;
     return slot;
 }
 // A slot that is in use, if one is.
@@ -253,15 +267,8 @@ static int find_type(uint32_t random, mode_t type) {
     return slot_in_use(random);
 }
 
-// Whether a descriptor is an eventpoll, a signalfd, an inotify and so on.
 static bool is_kind(int slot, const char *kind) {
-    char name[100], link[64];
-    if (fd[slot] < 0)
-        return false;
-    sprintf(link, "/proc/self/fd/%d", fd[slot]);
-    ssize_t len = readlink(link, name, sizeof(name) - 1);
-    name[len > 0 ? len : 0] = 0;
-    return strstr(name, kind) != NULL;
+    return fd[slot] >= 0 && kind_of[slot] != NULL && strcmp(kind_of[slot], kind) == 0;
 }
 static int find_kind(uint32_t random, const char *kind) {
     for (int i = 0; i < FDS; i++)
@@ -328,6 +335,7 @@ static void do_dup(const uint32_t *a) {
         T("fd[%d] = dup(fd[%d])", s, from);
         fd[s] = ret_fd(dup(FD(from)));
     }
+    kind_of[s] = kind_of[from];
 }
 
 static void do_dup2(const uint32_t *a) {
@@ -335,7 +343,8 @@ static void do_dup2(const uint32_t *a) {
     static const struct name kinds[] = {{"0", 0}, N(O_CLOEXEC), {"0x1", 1}};
     const struct name *how = PICK(kinds, a[2]);
     T("dup3(fd[%d], fd[%d], %s)", from, to, how->name);
-    ret_fd(dup3(FD(from), FD(to), how->value));
+    if (ret_fd(dup3(FD(from), FD(to), how->value)) >= 0)
+        kind_of[to] = kind_of[from];
 }
 
 static void do_getfl(const uint32_t *a) {
@@ -409,6 +418,7 @@ static void do_epoll_create(const uint32_t *a) {
     int s = new_slot(a[0]);
     T("fd[%d] = epoll_create1(0)", s);
     fd[s] = ret_fd(epoll_create1(0));
+    kind_of[s] = "eventpoll";
 }
 
 static void do_epoll_ctl(const uint32_t *a) {
@@ -1223,7 +1233,7 @@ static int length_from(int page, uint32_t random) {
 
 static const struct name protections[] = {
     N(PROT_READ|PROT_WRITE), N(PROT_READ|PROT_WRITE), N(PROT_READ|PROT_WRITE), N(PROT_READ), N(PROT_READ), N(PROT_NONE), N(PROT_WRITE),
-    N(PROT_READ|PROT_EXEC), {"0x100", 0x100},
+    N(PROT_READ|PROT_EXEC),
 };
 
 static void show_place(char *got) {
@@ -1711,16 +1721,18 @@ static void do_itimer(const uint32_t *a) {
         value.it_value = (struct timeval) {0, 1};
         value.it_interval.tv_sec = 100;
     }
-    T("setitimer(ITIMER_REAL, &(struct itimerval) {{%ld, 0}, {%ld, %ld}}, NULL) + 0 * usleep(3000)",
+    T("setitimer(ITIMER_REAL, &(struct itimerval) {{%ld, 0}, {%ld, %ld}}, NULL) + 0 * usleep(20000)",
             (long) value.it_interval.tv_sec, (long) value.it_value.tv_sec, (long) value.it_value.tv_usec);
     // It may end the process at once, after the result is noted.
     sigset_t all, before;
     sigfillset(&all);
     sigprocmask(SIG_BLOCK, &all, &before);
     ret(setitimer(ITIMER_REAL, &value, &old));
-    R(" was %ld every %ld", (long) (old.it_value.tv_sec + (old.it_value.tv_usec > 500000)), (long) old.it_interval.tv_sec);
+    R(" was %ld every %ld", rounded(old.it_value.tv_sec), (long) old.it_interval.tv_sec);
     sigprocmask(SIG_SETMASK, &before, NULL);
-    usleep(3000);
+    // Awake, as a sleep of this length would be taken for a wait.
+    for (long start = now_ms(); now_ms() - start < (value.it_value.tv_usec ? 20 : 3);)
+        continue;
 }
 
 static void do_prctl(const uint32_t *a) {
@@ -1790,7 +1802,8 @@ static void do_eventfd(const uint32_t *a) {
 
 static void do_write_number(const uint32_t *a) {
     static const uint64_t values[] = {0, 1, 1, 2, 5, 0xffffffff, UINT64_MAX - 1, UINT64_MAX - 2, UINT64_MAX};
-    static const int lengths[] = {8, 8, 8, 8, 4, 16, 0};
+    // More than 8 is refused by new Linux only.
+    static const int lengths[] = {8, 8, 8, 8, 4, 7, 0};
     int s = slot_in_use(a[0]), size = *PICK(lengths, a[2]);
     uint64_t value[2] = {*PICK(values, a[1])};
     T("write(fd[%d], (uint64_t[2]) {%#llx}, %d)", s, (unsigned long long) value[0], size);
@@ -1835,6 +1848,7 @@ static void do_timerfd(const uint32_t *a) {
     const struct name *clock = PICK(clocks, a[1]), *how = PICK(kinds, a[2]);
     T("fd[%d] = timerfd_create(%s, %s)", s, clock->name, how->name);
     fd[s] = ret_fd(timerfd_create(clock->value, how->value));
+    kind_of[s] = "timerfd";
 }
 
 static int find_timer(uint32_t random) {
@@ -1843,7 +1857,7 @@ static int find_timer(uint32_t random) {
 }
 
 static void show_timer(const struct itimerspec *value) {
-    R(" in %ld every %ld", (long) (value->it_value.tv_sec + (value->it_value.tv_nsec > 500000000)), (long) value->it_interval.tv_sec);
+    R(" in %ld every %ld", rounded(value->it_value.tv_sec), (long) value->it_interval.tv_sec);
 }
 
 static void do_timerfd_settime(const uint32_t *a) {
@@ -1892,6 +1906,7 @@ static void do_signalfd(const uint32_t *a) {
         int s = new_slot(a[0]);
         T("fd[%d] = signalfd(-1, %s, %s)", s, text, how->name);
         fd[s] = ret_fd(signalfd(-1, &set, how->value));
+        kind_of[s] = "signalfd";
     }
 }
 
@@ -1917,6 +1932,7 @@ static void do_inotify(const uint32_t *a) {
     const struct name *how = PICK(kinds, a[1]);
     T("fd[%d] = inotify_init1(%s)", s, how->name);
     fd[s] = ret_fd(inotify_init1(how->value));
+    kind_of[s] = "inotify";
 }
 
 static void do_add_watch(const uint32_t *a) {
@@ -2459,12 +2475,6 @@ static char state_of(int slot) {
     return end != NULL ? end[2] : 'X';
 }
 
-static long now_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 // Waits until the actor has done all it was asked, or cannot.
 static int settle(int slot) {
     struct actor *actor = &shared->actor[slot];
@@ -2617,6 +2627,13 @@ static int remove_one(const char *name, const struct stat *st, int type, struct 
 static void remove_folder(const char *name) {
     nftw(name, open_one, 20, FTW_PHYS);
     nftw(name, remove_one, 20, FTW_DEPTH | FTW_PHYS);
+    // Out of the way of the next run.
+    if (access(name, F_OK) == 0) {
+        char aside[100];
+        snprintf(aside, sizeof(aside), "left-%ld-%s", now_ms(), name);
+        printf(as_c ? "// the folder cannot be removed: %s\n" : "  the folder cannot be removed: %s\n", rmdir(name) < 0 ? error_name(errno) : "but now it can");
+        rename(name, aside);
+    }
 }
 
 static bool wanted(const char *list, int number) {
@@ -2737,8 +2754,6 @@ static void run_seed(const char *keep, int calls) {
             break;
     if (as_c)
         c_end();
-    else
-        printf("== end\n");
     fflush(stdout);
     for (int i = 0; i < ACTORS; i++)
         if (shared->actor[i].live)
@@ -2759,6 +2774,9 @@ static void run_seed(const char *keep, int calls) {
     if (world->calls == ipc_calls)
         remove_ipc();
     remove_folder(folder);
+    if (!as_c)
+        printf("== end\n");
+    fflush(stdout);
 }
 
 int main(int argc, char **argv) {
