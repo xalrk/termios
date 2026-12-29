@@ -811,6 +811,8 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
             fd->fake_inode = path_get_inode(fs, path);
         }
     }
+    struct inode_pin pin;
+    db_pin_inode(fs, &pin, fd->fake_inode);
     db_commit(fs);
     if (fd->fake_inode == 0) {
         /* Auto-create for bind-mounted paths */
@@ -818,6 +820,7 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
             fd->fake_inode = bind_mount_ensure_inode(fs, mount, path);
         }
         if (fd->fake_inode == 0) {
+            db_unpin_inode(fs, &pin);
             fd_close(fd);
             return ERR_PTR(_ENOENT);
         }
@@ -833,6 +836,8 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
     // Retain the inode before generic_openat's fstat, keeping its expensive
     // metadata read outside the global inode lock (OpenMinis a1e8b1e2).
     fd->inode = inode_get(mount, fd->fake_inode);
+    if (db_unpin_inode(fs, &pin))
+        inode_check_orphaned(mount, pin.inode);
     if (fd->inode == NULL) {
         fd_close(fd);
         return ERR_PTR(_ENOMEM);

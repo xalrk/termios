@@ -628,7 +628,29 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     if (c != NULL)
         cache_forget_paths(c);
 }
+void db_pin_inode(struct fakefs_db *fs, struct inode_pin *pin, inode_t inode) {
+    *pin = (struct inode_pin) {.inode = inode, .next = fs->pins};
+    fs->pins = pin;
+}
+
+bool db_unpin_inode(struct fakefs_db *fs, struct inode_pin *pin) {
+    sqlite3_mutex_enter(fs->lock);
+    struct inode_pin **link = &fs->pins;
+    while (*link != pin)
+        link = &(*link)->next;
+    *link = pin->next;
+    sqlite3_mutex_leave(fs->lock);
+    return pin->orphaned;
+}
+
 void inode_try_cleanup(struct fakefs_db *fs, inode_t inode) {
+    bool pinned = false;
+    for (struct inode_pin *pin = fs->pins; pin != NULL; pin = pin->next) {
+        if (pin->inode == inode)
+            pinned = pin->orphaned = true;
+    }
+    if (pinned)
+        return;
     struct fakefs_cache *c = cache_for_write(fs);
     // delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)
     sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, inode);

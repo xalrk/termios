@@ -39,6 +39,7 @@ struct fakefs_db {
     struct fakefs_cache *cache;
     bool txn_open;  // BEGIN has run in this section
     bool txn_dirty; // the section changed the database
+    struct inode_pin *pins; // see db_pin_inode; used with lock held
 };
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd);
@@ -94,6 +95,22 @@ inode_t path_unlink(struct fakefs_db *fs, const char *path);
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
 // Deletes the stats row of inode when no path names it any more.
 void inode_try_cleanup(struct fakefs_db *fs, inode_t inode);
+
+// Keeps the stats row of an inode while an open is between the section that
+// found it and the inode_get that makes the inode one in use. An unlink in
+// that moment would delete the row, and the next new file would get its
+// number: the open file would then have the owner and mode of another. (The
+// inode_get cannot be done in the section: an orphan's cleanup takes
+// inodes_lock first and the database's lock after it.) Pin in the section.
+// The unpin takes the lock itself, and returns true when a cleanup was
+// skipped: the caller then calls inode_check_orphaned.
+struct inode_pin {
+    inode_t inode;
+    bool orphaned;
+    struct inode_pin *next;
+};
+void db_pin_inode(struct fakefs_db *fs, struct inode_pin *pin, inode_t inode);
+bool db_unpin_inode(struct fakefs_db *fs, struct inode_pin *pin);
 
 // Extended attributes, kept by inode, so that every hard link has them and a
 // rename changes nothing. The trigger deletes them with the inode's stats
