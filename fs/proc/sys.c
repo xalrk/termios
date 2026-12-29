@@ -7,6 +7,7 @@
 #include "kernel/ipc.h"
 #include "kernel/random.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/proc.h"
 
 // /proc/sys/kernel: the same strings as uname(2) and /proc/version.
@@ -153,7 +154,7 @@ static struct sysctl sysctls[] = {
     {"vfs_cache_pressure", 100},
     // fs
     {"file-max", INT_MAX},
-    {"lease-break-time", 45},
+    {"lease-break-time", .var = &lease_break_time, .min = 0, .max = INT_MAX},
     {"nr_open", 1048576},
     {"overflowgid", 65534},
     {"overflowuid", 65534},

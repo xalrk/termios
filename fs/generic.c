@@ -133,14 +133,29 @@ int fd_write_hold_file(struct fd *fd) {
     return err;
 }
 
+int fd_hold_file(struct fd *fd, int flags) {
+    bool writes = flags & (O_WRONLY_ | O_RDWR_);
+    if (writes) {
+        int err = fd_write_hold_file(fd);
+        if (err < 0)
+            return err;
+    } else if (!fd->reads_inode) {
+        atomic_fetch_add(&fd->inode->readers, 1);
+        fd->reads_inode = true;
+    }
+    return inode_lease_break(fd->inode, writes || (flags & O_TRUNC_), !(flags & O_NONBLOCK_));
+}
+
 void fd_mount_put(struct fd *fd) {
+    if (fd->reads_inode)
+        atomic_fetch_sub(&fd->inode->readers, 1);
     if (fd->writes_inode)
         inode_write_end(fd->inode);
     if (fd->writes)
         mount_write_end(fd_mount(fd));
     if (fd->bind != NULL)
         mount_release(fd->bind);
-    fd->writes = fd->writes_inode = false;
+    fd->writes = fd->writes_inode = fd->reads_inode = false;
     fd->bind = NULL;
 }
 
@@ -369,9 +384,16 @@ look_again:
     err = _EISDIR;
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
         goto error;
-    if (for_writing && S_ISREG(fd->type)) {
-        err = counts_writers(mount) ? fd_write_hold_file(fd) : fd_write_hold(fd);
-        if (err == 0 && !counts_writers(mount) && inode_is_executing(mount, stat.inode))
+    err = _ENOTDIR;
+    if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
+        goto error;
+    if (S_ISREG(fd->type) && !path_only) {
+        err = 0;
+        if (counts_writers(mount))
+            err = fd_hold_file(fd, flags);
+        else if (for_writing)
+            err = fd_write_hold(fd);
+        if (err == 0 && for_writing && !counts_writers(mount) && inode_is_executing(mount, stat.inode))
             err = _ETXTBSY;
         if (err < 0)
             goto error;
@@ -388,9 +410,6 @@ look_again:
     }
     if (for_writing && !mode_has_priv(stat.mode))
         atomic_store(&fd->priv_checked, changes);
-    err = _ENOTDIR;
-    if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
-        goto error;
     if (checked && truncates && !creates && S_ISREG(fd->type)) {
         err = held ? truncate_opened(mount, path, fd, &stat) : _EROFS;
         if (err < 0)
@@ -460,6 +479,8 @@ static struct fd *open_exec(struct mount *mount, struct mount *at_mount, const c
         if (fd->inode == NULL)
             err = _ENOMEM;
     }
+    if (err == 0 && counts_writers(mount))
+        err = fd_hold_file(fd, O_RDONLY_);
     if (err < 0) {
         fd_close(fd);
         return ERR_PTR(err);
@@ -944,6 +965,9 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         attr.type == attr_size && (attr.size < 0 || !S_ISREG(existing.mode)) ? _EINVAL :
         mount_write_begin(at_mount);
     err = _EPERM;
+    // truncate() writes: counted as that, once the leases on the file are
+    // given up.
+    struct inode_data *written = NULL;
     // Linux's permission rules (the file systems that keep owners check
     // again where the change is made, against a file swapped in meanwhile).
     int denied = held;
@@ -951,6 +975,19 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         denied = fs_privileged() ? 0 : access_check(&existing, AC_W);
     else if (denied == 0)
         denied = setattr_check(existing.uid, existing.gid, &attr);
+    if (denied == 0 && attr.type == attr_size && counts_writers(mount)) {
+        written = inode_get(mount, existing.inode);
+        denied = written == NULL ? _ENOMEM : inode_write_begin(written);
+        if (denied == 0) {
+            denied = inode_lease_break(written, true, true);
+            if (denied < 0)
+                inode_write_end(written);
+        }
+        if (denied < 0 && written != NULL) {
+            inode_release(written);
+            written = NULL;
+        }
+    }
     if (denied < 0)
         err = denied;
     else if (attr.type == attr_size &&
@@ -966,6 +1003,10 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         mount->fs->setattr(mount, path, make_kill_priv_attr());
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
+    if (written != NULL) {
+        inode_write_end(written);
+        inode_release(written);
+    }
     if (held == 0)
         mount_write_end(at_mount);
     mount_release(at_mount);

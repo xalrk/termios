@@ -2453,8 +2453,10 @@ struct fd *tmpfs_reopen(struct fd *old, int flags) {
     fd->inode = old->inode;
     // Counted as open for writing before anything is changed: no program is
     // started from the file from here on, and none runs from it (ETXTBSY).
-    if (writes || (flags & O_TRUNC_))
+    if (flags & O_TRUNC_)
         err = fd_write_hold_file(fd);
+    if (err == 0)
+        err = fd_hold_file(fd, flags);
     if (err == 0 && (flags & O_TRUNC_)) {
         lock(&fs->lock);
         lock(&inode->lock);

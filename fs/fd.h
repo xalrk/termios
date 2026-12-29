@@ -173,6 +173,8 @@ struct fd {
     struct mount *mount;
     struct mount *bind; // the bind mount it was opened through, if one
     bool writes, writes_inode; // counted as open for writing (fs/generic.c)
+    bool reads_inode; // counted as open for reading only
+    struct lease *_Atomic lease; // fcntl F_SETLEASE (fs/lock.c), under its lock
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
     DIR *dir;
     struct inode_data *inode;
@@ -308,6 +310,9 @@ int fd_write_hold(struct fd *fd);
 // The same for an open regular file and its inode, which no program is started
 // from then: ETXTBSY if one runs. For a file system that counts them.
 int fd_write_hold_file(struct fd *fd);
+// Counts a regular file being opened, for reading or writing, and has the
+// leases in the way given up, which may wait. For the same file systems.
+int fd_hold_file(struct fd *fd, int flags);
 void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;

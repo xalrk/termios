@@ -50,6 +50,7 @@ int fd_close(struct fd *fd) {
     if (left == 0) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
             fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
+        fd_lease_forget(fd);
         dnotify_forget(fd, NULL);
         fd_async_forget(fd);
         poll_cleanup_fd(fd);
@@ -530,6 +531,8 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_SETPIPE_SZ_ 1031
 #define F_GETPIPE_SZ_ 1032
 #define F_NOTIFY_ 1026
+#define F_SETLEASE_ 1024
+#define F_GETLEASE_ 1025
 #define F_ADD_SEALS_ 1033
 #define F_GET_SEALS_ 1034
 
@@ -773,6 +776,13 @@ dup_out:
             return 0;
         case F_GETSIG_:
             return fd->flags & O_PATH_ ? _EBADF : fd_owner_get(fd).signal;
+
+        case F_SETLEASE_:
+            STRACE("fcntl(%d, F_SETLEASE, %d)", f, (int) arg);
+            return fd->flags & O_PATH_ ? _EBADF : fd_lease_set(fd, f, (int) arg);
+        case F_GETLEASE_:
+            STRACE("fcntl(%d, F_GETLEASE)", f);
+            return fd->flags & O_PATH_ ? _EBADF : fd_lease_get(fd);
 
         case F_NOTIFY_:
             STRACE("fcntl(%d, F_NOTIFY, %#x)", f, (dword_t) arg);

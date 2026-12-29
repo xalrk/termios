@@ -413,8 +413,10 @@ extern void (*exit_hook)(struct task *task, int code);
 // May pass over the permissions of files: setfsuid gives that up for a while.
 #define fs_superuser() (superuser() && current->fsuid == 0)
 
+#define CAP_DAC_READ_SEARCH_ 2
 #define CAP_SETPCAP_ 8
 #define CAP_SYS_ADMIN_ 21
+#define CAP_LEASE_ 28
 #define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
 #define CAP_FULL_SET_ ((UINT64_C(1) << (CAP_LAST_CAP_ + 1)) - 1)
 uint64_t task_cap_permitted(struct task *task);

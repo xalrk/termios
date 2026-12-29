@@ -36,6 +36,9 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t ino) {
         inode->mount = mount;
         inode->socket_id = 0;
         inode->executing = inode->writers = 0;
+        atomic_init(&inode->readers, 0);
+        atomic_init(&inode->leased, 0);
+        list_init(&inode->leases);
         cond_init(&inode->posix_unlock);
         list_init(&inode->posix_locks);
         list_init(&inode->chain);
