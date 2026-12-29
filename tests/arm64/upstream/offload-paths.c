@@ -351,6 +351,9 @@ static int guest_mount(const char *source, const char *point, dword_t flags) {
     return (int) sys_mount(STRINGS, STRINGS + 0x1000, STRINGS + 0x2000, flags, STRINGS + 0x2000);
 }
 
+// Weak, as an earlier commit's code, which lacks it, can be tested too.
+extern bool native_offload_host_writable(const char *host_path) __attribute__((weak));
+
 static const char *remounted; // made read-only while the program runs
 static int remount_result;
 
@@ -435,11 +438,13 @@ static int mounts_case(const char *data, const char *folder) {
     snprintf(host, sizeof(host), "%s/sub/x", folder);
     EXPECT("a run that reads a read-only folder", run_in("/", "/mnt/r/x", "/h/copy") && strcmp(seen[0], host) == 0);
     // Its host path tells the program's own calls that it is.
-    EXPECT("a file in it may not be changed", !native_offload_host_writable(host) && !native_offload_host_writable(inner));
-    snprintf(host, sizeof(host), "%s/file", folder);
-    EXPECT("one beside it may", native_offload_host_writable(host));
+    char beside[PATH_MAX];
+    snprintf(beside, sizeof(beside), "%s/file", folder);
+    snprintf(inner + strlen(inner), sizeof(inner) - strlen(inner), "/x");
     snprintf(host, sizeof(host), "%s/a/item", data);
-    EXPECT("and one in the root", native_offload_host_writable(host));
+    EXPECT("only a file in it may not be changed", native_offload_host_writable != NULL &&
+            !native_offload_host_writable(inner) && native_offload_host_writable(beside) &&
+            native_offload_host_writable(host));
 #undef EXPECT
     if (failed)
         return 1;
