@@ -249,6 +249,31 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
 }
 @end
 
+#if !ISH_LINUX
+// The terminal's tty with a reference of its own, or NULL. The last process
+// of a session drops its reference on a guest thread, so without one the tty
+// could be freed while it is in use here. ttys_lock is taken first, as in
+// fs/tty.c: the tty's cleanup clears the property while it is held. Not to
+// be called inside @synchronized (terminal), which the cleanup takes.
+static tty_t retain_tty(Terminal *terminal) {
+    lock(&ttys_lock);
+    tty_t tty = terminal.tty;
+    if (tty != NULL) {
+        lock(&tty->lock);
+        tty->refcount++;
+        unlock(&tty->lock);
+    }
+    unlock(&ttys_lock);
+    return tty;
+}
+
+static void release_tty(tty_t tty) {
+    lock(&ttys_lock);
+    tty_release(tty);
+    unlock(&ttys_lock);
+}
+#endif
+
 @implementation Terminal
 @synthesize webView = _webView;
 
@@ -708,21 +733,29 @@ static CFAbsoluteTime spareCreated;
             return;
         int cols = dimensions[0].intValue;
         int rows = dimensions[1].intValue;
-        tty_t tty;
+#if !ISH_LINUX
+        tty_t tty = retain_tty(self);
+        if (tty == NULL)
+            return;
+#else
+        tty_t tty = self.tty;
+#endif
+        BOOL changed = NO;
         @synchronized (self) {
-            if (requestID != self->_windowSizeRequestID)
-                return;
-            tty = self->_tty;
-            if (cols <= 0 || rows <= 0 || tty == NULL)
-                return;
-            if (cols == self->_lastWindowCols && rows == self->_lastWindowRows)
-                return;
-            self->_lastWindowCols = cols;
-            self->_lastWindowRows = rows;
+            if (requestID == self->_windowSizeRequestID && tty == self->_tty && cols > 0 && rows > 0 && tty != NULL &&
+                (cols != self->_lastWindowCols || rows != self->_lastWindowRows)) {
+                self->_lastWindowCols = cols;
+                self->_lastWindowRows = rows;
+                changed = YES;
+            }
         }
 #if !ISH_LINUX
-        tty_resize(tty, (struct winsize_) {.col = cols, .row = rows});
+        if (changed)
+            tty_resize(tty, (struct winsize_) {.col = cols, .row = rows});
+        release_tty(tty);
 #else
+        if (!changed)
+            return;
         async_do_in_workqueue(^{
             @synchronized (self) {
                 if (self->_tty != tty)
@@ -736,15 +769,20 @@ static CFAbsoluteTime spareCreated;
 
 - (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows {
 #if !ISH_LINUX
-    tty_t tty;
+    tty_t tty = retain_tty(self);
+    if (tty == NULL)
+        return;
+    BOOL changed = NO;
     @synchronized (self) {
-        tty = _tty;
-        if (tty == NULL || _lastWindowCols != 0 || columns <= 0 || rows <= 0)
-            return;
-        _lastWindowCols = columns;
-        _lastWindowRows = rows;
+        if (tty == _tty && _lastWindowCols == 0 && columns > 0 && rows > 0) {
+            _lastWindowCols = columns;
+            _lastWindowRows = rows;
+            changed = YES;
+        }
     }
-    tty_resize(tty, (struct winsize_) {.col = columns, .row = rows});
+    if (changed)
+        tty_resize(tty, (struct winsize_) {.col = columns, .row = rows});
+    release_tty(tty);
 #endif
 }
 
@@ -982,10 +1020,7 @@ static CFAbsoluteTime spareCreated;
 // how much that was. Keep the rest and offer it again once the program has
 // read some, so that large pastes are not cut short.
 - (void)drainPendingInput {
-    tty_t tty;
-    @synchronized (self) {
-        tty = self->_tty;
-    }
+    tty_t tty = retain_tty(self);
     if (tty == NULL) {
         [self discardPendingInput];
         return;
@@ -1153,10 +1188,14 @@ static CFAbsoluteTime spareCreated;
 }
 
 - (void)destroy {
+#if !ISH_LINUX
+    tty_t tty = retain_tty(self);
+#else
     tty_t tty = self.tty;
+#endif
     if (tty != NULL) {
 #if !ISH_LINUX
-        if (tty != NULL) {
+        {
             lock(&tty->lock);
             pid_t_ session = tty->session;
             pid_t_ foreground = tty->fg_group;
@@ -1174,6 +1213,7 @@ static CFAbsoluteTime spareCreated;
                 send_group_signal(group, SIGCONT_, SIGINFO_NIL);
             }
         }
+        release_tty(tty);
 #else
         tty->ops->hangup(tty);
 #endif

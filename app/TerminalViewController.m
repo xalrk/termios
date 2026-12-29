@@ -493,9 +493,12 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     [self setInitialWindowSizeForTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    // The session's standard streams hold the tty now, or nothing does.
+    lock(&ttys_lock);
+    tty_release(tty);
+    unlock(&ttys_lock);
     if (err < 0)
         return err;
-    tty_release(tty);
     // The user Set Up asked for, for login-as to create.
     linux_setup_write_request();
 
