@@ -620,8 +620,8 @@ static int request(enum guest_capability capability, const char *target, const c
             decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(), request_scope,
                     url_context.saved_signins, now());
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
-                        GUEST_ANSWER_ONCE, now());
+                guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                        url_context.saved_signins, true, false, GUEST_ANSWER_ONCE, now());
             if (decision.reason == GUEST_REASON_HELD)
                 hold_logged = !guest_session_hold_refused(&session, capability, key, now());
             pthread_mutex_unlock(&policy_lock);
@@ -651,8 +651,8 @@ static int request(enum guest_capability capability, const char *target, const c
                 decision = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(),
                         request_scope, url_context.saved_signins, now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                    guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, true, false,
-                        GUEST_ANSWER_ONCE, now());
+                    guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                            url_context.saved_signins, true, false, GUEST_ANSWER_ONCE, now());
                 if (decision.reason == GUEST_REASON_HELD)
                     hold_logged = !guest_session_hold_refused(&session, capability, key, now());
                 pthread_mutex_unlock(&policy_lock);
@@ -724,11 +724,11 @@ static int request(enum guest_capability capability, const char *target, const c
                     else if (grant_epoch != epoch && answer == GUEST_ANSWER_HOLD)
                         kept = GUEST_ANSWER_DENY;
                     if (!test)
-                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, allowed,
-                                shown, kept, now());
+                        guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                                url_context.saved_signins, allowed, shown, kept, now());
                     else
-                        guest_session_record_scoped(&session, capability, key, requester_id(), request_scope, false,
-                                shown, allowed ? GUEST_ANSWER_CANCELLED : answer, now());
+                        guest_session_record_signed_in(&session, capability, key, requester_id(), request_scope,
+                                url_context.saved_signins, false, shown, allowed ? GUEST_ANSWER_CANCELLED : answer, now());
                     pthread_mutex_unlock(&policy_lock);
                 } else {
                     asked = false;
@@ -822,16 +822,21 @@ const char *guest_policy_last_denial(void) {
     return last_denial;
 }
 
-bool guest_policy_allowed_now(enum guest_capability capability, const char *target) {
+// saved_signins: for a page that uses them (guest_policy_decide_signed_in).
+static bool allowed_now(enum guest_capability capability, const char *target, bool saved_signins) {
     char key[GUEST_POLICY_KEY_MAX];
     if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    bool allowed = guest_policy_decide_scoped(&policy, &session, capability, key, requester_id(), request_scope,
-            now()).verdict == GUEST_VERDICT_ALLOW;
+    bool allowed = guest_policy_decide_signed_in(&policy, &session, capability, key, requester_id(), request_scope,
+            saved_signins, now()).verdict == GUEST_VERDICT_ALLOW;
     pthread_mutex_unlock(&policy_lock);
     return allowed;
+}
+
+bool guest_policy_allowed_now(enum guest_capability capability, const char *target) {
+    return allowed_now(capability, target, false);
 }
 
 bool guest_policy_allowed_always(enum guest_capability capability, const char *target) {
@@ -1094,26 +1099,28 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
     return allowed;
 }
 
-static bool navigation_allowed(const char *text, bool preview) {
+static bool navigation_allowed(const char *text, bool preview, bool saved_signins) {
     enum guest_capability capability = GUEST_CAP_COUNT;
     char key[GUEST_POLICY_KEY_MAX];
     switch (guest_navigation_needs(text, preview, &capability, key, sizeof(key))) {
         case GUEST_NAVIGATION_FREE:
             return true;
         case GUEST_NAVIGATION_CHECK:
-            return guest_policy_allowed_now(capability, key);
+            // A host that is always allowed can be navigated to with the
+            // saved sign-ins as well; acting on it then asks.
+            return allowed_now(capability, key, saved_signins) || guest_policy_allowed_always(capability, key);
         case GUEST_NAVIGATION_REFUSE:
             break;
     }
     return false; // only http, https and about: in the main frame
 }
 
-bool guest_policy_web_navigation_allowed(const char *text) {
-    return navigation_allowed(text, false);
+bool guest_policy_web_navigation_allowed(const char *text, bool persistent) {
+    return navigation_allowed(text, false, persistent);
 }
 
 bool guest_policy_preview_navigation_allowed(const char *text) {
-    return navigation_allowed(text, true);
+    return navigation_allowed(text, true, false);
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {
