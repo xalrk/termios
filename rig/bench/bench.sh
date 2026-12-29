@@ -13,6 +13,7 @@ run() { # NAME SECONDS SCRIPT
   fi
 }
 timed() { # NAME LABEL SECONDS SCRIPT
+  [ -z "${ONLY:-}" ] || [ "$2" = "$ONLY" ] || return 0
   local start end rc
   start=$(date +%s%N); run "$1" "$3" "$4" > "$out/last.log" 2>&1; rc=$?; end=$(date +%s%N)
   echo "$1 $2 ms $(( (end - start) / 1000000 )) $rc" >> "$out/results.txt"

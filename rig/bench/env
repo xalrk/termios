@@ -1,5 +1,6 @@
-REPS=3
+REPS=9
+NATIVE=
+ONLY=cpuloop
+MODES="dontneed:1 dontneed:4 dontneed:60 dontneed:60 compute:1"
 PROF=
 PROF_BUILD=new
-HANG_PROG=edges_process
-HANG_RUNS=100
