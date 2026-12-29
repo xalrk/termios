@@ -1675,7 +1675,9 @@ static void host_runs_no_access(struct mem *mem, page_t start, page_t end, bool 
             struct page_info next;
             if (!page_info(mem, run_end, &next) || next.data != info.data ||
                     next.offset != info.offset + ((size_t) (run_end - page) << PAGE_BITS) ||
-                    !host_protectable(&next) || (next.flags & P_RWX))
+                    !host_protectable(&next) || (next.flags & P_RWX) ||
+                    // One that no fork shares (MADV_DONTFORK) beside others.
+                    ((next.flags ^ info.flags) & P_COW))
                 break;
             written |= anon_page_is_charged(next.flags);
         }

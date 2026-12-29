@@ -362,6 +362,44 @@ static void store_in_a_segment(void) {
     shmdt(seen);
 }
 
+// Pages a forked child does not get (MADV_DONTFORK) next to pages it shares,
+// all without access: emptied together, the kernel wrote to one the host had
+// closed, and what it closed for this process was closed for the child too.
+static void emptied_without_access(void) {
+    enum { COUNT = 8, SIZE = COUNT * 4096 };
+    char *at = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (int first = 0; first < 2; first++) {
+        CHECK(mprotect(at, SIZE, PROT_READ | PROT_WRITE) == 0, "access for all pages");
+        memset(at, 'a', SIZE);
+        CHECK(madvise(at, SIZE, MADV_DOFORK) == 0, "MADV_DOFORK");
+        CHECK(madvise(at + (first ? 0 : SIZE / 2), SIZE / 2, MADV_DONTFORK) == 0, "MADV_DONTFORK");
+        int go[2];
+        CHECK(pipe(go) == 0, "pipe");
+        pid_t pid = fork();
+        if (pid == 0) {
+            char *mine = at + (first ? SIZE / 2 : 0), byte;
+            close(go[1]);
+            if (read(go[0], &byte, 1) != 1)
+                _exit(1);
+            for (int i = 0; i < SIZE / 2; i++)
+                if (mine[i] != 'a')
+                    _exit(2);
+            _exit(0);
+        }
+        CHECK(mprotect(at, SIZE, PROT_NONE) == 0, "no access for any page");
+        CHECK(madvise(at, SIZE, MADV_DONTNEED) == 0, "MADV_DONTNEED without access");
+        CHECK(write(go[1], "x", 1) == 1, "tell the child");
+        CHECK(status_in_time(pid) == 0, "the child's pages stay as they were");
+        CHECK(mprotect(at, SIZE, PROT_READ) == 0, "reading again");
+        int left = 0;
+        for (int i = 0; i < SIZE; i++)
+            left += at[i] != 0;
+        CHECK(left == 0, "all pages are empty");
+        close(go[0]), close(go[1]);
+    }
+    munmap(at, SIZE);
+}
+
 // New settings for a pty, made on its master while others poll both ends and
 // write to them: this stopped the whole kernel.
 static int pty_ends[2];
@@ -425,6 +463,7 @@ int main(void) {
     stopped_waits();
     attachments();
     store_in_a_segment();
+    emptied_without_access();
     settings_under_poll();
     if (failures == 0)
         printf("edges_fuzz: ok\n");
