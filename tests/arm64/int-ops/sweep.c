@@ -196,6 +196,34 @@ int main(void) {
             many((uint32_t[]) {firsts[a], 0x1a9f07e0u | c << 12}, 2);
             many((uint32_t[]) {firsts[a], 0xfa420020u | c << 12, 0x5a820400u | (c ^ 5) << 12}, 3);
         }
+    // Conditional branches, alone and after what sets the flags: the branch
+    // skips the move or not.
+    static const uint32_t skipped = 0xd28000e0u, last = 0x91000421u; // mov x0, #7; add x1, x1, #1
+    for (uint32_t c = 0; c < 16; c++) {
+        many((uint32_t[]) {0x54000040u | c, skipped, last}, 3);
+        for (unsigned a = 0; a < sizeof(firsts) / sizeof(*firsts); a++)
+            for (uint32_t rd = 0; rd < 32; rd += rd ? 30 : 1)
+                many((uint32_t[]) {(firsts[a] & ~31u) | rd, 0x54000040u | c, skipped, last}, 4);
+        for (uint32_t top = 0; top < 8; top++)
+            for (int r = 0; r < 8; r++) {
+                uint32_t rr = regs(r), imm = (next() & 0xfff) << 10 | (uint32_t) (next() % 8 == 0) << 22;
+                many((uint32_t[]) {top << 29 | 0x0b000000u | rr, 0x54000040u | c, skipped, last}, 4);
+                many((uint32_t[]) {top << 29 | 0x0a000000u | rr, 0x54000040u | c, skipped, last}, 4);
+                if (top & 1)
+                    many((uint32_t[]) {top << 29 | 0x11000000u | imm | (rr & 0x3ff), 0x54000040u | c, skipped, last}, 4);
+                if ((top & 3) == 3)
+                    many((uint32_t[]) {top << 29 | 0x12000000u | (r * 5 + c) << 16 | r << 10 | (rr & 0x3ff),
+                                       0x54000040u | c, skipped, last}, 4);
+            }
+    }
+    for (uint32_t nz = 0; nz < 2; nz++)
+        for (int r = 0; r < 3; r++) {
+            uint32_t rt = r == 0 ? 0 : r == 1 ? 1 : 31;
+            many((uint32_t[]) {0x34000040u | nz << 24 | rt, skipped, last}, 3);
+            many((uint32_t[]) {0xb4000040u | nz << 24 | rt, skipped, last}, 3);
+            for (uint32_t bit = 0; bit < 64; bit++)
+                many((uint32_t[]) {(bit >> 5) << 31 | 0x36000040u | nz << 24 | (bit & 31) << 19 | rt, skipped, last}, 3);
+        }
     flush();
     return 0;
 }
