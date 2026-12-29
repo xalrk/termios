@@ -1,6 +1,7 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE // statx, for the birth time of files under bind mounts
 #endif
+#include <sched.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -181,17 +182,43 @@ static bool host_path_within(const char *path, const char *dir) {
     return strncmp(path, dir, length) == 0 && (path[length] == '/' || path[length] == '\0');
 }
 
+/* What follows the host folder of a mount in a resolved host path, or NULL
+ * when the path is elsewhere. F_GETPATH resolves /var -> /private/var on iOS,
+ * so the path is also tried without its /private prefix. */
+static const char *bind_host_rest(const struct fakefs_bind_mount *entry, const char *resolved) {
+    if (host_path_within(resolved, entry->host_path))
+        return resolved + entry->host_path_len;
+    if (strncmp(entry->host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0 &&
+            host_path_within(resolved + 8, entry->host_path))
+        return resolved + 8 + entry->host_path_len;
+    return NULL;
+}
+
+static bool host_path_in_root(const char *resolved) {
+    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
+    return root != NULL && (host_path_within(resolved, root) ||
+            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
+            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8)));
+}
+
+bool fakefs_host_path_read_only(const char *resolved) {
+    if (bind_none() || host_path_in_root(resolved))
+        return false;
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++)
+        found = g_bind_mounts[i].active && g_bind_mounts[i].read_only &&
+            bind_host_rest(&g_bind_mounts[i], resolved) != NULL;
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
+}
+
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
     /* A host path inside the root filesystem's own data directory is a guest
      * path, also when a mounted folder contains that directory: mapping it to
      * the mount would move every guest file under the mount point, with the
      * mount's read-only flag and metadata. */
-    if (bind_none())
-        return false;
-    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    if (root != NULL && (host_path_within(resolved, root) ||
-            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
-            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8))))
+    if (bind_none() || host_path_in_root(resolved))
         return false;
     /* With nested or repeated host folders, the longest matching host path
      * names the mount the file was reached through. */
@@ -201,20 +228,11 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (!g_bind_mounts[i].active)
             continue;
-        int hlen = g_bind_mounts[i].host_path_len;
-        /* F_GETPATH resolves /var -> /private/var on iOS, so also try the
-         * resolved path without its /private prefix. */
-        const char *candidates[2] = {resolved, NULL};
-        if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0)
-            candidates[1] = resolved + 8;
-        for (int c = 0; c < 2; c++) {
-            const char *candidate = candidates[c];
-            if (candidate != NULL && hlen > best_len && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
-                    (candidate[hlen] == '/' || candidate[hlen] == '\0')) {
-                best = i;
-                best_len = hlen;
-                best_rest = candidate + hlen;
-            }
+        const char *rest = bind_host_rest(&g_bind_mounts[i], resolved);
+        if (rest != NULL && g_bind_mounts[i].host_path_len > best_len) {
+            best = i;
+            best_len = g_bind_mounts[i].host_path_len;
+            best_rest = rest;
         }
     }
     bool fits = false;
@@ -333,6 +351,10 @@ static bool is_under_readonly_bind_mount(const char *path) {
     int i = bind_find_locked(cmp_path, true);
     pthread_rwlock_unlock(&g_bind_lock);
     return i >= 0;
+}
+
+bool fakefs_path_read_only(const char *path) {
+    return is_under_readonly_bind_mount(path);
 }
 
 /* True when path is a bind mount point or, with ancestors, a directory that
@@ -704,7 +726,65 @@ static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
 // this exists only to override readdir to fix the returned inode numbers
 static struct fd_ops fakefs_fdops;
 
-static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, int mode) {
+// The owner and group of a new file at path, by its directory. In a database
+// transaction.
+static void new_owner(struct fakefs_db *fs, const char *path, struct ish_stat *ishstat) {
+    char dir_path[MAX_PATH];
+    const char *slash = strrchr(path, '/');
+    size_t len = slash != NULL ? slash - path : 0;
+    memcpy(dir_path, path, len);
+    dir_path[len] = '\0';
+    struct ish_stat dir;
+    ino_t dir_inode;
+    ishstat->uid = current->fsuid;
+    if (path_read_stat(fs, dir_path, &dir, &dir_inode)) {
+        mode_t_ mode = ishstat->mode;
+        ishstat->gid = new_file_gid(dir.mode, dir.gid, &mode);
+        ishstat->mode = mode;
+    } else {
+        ishstat->gid = current->egid;
+    }
+}
+
+// Whether the caller may make or remove the name path, as path_normalize has
+// checked already: again in the section that does it, as someone else may
+// have put another file or folder there since. In a sticky directory (/tmp)
+// that file may be root's. Leaves a name that is there already, or not there
+// to remove, to the call itself, which has its own error for it.
+static int name_change_check(struct fakefs_db *fs, const char *path, bool makes, bool removes) {
+    if (current == NULL || fs_superuser() || is_under_bind_mount(path))
+        return 0;
+    struct ish_stat entry, dir;
+    ino_t inode;
+    bool exists = path_read_stat(fs, path, &entry, &inode);
+    if (exists ? !removes : !makes)
+        return 0;
+    char dir_path[MAX_PATH];
+    const char *slash = strrchr(path, '/');
+    size_t len = slash != NULL ? slash - path : 0;
+    memcpy(dir_path, path, len);
+    dir_path[len] = '\0';
+    if (!path_read_stat(fs, dir_path, &dir, &inode))
+        return _ENOENT;
+    struct statbuf stat = {.mode = dir.mode, .uid = dir.uid, .gid = dir.gid};
+    int err = access_check(&stat, AC_W | AC_X);
+    if (err == 0 && exists && (dir.mode & S_ISVTX) && current->fsuid != entry.uid && current->fsuid != dir.uid)
+        err = _EPERM;
+    return err;
+}
+
+// Whether path still names the host's file that was opened. Every guest
+// change of a name is made with the database locked, as it is here, so the
+// entry read with it is then that file's and not another's.
+static bool opened_is_at(struct mount *mount, const char *path, struct fd *fd) {
+    struct stat opened, named;
+    return fstat(fd->real_fd, &opened) == 0 &&
+        fstatat(mount->root_fd, fix_path(path), &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
+}
+
+// NULL if the file was replaced or removed during the open.
+static struct fd *fakefs_open_once(struct mount *mount, const char *path, int flags, int mode) {
     struct fakefs_db *fs = &mount->fakefs;
 
     /* Reject any write-intent open under a read-only bind mount.
@@ -720,9 +800,25 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
      * a host link in the folder never leads the open out of it. */
     char host_abs[PATH_MAX];
     struct fd *fd;
+    // A new file has its owner and mode from the first moment anyone else can
+    // find it: the host's file and the entry are made as one step, as in
+    // mkdir and mknod. This open never waits, as it opens nothing that is
+    // there already.
+    bool creates = (flags & O_CREAT_) && (flags & O_EXCL_);
+    if (creates) {
+        db_begin_write(fs);
+        int err = name_change_check(fs, path, true, false);
+        if (err < 0) {
+            db_rollback(fs);
+            return ERR_PTR(err);
+        }
+    }
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
-        if (host_abs[0] == '\0')
+        if (host_abs[0] == '\0') {
+            if (creates)
+                db_rollback(fs);
             return ERR_PTR(_ENAMETOOLONG);
+        }
         int real_flags = 0;
         if (flags & O_RDONLY_) real_flags |= O_RDONLY;
         if (flags & O_WRONLY_) real_flags |= O_WRONLY;
@@ -741,10 +837,15 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         real_flags |= O_NOFOLLOW;
         // Reserve the descriptor before a create/truncate can have effects.
         fd = fd_create(&realfs_fdops);
-        if (fd == NULL)
+        if (fd == NULL) {
+            if (creates)
+                db_rollback(fs);
             return ERR_PTR(_ENOMEM);
+        }
         int fd_no = realfs_host_openat(mount, path, real_flags, 0666);
         if (fd_no < 0) {
+            if (creates)
+                db_rollback(fs);
             free(fd);
             return ERR_PTR(fd_no);
         }
@@ -754,22 +855,30 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         fd->dir = NULL;
     } else {
         fd = realfs.open(mount, path, flags, 0666);
-        if (IS_ERR(fd))
+        if (IS_ERR(fd)) {
+            if (creates)
+                db_rollback(fs);
             return fd;
+        }
     }
     // Plain opens only read metadata; avoid acquiring SQLite's writer lock.
-    if (flags & O_CREAT_)
-        db_begin_write(fs);
-    else
+    if (!(flags & O_CREAT_))
         db_begin_read(fs);
-    fd->fake_inode = path_get_inode(fs, path);
+    else if (!creates)
+        db_begin_write(fs);
+    if (!creates && !is_under_bind_mount(path) && !opened_is_at(mount, path, fd)) {
+        db_rollback(fs);
+        fd_close(fd);
+        return NULL;
+    }
+    // The host had no such file: an entry left behind is not this one's.
+    fd->fake_inode = creates && !is_under_bind_mount(path) ? 0 : path_get_inode(fs, path);
     if (flags & O_CREAT_) {
         struct ish_stat ishstat;
         ishstat.mode = mode | S_IFREG;
-        ishstat.uid = current->euid;
-        ishstat.gid = current->egid;
         ishstat.rdev = 0;
         if (fd->fake_inode == 0) {
+            new_owner(fs, path, &ishstat);
             path_create(fs, path, &ishstat);
             fd->fake_inode = path_get_inode(fs, path);
         }
@@ -800,8 +909,27 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         fd_close(fd);
         return ERR_PTR(_ENOMEM);
     }
+    // It keeps its entry from here on. Before, someone may have deleted it.
+    struct ish_stat kept;
+    db_begin_read(fs);
+    bool there = inode_read_stat_if_exist(fs, fd->fake_inode, &kept);
+    db_commit(fs);
+    if (!there) {
+        fd_close(fd);
+        return NULL;
+    }
     fd->ops = &fakefs_fdops;
     return fd;
+}
+
+static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, int mode) {
+    for (int tries = 0; tries < 1000; tries++) {
+        struct fd *fd = fakefs_open_once(mount, path, flags, mode);
+        if (fd != NULL)
+            return fd;
+        sched_yield();
+    }
+    return ERR_PTR(_ENOENT);
 }
 
 // WARNING: giant hack, just for file providerws
@@ -847,6 +975,11 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     if (is_under_bind_mount(src))
         bind_mount_ensure_inode(fs, mount, src);
     db_begin_write(fs);
+    int denied = name_change_check(fs, dst, true, false);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     /* path_link aborts the process on a source without a row; refuse
      * instead, before the host link exists. */
     if (path_get_inode(fs, src) == 0) {
@@ -873,6 +1006,11 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
     db_begin_write(fs);
+    int denied = name_change_check(fs, path, false, true);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     int err = realfs.unlink(mount, path);
     if (err < 0) {
         db_rollback(fs);
@@ -894,6 +1032,11 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     if (is_under_bind_mount(path))
         bind_mount_ensure_inode(fs, mount, path);
     db_begin_write(fs);
+    int denied = name_change_check(fs, path, false, true);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     int err = realfs.rmdir(mount, path);
     if (err < 0) {
         db_rollback(fs);
@@ -905,7 +1048,13 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     return 0;
 }
 
+static int fakefs_rename2(struct mount *mount, const char *src, const char *dst, int flags);
+
 static int fakefs_rename(struct mount *mount, const char *src, const char *dst) {
+    return fakefs_rename2(mount, src, dst, 0);
+}
+
+static int fakefs_rename2(struct mount *mount, const char *src, const char *dst, int flags) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_bind_mount_point(src, true) || is_bind_mount_point(dst, true))
         return _EBUSY;
@@ -917,9 +1066,31 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
     if (bind_mount_slot(src) != bind_mount_slot(dst))
         return _EXDEV;
     db_begin_write(fs);
+    int denied = name_change_check(fs, src, false, true);
+    if (denied == 0)
+        denied = name_change_check(fs, dst, true, true);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     ino_t replaced = path_get_inode(fs, dst);
-    path_rename(fs, src, dst);
-    int err = realfs.rename(mount, src, dst);
+    if ((flags & RENAME_NOREPLACE_) && replaced != 0) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
+    int err;
+    if (flags & RENAME_EXCHANGE_) {
+        // By way of a name no guest path can have: "//" is never in one.
+        const char *aside = "//exchange";
+        path_rename(fs, dst, aside);
+        path_rename(fs, src, dst);
+        path_rename(fs, aside, src);
+        replaced = 0;
+        err = realfs_exchange(mount, src, dst);
+    } else {
+        path_rename(fs, src, dst);
+        err = realfs.rename(mount, src, dst);
+    }
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -935,6 +1106,11 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     if (is_under_readonly_bind_mount(link))
         return _EROFS;
     db_begin_write(fs);
+    int denied = name_change_check(fs, link, true, false);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     // create a file containing the target
     int fd = realfs_host_openat(mount, link, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) {
@@ -954,9 +1130,8 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
     // customize the stat info so it looks like a link
     struct ish_stat ishstat;
     ishstat.mode = S_IFLNK | 0777; // symlinks always have full permissions
-    ishstat.uid = current->euid;
-    ishstat.gid = current->egid;
     ishstat.rdev = 0;
+    new_owner(fs, link, &ishstat);
     path_create(fs, link, &ishstat);
     db_commit(fs);
     return 0;
@@ -974,6 +1149,11 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     // An existing name fails with EEXIST and keeps its entry, as on Linux
     // (the app's start-up nodes go through generic_mknodat).
     db_begin_write(fs);
+    int denied = name_change_check(fs, path, true, false);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     int err = realfs.mknod(mount, path, real_mode, 0);
     if (err < 0) {
         db_rollback(fs);
@@ -981,8 +1161,7 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     }
     struct ish_stat stat;
     stat.mode = mode;
-    stat.uid = current->euid;
-    stat.gid = current->egid;
+    new_owner(fs, path, &stat);
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
@@ -1112,6 +1291,9 @@ static void fake_stat_setattr(struct ish_stat *ishstat, struct attr attr) {
         case attr_mode:
             ishstat->mode = (ishstat->mode & S_IFMT) | (attr.mode & ~S_IFMT);
             break;
+        case attr_kill_priv:
+            ishstat->mode = setattr_chown_mode(ishstat->mode);
+            break;
         case attr_size:
             die("attr_size should be handled by realfs");
     }
@@ -1186,10 +1368,108 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     return 0;
 }
 
+static int fakefs_futime(struct fd *fd, struct timespec atime, struct timespec mtime) {
+    char path[MAX_PATH];
+    if (fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+        return _EROFS;
+    return realfs_futime(fd, atime, mtime);
+}
+
 static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     return realfs_utime(mount, path, atime, mtime);
+}
+
+// ===== extended attributes =====
+//
+// Kept in meta.db by inode (fs/fake-db.c), next to the owner and the mode, so
+// they follow hard links and renames and go when the inode does. The same
+// holds under a bind mount: the attributes a guest sets on a file of a
+// mounted folder are the guest's own, like the mode it sets there. The host's
+// attributes of such a file (Finder's, iCloud's, quarantine marks) are never
+// shown, changed or copied, and other apps never see the guest's.
+
+// Begins a section and finds the file's inode: 0, or an error with the
+// section begun all the same. name is the attribute the call is about, NULL
+// for all of them.
+static int xattr_begin(struct mount *mount, const char *path, struct fd *fd, const char *name, bool write,
+        inode_t *inode) {
+    struct fakefs_db *fs = &mount->fakefs;
+    if (write)
+        db_begin_write(fs);
+    else
+        db_begin_read(fs);
+    // The caller's stat has made the entry of a file under a bind mount.
+    *inode = fd != NULL ? fd->fake_inode : path_get_inode(fs, path);
+    struct ish_stat ishstat;
+    if (*inode == 0 || !inode_read_stat_if_exist(fs, *inode, &ishstat))
+        return _ENOENT;
+    return fd != NULL || name == NULL ? 0 : xattr_check(ishstat.mode, ishstat.uid, ishstat.gid, name, write);
+}
+
+static ssize_t fakefs_getxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, void *value,
+        size_t size) {
+    inode_t inode;
+    ssize_t res = xattr_begin(mount, path, fd, name, false, &inode);
+    if (res == 0)
+        res = inode_xattr_get(&mount->fakefs, inode, name, value, size);
+    return db_finish(&mount->fakefs, res);
+}
+
+static ssize_t fakefs_listxattr(struct mount *mount, const char *path, struct fd *fd, char *list, size_t size) {
+    inode_t inode;
+    ssize_t res = xattr_begin(mount, path, fd, NULL, false, &inode);
+    if (res == 0)
+        res = inode_xattr_list(&mount->fakefs, inode, list, size, xattr_listed);
+    return db_finish(&mount->fakefs, res);
+}
+
+// The change time is the host file's, which a chmod to the mode it has moves.
+// A file of a mounted folder keeps its own: the change is not one to the
+// user's file, and must not look like one to iCloud or a backup.
+static void xattr_changed(struct mount *mount, const char *path, struct fd *fd, bool bound) {
+    struct stat host;
+    if (bound)
+        return;
+    if (fd != NULL) {
+        if (fstat(fd->real_fd, &host) == 0)
+            fchmod(fd->real_fd, host.st_mode & 07777);
+    } else if (realfs_host_lstat(mount, path, &host) == 0) {
+        realfs_setattr(mount, path, make_attr(mode, host.st_mode & 07777));
+    }
+}
+
+// Sets name to value, or removes it when value is NULL.
+static int xattr_change(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    bool bound = false;
+    if (!bind_none() && mount == g_fakefs_mount) {
+        char fd_path[MAX_PATH];
+        if (fd != NULL)
+            path = realfs_getpath(fd, fd_path) == 0 ? fd_path : NULL;
+        bound = path != NULL && is_under_bind_mount(path);
+        if (bound && is_under_readonly_bind_mount(path))
+            return _EROFS;
+    }
+    inode_t inode;
+    int err = xattr_begin(mount, path, fd, name, true, &inode);
+    if (err == 0)
+        err = value != NULL ? inode_xattr_set(&mount->fakefs, inode, name, value, size, flags) :
+                inode_xattr_remove(&mount->fakefs, inode, name);
+    err = (int) db_finish(&mount->fakefs, err);
+    if (err == 0)
+        xattr_changed(mount, path, fd, bound);
+    return err;
+}
+
+static int fakefs_setxattr(struct mount *mount, const char *path, struct fd *fd, const char *name, const void *value,
+        size_t size, int flags) {
+    return xattr_change(mount, path, fd, name, value, size, flags);
+}
+
+static int fakefs_removexattr(struct mount *mount, const char *path, struct fd *fd, const char *name) {
+    return xattr_change(mount, path, fd, name, NULL, 0, 0);
 }
 
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
@@ -1197,6 +1477,11 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     db_begin_write(fs);
+    int denied = name_change_check(fs, path, true, false);
+    if (denied < 0) {
+        db_rollback(fs);
+        return denied;
+    }
     int err = realfs.mkdir(mount, path, 0777);
     if (err < 0) {
         db_rollback(fs);
@@ -1204,9 +1489,8 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     }
     struct ish_stat ishstat;
     ishstat.mode = mode | S_IFDIR;
-    ishstat.uid = current->euid;
-    ishstat.gid = current->egid;
     ishstat.rdev = 0;
+    new_owner(fs, path, &ishstat);
     path_create(fs, path, &ishstat);
     db_commit(fs);
     return 0;
@@ -1544,8 +1828,10 @@ static int fakefs_mount(struct mount *mount) {
         return err;
 
     err = fake_db_init(&mount->fakefs, db_path, mount->root_fd);
-    if (err < 0)
+    if (err < 0) {
+        close(mount->root_fd);
         return err;
+    }
 
     /* Store global reference for bind mount API */
     g_fakefs_mount = mount;
@@ -1585,6 +1871,7 @@ const struct fs_ops fakefs = {
     .link = fakefs_link,
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
+    .rename2 = fakefs_rename2,
     .symlink = fakefs_symlink,
     .mknod = fakefs_mknod,
 
@@ -1596,6 +1883,11 @@ const struct fs_ops fakefs = {
     .fsetattr = fakefs_fsetattr,
     .getpath = realfs_getpath,
     .utime = fakefs_utime,
+    .futime = fakefs_futime,
+    .getxattr = fakefs_getxattr,
+    .setxattr = fakefs_setxattr,
+    .listxattr = fakefs_listxattr,
+    .removexattr = fakefs_removexattr,
 
     .mkdir = fakefs_mkdir,
     .rmdir = fakefs_rmdir,

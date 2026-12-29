@@ -215,10 +215,12 @@ static int devpts_get_pty_num(const char *path) {
     return pty_num;
 }
 
-static struct fd *devpts_open(struct mount *UNUSED(mount), const char *path, int UNUSED(flags), int UNUSED(mode)) {
+static struct fd *devpts_open(struct mount *UNUSED(mount), const char *path, int flags, int UNUSED(mode)) {
     int pty_num = devpts_get_pty_num(path);
     if (pty_num == _ENOENT)
         return ERR_PTR(_ENOENT);
+    if ((flags & O_CREAT_) && (flags & O_EXCL_))
+        return ERR_PTR(_EEXIST);
     struct fd *fd = fd_create(&devpts_fdops);
     fd->devpts.num = pty_num;
     return fd;

@@ -325,11 +325,9 @@ static void matrix(void) {
     matrix_one("stdout", 1);
 
     // Descriptors with their own readiness. A signalfd with nothing pending
-    // and an empty epoll descriptor are never ready, natively and in the
-    // emulator; a signalfd with a signal pending is readable and an empty
-    // message queue writable. The emulator does not model an epoll
-    // descriptor with a ready member yet and reports it never ready
-    // (run-stdio-poll.sh lists it as an expected difference).
+    // and an empty epoll descriptor are never ready; a signalfd with a signal
+    // pending and an epoll descriptor with a ready member are readable, and an
+    // empty message queue is writable.
     sigset_t usr;
     sigemptyset(&usr);
     sigaddset(&usr, SIGUSR1);
