@@ -9,6 +9,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include "kernel/random.h"
 #include "kernel/calls.h"
 #include "fs/fd.h"
@@ -296,6 +299,15 @@ struct sock_kept {
     atomic_bool read_shut; // shutdown for reading, of a datagram socket
     atomic_uint set;
     atomic_int values[SOCK_KEPT_OPTIONS];
+    // Of SOCK_SEQPACKET (see record_send): what was sent and not read yet, and
+    // what the other end had left here when it was closed (peer_lock).
+    lock_t record_send, record_receive;
+    struct record_flow {
+        char *rest; // of the last record, for which the host had no room
+        size_t rest_len, rest_at;
+        int unread; // records
+    } sent, left;
+    bool reset; // the other end was closed with records unread
 };
 static lock_t sock_kept_lock = LOCK_INITIALIZER;
 
@@ -306,6 +318,11 @@ static struct sock_kept *sock_kept_get(struct fd *sock, bool create) {
     struct sock_kept *kept = sock->fs_data;
     unlock(&sock_kept_lock);
     return kept;
+}
+
+// Whose messages are kept apart here (see record_send).
+static bool sock_is_records(struct fd *sock) {
+    return sock->socket.type == SOCK_SEQPACKET_ && sock->socket.domain == AF_LOCAL_;
 }
 
 static bool sock_passcred(struct fd *sock) {
@@ -375,6 +392,15 @@ static struct fd *sock_fd_alloc(int sock_fd, int domain, int type, int protocol)
     fd->socket.netlink_peer_fd = -1;
     if (domain == AF_LOCAL_)
         cond_init(&fd->socket.unix_got_peer);
+    if (sock_is_records(fd)) {
+        struct sock_kept *kept = sock_kept_get(fd, true);
+        if (kept == NULL) {
+            fd_close(fd);
+            return ERR_PTR(_ENOMEM);
+        }
+        lock_init(&kept->record_send);
+        lock_init(&kept->record_receive);
+    }
     return fd;
 }
 
@@ -459,6 +485,14 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
 
     if (domain == AF_LOCAL_)
         unix_host_room(sock);
+#ifdef __APPLE__
+    // Darwin sends no datagram larger than this buffer, which holds 9216 bytes
+    // at first. The largest is 65507, and Linux's buffer holds it.
+    if (domain != AF_LOCAL_ && real_type == SOCK_DGRAM) {
+        int size = 212992;
+        setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    }
+#endif
     return sock_fd_create(sock, domain, type, protocol);
 }
 
@@ -499,6 +533,14 @@ static void sock_send_unconnected(struct fd *sock) {
 
 static long sock_get_timeout_ms(int real_fd, int optname);
 static long monotonic_ms(void);
+static int sock_wait_for(struct fd *sock, short events, int timeout_opt);
+static bool sock_wait_over(void);
+static bool sock_listening(struct fd *sock);
+
+static bool sock_is_tcp(struct fd *sock) {
+    return sock->socket.type == SOCK_STREAM_ &&
+        (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_);
+}
 
 // Whether a wait of the current thread must end: for a signal, or as its
 // process ends or has given it up.
@@ -512,6 +554,80 @@ static bool sock_wait_over(void) {
     bool pending = task_signal_pending(current);
     unlock(&sighand->lock);
     return pending;
+}
+
+// One wait of sock_host_wait, with SIGUSR1 let in by waiting.
+static int sock_host_wait_once(int fd, bool writes, const struct timespec *timeout, const sigset_t *waiting) {
+#ifdef __APPLE__
+    // There is no ppoll; and descriptors go past FD_SETSIZE.
+    int32_t few[FD_SETSIZE / 32] = {0}, *set = few;
+    if (fd >= FD_SETSIZE && (set = calloc(fd / 32 + 1, sizeof(*set))) == NULL)
+        return ENOMEM;
+    set[fd / 32] |= (int32_t) (1u << (fd % 32));
+    int ready = pselect(fd + 1, writes ? NULL : (fd_set *) set, writes ? (fd_set *) set : NULL, NULL,
+            timeout, waiting);
+    int err = ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
+    if (set != few)
+        free(set);
+    return err;
+#else
+    struct pollfd wanted = {.fd = fd, .events = writes ? POLLOUT : POLLIN};
+    struct timespec left = timeout != NULL ? *timeout : (struct timespec) {0};
+    int ready = (int) syscall(SYS_ppoll, &wanted, 1, timeout != NULL ? &left : NULL, waiting, 8L);
+    return ready > 0 ? 0 : ready == 0 ? EAGAIN : errno;
+#endif
+}
+
+// Before a host call on a socket that would wait: waits until the socket is
+// ready, a signal is there, or the time of timeout_opt is over. SIGUSR1 is kept
+// back but for the wait itself: one that came between a look for signals and a
+// host call that waits was lost, and a program told to end stayed in the call.
+// Returns 0, or EINTR, EAGAIN or another error code of the host. A socket with
+// another host socket behind it now (net.listen off, or shutdown of a
+// listener, for which accepts) is ready: the call has the answer.
+static int sock_host_wait(struct fd *sock, bool writes, bool accepts, int timeout_opt) {
+    sigset_t usr1, old, waiting;
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &usr1, &old);
+    waiting = old;
+    sigdelset(&waiting, SIGUSR1);
+    long limit_ms = sock_get_timeout_ms(sock->real_fd, timeout_opt), start_ms = limit_ms > 0 ? monotonic_ms() : 0;
+    int err;
+    current->blocking = true;
+    for (;;) {
+        if (sock_wait_over()) {
+            err = EINTR;
+            break;
+        }
+        if (sock_revoked(sock) || (accepts && !sock_listening(sock))) {
+            err = 0;
+            break;
+        }
+        // Being cut off sends no signal, so such a socket is looked at again.
+        long wait_ms = sock->socket.listen_exposed ? 1000 : -1;
+        if (limit_ms > 0) {
+            long left_ms = start_ms + limit_ms - monotonic_ms();
+            if (left_ms <= 0) {
+                err = EAGAIN;
+                break;
+            }
+            if (wait_ms < 0 || left_ms < wait_ms)
+                wait_ms = left_ms;
+        }
+        struct timespec timeout = {wait_ms / 1000, wait_ms % 1000 * 1000000};
+        err = sock_host_wait_once(sock->real_fd, writes, wait_ms >= 0 ? &timeout : NULL, &waiting);
+        if (err != EAGAIN)
+            break;
+    }
+    current->blocking = false;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return err;
+}
+
+static bool sock_host_waits(struct fd *sock) {
+    int flags = fcntl(sock->real_fd, F_GETFL);
+    return flags >= 0 && !(flags & O_NONBLOCK);
 }
 
 // Darwin refuses an AF_LOCAL datagram with ENOBUFS when its receiver has no
@@ -545,6 +661,331 @@ static bool sock_send_again(struct fd *sock, dword_t flags, long *since) {
     (void) sock, (void) flags, (void) since;
     return false;
 #endif
+}
+
+// Tells the host not to wait for this send. Darwin has MSG_DONTWAIT for
+// receives only; its MSG_NBIO, which its headers do not show, is for both.
+#ifdef __APPLE__
+#define HOST_MSG_NOW 0x20000
+#else
+#define HOST_MSG_NOW MSG_DONTWAIT
+#endif
+
+// SOCK_SEQPACKET. Darwin has no such Unix socket, so the host socket is a
+// stream on both hosts and the records are kept apart here: each goes with its
+// length in front. What the host has no room for stays with the sender
+// (record_flow.rest), where the reader takes it, so that a record is always sent
+// whole and neither side waits in the middle of one. Until then the sender
+// counts as full. The lengths are read under record_receive, and written under
+// record_send; both come before peer_lock.
+
+#define SEND_RECORD_MAX_ 212960 // what the buffer of a new socket takes on Linux
+
+static void record_rest_free(struct record_flow *flow) {
+    free(flow->rest);
+    flow->rest = NULL;
+    flow->rest_len = flow->rest_at = 0;
+}
+
+// Where what this socket receives is accounted for: at the other end, or in
+// the socket itself once that is closed. With peer_lock held.
+static struct record_flow *record_source(struct fd *sock) {
+    struct fd *peer = sock->socket.unix_peer;
+    return peer != NULL ? &((struct sock_kept *) peer->fs_data)->sent : &((struct sock_kept *) sock->fs_data)->left;
+}
+
+// A socket is closed: the other end keeps what it has not read. With peer_lock
+// held, before the two are parted.
+static void record_close(struct fd *sock) {
+    struct sock_kept *kept = sock->fs_data;
+    struct fd *peer = sock->socket.unix_peer;
+    // What this socket has not read is lost: the other end is told once,
+    // before it reads what is left for it.
+    if (peer != NULL && record_source(sock)->unread > 0)
+        ((struct sock_kept *) peer->fs_data)->reset = true;
+    if (peer != NULL)
+        ((struct sock_kept *) peer->fs_data)->left = kept->sent;
+    else
+        record_rest_free(&kept->sent);
+    record_rest_free(&kept->left);
+}
+
+// sendmsg of one record from one buffer. It does not wait: EAGAIN.
+static ssize_t record_send(struct fd *sock, const struct msghdr *message, int real_flags) {
+    struct sock_kept *kept = sock->fs_data;
+    size_t size = message->msg_iovlen != 0 ? message->msg_iov[0].iov_len : 0;
+    uint32_t length = (uint32_t) size;
+    if (real_flags & MSG_OOB) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    if (size > SEND_RECORD_MAX_) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    // Room for what may be left over, had before anything is sent.
+    char *rest = malloc(sizeof(length) + size);
+    if (rest == NULL) {
+        errno = ENOBUFS;
+        return -1;
+    }
+    struct iovec parts[2] = {{&length, sizeof(length)}, {size != 0 ? message->msg_iov[0].iov_base : NULL, size}};
+    struct msghdr msg = *message;
+    msg.msg_name = NULL; // the connection has its peer
+    msg.msg_namelen = 0;
+    msg.msg_iov = parts;
+    msg.msg_iovlen = size != 0 ? 2 : 1;
+
+    lock(&kept->record_send);
+    lock(&peer_lock);
+    bool full = kept->sent.rest != NULL;
+    unlock(&peer_lock);
+    ssize_t sent = -1;
+    errno = EAGAIN;
+    if (!full)
+        sent = sendmsg(sock->real_fd, &msg, (real_flags & ~MSG_DONTWAIT) | HOST_MSG_NOW);
+    int error = errno;
+    if (sent >= 0) {
+        size_t left = sizeof(length) + size - (size_t) sent;
+        lock(&peer_lock);
+        kept->sent.unread++;
+        if (left != 0) {
+            memcpy(rest, &length, sizeof(length));
+            if (size != 0)
+                memcpy(rest + sizeof(length), parts[1].iov_base, size);
+            kept->sent.rest = rest;
+            kept->sent.rest_at = (size_t) sent;
+            kept->sent.rest_len = sizeof(length) + size;
+            rest = NULL;
+        }
+        unlock(&peer_lock);
+    }
+    unlock(&kept->record_send);
+    free(rest);
+    errno = error;
+    return sent < 0 ? -1 : (ssize_t) size;
+}
+
+// The next bytes of a record that has begun to arrive, which are in the host
+// socket or with the sender, or about to be with it. False if they are gone.
+static bool record_take(struct fd *sock, char *buf, size_t size) {
+    for (int tries = 0; size != 0;) {
+        ssize_t got = recv(sock->real_fd, buf, size, MSG_DONTWAIT);
+        if (got <= 0) {
+            if (got < 0 && errno == EINTR)
+                continue;
+            lock(&peer_lock);
+            struct record_flow *source = record_source(sock);
+            got = 0;
+            if (source->rest != NULL) {
+                size_t left = source->rest_len - source->rest_at;
+                got = (ssize_t) (left < size ? left : size);
+                memcpy(buf, source->rest + source->rest_at, (size_t) got);
+                source->rest_at += (size_t) got;
+                if (source->rest_at == source->rest_len)
+                    record_rest_free(source);
+            }
+            unlock(&peer_lock);
+            if (got == 0) {
+                // The sender is between its host call and the lines after it.
+                if (++tries > 2000)
+                    return false;
+                const struct timespec pause = {0, 1000000};
+                nanosleep(&pause, NULL);
+                continue;
+            }
+        }
+        buf += got;
+        size -= (size_t) got;
+    }
+    return true;
+}
+
+// recvmsg of one record. It does not wait: EAGAIN.
+static ssize_t record_receive(struct fd *sock, struct msghdr *msg, int flags) {
+    struct sock_kept *kept = sock->fs_data;
+    if (flags & MSG_OOB) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    size_t room = 0;
+    for (size_t i = 0; i < (size_t) msg->msg_iovlen; i++)
+        room += msg->msg_iov[i].iov_len;
+    char *buf = NULL;
+    uint32_t length;
+    lock(&kept->record_receive);
+    lock(&peer_lock);
+    bool reset = kept->reset;
+    kept->reset = false;
+    unlock(&peer_lock);
+    ssize_t res = -1;
+    if (reset) {
+        // The host may have the same to say, but after the data.
+        int error;
+        socklen_t error_len = sizeof(error);
+        getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &error, &error_len);
+        errno = ECONNRESET;
+        goto nothing;
+    }
+    res = recv(sock->real_fd, &length, sizeof(length), MSG_PEEK | MSG_DONTWAIT);
+    if (res <= 0) {
+        // A Unix stream that is not connected says EINVAL on Linux.
+        if (res < 0 && errno == EINVAL)
+            errno = ENOTCONN;
+        goto nothing;
+    }
+    res = -1;
+    // The length is the first of what is sent, and never comes in parts.
+    if (length > SEND_RECORD_MAX_) {
+        errno = ECONNRESET;
+        goto nothing;
+    }
+    size_t wanted = length < room ? length : room, whole = sizeof(length) + wanted;
+    buf = malloc(whole);
+    if (buf == NULL) {
+        errno = ENOMEM;
+        goto nothing;
+    }
+    // The control data comes with the first bytes.
+    struct iovec to = {buf, whole};
+    struct msghdr first = *msg;
+    first.msg_iov = &to;
+    first.msg_iovlen = 1;
+    do {
+        res = recvmsg(sock->real_fd, &first, (flags & MSG_PEEK) | MSG_DONTWAIT);
+    } while (res < 0 && errno == EINTR);
+    if (res <= 0)
+        goto nothing;
+    size_t got = (size_t) res;
+    if (flags & MSG_PEEK) {
+        int waiting = 0;
+        if (got < whole && ioctl(sock->real_fd, FIONREAD, &waiting) == 0 && (size_t) waiting == got) {
+            lock(&peer_lock);
+            struct record_flow *source = record_source(sock);
+            if (source->rest != NULL) {
+                size_t left = source->rest_len - source->rest_at, more = whole - got;
+                more = left < more ? left : more;
+                memcpy(buf + got, source->rest + source->rest_at, more);
+                got += more;
+            }
+            unlock(&peer_lock);
+        }
+        // A Linux host shows no more than the first part of a large record
+        // that has descriptors with it.
+        if (got < whole)
+            wanted = got > sizeof(length) ? got - sizeof(length) : 0;
+    } else {
+        bool fine = record_take(sock, buf + got, whole - got);
+        // What does not fit is dropped.
+        char dropped[4096];
+        for (size_t left = length - wanted; fine && left != 0;) {
+            size_t some = left < sizeof(dropped) ? left : sizeof(dropped);
+            fine = record_take(sock, dropped, some);
+            left -= some;
+        }
+        lock(&peer_lock);
+        struct record_flow *source = record_source(sock);
+        source->unread--; // maybe before the sender has counted it
+        unlock(&peer_lock);
+        if (!fine)
+            length = (uint32_t) (wanted = 0);
+    }
+    unlock(&kept->record_receive);
+
+    size_t at = 0;
+    for (size_t i = 0; i < (size_t) msg->msg_iovlen && at < wanted; i++) {
+        size_t some = msg->msg_iov[i].iov_len < wanted - at ? msg->msg_iov[i].iov_len : wanted - at;
+        memcpy(msg->msg_iov[i].iov_base, buf + sizeof(length) + at, some);
+        at += some;
+    }
+    free(buf);
+    msg->msg_namelen = first.msg_namelen;
+    msg->msg_controllen = first.msg_controllen;
+    msg->msg_flags = first.msg_flags | (length > room ? MSG_TRUNC : 0);
+    return flags & MSG_TRUNC ? (ssize_t) length : (ssize_t) wanted;
+
+nothing:;
+    int error = errno;
+    unlock(&kept->record_receive);
+    free(buf);
+    msg->msg_namelen = 0;
+    msg->msg_controllen = 0;
+    msg->msg_flags = 0;
+    errno = error;
+    return res;
+}
+
+// The bytes of all records that wait to be read, without their lengths.
+static int record_waiting(struct fd *sock) {
+    int waiting = 0;
+    if (ioctl(sock->real_fd, FIONREAD, &waiting) < 0)
+        return errno_map();
+    lock(&peer_lock);
+    struct record_flow *source = record_source(sock);
+    waiting += (int) (source->rest_len - source->rest_at);
+    waiting -= source->unread * (int) sizeof(uint32_t);
+    unlock(&peer_lock);
+    return waiting > 0 ? waiting : 0;
+}
+
+// The host's sendmsg, with the wait for room made here, where no signal is
+// lost. What is sent of a stream before a signal or an error comes is the
+// result, as on Linux.
+static ssize_t host_sendmsg(struct fd *sock, const struct msghdr *message, int real_flags, dword_t flags) {
+    struct msghdr msg = *message;
+    struct iovec rest = msg.msg_iovlen != 0 ? msg.msg_iov[0] : (struct iovec) {0};
+    assert(msg.msg_iovlen <= 1);
+    msg.msg_iov = &rest;
+    ssize_t done = 0;
+    long since = 0, full_since = 0;
+    for (;;) {
+        ssize_t res = sock_is_records(sock) ? record_send(sock, &msg, real_flags) :
+            sendmsg(sock->real_fd, &msg, (real_flags & ~MSG_DONTWAIT) | HOST_MSG_NOW);
+        if (res >= 0) {
+            done += res;
+            if ((size_t) res >= rest.iov_len)
+                return done;
+            rest.iov_base = (char *) rest.iov_base + res;
+            rest.iov_len -= (size_t) res;
+            // The control data went with the first part.
+            msg.msg_control = NULL;
+            msg.msg_controllen = 0;
+            full_since = 0;
+            continue;
+        }
+        if (errno == EINTR && !sock_wait_over())
+            continue;
+        if (sock_send_again(sock, flags, &since))
+            continue;
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && !(flags & MSG_DONTWAIT_) && sock_host_waits(sock)) {
+            // The socket can have room when the one a datagram is for has none:
+            // the wait below is over at once then, so this makes a pause.
+            long limit = sock_get_timeout_ms(sock->real_fd, SO_SNDTIMEO), now = monotonic_ms();
+            if (full_since != 0) {
+                if (limit > 0 && now - full_since >= limit) {
+                    errno = EAGAIN;
+                    return done > 0 ? done : -1;
+                }
+                const struct timespec pause = {0, 1000000};
+                nanosleep(&pause, NULL);
+            } else {
+                full_since = now;
+            }
+            errno = sock_host_wait(sock, true, false, SO_SNDTIMEO);
+            if (errno == 0 && sock_revoked(sock))
+                errno = ENETDOWN;
+            if (errno == 0)
+                continue;
+        }
+        return done > 0 ? done : -1;
+    }
+}
+
+static ssize_t host_send(struct fd *sock, const void *buf, size_t size, int real_flags, dword_t flags,
+        void *addr, socklen_t addr_len) {
+    struct iovec data = {(void *) buf, size};
+    struct msghdr msg = {.msg_name = addr, .msg_namelen = addr_len, .msg_iov = &data, .msg_iovlen = 1};
+    return host_sendmsg(sock, &msg, real_flags, flags);
 }
 
 // A call that sent data failed: errno_map, but the signal a broken pipe
@@ -1299,8 +1740,8 @@ static int sock_listen_unbound(struct fd *sock) {
 }
 
 // Options a program may have set on a TCP socket before connecting, carried
-// over to the socket that replaces it (sock_listen_restore). Buffer sizes are
-// left alone on Linux, which reports twice the size set.
+// over to the socket that replaces it (sock_renew_host). Buffer sizes are left
+// alone on Linux, which reports twice the size set.
 static const struct {
     int level, option;
 } sock_carried_options[] = {
@@ -1348,22 +1789,15 @@ static bool sock_listening(struct fd *sock) {
 #endif
 }
 
-// A TCP socket whose wildcard bind was narrowed to loopback and that now
-// connects to another host: an outgoing connection, which net.listen leaves
-// alone. A socket bound to loopback cannot reach other hosts, so a new host
-// socket takes its place, with the options set so far, bound to the address
-// first asked for and the same port.
-static int sock_listen_restore(struct fd *sock) {
-    struct sockaddr_storage name;
-    socklen_t len = sizeof(name);
-    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
-        return errno_map();
-    int fresh = socket(name.ss_family, SOCK_STREAM, 0);
+// Puts a new TCP socket in the place of the host socket, with the options set
+// so far. It is bound to nothing.
+static int sock_renew_host(struct fd *sock, int family) {
+    int fresh = socket(family, SOCK_STREAM, 0);
     if (fresh < 0)
         return errno_map();
     for (size_t i = 0; i < sizeof(sock_carried_options) / sizeof(sock_carried_options[0]); i++) {
         int level = sock_carried_options[i].level, option = sock_carried_options[i].option;
-        if ((level == IPPROTO_IP && name.ss_family != AF_INET) || (level == IPPROTO_IPV6 && name.ss_family != AF_INET6))
+        if ((level == IPPROTO_IP && family != AF_INET) || (level == IPPROTO_IPV6 && family != AF_INET6))
             continue;
         char value[64], fresh_value[64];
         socklen_t value_len = sizeof(value), fresh_len = sizeof(fresh_value);
@@ -1390,6 +1824,22 @@ static int sock_listen_restore(struct fd *sock) {
     if (fd_flags >= 0)
         fcntl(sock->real_fd, F_SETFD, fd_flags);
     poll_real_reattach(sock);
+    return 0;
+}
+
+// A TCP socket whose wildcard bind was narrowed to loopback and that now
+// connects to another host: an outgoing connection, which net.listen leaves
+// alone. A socket bound to loopback cannot reach other hosts, so a new host
+// socket takes its place, with the options set so far, bound to the address
+// first asked for and the same port.
+static int sock_listen_restore(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
+        return errno_map();
+    int err = sock_renew_host(sock, name.ss_family);
+    if (err < 0)
+        return err;
     if (name.ss_family == AF_INET) {
         ((struct sockaddr_in *) &name)->sin_addr.s_addr = htonl(INADDR_ANY);
     } else {
@@ -1435,6 +1885,133 @@ static int sock_disconnect(struct fd *sock) {
     return 0;
 }
 
+#ifdef __APPLE__
+// connect called again for a connection that was under way. Linux waits for
+// it, or answers 0 if it has been made since, which is also how a call
+// restarted after a signal goes on. Darwin answers EALREADY or EISCONN.
+static int sock_connect_again(struct fd *sock, int error) {
+    if (error == EALREADY) {
+        int flags = fcntl(sock->real_fd, F_GETFL);
+        if (flags >= 0 && flags & O_NONBLOCK)
+            return _EALREADY;
+        int err = sock_wait_for(sock, POLLOUT, SO_SNDTIMEO);
+        if (err < 0)
+            return err == _EAGAIN ? _EINPROGRESS : err;
+        int failed = 0;
+        socklen_t len = sizeof(failed);
+        if (getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len) < 0)
+            return errno_map();
+        if (failed != 0) {
+            sock->socket.connecting = false;
+            sock->socket.connect_failed = true;
+            errno = failed;
+            return errno_map();
+        }
+    }
+    sock->socket.connecting = false;
+    return 0;
+}
+#endif
+
+#ifdef __APPLE__
+// Whether a socket of ours listens at this host name.
+static bool unix_name_listens(const struct sockaddr_un *name) {
+    bool listens = false;
+    lock(&unix_bound_lock);
+    struct fd *sock;
+    list_for_each_entry(&unix_bound, sock, socket.unix_bound_link) {
+        struct sockaddr_un bound;
+        if (unix_host_path(bound.sun_path, sizeof(bound.sun_path), sock->socket.unix_id) >= 0 &&
+                strcmp(bound.sun_path, name->sun_path) == 0) {
+            listens = sock_listening(sock);
+            break;
+        }
+    }
+    unlock(&unix_bound_lock);
+    return listens;
+}
+
+// Darwin refuses a Unix connection when the listener's queue is full. On Linux
+// the call waits for room, or says EAGAIN. There is nothing to wait on, so it
+// is tried again from time to time.
+static int unix_connect_host(struct fd *sock, struct sockaddr_un *name, socklen_t len) {
+    long timeout_ms = -1, start_ms = 0;
+    for (useconds_t pause = 1000;; pause = pause < 16000 ? pause * 2 : pause) {
+        int err = connect(sock->real_fd, (struct sockaddr *) name, len);
+        if (err == 0 || errno != ECONNREFUSED || sock->socket.type == SOCK_DGRAM_)
+            return err;
+        if (!unix_name_listens(name)) {
+            errno = ECONNREFUSED;
+            return -1;
+        }
+        if (timeout_ms < 0) {
+            timeout_ms = sock_get_timeout_ms(sock->real_fd, SO_SNDTIMEO);
+            start_ms = monotonic_ms();
+        }
+        int flags = fcntl(sock->real_fd, F_GETFL);
+        errno = 0;
+        if ((flags >= 0 && flags & O_NONBLOCK) || (timeout_ms > 0 && monotonic_ms() - start_ms >= timeout_ms))
+            errno = EAGAIN;
+        else if (sock_wait_over())
+            errno = EINTR;
+        if (errno != 0)
+            return -1;
+        usleep(pause);
+    }
+}
+#endif
+
+// The host's connect for a TCP socket, which may wait for long. A signal ends
+// the wait, but the connection goes on being made, so it must have begun.
+#ifdef __APPLE__
+// Darwin answers EISCONN to a connect both on a socket that is connected and on
+// one whose attempt failed, and has no more use for the latter. Returns 0 if
+// there is a connection, or the error that ended the attempt.
+static int sock_connect_failure(struct fd *sock) {
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) == 0)
+        return 0;
+    int failed = 0;
+    len = sizeof(failed);
+    getsockopt(sock->real_fd, SOL_SOCKET, SO_ERROR, &failed, &len);
+    return failed != 0 ? failed : ECONNABORTED;
+}
+#endif
+
+static int sock_connect_host(struct fd *sock, void *sockaddr, socklen_t len) {
+    int flags = fcntl(sock->real_fd, F_GETFL), err;
+    if (flags < 0 || flags & O_NONBLOCK)
+        return connect(sock->real_fd, sockaddr, len);
+    for (;;) {
+        HOST_WAIT(err, sock_wait_over(), connect(sock->real_fd, sockaddr, len));
+        if (err == 0 || errno != EINTR)
+            return err;
+        fcntl(sock->real_fd, F_SETFL, flags | O_NONBLOCK);
+        err = connect(sock->real_fd, sockaddr, len);
+        int error = errno;
+        fcntl(sock->real_fd, F_SETFL, flags);
+        errno = error;
+#ifdef __APPLE__
+        if (err < 0 && error == EISCONN && (error = sock_connect_failure(sock)) != 0) {
+            errno = error;
+            return -1;
+        }
+#endif
+        if (err == 0 || error == 0 || error == EISCONN)
+            return 0;
+        if (error != EINPROGRESS && error != EALREADY)
+            return err;
+#ifdef __APPLE__
+        sock->socket.connecting = true;
+#endif
+        if (sock_wait_over()) {
+            errno = EINTR;
+            return -1;
+        }
+    }
+}
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1457,6 +2034,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         return err;
     if (unix_type_differs(sock, &sockaddr, sockaddr_len))
         return _EPROTOTYPE;
+    // A Unix socket that lost its peer stays connected on Linux. Darwin would
+    // connect it again, and it would be on the list of pending ones twice.
+    if (sock->socket.domain == AF_LOCAL_ && sock->socket.unix_connected)
+        return _EISCONN;
     // As a firewall rule that rejects: the connection is refused at once.
     if (sock_policy_refuses(&sockaddr, sockaddr_len))
         return _ECONNREFUSED;
@@ -1476,12 +2057,50 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // A listener shut down before (sys_shutdown) is a socket that connects
     // now: poll reports the connection's own state from here on.
     sock->socket.listen_shut = 0;
-    err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+    if (sock_is_tcp(sock))
+        err = sock_connect_host(sock, &sockaddr, sockaddr_len);
+#ifdef __APPLE__
+    else if (sock->socket.domain == AF_LOCAL_)
+        err = unix_connect_host(sock, (struct sockaddr_un *) &sockaddr, sockaddr_len);
+#endif
+    else
+        err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+#ifdef __APPLE__
+    // Darwin has no more use for a TCP socket after a connection that failed.
+    // On Linux it is ready for the next attempt, once the program has been
+    // told of the failure.
+    if (err < 0 && (errno == EINVAL || errno == EISCONN) && sock_is_tcp(sock) &&
+            (sock->socket.connecting || sock->socket.connect_failed)) {
+        int refused = errno;
+        if (sock->socket.connecting) {
+            int failed = sock_connect_failure(sock);
+            if (failed != 0) {
+                sock->socket.connecting = false;
+                sock->socket.connect_failed = true;
+                errno = failed;
+                return errno_map();
+            }
+            errno = refused;
+        } else {
+            err = sock_renew_host(sock, ((struct sockaddr *) &sockaddr)->sa_family);
+            if (err < 0)
+                return err;
+            sock->socket.connect_failed = false;
+            err = sock_connect_host(sock, &sockaddr, sockaddr_len);
+        }
+    }
+#endif
     if (err < 0) {
         int ce = errno;
+#ifdef __APPLE__
+        if (sock->socket.connecting && (ce == EALREADY || ce == EISCONN))
+            return sock_connect_again(sock, ce);
+        sock->socket.connecting = ce == EINTR || ce == EINPROGRESS;
+        sock->socket.connect_failed = !sock->socket.connecting && ce != EISCONN && ce != EALREADY;
+#endif
         // Log connect failures except the routine nonblock in-progress case,
         // so VPN / routing issues are visible in user-shared logs.
-        if (ce != EINPROGRESS && ce != EALREADY) {
+        if (ce != EINPROGRESS && ce != EALREADY && ce != EINTR) {
             printk("NETDIAG connect(pid=%d comm=%.16s fd=%d) errno=%d\n",
                    current->pid, current->comm, sock_fd, ce);
         }
@@ -1495,11 +2114,16 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         return errno_map();
     }
 
+#ifdef __APPLE__
+    sock->socket.connecting = sock->socket.connect_failed = false;
+#endif
+
     // Only connection-oriented sockets have an accept() to pair with;
     // a datagram socket must not see a token ahead of its first datagram.
     if (sock->socket.domain == AF_LOCAL_ &&
             (sock->socket.type == SOCK_STREAM_ || sock->socket.type == SOCK_SEQPACKET_)) {
         fill_cred(&sock->socket.unix_cred);
+        sock->socket.unix_connected = true;
         assert(sock->socket.unix_peer == NULL);
         // Send our token to the other end so accept() can set up the peer
         // pointers; do not wait for it.
@@ -1561,10 +2185,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     int client;
     do {
         sockrestart_begin_listen_wait(sock);
-        errno = 0;
-        client = accept(sock->real_fd,
-                sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
-                sockaddr_addr != 0 ? &sockaddr_len : NULL);
+        client = -1;
+        errno = sock_host_waits(sock) ? sock_host_wait(sock, false, true, SO_RCVTIMEO) : 0;
+        if (errno == 0)
+            client = accept(sock->real_fd,
+                    sockaddr_addr != 0 ? (void *) &sockaddr : NULL,
+                    sockaddr_addr != 0 ? &sockaddr_len : NULL);
         sockrestart_end_listen_wait(sock);
     } while (sockrestart_should_restart_listen_wait() && errno == EINTR);
     if (client < 0) {
@@ -1584,6 +2210,16 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
             ((struct sockaddr *) &sockaddr)->sa_family = AF_LOCAL;
             sockaddr_len = offsetof(struct sockaddr_un, sun_path);
         }
+#ifdef __APPLE__
+        // Nor for a client that is gone again. Linux still has its address;
+        // without any, a server took the answer for a fault of the listener.
+        if (sockaddr_len == 0 && (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_)) {
+            bool six = sock->socket.domain == AF_INET6_;
+            memset(&sockaddr, 0, sizeof(sockaddr));
+            ((struct sockaddr *) &sockaddr)->sa_family = six ? AF_INET6 : AF_INET;
+            sockaddr_len = six ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+        }
+#endif
         int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
         if (err < 0) {
             close(client);
@@ -1594,6 +2230,13 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
             return _EFAULT;
         }
     }
+
+#ifdef __APPLE__
+    // On Linux an accepted socket waits, whatever its listener does.
+    int client_flags = fcntl(client, F_GETFL);
+    if (client_flags >= 0 && client_flags & O_NONBLOCK)
+        fcntl(client, F_SETFL, client_flags & ~O_NONBLOCK);
+#endif
 
     struct fd *client_fd = sock_fd_alloc(client,
             sock->socket.domain, sock->socket.type, sock->socket.protocol);
@@ -1618,6 +2261,7 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
 
     if (client_fd->socket.domain == AF_LOCAL_) {
         fill_cred(&client_fd->socket.unix_cred);
+        client_fd->socket.unix_connected = true;
         if (sock_passcred(sock)) {
             struct sock_kept *kept = sock_kept_get(client_fd, true);
             if (kept != NULL)
@@ -1628,12 +2272,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
         memcpy(client_fd->socket.unix_name, sock->socket.unix_name, sock->socket.unix_name_len);
         uint64_t connect_token;
         // The client writes its token just after its host connect() returns,
-        // so it may not be here yet, and on Darwin the accepted socket
-        // inherits the listener's O_NONBLOCK: wait briefly for it rather than
-        // leave it for the guest to read as data.
+        // so it may not be here yet: wait briefly for it rather than leave it
+        // for the guest to read as data.
         struct pollfd token_poll = {.fd = client_fd->real_fd, .events = POLLIN};
         poll(&token_poll, 1, 1000);
-        ssize_t res = read(client_fd->real_fd, &connect_token, sizeof(connect_token));
+        // (Without waiting: nothing would end that wait.)
+        ssize_t res = recv(client_fd->real_fd, &connect_token, sizeof(connect_token), MSG_DONTWAIT);
         if (res == sizeof(connect_token)) {
             lock(&peer_lock);
             struct fd *peer;
@@ -1788,8 +2432,8 @@ int_t sys_getpeername(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_ad
 
     struct sockaddr_max_ sockaddr;
     int res = getpeername(sock->real_fd, (void *) &sockaddr, &sockaddr_len);
-    if (res < 0)
-        return errno_map();
+    if (res < 0) // Darwin says EINVAL once the connection is over
+        return errno == EINVAL ? _ENOTCONN : errno_map();
     struct sockaddr_max_ name;
     if (unix_peer_name(sock, &name, &sockaddr_len)) {
         if (user_write(sockaddr_addr, &name, sockaddr_buffer_len < sockaddr_len ? sockaddr_buffer_len : sockaddr_len) ||
@@ -1857,6 +2501,8 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
     if (domain == AF_LOCAL_) {
         fill_cred(&sock1->socket.unix_cred);
         fill_cred(&sock2->socket.unix_cred);
+        sock1->socket.unix_connected = sock2->socket.unix_connected =
+            sock1->socket.type != SOCK_DGRAM_;
         lock(&peer_lock);
         sock1->socket.unix_peer = sock2;
         sock2->socket.unix_peer = sock1;
@@ -1941,7 +2587,8 @@ static size_t send_gather(const struct send_vec *v, unsigned n, unsigned *i, uin
     return done;
 }
 
-static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int flags, void *name, socklen_t name_len);
+static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int real_flags, dword_t flags,
+        void *name, socklen_t name_len);
 
 int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, dword_t sockaddr_len) {
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1963,7 +2610,8 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
     if (real_flags < 0)
         return _EINVAL;
     struct sockaddr_max_ sockaddr;
-    if (sockaddr_addr && sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_) {
+    if (sockaddr_addr && (sock_is_records(sock) ||
+            (sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_))) {
         // A connection has its peer: the address must be there to read and is
         // not looked at.
         if (sockaddr_len > sizeof(sockaddr))
@@ -2004,12 +2652,8 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
             err = _EFAULT;
             break;
         }
-        ssize_t res;
-        long since = 0;
-        do {
-            res = host_sendto(sock, buffer, got, real_flags,
-                    sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
-        } while (res < 0 && sock_send_again(sock, flags, &since));
+        ssize_t res = host_sendto(sock, buffer, got, real_flags, flags,
+                sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
         if (res < 0) {
             if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
                 errno = ECONNREFUSED;
@@ -2125,17 +2769,49 @@ static void receive_ends(struct fd *sock, bool counted) {
         atomic_fetch_add(&sock->async_reads[1], 1);
     errno = saved;
 }
+// MSG_TRUNC asks for the length of a datagram that does not fit, which Darwin's
+// receives do not tell: the length of the next one, or 0.
+static ssize_t datagram_length(struct fd *sock, int flags) {
+#ifdef __APPLE__
+    int length = 0;
+    socklen_t len = sizeof(length);
+    if (flags & MSG_TRUNC && (sock->socket.type == SOCK_DGRAM_ || sock->socket.type == SOCK_RAW_) &&
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_NREAD, &length, &len) == 0)
+        return length;
+#else
+    (void) sock, (void) flags;
+#endif
+    return 0;
+}
+
+// A TCP receive with MSG_TRUNC throws the bytes away: the guest's buffer stays
+// as it is, and a Linux host leaves ours unwritten too.
+static bool receive_discards(struct fd *sock, dword_t flags) {
+    return (flags & MSG_TRUNC_) && sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_;
+}
+
 static ssize_t host_recvfrom(struct fd *sock, void *buffer, size_t size, int flags, void *addr, socklen_t *len) {
+    ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
-    ssize_t res = recvfrom(sock->real_fd, buffer, size, flags, addr, len);
+    ssize_t res;
+    if (sock_is_records(sock)) {
+        struct iovec to = {buffer, size};
+        struct msghdr msg = {.msg_name = addr, .msg_namelen = len != NULL ? *len : 0, .msg_iov = &to, .msg_iovlen = 1};
+        res = record_receive(sock, &msg, flags);
+        if (len != NULL)
+            *len = msg.msg_namelen;
+    } else {
+        res = recvfrom(sock->real_fd, buffer, size, flags, addr, len);
+    }
     receive_ends(sock, counted);
-    return res;
+    return res >= 0 && (size_t) res == size && whole > res ? whole : res;
 }
 static ssize_t host_recvmsg(struct fd *sock, struct msghdr *msg, int flags) {
+    ssize_t whole = datagram_length(sock, flags);
     bool counted = receive_begins(sock);
-    ssize_t res = recvmsg(sock->real_fd, msg, flags);
+    ssize_t res = sock_is_records(sock) ? record_receive(sock, msg, flags) : recvmsg(sock->real_fd, msg, flags);
     receive_ends(sock, counted);
-    return res;
+    return res >= 0 && msg->msg_flags & MSG_TRUNC && whole > res ? whole : res;
 }
 
 static int sock_wait_readable(struct fd *sock) {
@@ -2175,6 +2851,9 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _EAGAIN;
 #endif
 
+    // The most that Linux gives at once; Darwin refuses to be asked for more.
+    if (len > 0x7ffff000)
+        len = 0x7ffff000;
     char *buffer = malloc(len);
     if (len != 0 && buffer == NULL)
         return _ENOMEM;
@@ -2258,7 +2937,9 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return _ENETDOWN;
     }
 
-    if (res > 0 && user_write(buffer_addr, buffer, (size_t) res)) {
+    // With MSG_TRUNC the length may be more than there was room for.
+    if (res > 0 && !receive_discards(sock, flags) &&
+            user_write(buffer_addr, buffer, (size_t) res < len ? (size_t) res : len)) {
         free(buffer);
         return _EFAULT;
     }
@@ -2490,13 +3171,6 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
 
 #define DEFAULT_TCP_CONGESTION "cubic"
 
-#if defined(__APPLE__)
-static bool sock_is_tcp(struct fd *sock) {
-    return sock->socket.type == SOCK_STREAM_ &&
-        (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_);
-}
-#endif
-
 int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_addr, dword_t value_len) {
     STRACE("setsockopt(%d, %d, %d, 0x%x, %d)", sock_fd, level, option, value_addr, value_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -2681,10 +3355,27 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         memcpy(value, &size, sizeof(size));
         value_len = sizeof(size);
     }
+    // Darwin keeps this time as hundredths of a second in 16 bits.
+    struct linger linger;
+    if (level == SOL_SOCKET_ && option == SO_LINGER_ && value_len >= sizeof(linger)) {
+        memcpy(&linger, value, sizeof(linger));
+        if (linger.l_linger < 0 || linger.l_linger > INT16_MAX / 100)
+            linger.l_linger = INT16_MAX / 100;
+        memcpy(value, &linger, sizeof(linger));
+    }
 #endif
     int err = setsockopt(sock->real_fd, real_level, real_opt, value, value_len);
     if (err < 0)
         ret = errno_map();
+#ifdef __APPLE__
+    // Darwin takes no option for a connection that is over, which a server
+    // sees when its client was faster: Linux does, and programs count on it.
+    if (ret == _EINVAL && sock_is_tcp(sock)) {
+        struct pollfd over = {.fd = sock->real_fd, .events = POLLIN};
+        if (poll(&over, 1, 0) > 0 && over.revents & (POLLHUP | POLLERR))
+            ret = 0;
+    }
+#endif
 
 out:
     free(value);
@@ -3121,9 +3812,10 @@ static bool scm_wants_creds(struct fd *sock) {
     return wants;
 }
 
-// sendto on the host, with the sender's credentials if the receiver wants
-// them. Without room for them the message goes all the same.
-static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int flags, void *name, socklen_t name_len) {
+// host_send, with the sender's credentials if the receiver wants them. Without
+// room for them the message goes all the same.
+static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int real_flags, dword_t flags,
+        void *name, socklen_t name_len) {
     struct scm *scm = scm_wants_creds(sock) ? scm_new(0) : NULL;
     if (scm != NULL) {
         scm_sweep();
@@ -3133,7 +3825,7 @@ static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int fl
         int carrier;
         if (scm_attach(sock, scm, &msg, control, &carrier) == 0) {
             uint64_t id = scm->id;
-            ssize_t res = sendmsg(sock->real_fd, &msg, flags);
+            ssize_t res = host_sendmsg(sock, &msg, real_flags, flags);
             int err = errno;
             if (res < 0)
                 scm_not_sent(scm, carrier);
@@ -3144,7 +3836,7 @@ static ssize_t host_sendto(struct fd *sock, const void *buf, size_t size, int fl
         }
         scm_free(scm);
     }
-    return sendto(sock->real_fd, buf, size, flags, name, name_len);
+    return host_send(sock, buf, size, real_flags, flags, name, name_len);
 }
 
 int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
@@ -3183,7 +3875,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         return _EMSGSIZE;
     if (msg_fake.msg_iovlen != 0 && msg_fake.msg_iov == 0)
         return _EFAULT;
-    if (sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_)
+    if (sock_is_records(sock) || (sock->socket.type == SOCK_STREAM_ && sock->socket.domain != AF_LOCAL_))
         msg_fake.msg_name = 0; // the connection has its peer
 
     // msg_name
@@ -3357,11 +4049,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (real_flags < 0)
         goto out_free_scm;
 
-    ssize_t sent;
-    long since = 0;
-    do {
-        sent = sendmsg(sock->real_fd, &msg, real_flags);
-    } while (sent < 0 && sock_send_again(sock, flags, &since));
+    ssize_t sent = host_sendmsg(sock, &msg, real_flags, flags);
     if (sent < 0) {
         if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
             errno = ECONNREFUSED;
@@ -3380,7 +4068,7 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         size_t next = send_gather(vec, msg_fake.msg_iovlen, &vec_i, &vec_in, send_buf, chunk, &faulted);
         if (next == 0)
             break;
-        ssize_t res = send(sock->real_fd, send_buf, next, real_flags);
+        ssize_t res = host_send(sock, send_buf, next, real_flags, flags, NULL, 0);
         if (res < 0)
             break;
         done += (size_t) res;
@@ -3583,7 +4271,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     // msg_iovec (changed)
     // copy as many bytes as were received, according to the return value
     size_t n = res;
-    if (res < 0)
+    if (res < 0 || receive_discards(sock, flags))
         n = 0;
     for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
         size_t chunk_size = msg_iov[i].iov_len;
@@ -3622,7 +4310,11 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
             if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
                 continue;
+            // Of a message that was cut, no more than what came.
+            size_t came = (size_t) ((char *) msg.msg_control + msg.msg_controllen - (char *) CMSG_DATA(cmsg));
             size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            if (count > came / sizeof(int))
+                count = came / sizeof(int);
             for (size_t i = 0; i < count; i++) {
                 int host_fd;
                 memcpy(&host_fd, CMSG_DATA(cmsg) + i * sizeof(int), sizeof(int));
@@ -3888,13 +4580,24 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
     if (fd_is_netlink_stub(fd)) return netlink_receive(fd, buf, size, 0);
     if (sock_revoked(fd))
         return _ENETDOWN;
+    if (size == 0)
+        return 0;
     int err;
     int eintr_count = 0;
     for (;;) {
-        bool counted = receive_begins(fd);
-        ssize_t res = read(fd->real_fd, buf, size);
-        receive_ends(fd, counted);
+        ssize_t res = host_recvfrom(fd, buf, size, MSG_DONTWAIT, NULL, NULL);
         if (res >= 0) { err = (int)res; break; }
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) && sock_host_waits(fd)) {
+            if (sock_read_shut(fd)) {
+                err = 0;
+                break;
+            }
+            errno = sock_host_wait(fd, false, false, SO_RCVTIMEO);
+            if (errno == 0 && sock_revoked(fd))
+                return _ENETDOWN;
+            if (errno == 0)
+                continue;
+        }
         if (errno != EINTR) { err = errno_map(); break; }
         eintr_count++;
         // EINTR: only surface to guest if there is actually a pending signal
@@ -3927,11 +4630,9 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
         return _EPERM;
     int err;
     int eintr_count = 0;
-    long since = 0;
     for (;;) {
-        ssize_t res = scm_wants_creds(fd) ? host_sendto(fd, buf, size, 0, NULL, 0) : write(fd->real_fd, buf, size);
+        ssize_t res = host_sendto(fd, buf, size, 0, 0, NULL, 0);
         if (res >= 0) { err = (int)res; break; }
-        if (sock_send_again(fd, 0, &since)) continue;
         if (errno == EAGAIN) fd->async_full = true;
         sock_send_unconnected(fd);
         if (errno != EINTR) { err = errno_map(); break; }
@@ -3971,6 +4672,8 @@ static int sock_close(struct fd *fd) {
     list_init(&gone);
     struct scm *scm, *tmp;
     lock(&peer_lock);
+    if (sock_is_records(fd) && fd->fs_data != NULL)
+        record_close(fd);
     struct fd *peer = fd->socket.unix_peer;
     if (peer != NULL)
         peer->socket.unix_peer = NULL;
@@ -4083,6 +4786,20 @@ static int sock_ioctl(struct fd *fd, int cmd, void *arg) {
         *(int_t *) arg = mark;
         return 0;
     }
+    if (cmd == FIONREAD_ && sock_is_records(fd)) {
+        int waiting = record_waiting(fd);
+        if (waiting < 0)
+            return waiting;
+        *(int_t *) arg = waiting;
+        return 0;
+    }
+#ifdef __APPLE__
+    // The next datagram, as on Linux. Darwin counts all that are waiting.
+    if (cmd == FIONREAD_ && sock_is_message_socket(fd)) {
+        *(int_t *) arg = (int_t) datagram_length(fd, MSG_TRUNC);
+        return 0;
+    }
+#endif
     if (cmd == SIOCOUTQ_) {
         int queued = 0;
 #if defined(__APPLE__)

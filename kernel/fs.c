@@ -243,9 +243,8 @@ static struct fd *reopen_fd(struct fd *old, int flags) {
     return tmpfs_reopen(old, flags);
 }
 
-// /proc/self/fd/N names the open file itself: one without a path, which
-// reading the link could not find again, is opened from its descriptor.
-static struct fd *reopen_own_fd(const char *path, int flags) {
+// The descriptor of this process that path, /proc/self/fd/N, names, or NULL.
+static struct fd *own_fd_named(const char *path) {
     int n, end = 0;
     if ((sscanf(path, "/proc/self/fd/%d%n", &n, &end) != 1 || path[end] != '\0') &&
             (sscanf(path, "/dev/fd/%d%n", &n, &end) != 1 || path[end] != '\0')) {
@@ -253,9 +252,18 @@ static struct fd *reopen_own_fd(const char *path, int flags) {
         if (sscanf(path, "/proc/%d/fd/%d%n", &pid, &n, &end) != 2 || path[end] != '\0' || pid != current->tgid)
             return NULL;
     }
+    return f_get_retained(n);
+}
+
+// /proc/self/fd/N names the open file itself: one without a path, which
+// reading the link could not find again, is opened from its descriptor.
+static struct fd *reopen_own_fd(const char *path, int flags) {
     if (flags & O_NOFOLLOW_)
         return NULL;
-    struct fd *old FD_REF = f_get_retained(n);
+    struct fd *old FD_REF = own_fd_named(path);
+    // A link opened itself (O_PATH with O_NOFOLLOW) is not followed further.
+    if (old != NULL && S_ISLNK(old->type) && !(flags & O_PATH_))
+        return ERR_PTR(_ELOOP);
     return old == NULL ? NULL : reopen_fd(old, flags);
 }
 
@@ -270,6 +278,19 @@ static struct fd *reopen_linked_fd(int flags) {
     return fd == NULL ? ERR_PTR(_ENXIO) : fd;
 }
 
+// Hands a file just opened to the program.
+static fd_t open_install(struct fd *fd, dword_t flags) {
+    if (!(flags & O_PATH_)) {
+        fd->fsnotify_flags |= FSNOTIFY_FD_OPENED;
+        if (fsnotify_active()) {
+            fsnotify_fd_event(fd, IN_OPEN_);
+            if (fd->fsnotify_flags & FSNOTIFY_FD_TRUNCATED)
+                fsnotify_fd_event(fd, IN_MODIFY_);
+        }
+    }
+    return f_install(fd, flags);
+}
+
 static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, const struct open_walk *how) {
     char path[MAX_PATH];
     int path_err = user_read_path(path_addr, path, sizeof(path));
@@ -277,7 +298,7 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
         return path_err;
     STRACE("openat(%d, \"%s\", 0x%x, 0x%x)", at_f, path, flags, mode);
 
-    if (flags & O_CREAT_)
+    if (flags & (O_CREAT_ | O_TMPFILE_BIT_))
         apply_umask(&mode);
 
     struct fd *at FD_REF = at_fd(at_f, how != NULL && (how->in_root || (how->flags & N_BENEATH)) ? "" : path);
@@ -298,15 +319,7 @@ static fd_t do_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode, 
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);
     }
-    if (!(flags & O_PATH_)) {
-        fd->fsnotify_flags |= FSNOTIFY_FD_OPENED;
-        if (fsnotify_active()) {
-            fsnotify_fd_event(fd, IN_OPEN_);
-            if (fd->fsnotify_flags & FSNOTIFY_FD_TRUNCATED)
-                fsnotify_fd_event(fd, IN_MODIFY_);
-        }
-    }
-    return f_install(fd, flags);
+    return open_install(fd, flags);
 }
 
 fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
@@ -335,7 +348,6 @@ struct open_how_ {
 #define VALID_OPEN_FLAGS_ (O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_NOCTTY_ | O_TRUNC_ | O_APPEND_ | O_NONBLOCK_ | \
         O_DIRECTORY_ | O_NOFOLLOW_ | O_DIRECT_ | O_LARGEFILE_ | O_NOATIME_ | O_CLOEXEC_ | O_PATH_ | \
         (1 << 12) | (1 << 13) | (1 << 20) | (1 << 22))
-#define O_TMPFILE_BIT_ (1 << 22)
 
 fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
     STRACE("openat2(%d, %#x, %#x, %#zx)", at_f, path_addr, how_addr, size);
@@ -374,6 +386,100 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, size_t size) {
         .in_root = how.resolve & RESOLVE_IN_ROOT_,
     };
     return do_openat(at_f, path_addr, (dword_t) how.flags, (mode_t_) how.mode, &walk);
+}
+
+// File handles: name_to_handle_at gives a file a name of bytes that stays good
+// when it is moved, and that open_by_handle_at, for root only, opens. Only for
+// file systems on which an inode number with its key is one file for good.
+#define MAX_HANDLE_SZ_ 128
+#define HANDLE_FILE_ 1    // handle_data
+#define HANDLE_ID_ONLY_ 2 // the same, to compare only (AT_HANDLE_FID)
+#define AT_HANDLE_MNT_ID_UNIQUE_ 0x001
+#define AT_HANDLE_CONNECTABLE_ 0x002
+#define AT_HANDLE_FID_ 0x200
+
+struct handle_head {
+    dword_t bytes;
+    int_t type;
+};
+struct handle_data {
+    uint64_t inode, key;
+};
+
+int_t sys_name_to_handle_at(fd_t at_f, addr_t path_addr, addr_t handle_addr, addr_t mount_id_addr, int_t flags) {
+    if ((flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH_ | AT_HANDLE_MNT_ID_UNIQUE_ | AT_HANDLE_CONNECTABLE_ | AT_HANDLE_FID_)) ||
+            ((flags & AT_HANDLE_FID_) && (flags & AT_HANDLE_CONNECTABLE_)))
+        return _EINVAL;
+    char path[MAX_PATH];
+    int err = user_read_path(path_addr, path, sizeof(path));
+    if (err < 0)
+        return err;
+    STRACE("name_to_handle_at(%d, \"%s\", %#x, %#x, %#x)", at_f, path, handle_addr, mount_id_addr, flags);
+    struct fd *at FD_REF = at_fd(at_f, path);
+    if (at == NULL)
+        return _EBADF;
+    struct fd *file FD_REF = NULL;
+    if (path[0] == '\0' && (flags & AT_EMPTY_PATH_)) {
+        file = at == AT_PWD ? generic_open(".", O_PATH_, 0) : fd_retain(at);
+    } else {
+        file = generic_openat(at, path, O_PATH_ | (flags & AT_SYMLINK_FOLLOW_ ? 0 : O_NOFOLLOW_), 0);
+    }
+    if (IS_ERR(file)) {
+        err = PTR_ERR(file);
+        file = NULL;
+        return err;
+    }
+    struct handle_data data = {.inode = file->inode != NULL ? file->inode->number : 0};
+    err = fd_handle_key(file, &data.key);
+    // One only to compare needs no way back to the file.
+    if (err == _EOPNOTSUPP && (flags & AT_HANDLE_FID_) && file->inode != NULL)
+        err = 0;
+    if (err < 0)
+        return err;
+    struct handle_head head;
+    if (user_get(handle_addr, head))
+        return _EFAULT;
+    if (head.bytes > MAX_HANDLE_SZ_)
+        return _EINVAL;
+    bool fits = head.bytes >= sizeof(data);
+    head.bytes = sizeof(data);
+    head.type = flags & AT_HANDLE_FID_ ? HANDLE_ID_ONLY_ : HANDLE_FILE_;
+    uint64_t mount_id = fd_mount(file)->id;
+    int_t short_id = (int_t) mount_id;
+    if (flags & AT_HANDLE_MNT_ID_UNIQUE_ ? user_put(mount_id_addr, mount_id) : user_put(mount_id_addr, short_id))
+        return _EFAULT;
+    if (user_put(handle_addr, head) || (fits && user_write(handle_addr + sizeof(head), &data, sizeof(data))))
+        return _EFAULT;
+    return fits ? 0 : _EOVERFLOW;
+}
+
+fd_t sys_open_by_handle_at(fd_t mount_f, addr_t handle_addr, dword_t flags) {
+    STRACE("open_by_handle_at(%d, %#x, %#x)", mount_f, handle_addr, flags);
+    struct handle_head head;
+    if (user_get(handle_addr, head))
+        return _EFAULT;
+    if (head.bytes == 0 || head.bytes > MAX_HANDLE_SZ_)
+        return _EINVAL;
+    struct fd *at FD_REF = at_fd(mount_f, "");
+    if (at == NULL)
+        return _EBADF;
+    // A handle can be guessed, and leads past the permissions of every
+    // directory on the way.
+    if (!fs_superuser() || !(task_cap_effective(current) >> CAP_DAC_READ_SEARCH_ & 1))
+        return _EPERM;
+    struct handle_data data;
+    if (head.type != HANDLE_FILE_ || head.bytes != sizeof(data))
+        return _ESTALE;
+    if (user_read(handle_addr + sizeof(head), &data, sizeof(data)))
+        return _EFAULT;
+    struct fd *in FD_REF = at == AT_PWD ? generic_open(".", O_PATH_, 0) : fd_retain(at);
+    if (IS_ERR(in)) {
+        int err = PTR_ERR(in);
+        in = NULL;
+        return err;
+    }
+    struct fd *fd = generic_open_handle(in, (ino_t) data.inode, data.key, (int) flags);
+    return IS_ERR(fd) ? PTR_ERR(fd) : open_install(fd, flags);
 }
 
 #define MFD_CLOEXEC_ 0x0001U
@@ -438,7 +544,6 @@ dword_t sys_readlink(addr_t path_addr, addr_t buf_addr, dword_t bufsize) {
     return sys_readlinkat(AT_FDCWD_, path_addr, buf_addr, bufsize);
 }
 
-#define AT_SYMLINK_FOLLOW_ 0x400
 dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr, dword_t flags) {
     if (flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH_))
         return _EINVAL;
@@ -461,10 +566,19 @@ dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_add
     if ((flags & AT_EMPTY_PATH_) && src[0] == '\0') {
         if (src_at == AT_PWD || S_ISDIR(src_at->type))
             return _EPERM;
+        if (tmpfs_is_nameless(src_at))
+            return generic_link_open(src_at, dst_at, dst);
         int err = generic_getpath(src_at, src);
         if (err < 0)
             return err;
         return generic_linkat(AT_PWD, src, dst_at, dst, false);
+    }
+    // The link of a descriptor in /proc, how a file made with O_TMPFILE gets
+    // its name.
+    if (flags & AT_SYMLINK_FOLLOW_) {
+        struct fd *own FD_REF = own_fd_named(src);
+        if (own != NULL && tmpfs_is_nameless(own))
+            return generic_link_open(own, dst_at, dst);
     }
     return generic_linkat(src_at, src, dst_at, dst, flags & AT_SYMLINK_FOLLOW_);
 }
@@ -561,9 +675,23 @@ dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     return sys_mknodat(AT_FDCWD_, path_addr, mode, dev);
 }
 
-static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
+// Opened by path, a file knows how: its flags are the open's. The others, such
+// as pipes and sockets, tell by themselves.
+int fd_rw_allowed(struct fd *fd, bool write) {
     if (fd->flags & O_PATH_)
         return _EBADF;
+    if (fd->mount == NULL || is_adhoc_fd(fd))
+        return 0;
+    int mode = fd->flags & O_ACCMODE_;
+    return mode == O_RDWR_ || mode == (write ? O_WRONLY_ : O_RDONLY_) ? 0 : _EBADF;
+}
+
+// The error of a descriptor that has no such operation.
+static int fd_no_rw(struct fd *fd) {
+    return fd->ops->access == O_RDWR_ || (fd->mount != NULL && !is_adhoc_fd(fd)) ? _EINVAL : _EBADF;
+}
+
+static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
     if (S_ISDIR(fd->type))
         return _EISDIR;
 
@@ -576,7 +704,7 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
     } else {
-        return _EBADF;
+        return fd_no_rw(fd);
     }
 
     if (res >= 0) {
@@ -595,8 +723,6 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
 #define MAX_RW_COUNT_ 0x7ffff000u
 
 static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
-    if (fd->flags & O_PATH_)
-        return _EBADF;
     ssize_t res;
     if (fd->ops->write) {
         res = fd->ops->write(fd, buf, size);
@@ -606,7 +732,7 @@ static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
             fd->ops->lseek(fd, res, LSEEK_CUR);
         }
     } else {
-        return _EBADF;
+        return fd_no_rw(fd);
     }
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_MODIFY_);
@@ -662,6 +788,10 @@ struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
 }
 
 static ssize_t fd_pwrite_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
+#ifdef __APPLE__
+    if (realfs_appends(fd))
+        return realfs_append(fd, buf, size);
+#endif
     if (fd->ops->pwrite)
         return fd->ops->pwrite(fd, buf, size, off);
     if (!fd->ops->lseek || !fd->ops->write)
@@ -727,23 +857,52 @@ static size_t iov_accessible(struct iov_cursor c, size_t max, bool guest_writes)
 }
 
 // Copies n bytes between buf and the guest at the cursor and moves it on.
-static int iov_copy(struct iov_cursor *c, char *buf, size_t n, bool to_guest) {
-    while (n > 0 && c->i < c->count) {
+// Returns how many there were before a page that cannot be accessed after all
+// (one past the end of a mapped file).
+static size_t iov_copy(struct iov_cursor *c, char *buf, size_t n, bool to_guest) {
+    size_t done = 0;
+    bool by_page = false;
+    while (done < n && c->i < c->count) {
         size_t len = c->iov[c->i].len - c->in;
-        if (len > n)
-            len = n;
+        if (len > n - done)
+            len = n - done;
         addr_t addr = c->iov[c->i].base + c->in;
-        if (len > 0 && (to_guest ? user_write(addr, buf, len) : user_read(addr, buf, len)))
-            return _EFAULT;
-        buf += len;
-        n -= len;
+        size_t in_page = PAGE_SIZE - PGOFFSET(addr);
+        if (by_page && len > in_page)
+            len = in_page;
+        if (len > 0 && (to_guest ? user_write(addr, buf + done, len) : user_read(addr, buf + done, len))) {
+            if (by_page || len <= in_page)
+                break;
+            by_page = true;
+            continue;
+        }
+        done += len;
         c->in += len;
         if (c->in == c->iov[c->i].len) {
             c->i++;
             c->in = 0;
         }
     }
-    return 0;
+    return done;
+}
+
+// What a read into a buffer that is not there gives, where Linux does not
+// come to look at the buffer: nothing at the end of a file, EAGAIN from an
+// empty pipe or socket that does not wait. EFAULT otherwise.
+static ssize_t read_nowhere(struct fd *fd, bool positional, off_t_ off) {
+    if (S_ISREG(fd->type) && (fd->ops->pread != NULL || positional)) {
+        char byte;
+        lock(&fd->lock);
+        if (!positional && fd->ops->lseek != NULL)
+            off = fd->ops->lseek(fd, 0, LSEEK_CUR);
+        ssize_t res = off < 0 ? off : fd_pread_buf(fd, &byte, 1, off);
+        unlock(&fd->lock);
+        return res > 0 ? _EFAULT : res;
+    }
+    if (!positional && fd->ops->poll != NULL && (fd_getflags(fd) & O_NONBLOCK_) &&
+            !(fd->ops->poll(fd) & (POLL_READ | POLL_ERR | POLL_HUP)))
+        return _EAGAIN;
+    return _EFAULT;
 }
 
 // A file or a memory device hands over all it is asked for, so a read goes
@@ -807,6 +966,9 @@ static ssize_t rw_call_plain(struct fd *fd, char *buf, size_t size, bool write, 
 }
 
 ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+    int err = fd_rw_allowed(fd, write);
+    if (err < 0)
+        return err;
     if (write && size > 0)
         fd_priv_written(fd);
     ssize_t res = rw_call_plain(fd, buf, size, write, positional, off);
@@ -818,10 +980,11 @@ ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool position
 // read, readv, pread, preadv and their writing counterparts.
 static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, bool write,
                             bool positional, off_t_ off) {
-    if (positional && (fd->flags & O_PATH_))
-        return _EBADF;
-    if (positional && off < 0)
-        return _EINVAL;
+    if (positional && !(fd->flags & O_PATH_) && S_ISFIFO(fd->type))
+        return _ESPIPE;
+    int err = fd_rw_allowed(fd, write);
+    if (err < 0)
+        return err;
     size_t total = 0;
     for (unsigned i = 0; i < count && total < MAX_RW_COUNT_; i++)
         total += iov[i].len;
@@ -832,6 +995,10 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
     if (one && total > RW_MESSAGE_MAX_)
         return _EMSGSIZE;
     size_t limit = write && !positional && (fd->flags & O_APPEND_) && S_ISREG(fd->type) ? RW_APPEND_CHUNK_ : RW_CHUNK_;
+    // No more than its size comes out of a pipe at once: the rest of a large
+    // buffer need not be looked at for each of many small pieces.
+    if (!write && total > PAGE_SIZE && fd_pipe(fd) != NULL)
+        limit = (size_t) pipe_get_capacity(fd_pipe(fd));
     size_t chunk = total < limit || one ? total : limit;
     char *buf = malloc(chunk ? chunk : 1);
     if (buf == NULL)
@@ -852,12 +1019,15 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
             // A descriptor error comes before the fault, as on Linux.
             res = done > 0 ? 0 : rw_call(fd, buf, 0, write, positional, off);
             if (res >= 0)
-                res = _EFAULT;
+                res = write || done > 0 ? _EFAULT : read_nowhere(fd, positional, off);
             break;
         }
-        if (write && iov_copy(&c, buf, ok, false) < 0) {
-            res = _EFAULT;
-            break;
+        if (write && ok > 0) {
+            ok = iov_copy(&c, buf, ok, false);
+            if (ok == 0 || (one && ok < want)) {
+                res = _EFAULT;
+                break;
+            }
         }
         ssize_t r = rw_call(fd, buf, ok, write, positional, off + (off_t_) done);
         if (r < 0) {
@@ -866,9 +1036,19 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
         }
         if ((size_t) r > ok)
             r = (ssize_t) ok;
-        if (!write && r > 0 && iov_copy(&c, buf, (size_t) r, true) < 0) {
-            res = _EFAULT;
-            break;
+        if (!write && r > 0) {
+            size_t taken = iov_copy(&c, buf, (size_t) r, true);
+            if (taken < (size_t) r) {
+                // The position moves by what was handed over.
+                if (!positional && S_ISREG(fd->type) && fd->ops->lseek != NULL) {
+                    lock(&fd->lock);
+                    fd->ops->lseek(fd, (off_t_) taken - r, LSEEK_CUR);
+                    unlock(&fd->lock);
+                }
+                done += taken;
+                res = _EFAULT;
+                break;
+            }
         }
         done += (size_t) r;
         if ((size_t) r < ok || ok < want || !repeats)
@@ -884,6 +1064,8 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
 // another thread may close the descriptor while this one is blocked in it.
 static ssize_t rw_vector(fd_t fd_no, struct iovec_ *iov, unsigned count, bool write,
                          bool positional, off_t_ off) {
+    if (positional && off < 0)
+        return _EINVAL;
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
@@ -894,6 +1076,8 @@ static ssize_t rw_vector(fd_t fd_no, struct iovec_ *iov, unsigned count, bool wr
 
 static ssize_t rw_guest_vector(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, bool write,
                                bool positional, off_t_ off) {
+    if (positional && off < 0)
+        return _EINVAL;
     struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
     if (IS_ERR(iovec))
         return PTR_ERR(iovec);
@@ -950,8 +1134,10 @@ dword_t sys__llseek(fd_t f, dword_t off_high, dword_t off_low, addr_t res_addr, 
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     off_t_ off = ((qword_t) off_high << 32) | off_low;
     STRACE("llseek(%d, %lu, %#x, %d)", f, off, res_addr, whence);
@@ -969,8 +1155,10 @@ dword_t sys_lseek(fd_t f, dword_t off, dword_t whence) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     off_t res = fd->ops->lseek(fd, off, whence);
     unlock(&fd->lock);
@@ -985,8 +1173,10 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!fd->ops->lseek)
-        return _ESPIPE;
+        return fd->ops->stays ? 0 : _ESPIPE;
     lock(&fd->lock);
     STRACE("lseek64(%d, %lld, %d)", f, (long long)off, whence);
     off_t_ res = fd->ops->lseek(fd, off, whence);
@@ -995,25 +1185,38 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
     return res;
 }
 
+// The flags of preadv2 and pwritev2 that are understood. RWF_HIPRI asks for
+// nothing that can be seen.
+#define RWF_HIPRI_ 1
+#define RWF_DSYNC_ 2
+#define RWF_SYNC_ 4
+#define RWF_KNOWN_ (RWF_HIPRI_ | RWF_DSYNC_ | RWF_SYNC_)
+
 dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
     // The kernel ABI is (fd, iov, count, pos_l, pos_h, flags); on a 64-bit
     // guest pos_l is the whole offset and pos_h is ignored. Reading flags from
     // the pos_h slot rejected libc's pwritev2(..., -1, 0) (pos_h = -1).
     (void) off_high;
     STRACE("pwritev2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
-    if (flags != 0)
+    if (flags & ~RWF_KNOWN_)
         return _EOPNOTSUPP;
     // Offset -1 means the current file position, as writev (Bun writes pipes
     // and stdout this way; positional writes there failed with EINVAL).
-    if (off == -1)
-        return sys_writev(fd_no, iovec_addr, iovec_count);
-    return sys_pwritev(fd_no, iovec_addr, iovec_count, off);
+    sdword_t written = off == -1 ? sys_writev(fd_no, iovec_addr, iovec_count) :
+        sys_pwritev(fd_no, iovec_addr, iovec_count, off);
+    if (written > 0 && (flags & (RWF_DSYNC_ | RWF_SYNC_))) {
+        // Pipes and the like have nothing to write out.
+        int err = sys_fsync(fd_no);
+        if (err < 0 && err != _EINVAL)
+            return err;
+    }
+    return written;
 }
 
 dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
     (void) off_high; // see sys_pwritev2
     STRACE("preadv2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
-    if (flags != 0)
+    if (flags & ~RWF_KNOWN_)
         return _EOPNOTSUPP;
     // Offset -1 means the current file position, as readv.
     if (off == -1)
@@ -1524,6 +1727,9 @@ dword_t sys_fstatfs_arm64(fd_t f, addr_t buf_addr) {
 #endif
 
 dword_t sys_flock(fd_t f, dword_t operation) {
+    dword_t want = operation & ~LOCK_NB_;
+    if (want != LOCK_SH_ && want != LOCK_EX_ && want != LOCK_UN_)
+        return _EINVAL;
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
@@ -1582,10 +1788,11 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
     const char *target = path[0] == '\0' && (flags & AT_EMPTY_PATH_) ? "." : path;
     // As on Linux: the owner (or root) may set any times; anyone with write
-    // permission may set them to the current time.
+    // permission may set both to the current time.
+    now = now || (atime.tv_nsec == UTIME_NOW_ && mtime.tv_nsec == UTIME_NOW_);
+    if (now)
+        atime.tv_nsec = mtime.tv_nsec = UTIME_NOW_;
     if (!fs_superuser()) {
-        now = now || ((atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
-                (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_));
         struct statbuf stat;
         int err = by_fd ? at->mount->fs->fstat(at, &stat) : generic_statat(at, target, &stat, follow_links);
         if (err < 0)
@@ -1612,6 +1819,10 @@ dword_t sys_utimensat(fd_t at_f, addr_t path_addr, addr_t times_addr, dword_t fl
         struct timespec_ times[2];
         if (user_get(times_addr, times))
             return _EFAULT;
+        for (int i = 0; i < 2; i++) {
+            if ((uint64_t) times[i].nsec >= 1000000000 && times[i].nsec != UTIME_NOW_ && times[i].nsec != UTIME_OMIT_)
+                return _EINVAL;
+        }
         atime = convert_timespec(times[0]);
         mtime = convert_timespec(times[1]);
     }
@@ -1627,6 +1838,8 @@ dword_t sys_utimes(addr_t path_addr, addr_t times_addr) {
         struct timeval_ times[2];
         if (user_get(times_addr, times))
             return _EFAULT;
+        if ((uint64_t) times[0].usec >= 1000000 || (uint64_t) times[1].usec >= 1000000)
+            return _EINVAL;
         atime = convert_timeval(times[0]);
         mtime = convert_timeval(times[1]);
     }
@@ -1779,6 +1992,15 @@ dword_t sys_fchownat(fd_t at_f, addr_t path_addr, dword_t owner, dword_t group, 
         return mount_writable(fd_mount(at)) ? 0 : _EROFS;
     int err;
     bool follow_links = flags & AT_SYMLINK_NOFOLLOW_ ? false : true;
+    if (owner == (uid_t) -1 && group == (uid_t) -1) {
+        // Neither changes, but the file must be there, and it loses the bits
+        // that every chown takes away.
+        struct statbuf stat;
+        err = generic_statat(at, path, &stat, follow_links);
+        if (err < 0 || setattr_chown_mode(stat.mode) == stat.mode)
+            return err;
+        return generic_setattrat(at, path, make_attr(mode, setattr_chown_mode(stat.mode) & 07777), follow_links);
+    }
     if (owner != (uid_t) -1) {
         err = generic_setattrat(at, path, make_attr(uid, owner), follow_links);
         if (err < 0)
@@ -1851,10 +2073,6 @@ static mode_t_ fd_file_type(struct fd *fd) {
     return type;
 }
 
-#define FALLOC_FL_KEEP_SIZE_ 0x01
-#define FALLOC_FL_PUNCH_HOLE_ 0x02
-#define FALLOC_FL_ZERO_RANGE_ 0x10
-
 // Makes a range of a file inside its size read as zeros. What is a hole
 // already is left one.
 static int zero_range(struct fd *fd, off_t_ start, off_t_ end) {
@@ -1923,18 +2141,22 @@ dword_t sys_fallocate(fd_t f, dword_t mode, off_t_ offset, off_t_ len) {
     if (seals > 0 && (((punch || zero) && (seals & (F_SEAL_WRITE_ | F_SEAL_FUTURE_WRITE_))) ||
             ((seals & F_SEAL_GROW_) && !keep && end > size)))
         return _EPERM;
-    if (punch || zero) {
-        fd_priv_written(fd);
-        err = zero_range(fd, offset, end < size ? end : size);
-        fd_priv_written(fd);
-        if (err < 0)
-            return err;
-    }
-    if (keep || end <= size)
-        return 0;
-    if (fsize_exceeded(end))
+    bool grows = !keep && end > size;
+    if (grows && fsize_exceeded(end))
         return _EFBIG;
-    return generic_fsetattr(fd, make_attr(size, end));
+    fd_priv_written(fd);
+    err = fd->ops->fallocate == NULL ? _EOPNOTSUPP :
+        fd->ops->fallocate(fd, mode & ~(dword_t) FALLOC_FL_KEEP_SIZE_, offset, len);
+    if (err == _EOPNOTSUPP)
+        err = punch || zero ? zero_range(fd, offset, end < size ? end : size) : 0;
+    fd_priv_written(fd);
+    if (err < 0)
+        return err;
+    if (grows)
+        return generic_fsetattr(fd, make_attr(size, end));
+    if (fsnotify_active())
+        fsnotify_fd_event(fd, IN_MODIFY_);
+    return 0;
 }
 
 dword_t sys_mkdirat(fd_t at_f, addr_t path_addr, mode_t_ mode) {
@@ -2160,6 +2382,18 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
         return in_off_addr == 0 ? in_pos : len > 0 ? _EOVERFLOW : _EINVAL;
     if (out_pos < 0)
         return out_off_addr == 0 ? out_pos : len > 0 ? _EOVERFLOW : _EINVAL;
+    // A file is not copied over the part it is read from, which ends with the
+    // file.
+    struct statbuf in_stat, out_stat;
+    if (in->mount != NULL && in->mount == out->mount && in->mount->fs->fstat != NULL &&
+            in->mount->fs->fstat(in, &in_stat) == 0 && out->mount->fs->fstat(out, &out_stat) == 0 &&
+            in_stat.inode == out_stat.inode) {
+        uint64_t rest = (uint64_t) in_pos < in_stat.size ? in_stat.size - (uint64_t) in_pos : 0;
+        if (len > rest)
+            len = rest;
+        if ((uint64_t) out_pos < (uint64_t) in_pos + len && (uint64_t) in_pos < (uint64_t) out_pos + len)
+            return _EINVAL;
+    }
     if (len > COPY_FILE_RANGE_MAX_)
         len = COPY_FILE_RANGE_MAX_;
 

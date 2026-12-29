@@ -194,7 +194,19 @@ static int epoll_close(struct fd *fd) {
     return 0;
 }
 
+// None is known: EINVAL, where other descriptors say ENOTTY.
+static ssize_t epoll_ioctl_size(int UNUSED(cmd)) {
+    return 0;
+}
+static int epoll_ioctl(struct fd *UNUSED(fd), int UNUSED(cmd), void *UNUSED(arg)) {
+    return _EINVAL;
+}
+
 static struct fd_ops epoll_ops = {
+    .ioctl_size = epoll_ioctl_size,
+    .ioctl = epoll_ioctl,
     .close = epoll_close,
     .poll = poll_nested_poll,
+    .access = O_RDWR_,
+    .stays = true,
 };

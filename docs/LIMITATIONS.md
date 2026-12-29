@@ -46,24 +46,35 @@ The runtime implements Linux interfaces in user space. The following classes are
 - kernel modules and direct kernel control;
 - Linux namespaces, cgroups, and the mount behaviour needed by Docker containers;
 - hardware passthrough such as GPUs and arbitrary USB devices;
-- a general seccomp, BPF, perf, or fanotify implementation;
+- a general BPF, perf, or fanotify implementation;
 - complete AIO and `io_uring` semantics;
 - every modern syscall, socket option, `procfs` field, and filesystem edge case;
 - GUI stacks such as X11 or Wayland in the supplied app.
 
 Some calls that exist answer less than Linux does:
 
-- `O_TMPFILE` and file leases (`F_SETLEASE`) are refused;
+- `O_TMPFILE` makes a file on tmpfs only. On the root file system it fails with `EOPNOTSUPP`, for which programs have a fallback;
+- file leases (`F_SETLEASE`) and file handles (`name_to_handle_at`, `open_by_handle_at`) work on the root file system and on tmpfs. Another app that opens a file in a mounted folder does not break a lease, and the handle of a deleted file that is still open fails with `ESTALE`;
+- a deleted file on the root file system cannot be opened again through `/proc/PID/fd` (`ENOENT`). On tmpfs it can;
+- the attributes of `chattr`, such as immutable and append-only, are refused (`ENOTTY`);
+- names on the root file system must be UTF-8 on iOS, and the Unicode normal forms of one name cannot name two files there: making or renaming a file to the second one fails with `EEXIST`;
 - a pipe that was not full sends no `SIGIO` to its writer when something is read from it, and `F_NOTIFY` reports only changes made by programs in the guest;
 - `splice` moves data from a named FIFO only into a pipe, `tee` does not work with a named FIFO (both fail with `EINVAL`), and the size of a named FIFO cannot be changed on iOS;
 - all pipes together hold at most 128 MiB, and once they have 64 MiB (`fs.pipe-user-pages-soft`) a new pipe gets two pages, for root too;
 - `ptrace` follows a child that asked to be traced, without system call stops, and attaching to a running process fails with `EPERM`;
 - extended attributes work on the root file system, on `tmpfs`, and on FUSE mounts whose daemon knows them. Setting `security.capability` fails with `ENOTSUP`, as a file gives no capabilities here, and so do access control lists (`system.posix_acl_access` and `system.posix_acl_default`). On a folder mounted from the Files app, attributes are kept beside the mode and the owner, in the app: other apps never see them, and they go when the folder is unmounted. When an update of the app has no space left to add them to its database, setting one fails with `ENOSPC` until a later start of the app finds the space. The folder's own attributes, such as Finder's, are never shown. A folder mounted with `mount -t real` has none (`ENOTSUP`);
 - no core file is written, and the status of a crashed process never has the core dump bit;
-- the number of mappings is not limited (`vm.max_map_count`);
+- `vm.max_map_count` counts only mappings that do not touch each other, so a few more fit than on Linux;
+- `/proc/PID/pagemap` shows which pages are in memory, never where, for root too;
+- `MADV_REMOVE` writes zeros into a file, whose storage stays;
+- `vm.overcommit_memory` and `vm.overcommit_ratio` keep what root writes and change nothing: memory is never promised beyond what the app may use. `fs.nr_open` takes at most 1048576;
+- a priority-inheritance lock (`FUTEX_LOCK_PI`) goes to the thread that waited longest, and lends its owner no priority. `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` fail with `ENOSYS`;
+- `seccomp` filters work, but a filter cannot hand a call to another process (`SECCOMP_FILTER_FLAG_NEW_LISTENER` fails with `EINVAL`), and `SECCOMP_RET_TRACE` always fails the call with `ENOSYS`. A program with a filter never runs as a built-in command of the app;
+- capabilities, ambient ones too, are reported and give nothing: what root may do depends on the user id;
+- a process has at most 128 POSIX timers (`timer_create` then fails with `EAGAIN`);
+- `getrusage` and `wait4` report CPU times and peak memory, and no page faults or context switches. The peak is the most memory seen when a process asked or ended: memory it gave back before that is not counted;
 - a program file that is open for writing is refused with `ETXTBSY` on the root file system and on tmpfs only: elsewhere, such as on FUSE, it still starts;
 - a program its user cannot read does not start under a tracer that is not root's (`EACCES`), where Linux starts it and closes its memory to the tracer;
-- a private mapping made past the end of a file does not show what is written there later;
 - `EPOLLEXCLUSIVE` may wake more than one waiter;
 - Ctrl-S and Ctrl-Q do not stop and start a terminal's output (`IXON` is kept and read back, no more), and the master of a terminal in packet mode (`TIOCPKT`) is told of no changes, only given the data;
 - hints about how TCP sends and waits, such as `TCP_USER_TIMEOUT`, `TCP_QUICKACK`, `TCP_FASTOPEN`, `TCP_SYNCNT`, and `SO_PRIORITY`, and `IP_MTU_DISCOVER` and `IP_FREEBIND`, are kept and read back but change nothing on the network;
@@ -75,7 +86,7 @@ Some calls that exist answer less than Linux does:
 - nothing can be mounted on `/`, and a folder that the app mounted as a file system of its own cannot be moved (`EPERM`);
 - a bind mount finds what it shows by name. It follows a rename. Removing the source, or renaming another file over it, fails with `EBUSY`, where Linux allows both and the mount keeps the original;
 - a file open through a bind mount also keeps the file system it belongs to busy;
-- `noatime`, `nodiratime`, `relatime`, and `sync` are accepted and change nothing. A remount changes the size limits of a tmpfs; other file systems ignore new options;
+- `noatime`, `nodiratime`, and `relatime` have an effect on tmpfs only, and `sync` has none. A remount changes the size limits of a tmpfs; other file systems ignore new options;
 - the flags the app mounted a file system with, and `nosuid` and `nodev` of a FUSE mount that is not root's, stay through every remount and bind.
 
 Optional probes may receive `ENOSYS` and fall back. Fallback paths can let a program continue without that facility.
@@ -114,6 +125,10 @@ In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unma
 Linux and Darwin use different signal frames, polling facilities, socket behaviours, filesystem metadata, and synchronisation APIs. The platform layer covers named seams, but some conditional code remains in socket, polling, native-offload, and lock paths.
 
 Darwin forgets a TCP urgent byte that is the next byte to be read when more data arrives behind it: `recv` with `MSG_OOB` then fails with `EINVAL`, though `SIGURG` and `EPOLLPRI` told of the byte when it came. Darwin also tells nobody when the receiver of a Unix datagram has room again: a blocking send looks again every millisecond, and `poll` calls a non-blocking sender writable although its next send may give `EAGAIN`.
+
+A connection to a Unix socket whose queue of waiting clients is full is refused by Darwin, where Linux waits for room. The runtime makes the program wait as on Linux and tries again after 1 to 16 milliseconds, so clients are not always served in the order in which they came.
+
+File names are kept by Darwin's file system. It takes only valid UTF-8, so making a file whose name has other bytes, such as a name in Latin-1 from an old archive, fails with `EILSEQ`. Two names that differ only in how an accented letter is written (one character, or a letter followed by its accent) are the same file, where Linux has two. Both hold for the root file system and mounted folders, not for `tmpfs`.
 
 A test passing on the Linux host does not establish iOS behaviour for:
 

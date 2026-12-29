@@ -16,6 +16,7 @@
 #include "kernel/errno.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "fs/path.h"
 #include "kernel/elf.h"
 #include "kernel/vdso.h"
 #include "kernel/mm.h"
@@ -53,8 +54,8 @@ static size_t exec_args_limit(void) {
 }
 
 static inline addr_t align_stack(addr_t sp);
-static inline ssize_t user_strlen(addr_t p);
-static inline int user_memset(addr_t start, byte_t val, dword_t len);
+static int user_clear(addr_t start, dword_t len);
+static addr_t put_pointers(addr_t p, addr_t strings, struct exec_args args);
 static inline addr_t copy_string(addr_t sp, const char *string);
 static inline addr_t args_copy(addr_t sp, struct exec_args args);
 static size_t args_size(struct exec_args args);
@@ -81,7 +82,7 @@ static int exec_check(struct fd *fd, struct statbuf *stat) {
     // a regular file runs, as on Linux.
     if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
         return _EACCES;
-    int err = fd->mount->fs->fstat(fd, stat);
+    int err = fd_stat_entry(fd, stat);
     if (err < 0)
         return err;
     if (!S_ISREG(stat->mode) || (fd_mount(fd)->flags & MS_NOEXEC_))
@@ -158,9 +159,7 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
                     PAGE_ROUND_UP(filesize + PGOFFSET(addr)),
                     offset - PGOFFSET(addr), flags | P_PRIVATE_COPY, MMAP_PRIVATE)) < 0)
         return err;
-    // TODO find a better place for these to avoid code duplication
-    mem_pt(current->mem, PAGE(addr))->data->fd = fd_retain(fd);
-    mem_pt(current->mem, PAGE(addr))->data->file_offset = offset - PGOFFSET(addr);
+    mem_set_file(mem_pt(current->mem, PAGE(addr)), fd_retain(fd), offset - PGOFFSET(addr));
 
     if (memsize > filesize) {
         // put zeroes between addr + filesize and addr + memsize, call that bss
@@ -178,7 +177,7 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
             // Unlock and lock the mem because the user functions must be
             // called without locking mem.
             write_wrunlock(&current->mem->lock);
-            user_memset(file_end, 0, tail_size);
+            user_clear(file_end, tail_size);
             write_wrlock(&current->mem->lock);
         }
         if (tail_size > bss_size)
@@ -571,23 +570,11 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     {uint64_t argc64 = argv.count; if (user_put(p, argc64)) goto out_free_interp;}
     p += ELF_PTR_SIZE;
 
-    // argv
-    size_t argc = argv.count;
-    while (argc-- > 0) {
-        {uint64_t ptr64 = argv_addr; if (user_put(p, ptr64)) goto out_free_interp;}
-        argv_addr += user_strlen(argv_addr) + 1;
-        p += ELF_PTR_SIZE;
-    }
-    p += ELF_PTR_SIZE; // null terminator
-
-    // envp
-    size_t envc = envp.count;
-    while (envc-- > 0) {
-        {uint64_t ptr64 = envp_addr; if (user_put(p, ptr64)) goto out_free_interp;}
-        envp_addr += user_strlen(envp_addr) + 1;
-        p += ELF_PTR_SIZE;
-    }
-    p += ELF_PTR_SIZE; // null terminator
+    p = put_pointers(p, argv_addr, argv);
+    if (p != 0)
+        p = put_pointers(p, envp_addr, envp);
+    if (p == 0)
+        goto out_free_interp;
 
     // copy auxv
     current->mm->auxv_start = p;
@@ -674,8 +661,9 @@ static inline addr_t align_stack(addr_t sp) {
 }
 
 static inline addr_t copy_string(addr_t sp, const char *string) {
-    sp -= strlen(string) + 1;
-    if (user_write_string(sp, string))
+    size_t size = strlen(string) + 1;
+    sp -= size;
+    if (user_write(sp, string, size))
         return 0;
     return sp;
 }
@@ -688,22 +676,30 @@ static inline addr_t args_copy(addr_t sp, struct exec_args args) {
     return sp;
 }
 
-static inline ssize_t user_strlen(addr_t p) {
-    size_t i = 0;
-    char c;
-    do {
-        if (user_get(p + i, c))
-            return -1;
-        i++;
-    } while (c != '\0');
-    return i - 1;
+// Writes the pointers to the strings, which are in the program's memory from
+// strings on, and a null one after them, to p. Returns what follows, or 0.
+static addr_t put_pointers(addr_t p, addr_t strings, struct exec_args args) {
+    uint64_t pointers[64];
+    size_t n = 0;
+    const char *string = args.args;
+    for (size_t i = 0; i <= args.count; i++) {
+        pointers[n++] = i < args.count ? strings + (string - args.args) : 0;
+        if (i < args.count)
+            string += strlen(string) + 1;
+        if (n == sizeof(pointers) / sizeof(pointers[0]) || i == args.count) {
+            if (user_write(p, pointers, n * sizeof(pointers[0])))
+                return 0;
+            p += n * sizeof(pointers[0]);
+            n = 0;
+        }
+    }
+    return p;
 }
 
-static inline int user_memset(addr_t start, byte_t val, dword_t len) {
-    while (len--)
-        if (user_put(start++, val))
-            return 1;
-    return 0;
+// len is less than a page.
+static int user_clear(addr_t start, dword_t len) {
+    static const char zeros[PAGE_SIZE];
+    return user_write(start, zeros, len);
 }
 
 static int format_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
@@ -948,10 +944,33 @@ int do_execve(const char *file, size_t argc, const char *argv_p, const char *env
     return __do_execve(file, exec_args_count(argc, argv_p), exec_env_count(envp_p));
 }
 
-// Reads a NULL-ended array of strings into buf, each followed by its NUL and
-// all by one more, in at most max bytes; *used gets the bytes of the
-// strings. Returns how many there were.
-static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max, size_t *used) {
+// The strings of argv or envp. The buffer grows with them: one of the largest
+// size there may be is mapped and unmapped by the host at every execve.
+struct exec_strings {
+    char *buf;
+    size_t cap; // always ARGS_INJECT_ROOM more than what is read
+};
+#define EXEC_STRINGS_FIRST (32 << 10)
+
+static bool exec_strings_room(struct exec_strings *strings, size_t size) {
+    size += ARGS_INJECT_ROOM;
+    if (size <= strings->cap)
+        return true;
+    size_t cap = strings->cap != 0 ? strings->cap : EXEC_STRINGS_FIRST;
+    while (cap < size)
+        cap *= 2;
+    char *buf = realloc(strings->buf, cap);
+    if (buf == NULL)
+        return false;
+    strings->buf = buf;
+    strings->cap = cap;
+    return true;
+}
+
+// Reads a NULL-ended array of strings, each followed by its NUL and all by
+// one more, in at most max bytes; *used gets the bytes of the strings.
+// Returns how many there were.
+static ssize_t user_read_string_array(addr_t addr, struct exec_strings *strings, size_t max, size_t *used) {
     size_t i = 0;
     size_t p = 0;
     for (;;) {
@@ -962,21 +981,38 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max, size_t
         if (str_addr == 0)
             break;
         size_t str_p = 0;
-        for (;;) {
+        for (bool ended = false; !ended; ) {
             if (p >= max || str_p >= ARG_STRLEN_MAX)
                 return _E2BIG;
-            if (user_get(str_addr + str_p, buf[p]))
+            // Some bytes at a time, never past the page the string is on:
+            // the next one need not be there.
+            addr_t from = str_addr + str_p;
+            size_t chunk = PAGE_SIZE - PGOFFSET(from);
+            if (chunk > 256)
+                chunk = 256;
+            if (chunk > max - p)
+                chunk = max - p;
+            if (chunk > ARG_STRLEN_MAX - str_p)
+                chunk = ARG_STRLEN_MAX - str_p;
+            if (!exec_strings_room(strings, p + chunk + 1))
+                return _ENOMEM;
+            char *buf = strings->buf;
+            if (user_read(from, buf + p, chunk))
                 return _EFAULT;
-            str_p++;
-            p++;
-            if (buf[p - 1] == '\0')
-                break;
+            const char *end = memchr(buf + p, '\0', chunk);
+            ended = end != NULL;
+            if (ended)
+                chunk = end - (buf + p) + 1;
+            str_p += chunk;
+            p += chunk;
         }
         i++;
     }
     if (p >= max)
         return _E2BIG;
-    buf[p] = '\0';
+    if (!exec_strings_room(strings, p + 1))
+        return _ENOMEM;
+    strings->buf[p] = '\0';
     *used = p;
     return i;
 }
@@ -1060,14 +1096,12 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
     // The strings of argv and envp and their pointers share one limit, as
     // on Linux; each buffer has room for what is injected below too.
     size_t limit = exec_args_limit();
-    size_t argv_cap = limit + ARGS_INJECT_ROOM, envp_cap = limit + ARGS_INJECT_ROOM;
+    struct exec_strings argv_strings = {0}, envp_strings = {0};
     size_t argv_used = 0, envp_used = 0;
     int err = _ENOMEM;
     char *envp = NULL;
-    char *argv = malloc(argv_cap);
-    if (argv == NULL)
-        goto err_free_argv;
-    ssize_t argc = user_read_string_array(argv_addr, argv, limit, &argv_used);
+    ssize_t argc = user_read_string_array(argv_addr, &argv_strings, limit, &argv_used);
+    char *argv = argv_strings.buf;
     if (argc < 0) {
         err = argc;
         goto err_free_argv;
@@ -1079,11 +1113,12 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
         argv_used = 1;
     }
 
-    envp = malloc(envp_cap);
-    if (envp == NULL)
+    if (!exec_strings_room(&envp_strings, 2))
         goto err_free_envp;
+    envp = envp_strings.buf;
     if (envp_addr != 0) {
-        ssize_t envc = user_read_string_array(envp_addr, envp, limit - argv_used, &envp_used);
+        ssize_t envc = user_read_string_array(envp_addr, &envp_strings, limit - argv_used, &envp_used);
+        envp = envp_strings.buf;
         if (envc < 0) {
             err = envc;
             goto err_free_envp;
@@ -1182,7 +1217,7 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
         }
         if (found_at == NULL) {
             size_t inject_len = strlen(inject_envs[vi].kv) + 1;
-            if (total_used + inject_len + 1 <= envp_cap) {
+            if (total_used + inject_len + 1 <= envp_strings.cap) {
                 memcpy(envp + total_used - 1, inject_envs[vi].kv, inject_len);
                 envp[total_used - 1 + inject_len] = '\0';
             }
@@ -1253,7 +1288,7 @@ static dword_t execve_common(fd_t dirfd, addr_t filename_addr, addr_t argv_addr,
                     q += strlen(q) + 1;
                 }
 
-                if (!found && total_used + arg_len + 1 <= argv_cap) {
+                if (!found && total_used + arg_len + 1 <= argv_strings.cap) {
                     char *after_argv0 = argv + strlen(argv) + 1;
                     size_t tail = total_used - (after_argv0 - argv);
                     memmove(after_argv0 + arg_len, after_argv0, tail);
@@ -1287,7 +1322,7 @@ node_arg_injection_done: ;
                     while (*p != '\0')
                         p += strlen(p) + 1;
                     size_t total_used = (p - envp) + 1;
-                    if (total_used + env_len + 1 <= envp_cap) {
+                    if (total_used + env_len + 1 <= envp_strings.cap) {
                         memcpy(p, ld_preload, env_len);
                         p[env_len] = '\0';
                     }

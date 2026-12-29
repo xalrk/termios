@@ -102,11 +102,16 @@ void handle_interrupt(int interrupt) {
         current->syscall_restart_nohand = false;
         current->syscall_restart_block = false;
         current->syscall_restart_untaken = false;
+        current->syscall_restart_always = false;
         current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
         bool fast_path_taken = false;
+
+        // A call seccomp refuses is over: x0 is its result.
+        if (current->seccomp_mode != 0 && !seccomp_allows(cpu))
+            goto syscall_made;
 
         // Fast path 1: fstat64 (syscall 80) - most common during Python import
         if (syscall_num == 80) {
@@ -179,8 +184,8 @@ void handle_interrupt(int interrupt) {
                 // restart their full timeout: a `timeout N` sleep never ends.)
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     switch (syscall_num) {
-                        case 98:  // futex: only an untimed wait
-                            current->syscall_restartable = cpu->regs[3] == 0;
+                        case 98:  // futex: only an untimed wait, or a lock's
+                            current->syscall_restartable = cpu->regs[3] == 0 || current->syscall_restart_always;
                             break;
                         case 25:  // fcntl: only a waiting lock (F_SETLKW, F_SETLKW64, F_OFD_SETLKW)
                             current->syscall_restartable = cpu->regs[1] == 7 ||
@@ -211,6 +216,10 @@ void handle_interrupt(int interrupt) {
                             current->syscall_restart_untaken = true;
                             break;
                         case 29:  // ioctl (a terminal change from the background)
+                        case 45:  // truncate (a lease)
+                        case 56:  // openat (a FIFO without its other end, a lease)
+                        case 182: // mq_timedsend, with an absolute deadline
+                        case 183: // mq_timedreceive
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
@@ -221,6 +230,7 @@ void handle_interrupt(int interrupt) {
                         case 95:  // waitid
                         case 260: // wait4
                         case 202: // accept
+                        case 203: // connect
                         case 242: // accept4
                         case 206: // sendto
                         case 207: // recvfrom
@@ -234,7 +244,7 @@ void handle_interrupt(int interrupt) {
                     // A socket wait with a timeout ends with EINTR on Linux.
                     if (current->syscall_restartable) {
                         bool sending = syscall_num == 64 || syscall_num == 66 ||
-                            syscall_num == 206 || syscall_num == 211;
+                            syscall_num == 203 || syscall_num == 206 || syscall_num == 211;
                         bool socket_call = sending || syscall_num == 63 || syscall_num == 65 ||
                             syscall_num == 202 || syscall_num == 242 ||
                             syscall_num == 207 || syscall_num == 212;
@@ -272,6 +282,7 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+syscall_made:
         current->in_syscall = false;
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
@@ -362,7 +373,19 @@ void handle_interrupt(int interrupt) {
         }
         if (ptr != NULL) {
             uint32_t probe;
-            if (!ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe)) {
+            bool backed = ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+#ifdef __APPLE__
+            // The file may have grown since it was mapped private.
+            if (!backed && mem_map_file_again(current->mem, PAGE(cpu->segfault_addr))) {
+                read_wrlock(&current->mem->lock);
+                ptr = mem_ptr(current->mem, cpu->segfault_addr, MEM_READ);
+                backed = ptr != NULL && ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe);
+                read_wrunlock(&current->mem->lock);
+                if (backed)
+                    goto gpf_handled;
+            }
+#endif
+            if (!backed) {
                 struct siginfo_ info = {
                     .code = BUS_ADRERR_,
                     .fault.addr = cpu->segfault_addr,

@@ -19,6 +19,8 @@ int xsave_extra = 0;
 int fxsave_extra = 0;
 static void sigmask_set(sigset_t_ set);
 static void altstack_to_user(struct task *task, struct stack_t_ *user_stack);
+static int altstack_set(const struct stack_t_ *ss);
+static bool signal_wait_detached(void);
 
 struct signalfd_siginfo_ {
     uint32_t signo;
@@ -105,8 +107,11 @@ static void signalfd_wake(int sig) {
     unlock(&signalfds_lock);
 }
 static const struct fd_ops signalfd_ops = {
+    .poll_plain = true,
     .read = signalfd_read,
     .poll = signalfd_poll,
+    .access = O_RDWR_,
+    .stays = true,
     .close = signalfd_close,
     .getflags = signalfd_getflags,
     .setflags = signalfd_setflags,
@@ -345,11 +350,18 @@ static bool queue_has_timer(struct list *queue, int_t timer_id) {
 
 bool signal_timer_queued(struct task *task, int_t timer_id) {
     struct sighand *sighand = task_sighand_retain(task);
+    if (sighand == NULL) {
+        // It has ended, and its process may go on.
+        struct task *thread;
+        list_for_each_entry(&task->group->threads, thread, group_links) {
+            if ((sighand = task_sighand_retain(thread)) != NULL)
+                break;
+        }
+    }
     if (sighand == NULL)
         return false;
     lock(&sighand->lock);
-    bool queued = task->sighand == sighand &&
-        (queue_has_timer(&task->queue, timer_id) || queue_has_timer(&task->group->shared_queue, timer_id));
+    bool queued = (queue_has_timer(&task->queue, timer_id) || queue_has_timer(&task->group->shared_queue, timer_id));
     unlock(&sighand->lock);
     sighand_release(sighand);
     return queued;
@@ -540,6 +552,26 @@ void force_signal(struct task *task, int sig, struct siginfo_ info) {
     signalfd_wake(sig);
 }
 
+// As Linux's prepare_signal, before sig is queued for a process: a continue
+// takes back the stops still pending in it, and a stop the continues, blocked
+// or not. Sighand lock held.
+static void job_control_discard_locked(struct tgroup *group, struct sighand *sighand, int sig) {
+    sigset_t_ set;
+    if (sig == SIGCONT_)
+        set = sig_mask(SIGSTOP_) | sig_mask(SIGTSTP_) | sig_mask(SIGTTIN_) | sig_mask(SIGTTOU_);
+    else if (signal_default_action(sig) == SIGNAL_STOP)
+        set = sig_mask(SIGCONT_);
+    else
+        return;
+    struct task *thread;
+    list_for_each_entry(&group->threads, thread, group_links) {
+        if (thread->sighand == sighand && (__atomic_load_n(&thread->pending, __ATOMIC_RELAXED) & set))
+            sigqueue_discard(thread, &thread->pending, &thread->queue, set);
+    }
+    if (__atomic_load_n(&group->shared_pending, __ATOMIC_RELAXED) & set)
+        sigqueue_discard(group->leader, &group->shared_pending, &group->shared_queue, set);
+}
+
 // The thread of task's process that takes a process-directed sig, as Linux's
 // complete_signal picks it: one waiting for it in sigtimedwait, else task
 // itself (the thread the sender named) when it can, else the first thread
@@ -645,6 +677,7 @@ static int send_signal_status(struct task *task, int sig, struct siginfo_ info, 
         return 0;
     }
     // A blocked signal is queued whatever its action (queue_process_signal_locked).
+    job_control_discard_locked(task->group, sighand, sig);
     bool blocked = sigset_has(task->blocked, sig) && signal_is_blockable(sig);
     int err = 0;
     if (blocked || task->ptrace.traced || signal_action(sighand, sig) != SIGNAL_IGNORE)
@@ -749,6 +782,7 @@ retry:
                 signal_wake_locked(thread, sig);
         }
     } else {
+        job_control_discard_locked(group, sighand, sig);
         err = queue_process_signal_locked(task, sighand, sig, info, refusable);
     }
     unlock(&sighand->lock);
@@ -1082,8 +1116,20 @@ static void setup_rt_sigframe(struct siginfo_ *info, struct rt_sigframe_ *frame)
 static __thread int deferred_stop_sig;
 static __thread unsigned deferred_stop_gen;
 
-// Takes one signal. Returns the signals the handler it set up blocks (0
-// when none ran), which no later signal of the same delivery may interrupt.
+// Takes the process's sighand lock again, dropped for a wait or for guest
+// memory. If the process went on without this thread meanwhile
+// (detach_stuck_thread), its host thread ends here, holding nothing.
+static void signal_relock(struct sighand *sighand) {
+    lock(&sighand->lock);
+    if (signal_wait_detached()) {
+        unlock(&sighand->lock);
+        pthread_exit(NULL);
+    }
+}
+
+// Takes one signal, called and left with the sighand lock held. Returns the
+// signals the handler it set up blocks (0 when none ran), which no later
+// signal of the same delivery may interrupt.
 static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, unsigned cont_gen) {
     int sig = info->sig;
     STRACE("%d receiving signal %d\n", current->pid, sig);
@@ -1123,8 +1169,16 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
             do_exit_group(sig);
     }
 
-    struct sigaction_ *action = &sighand->action[info->sig];
-    bool need_siginfo = action->flags & SA_SIGINFO_;
+    // As on Linux, the action is read, and reset by SA_RESETHAND, under the
+    // lock, and the frame is written without it: writing the guest's memory
+    // can wait for the address space, which another process may share, while
+    // an exit or a kill that holds pids_lock waits for this lock.
+    struct sigaction_ action = sighand->action[sig];
+    if (action.flags & SA_RESETHAND_)
+        sighand->action[sig].handler = SIG_DFL_; // the flags stay
+    unlock(&sighand->lock);
+
+    bool need_siginfo = action.flags & SA_SIGINFO_;
 #if defined(GUEST_ARM64)
     // ARM64 only provides __kernel_rt_sigreturn in the VDSO.
     // Always use an rt_sigframe for signal delivery.
@@ -1147,10 +1201,12 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
     // cpu.pc to still equal the interrupted syscall's return PC (svc_addr+4), so
     // the rewind can only fire when we truly are just past that svc.
     // The ERESTARTNOHAND and restart_syscall classes and epoll waits never
-    // restart after a handler, SA_RESTART or not.
+    // restart after a handler, SA_RESTART or not; a priority-inheritance lock
+    // always does.
     bool after_handler = !current->syscall_restart_nohand && !current->syscall_restart_block &&
         !current->syscall_restart_untaken;
-    if ((action->flags & SA_RESTART_) && current->syscall_restartable && after_handler &&
+    if (((action.flags & SA_RESTART_) || current->syscall_restart_always) &&
+            current->syscall_restartable && after_handler &&
             current->cpu.pc == current->syscall_restart_pc) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
@@ -1174,22 +1230,13 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
         frame_size = sizeof(frame.sigframe);
     }
 
-    // set up registers for signal handler
 #if defined(GUEST_ARM64)
-    // ARM64 spec: exceptions clear the exclusive monitor
-    current->cpu.excl_addr = UINT64_MAX;
-    current->cpu.excl_pair_addr = UINT64_MAX;
-    current->cpu.excl_pair_size = 0;
-    current->cpu.regs[0] = info->sig;
-    current->cpu.pc = sighand->action[info->sig].handler;
-    addr_t sp = current->cpu.sp;  // Use addr_t (64-bit) for ARM64
+    addr_t old_sp = current->cpu.sp;  // Use addr_t (64-bit) for ARM64
 #else
-    current->cpu.eax = info->sig;
-    current->cpu.eip = sighand->action[info->sig].handler;
-    dword_t sp = current->cpu.esp;
+    dword_t old_sp = current->cpu.esp;
 #endif
-    if ((sighand->action[info->sig].flags & SA_ONSTACK_) &&
-            current->altstack && !is_on_altstack(sp, current)) {
+    addr_t sp = old_sp;
+    if ((action.flags & SA_ONSTACK_) && current->altstack && !is_on_altstack(sp, current)) {
         sp = current->altstack + current->altstack_size;
     }
     if (xsave_extra) {
@@ -1204,62 +1251,86 @@ static sigset_t_ receive_signal(struct sighand *sighand, struct siginfo_ *info, 
 #if defined(GUEST_ARM64)
     // ARM64 requires the stack to be 16-byte aligned.
     sp &= ~0xf;
+    current->cpu.sp = sp;
 #else
     // align sp + 4 on a 16-byte boundary because that's what the abi says
     sp = ((sp + 4) & ~0xf) - 4;
-#endif
-#if defined(GUEST_ARM64)
-    current->cpu.sp = sp;
-#else
     current->cpu.esp = sp;
 #endif
-
-    // Update the mask. By default the signal will be blocked while in the
-    // handler, but sigaction is allowed to customize this. SIGKILL and
-    // SIGSTOP are never blocked, as Linux's sigaction drops them from the
-    // handler's mask.
-    sigset_t_ handler_mask = action->mask;
-    if (!(action->flags & SA_NODEFER_))
-        sigset_add(&handler_mask, info->sig);
-    handler_mask &= ~UNBLOCKABLE_MASK;
-    current->blocked |= handler_mask;
 
     // these have to be filled in after the location of the frame is known
     if (need_siginfo) {
         frame.rt_sigframe.pinfo = sp + offsetof(struct rt_sigframe_, info);
         frame.rt_sigframe.puc = sp + offsetof(struct rt_sigframe_, uc);
-#if defined(GUEST_ARM64)
-        // ARM64 ABI: x0=signum, x1=siginfo*, x2=ucontext*
-        current->cpu.regs[1] = frame.rt_sigframe.pinfo;
-        current->cpu.regs[2] = frame.rt_sigframe.puc;
-#else
-        current->cpu.edx = frame.rt_sigframe.pinfo;
-        current->cpu.ecx = frame.rt_sigframe.puc;
-#endif
     }
 
     // install frame
     if (user_write(sp, &frame, frame_size)) {
-        printk("failed to install frame for %d at %#x\n", info->sig, sp);
-        // receive_signals holds sighand->lock. Recursive delivery deadlocks and
-        // cannot make an unavailable stack usable. Terminate after unlocking.
-        unlock(&current->sighand->lock);
-        do_exit_group(SIGSEGV_);
+        // As Linux's force_sigsegv: SIGSEGV instead, whose handler can still
+        // run when it has a stack of its own (a program that watches for its
+        // stack running out); any other has no room either.
+        lock(&sighand->lock);
+        struct sigaction_ *segv = &sighand->action[SIGSEGV_];
+        bool handled = sig != SIGSEGV_ && (segv->flags & SA_ONSTACK_) &&
+            segv->handler != SIG_DFL_ && segv->handler != SIG_IGN_ &&
+            current->altstack && !is_on_altstack(old_sp, current);
+        unlock(&sighand->lock);
+        if (!handled) {
+            printk("failed to install frame for %d at %#x\n", sig, sp);
+            do_exit_group(SIGSEGV_);
+        }
+#if defined(GUEST_ARM64)
+        current->cpu.sp = old_sp;
+#else
+        current->cpu.esp = old_sp;
+#endif
+        force_signal(current, SIGSEGV_, SIGINFO_NIL);
+        signal_relock(sighand);
+        return 0;
     }
 
+    // set up registers for signal handler
 #if defined(GUEST_ARM64)
+    // ARM64 spec: exceptions clear the exclusive monitor
+    current->cpu.excl_addr = UINT64_MAX;
+    current->cpu.excl_pair_addr = UINT64_MAX;
+    current->cpu.excl_pair_size = 0;
+    // ARM64 ABI: x0=signum, x1=siginfo*, x2=ucontext*
+    current->cpu.regs[0] = sig;
+    current->cpu.regs[1] = frame.rt_sigframe.pinfo;
+    current->cpu.regs[2] = frame.rt_sigframe.puc;
+    current->cpu.pc = action.handler;
     // Set LR to the signal return trampoline.
+    current->cpu.regs[30] = frame.rt_sigframe.restorer != 0
+        ? frame.rt_sigframe.restorer
+        : sp + offsetof(struct rt_sigframe_, retcode);
+#else
+    current->cpu.eax = sig;
+    current->cpu.eip = action.handler;
     if (need_siginfo) {
-        current->cpu.regs[30] = frame.rt_sigframe.restorer != 0
-            ? frame.rt_sigframe.restorer
-            : sp + offsetof(struct rt_sigframe_, retcode);
-    } else {
-        current->cpu.regs[30] = frame.sigframe.restorer;
+        current->cpu.edx = frame.rt_sigframe.pinfo;
+        current->cpu.ecx = frame.rt_sigframe.puc;
     }
 #endif
 
-    if (action->flags & SA_RESETHAND_)
-        action->handler = SIG_DFL_; // the flags stay
+    signal_relock(sighand);
+    // The frame has the alternate stack, and the handler's return sets it
+    // again: until then the handler may leave it for another one.
+    if (current->altstack_flags & SS_AUTODISARM_) {
+        current->altstack = 0;
+        current->altstack_size = 0;
+        current->altstack_flags = 0;
+    }
+
+    // Update the mask. By default the signal will be blocked while in the
+    // handler, but sigaction is allowed to customize this. SIGKILL and
+    // SIGSTOP are never blocked, as Linux's sigaction drops them from the
+    // handler's mask.
+    sigset_t_ handler_mask = action.mask;
+    if (!(action.flags & SA_NODEFER_))
+        sigset_add(&handler_mask, sig);
+    handler_mask &= ~UNBLOCKABLE_MASK;
+    current->blocked |= handler_mask;
     return handler_mask;
 }
 
@@ -1312,22 +1383,20 @@ void signal_delivery_stop(int sig, struct siginfo_ *info) {
         *info = (struct siginfo_) {.sig = resume, .code = SI_USER_};
     }
     unlock(&current->ptrace.lock);
-    lock(&sighand->lock);
+    signal_relock(sighand);
 }
 
-void receive_signals() {
-    // What the last call made ready for the process's own descriptors is
-    // signalled before the call returns, as on Linux.
-    if (atomic_load_explicit(&current->group->uses_async, memory_order_relaxed))
-        fd_async_deliver();
-
-    lock(&current->group->lock);
-    bool was_stopped = current->group->stopped;
-    unlock(&current->group->lock);
+// Takes what is pending. Returns whether the process was stopped meanwhile
+// and went on again.
+static bool take_signals(bool *took_signal) {
+    struct tgroup *group = current->group;
+    lock(&group->lock);
+    bool was_stopped = group->stopped;
+    unlock(&group->lock);
 
     struct sighand *sighand = current->sighand;
     if (sighand == NULL)
-        return;
+        return false;
     lock(&sighand->lock);
 
     // A saved mask means that the last system call was a call like sigsuspend
@@ -1343,13 +1412,14 @@ void receive_signals() {
     sigset_t_ blocked_on_entry = blocked;
 
     // One signal at a time, the thread's own before its process's, each
-    // looked up again: the lock is dropped in a ptrace stop, and another
-    // thread may take a shared signal meanwhile. A handler's mask holds off
-    // the signals after it, as on Linux, until it returns.
+    // looked up again: the lock is dropped in a ptrace stop and while a
+    // handler's frame is written, and another thread may take a shared
+    // signal meanwhile. A handler's mask holds off the signals after it, as
+    // on Linux, until it returns. What comes after a stop waits until the
+    // process goes on.
     struct sigqueue *sigqueue;
-    bool took_signal = false;
-    while ((sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
-        took_signal = true;
+    while (deferred_stop_sig == 0 && (sigqueue = sigqueue_take_locked(~blocked)) != NULL) {
+        *took_signal = true;
         struct siginfo_ info = sigqueue->info;
         unsigned cont_gen = sigqueue->cont_gen;
         sigqueue_free(current, sigqueue);
@@ -1369,6 +1439,62 @@ void receive_signals() {
     // ppoll restored, a handler's mask added) go to a thread that takes
     // them.
     retarget_shared_locked(current, sighand, current->blocked & ~blocked_on_entry);
+    unlock(&sighand->lock);
+
+    if (deferred_stop_sig != 0) {
+        // As on Linux, only SIGSTOP stops a process whose group no shell
+        // could continue.
+        bool orphaned = false;
+        if (deferred_stop_sig != SIGSTOP_) {
+            lock(&pids_lock);
+            orphaned = pgrp_orphaned_locked(group->pgid);
+            unlock(&pids_lock);
+        }
+        lock(&group->lock);
+        // A continue sent since the stop was sent: Linux would have
+        // discarded the pending stop. Checked under group->lock, which the
+        // sender of that continue takes after counting it, to clear stopped.
+        if (!orphaned && !group->doing_group_exit &&
+                __atomic_load_n(&group->cont_gen, __ATOMIC_ACQUIRE) == deferred_stop_gen) {
+            group->stopped = true;
+            group->continued = group->continued_untold = false;
+            group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
+        }
+        unlock(&group->lock);
+        deferred_stop_sig = 0;
+    }
+
+    // this got moved out of the switch case in receive_signal to fix locking problems
+    lock(&group->lock);
+    bool now_stopped = group->stopped;
+    dword_t stop_status = group->group_exit_code;
+    unlock(&group->lock);
+    if (!now_stopped)
+        return false;
+    if (!was_stopped)
+        signal_notify_parent_cldstop(CLD_STOPPED_, (stop_status >> 8) & 0xff);
+
+    lock(&group->lock);
+    while (group->stopped)
+        wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
+    bool tell_continued = group->continued_untold;
+    group->continued_untold = false;
+    unlock(&group->lock);
+    if (tell_continued)
+        signal_notify_parent_cldstop(CLD_CONTINUED_, SIGCONT_);
+    return true;
+}
+
+void receive_signals() {
+    // What the last call made ready for the process's own descriptors is
+    // signalled before the call returns, as on Linux.
+    if (atomic_load_explicit(&current->group->uses_async, memory_order_relaxed))
+        fd_async_deliver();
+
+    // A signal sent while the process was stopped is taken before it runs on.
+    bool took_signal = false;
+    while (take_signals(&took_signal))
+        continue;
 
 #if defined(GUEST_ARM64)
     // The signals that interrupted a restartable syscall ran no handler (they
@@ -1391,32 +1517,6 @@ void receive_signals() {
         current->syscall_restartable = false;
     }
 #endif
-
-    unlock(&sighand->lock);
-
-    if (deferred_stop_sig != 0) {
-        lock(&current->group->lock);
-        // A continue sent since the stop was sent: Linux would have
-        // discarded the pending stop. Checked under group->lock, which the
-        // sender of that continue takes after counting it, to clear stopped.
-        if (__atomic_load_n(&current->group->cont_gen, __ATOMIC_ACQUIRE) == deferred_stop_gen) {
-            current->group->stopped = true;
-            current->group->continued = current->group->continued_untold = false;
-            current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
-        }
-        unlock(&current->group->lock);
-        deferred_stop_sig = 0;
-    }
-
-    // this got moved out of the switch case in receive_signal to fix locking problems
-    if (!was_stopped) {
-        lock(&current->group->lock);
-        bool now_stopped = current->group->stopped;
-        dword_t stop_status = current->group->group_exit_code;
-        unlock(&current->group->lock);
-        if (now_stopped)
-            signal_notify_parent_cldstop(CLD_STOPPED_, (stop_status >> 8) & 0xff);
-    }
 }
 
 struct sigaction_ signal_child_action(struct task *task) {
@@ -1428,12 +1528,9 @@ struct sigaction_ signal_child_action(struct task *task) {
         struct sighand *sighand = thread->sighand;
         if (sighand == NULL)
             continue;
-        bool locked = !pthread_equal(sighand->lock.owner, pthread_self());
-        if (locked)
-            lock(&sighand->lock);
+        lock(&sighand->lock);
         action = sighand->action[SIGCHLD_];
-        if (locked)
-            unlock(&sighand->lock);
+        unlock(&sighand->lock);
         break;
     }
     return action;
@@ -1521,12 +1618,9 @@ int64_t sys_rt_sigreturn() {
     restore_sigcontext(&frame.uc.mcontext, cpu);
 
     lock(&current->sighand->lock);
-    // FIXME this duplicates logic from sys_sigaltstack
-    if (!is_on_altstack(sp, current) &&
-            frame.uc.stack.size >= MINSIGSTKSZ_) {
-        current->altstack = frame.uc.stack.stack;
-        current->altstack_size = frame.uc.stack.size;
-    }
+    // As on Linux, with the stack pointer the program goes on with, and one
+    // that cannot be set is passed over.
+    altstack_set(&frame.uc.stack);
     sigmask_set(frame.uc.sigmask);
     unlock(&current->sighand->lock);
 #if defined(GUEST_ARM64)
@@ -1620,8 +1714,10 @@ static int do_sigaction(int sig, const struct sigaction_ *action, struct sigacti
     lock(&sighand->lock);
     if (oldaction)
         *oldaction = sighand->action[sig];
-    if (action)
+    if (action) {
         sighand->action[sig] = *action;
+        sighand->action[sig].mask &= ~UNBLOCKABLE_MASK;
+    }
     if (ignores) {
         struct task *task;
         list_for_each_entry(&current->group->threads, task, group_links) {
@@ -1892,7 +1988,7 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
         fd->data = (void *)(uintptr_t)mask;
         return fd_no;
     }
-    struct fd *fd = adhoc_fd_create(&signalfd_ops);
+    struct fd *fd = adhoc_fd_create_named(&signalfd_ops, "[signalfd]");
     if (fd == NULL)
         return _ENOMEM;
     fd->data = (void *)(uintptr_t)mask;
@@ -1904,7 +2000,11 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
     return f_install(fd, flags);
 }
 
+// A stack that is taken away while a handler runs (SS_AUTODISARM) is never
+// one the thread is on, for whoever asks.
 static bool is_on_altstack(addr_t sp, struct task *task) {
+    if (task->altstack != 0 && (task->altstack_flags & SS_AUTODISARM_))
+        return false;
     return task->altstack != 0 && sp > task->altstack && sp <= task->altstack + task->altstack_size;
 }
 
@@ -1914,12 +2014,39 @@ static void altstack_to_user(struct task *task, struct stack_t_ *user_stack) {
     user_stack->flags = 0;
     if (task->altstack == 0)
         user_stack->flags |= SS_DISABLE_;
+    else
+        user_stack->flags |= task->altstack_flags;
 #if defined(GUEST_ARM64)
     if (is_on_altstack(current->cpu.sp, task))
 #else
     if (is_on_altstack(current->cpu.esp, task))
 #endif
         user_stack->flags |= SS_ONSTACK_;
+}
+
+// Sets current's alternate stack, with the sighand lock held.
+static int altstack_set(const struct stack_t_ *ss) {
+#if defined(GUEST_ARM64)
+    if (is_on_altstack(current->cpu.sp, current))
+#else
+    if (is_on_altstack(current->cpu.esp, current))
+#endif
+        return _EPERM;
+    dword_t mode = ss->flags & ~SS_AUTODISARM_;
+    if (mode != 0 && mode != SS_ONSTACK_ && mode != SS_DISABLE_)
+        return _EINVAL;
+    if (mode == SS_DISABLE_) {
+        current->altstack = 0;
+        current->altstack_size = 0;
+        current->altstack_flags = 0;
+        return 0;
+    }
+    if (ss->size < MINSIGSTKSZ_)
+        return _ENOMEM;
+    current->altstack = ss->stack;
+    current->altstack_size = ss->size;
+    current->altstack_flags = ss->flags & SS_AUTODISARM_;
+    return 0;
 }
 
 dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
@@ -1932,33 +2059,10 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
     altstack_to_user(current, &old_ss);
-    if (ss_addr != 0) {
-#if defined(GUEST_ARM64)
-        if (is_on_altstack(current->cpu.sp, current)) {
-#else
-        if (is_on_altstack(current->cpu.esp, current)) {
-#endif
-            unlock(&sighand->lock);
-            return _EPERM;
-        }
-        dword_t mode = ss.flags & ~SS_AUTODISARM_;
-        if (mode != 0 && mode != SS_ONSTACK_ && mode != SS_DISABLE_) {
-            unlock(&sighand->lock);
-            return _EINVAL;
-        }
-        if (mode == SS_DISABLE_) {
-            current->altstack = 0;
-            current->altstack_size = 0;
-        } else {
-            if (ss.size < MINSIGSTKSZ_) {
-                unlock(&sighand->lock);
-                return _ENOMEM;
-            }
-            current->altstack = ss.stack;
-            current->altstack_size = ss.size;
-        }
-    }
+    int err = ss_addr != 0 ? altstack_set(&ss) : 0;
     unlock(&sighand->lock);
+    if (err < 0)
+        return err;
     return old_ss_addr != 0 && user_put(old_ss_addr, old_ss) ? _EFAULT : 0;
 }
 
@@ -2142,6 +2246,8 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
     struct pid *pid = pid_get(pgid);
     if (pid == NULL)
         return _ESRCH;
+    if (list_empty(&pid->pgroup))
+        return _ESRCH;
     struct tgroup *tgroup;
     int err = _EPERM;
     list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
@@ -2153,15 +2259,19 @@ static int kill_group(pid_t_ pgid, int sig, struct siginfo_ info) {
     return err;
 }
 
+// Every process but init and the caller's own.
 static int kill_everything(int sig, struct siginfo_ info) {
-    int err = _EPERM;
+    int err = _ESRCH;
     for (int i = 2; i <= MAX_PID; i++) {
         struct task *task = pid_get_task(i);
-        if (task == NULL || task == current || !task_is_leader(task))
+        if (task == NULL || task->group == current->group || !task_is_leader(task))
             continue;
         int kill_err = kill_task(task, sig, info, false);
-        if (err == _EPERM)
+        // As Linux: no error for those the caller may not signal.
+        if (kill_err != _EPERM)
             err = kill_err;
+        else if (err == _ESRCH)
+            err = 0;
     }
     return err;
 }

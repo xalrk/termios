@@ -1469,7 +1469,7 @@ void tty_hangup(struct tty *tty) {
     tty->hung_up = true;
     // Wake up any threads blocked in tty_read via condvar.
     notify(&tty->produced);
-    // Wake up poll waiters by writing to their notify pipes directly,
+    // Wake up poll waiters directly,
     // avoiding poll_wakeup which acquires fd->poll_lock and can deadlock
     // when called from [Terminal destroy] on the main thread during exit.
     unlock(&tty->lock);
@@ -1483,8 +1483,7 @@ void tty_hangup(struct tty *tty) {
             list_for_each_entry(&fd->poll_fds, poll_fd, polls) {
                 struct poll *poll = poll_fd->poll;
                 if (pthread_mutex_trylock(&poll->lock.m) == 0) {
-                    if (poll->notify_pipe[1] != -1)
-                        write(poll->notify_pipe[1], "", 1);
+                    poll_notify_locked(poll);
                     unlock(&poll->lock);
                 }
             }

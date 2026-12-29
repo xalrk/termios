@@ -10,8 +10,14 @@
 #define FUTEX_REQUEUE_ 3
 #define FUTEX_CMP_REQUEUE_ 4
 #define FUTEX_WAKE_OP_ 5
+#define FUTEX_LOCK_PI_ 6
+#define FUTEX_UNLOCK_PI_ 7
+#define FUTEX_TRYLOCK_PI_ 8
 #define FUTEX_WAIT_BITSET_ 9
 #define FUTEX_WAKE_BITSET_ 10
+#define FUTEX_WAIT_REQUEUE_PI_ 11
+#define FUTEX_CMP_REQUEUE_PI_ 12
+#define FUTEX_LOCK_PI2_ 13
 #define FUTEX_BITSET_MATCH_ANY_ 0xffffffff
 #define FUTEX_PRIVATE_FLAG_ 128
 #define FUTEX_CLOCK_REALTIME_ 256
@@ -31,6 +37,12 @@
 #define FUTEX_OP_CMP_LE 3
 #define FUTEX_OP_CMP_GT 4
 #define FUTEX_OP_CMP_GE 5
+
+// The word of a priority-inheritance or robust lock: its owner's thread id
+// and two flags.
+#define FUTEX_WAITERS_ 0x80000000
+#define FUTEX_OWNER_DIED_ 0x40000000
+#define FUTEX_TID_MASK_ 0x3fffffff
 
 // What a futex word is known by. A word in memory only one process has is
 // its address in that address space. A word in a shared mapping is the place
@@ -54,6 +66,7 @@ struct futex_wait {
     dword_t bitset;
     struct list queue;
     struct task *task;   // owning task (for per-thread futex_pipe wakeup)
+    bool pi; // waits for a priority-inheritance lock, which is handed to it
 };
 
 #define FUTEX_HASH_BITS 12
@@ -188,6 +201,21 @@ static bool __attribute__((noinline)) futex_atomic_cas(uint32_t *ptr, uint32_t *
     return true;
 }
 
+// Makes current's wake-up pipe, which every futex wait of the thread uses, or
+// empties it of earlier wake-ups. futex_lock held.
+static int futex_pipe_ready(void) {
+    if (current->futex_pipe[0] == -1) {
+        if (pipe(current->futex_pipe) < 0)
+            return _ENOMEM;
+        fcntl(current->futex_pipe[0], F_SETFL, O_NONBLOCK);
+        fcntl(current->futex_pipe[1], F_SETFL, O_NONBLOCK);
+    }
+    char buf[16];
+    while (read(current->futex_pipe[0], buf, sizeof(buf)) > 0)
+        continue;
+    return 0;
+}
+
 static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset, struct timespec *timeout) {
     if (bitset == 0)
         return _EINVAL;
@@ -204,23 +232,17 @@ static int futex_wait(addr_t uaddr, bool is_private, dword_t val, dword_t bitset
     else if (tmp != val)
         err = _EAGAIN;
     else {
-        // Lazily create per-thread futex pipe (reused across all futex_wait calls)
-        if (current->futex_pipe[0] == -1) {
-            if (pipe(current->futex_pipe) < 0) {
-                futex_put(futex);
-                return _ENOMEM;
-            }
-            fcntl(current->futex_pipe[0], F_SETFL, O_NONBLOCK);
-            fcntl(current->futex_pipe[1], F_SETFL, O_NONBLOCK);
+        if ((err = futex_pipe_ready()) < 0) {
+            futex_put(futex);
+            return err;
         }
-        // Drain any stale bytes from previous wakeups
-        { char buf[16]; while (read(current->futex_pipe[0], buf, sizeof(buf)) > 0) {} }
 
         struct futex_wait wait;
         wait.cond = COND_INITIALIZER;
         wait.futex = futex;
         wait.bitset = bitset;
         wait.task = current;
+        wait.pi = false;
 
         // Stay in queue so futex_wakelike can find us and write to our pipe
         list_add_tail(&futex->queue, &wait.queue);
@@ -325,6 +347,15 @@ futex_wait_done:
     return err;
 }
 
+// Ends one wait, with futex_lock held: the waiter is blocked on its pipe.
+static void futex_wake_one(struct futex_wait *wait) {
+    if (wait->task->futex_pipe[1] != -1) {
+        char c = 1;
+        write(wait->task->futex_pipe[1], &c, 1);
+    }
+    list_remove(&wait->queue);
+}
+
 // Wake up to `max` waiters on the given futex that wait for one of the bits.
 // Caller must hold futex_lock.
 static unsigned futex_wake_queue(struct futex *futex, dword_t max, dword_t bitset) {
@@ -333,14 +364,9 @@ static unsigned futex_wake_queue(struct futex *futex, dword_t max, dword_t bitse
     list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
         if (woken >= max)
             break;
-        if (!(wait->bitset & bitset))
+        if (wait->pi || !(wait->bitset & bitset))
             continue;
-        // Wake via per-thread pipe write — waiter is blocked on poll(futex_pipe[0])
-        if (wait->task->futex_pipe[1] != -1) {
-            char c = 1;
-            write(wait->task->futex_pipe[1], &c, 1);
-        }
-        list_remove(&wait->queue);
+        futex_wake_one(wait);
         woken++;
     }
     return woken;
@@ -408,6 +434,8 @@ static int futex_requeue(addr_t uaddr, bool is_private, dword_t wake_max, dword_
     list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
         if (requeued >= requeue_max)
             break;
+        if (wait->pi)
+            continue;
         requeued++;
         if (futex2 == futex)
             continue;
@@ -497,10 +525,221 @@ static int futex_wake_op(addr_t uaddr, bool is_private, dword_t wake_max1, addr_
     return total;
 }
 
+// Replaces a guest word that is *expected with value. *stored tells whether it
+// was, and *expected what it was. Returns _EFAULT for a word that cannot be
+// written.
+static int futex_cas(addr_t uaddr, dword_t *expected, dword_t value, bool *stored) {
+    *stored = false;
+    read_wrlock(&current->mem->lock);
+    uint32_t *ptr = mem_ptr(current->mem, uaddr, MEM_WRITE);
+    bool ok = ptr != NULL && futex_atomic_cas(ptr, expected, value, stored);
+    read_wrunlock(&current->mem->lock);
+    return ok ? 0 : _EFAULT;
+}
+
+// --- Priority-inheritance locks ---
+//
+// The word holds the owner's thread id. A lock given up goes to the thread
+// that waited longest, whose id is written before it wakes: no other thread
+// can take it in between. The host schedules all threads alike, so no
+// priority is lent to the owner.
+
+static struct futex_wait *futex_first_pi(struct futex *futex) {
+    struct futex_wait *wait;
+    list_for_each_entry(&futex->queue, wait, queue) {
+        if (wait->pi)
+            return wait;
+    }
+    return NULL;
+}
+
+// futex_lock held. Gives a lock whose word is *word up: to the first waiter,
+// else to nobody. died: its owner ended with it, which the word goes on to
+// tell. Returns 0, _EFAULT, or _EAGAIN when the word was another by now.
+static int futex_pi_pass_on(struct futex *futex, addr_t uaddr, dword_t *word, bool died) {
+    struct futex_wait *next = futex_first_pi(futex);
+    dword_t value = died ? FUTEX_OWNER_DIED_ : 0;
+    if (next != NULL)
+        value |= (dword_t) next->task->pid | FUTEX_WAITERS_;
+    else if (died)
+        value |= *word & FUTEX_WAITERS_;
+    bool stored;
+    if (futex_cas(uaddr, word, value, &stored) < 0)
+        return _EFAULT;
+    if (!stored)
+        return _EAGAIN;
+    if (next != NULL)
+        futex_wake_one(next);
+    return 0;
+}
+
+// Whether a thread that could give the lock up has the id.
+static bool futex_owner_lives(dword_t tid) {
+    lock(&pids_lock);
+    struct task *task = pid_get_task_zombie(tid);
+    bool lives = task != NULL && !task->zombie && !task->exiting;
+    unlock(&pids_lock);
+    return lives;
+}
+
+// deadline is on clock, NULL for none.
+static int futex_lock_pi(addr_t uaddr, bool is_private, bool try, clockid_t clock, const struct timespec *deadline) {
+    dword_t self = current->pid;
+    struct futex_key key;
+    int err = futex_get_key(uaddr, is_private, &key);
+    if (err < 0)
+        return err;
+    struct futex *futex = futex_get(key);
+    if (futex == NULL)
+        return _ENOMEM;
+    struct futex_wait wait = {.cond = COND_INITIALIZER, .futex = futex, .task = current, .pi = true};
+    list_init(&wait.queue);
+    dword_t word;
+    // Take it if it is free, else say that it is waited for. futex_lock is
+    // held from here to the wait's place in the queue.
+    for (;;) {
+        bool stored;
+        if (futex_load(uaddr, &word)) {
+            err = _EFAULT;
+            goto out;
+        }
+        dword_t owner = word & FUTEX_TID_MASK_;
+        if (owner == self) {
+            err = _EDEADLK;
+            goto out;
+        }
+        if (owner == 0) {
+            dword_t value = self | (word & FUTEX_OWNER_DIED_) | (futex_first_pi(futex) != NULL ? FUTEX_WAITERS_ : 0);
+            err = futex_cas(uaddr, &word, value, &stored);
+            if (err < 0 || stored)
+                goto out;
+            continue;
+        }
+        if (try && (word & FUTEX_WAITERS_)) {
+            err = _EAGAIN;
+            goto out;
+        }
+        if (!(word & FUTEX_WAITERS_)) {
+            // pids_lock is not taken with futex_lock held.
+            unlock(&futex_lock);
+            bool lives = futex_owner_lives(owner);
+            lock(&futex_lock);
+            if (!lives) {
+                dword_t now;
+                if (futex_load(uaddr, &now))
+                    err = _EFAULT;
+                else if (now != word)
+                    continue;
+                else
+                    err = _ESRCH;
+                goto out;
+            }
+            if (try) {
+                err = _EAGAIN;
+                goto out;
+            }
+            err = futex_cas(uaddr, &word, word | FUTEX_WAITERS_, &stored);
+            if (err < 0)
+                goto out;
+            if (!stored)
+                continue;
+        }
+        break;
+    }
+    if ((err = futex_pipe_ready()) < 0)
+        goto out;
+    list_add_tail(&futex->queue, &wait.queue);
+    unlock(&futex_lock);
+
+    current->blocking = true;
+    struct pollfd pfd = {.fd = current->futex_pipe[0], .events = POLLIN};
+    for (;;) {
+        int poll_ms = 100;
+        if (deadline != NULL) {
+            struct timespec now;
+            clock_gettime(clock, &now);
+            struct timespec left = timespec_subtract(*deadline, now);
+            if (!timespec_positive(left)) {
+                err = _ETIMEDOUT;
+                break;
+            }
+            // Never early: a part of a millisecond counts as one.
+            if (left.tv_sec == 0 && left.tv_nsec < 100 * 1000000L)
+                poll_ms = (int) ((left.tv_nsec + 999999) / 1000000);
+        }
+        if (poll(&pfd, 1, poll_ms) > 0)
+            break;
+        if (current->group->doing_group_exit || task_signal_pending(current)) {
+            err = _EINTR;
+            break;
+        }
+        // An owner that ended without giving the lock up, or a word that was
+        // set free without the kernel: it goes to the first waiter.
+        if (futex_load(uaddr, &word)) {
+            err = _EFAULT;
+            break;
+        }
+        dword_t owner = word & FUTEX_TID_MASK_;
+        if (owner != self && (owner == 0 || !futex_owner_lives(owner))) {
+            lock(&futex_lock);
+            if (futex_first_pi(futex) == &wait)
+                futex_pi_pass_on(futex, uaddr, &word, owner != 0 || (word & FUTEX_OWNER_DIED_));
+            bool mine = list_null(&wait.queue);
+            unlock(&futex_lock);
+            if (mine)
+                break;
+        }
+    }
+    current->blocking = false;
+    lock(&futex_lock);
+    // Handed over after all, as the wait ended for another reason: the lock
+    // is this thread's.
+    if (list_null(&wait.queue))
+        err = 0;
+    list_remove_safe(&wait.queue);
+out:
+    futex_put(futex);
+    // As on Linux, a handler never ends this wait: it is begun again.
+    if (err == _EINTR)
+        current->syscall_restart_always = true;
+    return err;
+}
+
+static int futex_unlock_pi(addr_t uaddr, bool is_private) {
+    struct futex_key key;
+    int err = futex_get_key(uaddr, is_private, &key);
+    if (err < 0)
+        return err;
+    dword_t word;
+    if (futex_load(uaddr, &word))
+        return _EFAULT;
+    struct futex *futex = futex_get(key);
+    if (futex == NULL)
+        return _ENOMEM;
+    do {
+        if ((word & FUTEX_TID_MASK_) != (dword_t) current->pid)
+            err = _EPERM;
+        else
+            err = futex_pi_pass_on(futex, uaddr, &word, false);
+    } while (err == _EAGAIN);
+    futex_put(futex);
+    return err;
+}
+
 dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2, addr_t uaddr2, dword_t val3) {
     bool is_private = (op & FUTEX_PRIVATE_FLAG_) != 0;
     int cmd = op & FUTEX_CMD_MASK_;
     struct timespec timeout = {0};
+    if ((cmd == FUTEX_LOCK_PI_ || cmd == FUTEX_LOCK_PI2_) && timeout_or_val2) {
+        struct timespec_ timeout_;
+        if (user_get(timeout_or_val2, timeout_))
+            return _EFAULT;
+        if ((int64_t) timeout_.sec < 0 || (int64_t) timeout_.nsec < 0 ||
+                (int64_t) timeout_.nsec >= 1000000000)
+            return _EINVAL;
+        timeout.tv_sec = timeout_.sec;
+        timeout.tv_nsec = timeout_.nsec;
+    }
     if ((cmd == FUTEX_WAIT_ || cmd == FUTEX_WAIT_BITSET_) && timeout_or_val2) {
         struct timespec_ timeout_;
         if (user_get(timeout_or_val2, timeout_))
@@ -556,6 +795,18 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
         case FUTEX_WAKE_OP_:
             STRACE("futex(FUTEX_WAKE_OP, %#x, %d, %#x, %d, %#x)", uaddr, val, uaddr2, timeout_or_val2, val3);
             return futex_wake_op(uaddr, is_private, val, uaddr2, timeout_or_val2, val3);
+        case FUTEX_LOCK_PI_: // always on the wall clock
+            return futex_lock_pi(uaddr, is_private, false, CLOCK_REALTIME, timeout_or_val2 ? &timeout : NULL);
+        case FUTEX_LOCK_PI2_:
+            return futex_lock_pi(uaddr, is_private, false, (op & FUTEX_CLOCK_REALTIME_) ? CLOCK_REALTIME : CLOCK_MONOTONIC,
+                    timeout_or_val2 ? &timeout : NULL);
+        case FUTEX_TRYLOCK_PI_:
+            return futex_lock_pi(uaddr, is_private, true, CLOCK_REALTIME, NULL);
+        case FUTEX_UNLOCK_PI_:
+            return futex_unlock_pi(uaddr, is_private);
+        case FUTEX_WAIT_REQUEUE_PI_:
+        case FUTEX_CMP_REQUEUE_PI_:
+            return _ENOSYS;
     }
     STRACE("futex(%#x, %d, %d, timeout=%#x, %#x, %d) ", uaddr, op, val, timeout_or_val2, uaddr2, val3);
     // Loud diagnostic — these should be rare now that CMP_REQUEUE and WAKE_OP are implemented.
@@ -572,34 +823,41 @@ struct robust_list_head_ {
     addr_t list_op_pending;
 };
 
-#define FUTEX_WAITERS_ 0x80000000
-#define FUTEX_OWNER_DIED_ 0x40000000
-#define FUTEX_TID_MASK_ 0x3fffffff
 #define ROBUST_LIST_LIMIT 2048
 
 // Marks a lock the ending thread still holds as its owner having died, and
 // wakes one waiter, who then finds the mark.
-static bool robust_lock_release(addr_t uaddr, bool pending) {
+// A priority-inheritance lock goes to that waiter with the mark.
+static bool robust_lock_release(addr_t uaddr, bool pending, bool pi) {
     if (uaddr % sizeof(dword_t) != 0)
         return false;
     dword_t word;
     if (user_get(uaddr, word))
         return false;
     // Ended between giving the lock up and waking the next waiter.
-    if (pending && word == 0) {
+    if (pending && word == 0 && !pi) {
         futex_wake(uaddr, 1);
         return true;
     }
     if ((word & FUTEX_TID_MASK_) != (dword_t) current->pid)
         return true;
+    if (pi) {
+        struct futex_key key;
+        if (futex_get_key(uaddr, false, &key) < 0)
+            return false;
+        struct futex *futex = futex_get(key);
+        if (futex == NULL)
+            return false;
+        int err;
+        do {
+            err = futex_pi_pass_on(futex, uaddr, &word, true);
+        } while (err == _EAGAIN && (word & FUTEX_TID_MASK_) == (dword_t) current->pid);
+        futex_put(futex);
+        return err != _EFAULT;
+    }
     for (;;) {
-        bool stored = false;
-        read_wrlock(&current->mem->lock);
-        uint32_t *ptr = mem_ptr(current->mem, uaddr, MEM_WRITE);
-        bool ok = ptr != NULL &&
-            futex_atomic_cas(ptr, &word, (word & FUTEX_WAITERS_) | FUTEX_OWNER_DIED_, &stored);
-        read_wrunlock(&current->mem->lock);
-        if (!ok)
+        bool stored;
+        if (futex_cas(uaddr, &word, (word & FUTEX_WAITERS_) | FUTEX_OWNER_DIED_, &stored) < 0)
             return false;
         if (stored)
             break;
@@ -611,8 +869,21 @@ static bool robust_lock_release(addr_t uaddr, bool pending) {
     return true;
 }
 
-// Walks the thread's list of held robust locks when it ends.
+static void futex_exit_locks(void);
+
+// When a thread ends or its process runs a new program, while the old memory
+// is there: the locks it holds, then the word that says it runs.
 void futex_exit_robust_list(void) {
+    futex_exit_locks();
+    addr_t clear_tid = current->clear_tid;
+    current->clear_tid = 0;
+    pid_t_ zero = 0;
+    if (clear_tid != 0 && user_put(clear_tid, zero) == 0)
+        futex_wake(clear_tid, 1);
+}
+
+// Walks the thread's list of held robust locks.
+static void futex_exit_locks(void) {
     addr_t head_addr = current->robust_list;
     if (head_addr == 0)
         return;
@@ -622,18 +893,21 @@ void futex_exit_robust_list(void) {
         return;
     // The low bit marks a priority-inheritance lock.
     addr_t pending = head.list_op_pending & ~(addr_t) 1;
+    bool pending_pi = head.list_op_pending & 1;
     addr_t entry = head.list & ~(addr_t) 1;
+    bool entry_pi = head.list & 1;
     for (int limit = ROBUST_LIST_LIMIT; entry != head_addr && limit > 0; limit--) {
         addr_t next;
         bool have_next = !user_get(entry, next);
-        if (entry != pending && !robust_lock_release(entry + head.offset, false))
+        if (entry != pending && !robust_lock_release(entry + head.offset, false, entry_pi))
             return;
         if (!have_next)
             return;
         entry = next & ~(addr_t) 1;
+        entry_pi = next & 1;
     }
     if (pending != 0)
-        robust_lock_release(pending + head.offset, true);
+        robust_lock_release(pending + head.offset, true, pending_pi);
 }
 
 int_t sys_set_robust_list(addr_t robust_list, dword_t len) {

@@ -71,7 +71,10 @@ char *get_friendly_name_impl(const char *name) {
 }
 
 char *get_underlying_name_impl(const char *name) {
-    return strdup(friendlyPreferenceMapping[[NSString stringWithUTF8String:name]].UTF8String);
+    // The callers take NULL for a name that is no setting; strdup does not.
+    NSString *key = [NSString stringWithUTF8String:name];
+    const char *underlying = key != nil ? friendlyPreferenceMapping[key].UTF8String : NULL;
+    return underlying != NULL ? strdup(underlying) : NULL;
 }
 
 bool get_user_default_impl(const char *name, char **buffer, size_t *size) {

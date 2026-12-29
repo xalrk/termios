@@ -358,7 +358,12 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_ERROR_: return SO_ERROR;
             case SO_BROADCAST_: return SO_BROADCAST;
             case SO_KEEPALIVE_: return SO_KEEPALIVE;
+#ifdef __APPLE__
+            // Darwin's SO_LINGER counts hundredths of a second.
+            case SO_LINGER_: return SO_LINGER_SEC;
+#else
             case SO_LINGER_: return SO_LINGER;
+#endif
             case SO_SNDBUF_: return SO_SNDBUF;
             case SO_RCVBUF_: return SO_RCVBUF;
             case SO_TIMESTAMP_: return SO_TIMESTAMP;

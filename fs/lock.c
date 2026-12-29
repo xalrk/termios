@@ -4,6 +4,10 @@
 #include "kernel/fs.h"
 #include "fs/inode.h"
 #include "fs/pipe.h"
+#include "fs/poll.h"
+#include "kernel/signal.h"
+#include "kernel/task.h"
+#include "util/timer.h"
 
 static bool file_locks_overlap(struct file_lock *a, struct file_lock *b) {
     return a->end >= b->start && b->end >= a->start;
@@ -536,4 +540,224 @@ void flock_emulated_release(struct fd *fd) {
     lock(&emul_flocks_lock);
     emul_flock_drop(fd);
     unlock(&emul_flocks_lock);
+}
+
+// --- leases (fcntl F_SETLEASE) ---
+//
+// The holder of a lease is told before someone else opens the file in a way
+// that is at odds with it: a read lease goes when the file is opened for
+// writing or truncated, a write lease when it is opened at all. The one who
+// opens waits until the holder has given the lease up, or made it a read
+// lease for a reader, and at most lease_break_time seconds: then it is taken.
+//
+// Lock order: leases_lock before inodes_lock, and before those of fs/poll.c
+// and of signals.
+
+atomic_int lease_break_time = 45;
+
+struct lease {
+    struct fd *fd; // whose lease field this is
+    struct inode_data *inode;
+    sdword_t number; // the descriptor its signal names
+    int type;
+    // Asked to go, or to become a read lease, and by when.
+    bool leaves, lowers;
+    struct timespec leaves_by, lowers_by;
+    struct list link;
+};
+
+static lock_t leases_lock = LOCK_INITIALIZER;
+static cond_t leases_changed = COND_INITIALIZER;
+
+// What the lease is once its holder has done what was asked.
+static int lease_target(struct lease *lease) {
+    return lease->leaves ? F_UNLCK_ : lease->lowers ? F_RDLCK_ : lease->type;
+}
+
+// leases_lock held. F_UNLCK frees the lease.
+static void lease_change(struct lease *lease, int type) {
+    if (type == F_UNLCK_) {
+        list_remove(&lease->link);
+        atomic_fetch_sub(&lease->inode->leased, 1);
+        // The owner and the signal were the lease's, as on Linux.
+        fd_owner_set(lease->fd, 0, false, true);
+        fd_owner_set_signal(lease->fd, 0);
+        // Last: a close that finds none does not wait for this.
+        atomic_store(&lease->fd->lease, NULL);
+        free(lease);
+    } else {
+        lease->type = type;
+        if (type == F_RDLCK_)
+            lease->lowers = false;
+    }
+    notify(&leases_changed);
+}
+
+static struct timespec lease_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now;
+}
+
+// Whether the time is over. A deadline of 0 is none.
+static bool lease_over(struct timespec by, struct timespec now) {
+    return by.tv_sec != 0 && !timespec_positive(timespec_subtract(by, now));
+}
+
+// Takes the leases whose holders let their time go by. leases_lock held.
+static void leases_time_out(struct inode_data *inode) {
+    struct timespec now = lease_now();
+    struct lease *lease, *tmp;
+    list_for_each_entry_safe(&inode->leases, lease, tmp, link) {
+        if (lease->lowers && lease_over(lease->lowers_by, now))
+            lease_change(lease, F_RDLCK_);
+        if (lease->leaves && lease_over(lease->leaves_by, now))
+            lease_change(lease, F_UNLCK_);
+    }
+}
+
+int inode_lease_break(struct inode_data *inode, bool writes, bool wait) {
+    if (atomic_load(&inode->leased) == 0)
+        return 0;
+    int err = 0;
+    lock(&leases_lock);
+    leases_time_out(inode);
+    int seconds = atomic_load(&lease_break_time);
+    struct timespec by = {0, 0};
+    if (seconds > 0) {
+        by = lease_now();
+        by.tv_sec += seconds;
+    }
+    struct lease *lease;
+    list_for_each_entry(&inode->leases, lease, link) {
+        if (!writes && lease->type != F_WRLCK_)
+            continue;
+        if (lease->leaves || (!writes && lease->lowers))
+            continue;
+        if (writes) {
+            lease->leaves = true;
+            lease->leaves_by = by;
+        } else {
+            lease->lowers = true;
+            lease->lowers_by = by;
+        }
+        struct fd_owner owner = fd_owner_get(lease->fd);
+        if (owner.id != 0)
+            send_io_signal(&owner, lease->number, IO_MSG_);
+    }
+    // The app itself opens the file: nothing of its own may stand still.
+    while (current != NULL) {
+        leases_time_out(inode);
+        struct timespec *until = NULL;
+        bool blocked = false;
+        list_for_each_entry(&inode->leases, lease, link) {
+            if (writes || lease->type == F_WRLCK_) {
+                blocked = true;
+                until = lease->leaves ? &lease->leaves_by : &lease->lowers_by;
+                break;
+            }
+        }
+        if (!blocked)
+            break;
+        if (!wait) {
+            err = _EAGAIN;
+            break;
+        }
+        struct timespec left = {0, 0};
+        if (until->tv_sec != 0)
+            left = timespec_subtract(*until, lease_now());
+        if (until->tv_sec != 0 && !timespec_positive(left))
+            continue;
+        err = wait_for(&leases_changed, &leases_lock, until->tv_sec != 0 ? &left : NULL);
+        if (err == _EINTR)
+            break;
+        err = 0;
+    }
+    unlock(&leases_lock);
+    return err;
+}
+
+int fd_lease_set(struct fd *fd, sdword_t f, int type) {
+    if (type == F_UNLCK_) {
+        lock(&leases_lock);
+        int err = fd->lease != NULL ? 0 : _EAGAIN;
+        if (err == 0)
+            lease_change(fd->lease, F_UNLCK_);
+        unlock(&leases_lock);
+        return err;
+    }
+    if (type != F_RDLCK_ && type != F_WRLCK_)
+        return _EINVAL;
+    if (fd->mount == NULL || fd->mount->fs->fstat == NULL)
+        return _EINVAL;
+    struct statbuf stat;
+    int err = fd->mount->fs->fstat(fd, &stat);
+    if (err < 0)
+        return err;
+    if (current->fsuid != stat.uid && !(task_cap_effective(current) >> CAP_LEASE_ & 1))
+        return _EACCES;
+    // Where it is not known who has the file open (a folder of the device,
+    // which its other apps write too), there are no leases.
+    struct inode_data *inode = fd->inode;
+    if (!S_ISREG(fd->type) || inode == NULL || (!fd->reads_inode && !fd->writes_inode))
+        return _EINVAL;
+    struct lease *made = calloc(1, sizeof(*made));
+    if (made == NULL)
+        return _ENOMEM;
+
+    lock(&leases_lock);
+    // Before the look at who has the file open: one who opens it after that
+    // sees this count, and then waits for this lock.
+    atomic_fetch_add(&inode->leased, 1);
+    leases_time_out(inode);
+    lock(&inodes_lock);
+    unsigned writers = inode->writers, executing = inode->executing;
+    unlock(&inodes_lock);
+    unsigned readers = atomic_load(&inode->readers);
+    err = 0;
+    if (type == F_RDLCK_ ? writers != 0 : writers != fd->writes_inode || readers != fd->reads_inode || executing != 0)
+        err = _EAGAIN;
+    struct lease *other;
+    list_for_each_entry(&inode->leases, other, link) {
+        if (other->fd != fd && (type == F_WRLCK_ || other->leaves))
+            err = _EAGAIN;
+    }
+    if (err == 0) {
+        fd_owner_set(fd, current->tgid, false, false);
+        if (fd->lease != NULL) {
+            fd->lease->number = f;
+            lease_change(fd->lease, type);
+        } else {
+            made->fd = fd;
+            made->inode = inode;
+            made->number = f;
+            made->type = type;
+            list_add_tail(&inode->leases, &made->link);
+            fd->lease = made;
+            made = NULL;
+        }
+    }
+    if (made != NULL)
+        atomic_fetch_sub(&inode->leased, 1);
+    unlock(&leases_lock);
+    free(made);
+    return err;
+}
+
+int fd_lease_get(struct fd *fd) {
+    lock(&leases_lock);
+    if (fd->lease != NULL)
+        leases_time_out(fd->inode);
+    int type = fd->lease != NULL ? lease_target(fd->lease) : F_UNLCK_;
+    unlock(&leases_lock);
+    return type;
+}
+
+void fd_lease_forget(struct fd *fd) {
+    if (atomic_load(&fd->lease) == NULL)
+        return;
+    lock(&leases_lock);
+    if (fd->lease != NULL)
+        lease_change(fd->lease, F_UNLCK_);
+    unlock(&leases_lock);
 }

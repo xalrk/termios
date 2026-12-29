@@ -86,6 +86,23 @@ int main(void) {
         failures++;
     }
 
+    // A program that reads slowly keeps its paste; a line that can never
+    // complete is given up on.
+    int stalled = 0;
+    while (!terminal_paste_stalled(stalled, true))
+        stalled += terminal_paste_retry_delay(stalled);
+    if (stalled < 2000 || stalled > 2200) {
+        printf("FAIL line mode gave up after %d ms\n", stalled);
+        failures++;
+    }
+    int tries = 0;
+    for (stalled = 0; !terminal_paste_stalled(stalled, false); tries++)
+        stalled += terminal_paste_retry_delay(stalled);
+    if (stalled < 60000 || stalled > 60200 || tries > 1000) {
+        printf("FAIL raw mode gave up after %d ms and %d tries\n", stalled, tries);
+        failures++;
+    }
+
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

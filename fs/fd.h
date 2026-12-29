@@ -60,6 +60,7 @@ struct fd {
             // would create a poll->lock <-> pids_lock ABBA against the exit
             // path that wakes pidfd pollers while holding pids_lock).
             _Atomic bool exited;
+            dword_t serial; // which holder of the number (struct pid)
         } pidfd;
         // tty
         struct {
@@ -97,6 +98,9 @@ struct fd {
             // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
             // plus 1, so fs/poll.c reports what Linux does for it; else 0.
             uint8_t listen_shut;
+            // A connect was interrupted or did not wait; one failed. For a
+            // Darwin host (sys_connect).
+            bool connecting, connect_failed;
             // TCP_CORK as the guest set it, 0 or 1, on a Darwin host, which
             // is not given the option (fs/sock.c).
             uint8_t corked;
@@ -120,6 +124,7 @@ struct fd {
             bool unix_binding; // a bind() is under way (unix_bound_lock)
             struct list unix_bound_link;
             struct fd *unix_peer; // locked by peer_lock, for simplicity
+            bool unix_connected; // it had a peer once, and gets no other
             // A connect() not yet picked up by accept(): its token, sent to
             // the listener, and its link on the pending list (peer_lock).
             uint64_t unix_connect_token;
@@ -160,6 +165,9 @@ struct fd {
             struct proc_entry entry;
             unsigned dir_index;
             struct proc_data data;
+            // Of a table of mounts (fs/proc.c): the last change told of.
+            atomic_uint mounts_seen;
+            struct list mounts_link;
         } proc;
         struct {
             int num;
@@ -176,10 +184,13 @@ struct fd {
     struct mount *mount;
     struct mount *bind; // the bind mount it was opened through, if one
     bool writes, writes_inode; // counted as open for writing (fs/generic.c)
+    bool reads_inode; // counted as open for reading only
+    struct lease *_Atomic lease; // fcntl F_SETLEASE (fs/lock.c), under its lock
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
-    DIR *dir;
+    struct realfs_dir *dir; // where it is read (fs/real.c)
     struct inode_data *inode;
     ino_t fake_inode;
+    struct fake_place *fake_place; // where a directory is (fs/fake.c)
     // The flock(2) lock fs/lock.c keeps for this open file description
     // (flock_emulated), if any; under its lock.
     struct emul_flock *emul_flock;
@@ -228,8 +239,13 @@ static inline byte_t dirent_type_from_mode(mode_t_ mode) {
 #define LSEEK_SET 0
 #define LSEEK_CUR 1
 #define LSEEK_END 2
+#define LSEEK_DATA 3
+#define LSEEK_HOLE 4
 
 struct fd_ops {
+    // Its poll knows POLLIN and POLLOUT, not POLLRDNORM and POLLWRNORM: an
+    // eventfd and its like.
+    bool poll_plain;
     // required for files
     // TODO make optional for non-files
     ssize_t (*read)(struct fd *fd, void *buf, size_t bufsize);
@@ -254,6 +270,12 @@ struct fd_ops {
     // byte offset when a mapping first writes it. 0 or a negative errno.
     int (*charge_write)(struct fd *fd, uint64_t offset);
 
+    // fallocate(2) of a range that ends past its start, without a change of
+    // the file's size: 0 takes the room for it, FALLOC_FL_PUNCH_HOLE_ makes it
+    // a hole, FALLOC_FL_ZERO_RANGE_ zeros. EOPNOTSUPP where it cannot be done:
+    // the caller then writes zeros, or leaves the room to later.
+    int (*fallocate)(struct fd *fd, int mode, off_t_ offset, off_t_ len);
+
     // returns a bitmask of operations that won't block
     int (*poll)(struct fd *fd);
 
@@ -265,6 +287,11 @@ struct fd_ops {
 
     int (*fsync)(struct fd *fd);
     int (*close)(struct fd *fd);
+
+    // Of a descriptor that is no file (epoll, eventfd): the access mode that
+    // F_GETFL shows, and whether lseek does nothing (0) instead of ESPIPE.
+    int access;
+    bool stays;
 
     // handle F_GETFL, i.e. return open flags for this fd
     int (*getflags)(struct fd *fd);
@@ -311,6 +338,9 @@ int fd_write_hold(struct fd *fd);
 // The same for an open regular file and its inode, which no program is started
 // from then: ETXTBSY if one runs. For a file system that counts them.
 int fd_write_hold_file(struct fd *fd);
+// Counts a regular file being opened, for reading or writing, and has the
+// leases in the way given up, which may wait. For the same file systems.
+int fd_hold_file(struct fd *fd, int flags);
 void fd_mount_put(struct fd *fd);
 // Told of every change of mode, once made.
 struct attr;
